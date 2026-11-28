@@ -21,6 +21,7 @@ import {
   markModelSocketFailure,
   isModelSocketTransportError,
   MODEL_SOCKET_FAILURE_HEADER,
+  snapshotModelRequestTransport,
   type ModelRequestTransport,
 } from "@opengeni/network/responses-websocket";
 import { SseProgressScanner } from "@opengeni/network/stream-progress";
@@ -460,6 +461,15 @@ function requestFailureCause(
   };
 }
 
+/** Carry the stalled socket's ping/pong record on its timeout. Record only. */
+function recordSocketLiveness(error: CodexResponseTimeoutError, audit: RequestAudit): void {
+  if (audit.transport?.kind !== "websocket" || !audit.transport.liveness) return;
+  const snapshot = snapshotModelRequestTransport(audit.transport);
+  if (snapshot.kind !== "websocket" || !snapshot.liveness) return;
+  error.socketLiveness = snapshot.liveness;
+  error.socketReused = snapshot.connection === "reused";
+}
+
 function requestEventFor(
   audit: RequestAudit,
   event: Omit<
@@ -483,7 +493,7 @@ function requestEventFor(
     ...(audit.dispatchDelayMs === undefined ? {} : { dispatchDelayMs: audit.dispatchDelayMs }),
     // The transport fills timing as provider events arrive. Snapshot per receipt
     // so later frames never mutate an already delivered diagnostic event.
-    ...(audit.transport ? { transport: structuredClone(audit.transport) } : {}),
+    ...(audit.transport ? { transport: snapshotModelRequestTransport(audit.transport) } : {}),
   };
 }
 
@@ -639,6 +649,7 @@ async function fetchBeforeHeaders(
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       deadlineError = new CodexResponseTimeoutError(timeoutClass, audit.requestId, false);
+      recordSocketLiveness(deadlineError, audit);
       reject(deadlineError);
     }, deadlineMs);
   });
@@ -717,6 +728,7 @@ async function observedResponse(
         const semanticPhase = semanticTerminal?.phase;
         const phase = semanticPhase ?? "timed_out";
         const error = new CodexResponseTimeoutError(klass, audit.requestId, true);
+        recordSocketLiveness(error, audit);
         if (overSocket) markModelSocketFailure(error);
         void reader.cancel(error).catch(() => undefined);
         void emitRequestEvent(audit, {
