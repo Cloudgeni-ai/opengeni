@@ -14,10 +14,11 @@ import { ArtifactSessionPage } from "../components/session/artifact-session-page
 import { useAppContext } from "../app-context";
 import { artifactLibraryFilters, artifactLibrarySearch } from "../lib/artifact-library-navigation";
 import type { ArtifactCatalogFilters } from "../lib/artifact-catalog";
-import { useNavigate, useSearch } from "../lib/navigation";
+import { listSearchKey, useListScrollPosition, useListSearch } from "../lib/list-search";
+import { useNavigate } from "../lib/navigation";
 import { hasWorkspacePermission } from "../lib/permissions";
 import { readyNewChat } from "../lib/ready-new-chat";
-import type { ArtifactReturnSearch } from "../lib/routes";
+import { artifactReturnSearch } from "../lib/routes";
 import { newArtifactPrompt } from "../lib/site-edit-prompt";
 import { toast } from "../lib/toast";
 import { useAppPackageStatus } from "../lib/use-app-package-status";
@@ -54,6 +55,9 @@ export function AppsRoute({
 
 /** An installed app's badges and menu entries: version, Customized, Update, Restore. */
 const CUSTOMIZED_HINT = "Customized apps don't get updates.";
+
+/** The Apps list's search and filters in its address. */
+const APPS_LIST_PARAMS = ["q", "sort", "status"] as const;
 
 export function appPackageExtras(
   status: AppPackageStatus | undefined,
@@ -119,17 +123,17 @@ function AppsPage({
 }) {
   const context = useAppContext();
   const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as ArtifactReturnSearch;
-  const filters: ArtifactCatalogFilters = { ...artifactLibraryFilters(search), kind: "site" };
+  // The search and filters are the address's (?q=…), so Back from an app or
+  // a ready-made app's Enable page finds them, the Ready-made row included.
+  const listKey = listSearchKey("apps", workspaceId);
+  const list = useListSearch(listKey, APPS_LIST_PARAMS);
+  const filters: ArtifactCatalogFilters = {
+    ...artifactLibraryFilters(artifactReturnSearch(list.values)),
+    kind: "site",
+  };
   const setFilters = (next: ArtifactCatalogFilters) => {
-    const { kind: _kind, ...rest } = artifactLibrarySearch(next, fromSession);
-    void navigate({
-      to: "/workspaces/$workspaceId/apps",
-      params: { workspaceId },
-      search: rest,
-      replace: true,
-      resetScroll: false,
-    });
+    const { q = "", sort = "", status = "" } = artifactLibrarySearch(next);
+    list.set({ q, sort, status });
   };
   const catalog = useArtifactCatalog(
     context.client,
@@ -137,6 +141,7 @@ function AppsPage({
     filters,
     context.accessKeyVersion,
   );
+  const scrollRef = useListScrollPosition(listKey, list.values, !catalog.loading);
   const status = useAppPackageStatus(context.client, workspaceId);
   const actions = useAppPackageActions(workspaceId);
   const invalidateAfterMutation = useArtifactCatalogMutationInvalidation(
@@ -193,7 +198,7 @@ function AppsPage({
           </>
         }
       />
-      <div className="flex min-w-0 flex-col pt-6">
+      <div ref={scrollRef} className="flex min-w-0 flex-col pt-6">
         <ArtifactLibrary
           workspaceId={workspaceId}
           sessionId={fromSession}

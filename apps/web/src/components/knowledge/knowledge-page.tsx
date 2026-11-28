@@ -29,6 +29,7 @@ import {
   hasWorkspacePermission,
 } from "@opengeni/react/app/lib/permissions";
 import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
+import { useListSearch } from "@opengeni/react/app/lib/list-search";
 
 import { errorText, useArchiveKnowledge } from "./knowledge-data";
 import { AddKnowledgePage, EntryEditPage, EntryPage, NewCollectionDialog } from "./knowledge-entry";
@@ -47,8 +48,10 @@ import {
   useLearningDefaults,
 } from "./knowledge-learning";
 import {
-  initialLibraryView,
+  LIBRARY_SEARCH_PARAMS,
   libraryFilesView,
+  librarySearchFromView,
+  libraryViewFromSearch,
   LibraryTab,
   type EntryRowActions,
   type LibraryView,
@@ -56,6 +59,8 @@ import {
 import {
   entrySearch,
   keepAgentContext,
+  knowledgeLibraryKey,
+  showsLibraryList,
   useKnowledgeNavigation,
   type KnowledgeSearch,
   type KnowledgeTab,
@@ -115,7 +120,18 @@ export function KnowledgePage({
   // goes back to that agent.
   const fromAgentId = search.entry ? (search.agent ?? null) : null;
   const fromAgent = useAgent(workspaceId, fromAgentId).agent ?? null;
-  const [library, setLibrary] = useState<LibraryView>(() => initialLibraryView());
+  // The Library's search and filters are the address's, so Back (the
+  // browser's or a back link) from an entry finds them again.
+  const librarySearch = useListSearch(knowledgeLibraryKey(workspaceId), LIBRARY_SEARCH_PARAMS, {
+    active: showsLibraryList(search),
+  });
+  const library = libraryViewFromSearch(librarySearch.values);
+  const setLibraryValues = librarySearch.set;
+  const setLibrary = useCallback(
+    (next: LibraryView | ((current: LibraryView) => LibraryView)) =>
+      setLibraryValues(librarySearchFromView(typeof next === "function" ? next(library) : next)),
+    [library, setLibraryValues],
+  );
   const [refresh, setRefresh] = useState(0);
   const changed = useCallback(() => setRefresh((value) => value + 1), []);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -123,21 +139,19 @@ export function KnowledgePage({
   const [libraryEmpty, setLibraryEmpty] = useState(false);
 
   // Old links: Files is a Library filter now, the Review flag is a tab. A
-  // scope link (Organization documents) opens the Library filtered to it.
+  // scope link (Organization documents) is the Library's own scope filter.
   const legacyFiles = search.view === "files";
   const legacyReview = search.review === true && search.view !== "review";
-  const scopeLink = search.scope;
   useEffect(() => {
     if (legacyFiles) {
       setLibrary(libraryFilesView);
       nav.replace(search.file ? { file: search.file } : {});
     } else if (legacyReview) {
       nav.replace({ view: "review" });
-    } else if (scopeLink) {
-      setLibrary((current) => ({ ...current, scope: scopeLink }));
-      nav.replace({});
     }
-  }, [legacyFiles, legacyReview, scopeLink, nav, search.file]);
+    // setLibrary changes with the Library's values; this runs for the old link only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [legacyFiles, legacyReview, nav, search.file]);
 
   const tab: KnowledgeTab =
     search.view === "instructions" || search.view === "review" || legacyReview

@@ -2,6 +2,7 @@
 // draws its own detail frame, like Get started.
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
+import { listSearchKey, returnToList } from "@opengeni/react/app/lib/list-search";
 import { useNavigate } from "@opengeni/react/app/lib/navigation";
 
 import { EnablePage } from "@/components/enable/enable-page";
@@ -27,10 +28,13 @@ export function EnableRoute({
       : "";
   const back = {
     label: subject?.kind === "app" ? "Apps" : "Agents",
-    onClick: () =>
+    onClick: () => {
+      // Apps shows the search you set up this app from.
+      if (subject?.kind === "app") returnToList(listSearchKey("apps", workspaceId));
       void navigate({
         href: `/workspaces/${encodeURIComponent(workspaceId)}/${backTo}${backSearch}`,
-      }),
+      });
+    },
   };
   return (
     <ContentPage width="standard" className={PAGE_FRAME}>
