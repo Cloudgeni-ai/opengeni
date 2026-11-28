@@ -490,6 +490,17 @@ working, and `capability_catalog_search` returns them in `setup.reconnect`.
 automatically when exactly one account fits) posts a card that reconnects the
 same account rather than a fresh Connect, which the already-connected account
 would refuse. An account added in another workspace is reconnected there.
+
+Only the credential decides whether an account needs reconnecting. When this
+deployment refuses the connector's address or cannot find it (DNS answers that
+the host does not exist), setup keeps the account `active` and saves one of
+the safe `MCP_DESTINATION_CONNECTION_ERRORS` diagnostics in `last_error`,
+guarded by the exact version it resolved and without advancing the authority
+generation. Connect refusals, timeouts and 5xx answers change nothing at all.
+Every later setup tries the address again, and the first one that gets any
+HTTP answer from it clears the diagnostic. Connection settings show the
+diagnostic beside the account. Migration 1698 moved the accounts an older
+release had put in `error` for these two diagnostics back to `active`.
 Later workspace participants cannot borrow the
 prior sender's personal accounts. Results posted in a shared session remain
 visible to that session's participants.

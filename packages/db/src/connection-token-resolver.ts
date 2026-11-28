@@ -115,6 +115,8 @@ export type ConnectionCredentialForBroker = {
   /** Immutable execution authority generation; distinct from token refresh version. */
   authorityGeneration?: number;
   metadata: Record<string, unknown>;
+  /** The connection's saved diagnostic, such as an MCP destination refusal. */
+  lastError?: string | null;
 };
 
 export type ConnectionCredentialLookupInput = {
@@ -156,10 +158,21 @@ export type ResolveConnectionCredentialResult =
       connectionId: string;
       /** Exact durable version when the credential came from the local connection store. */
       connectionVersion?: number;
-      /** Mark a rejected MCP setup on the exact native credential version that was used. */
+      /**
+       * Record that MCP setup could not use the connector's address, on the
+       * exact native credential version that was used. The connection stays
+       * active: an address failure says nothing about the credential, and the
+       * next setup tries again. Resolves false, writing nothing, when the same
+       * diagnostic is already saved or the connection changed since.
+       */
       reportMcpDestinationRefusal?: (
         reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS,
       ) => Promise<boolean>;
+      /**
+       * Clear a saved destination diagnostic once setup reached the address.
+       * Present only while one is saved, so a healthy connection writes nothing.
+       */
+      clearMcpDestinationRefusal?: () => Promise<boolean>;
       /** Actual provider grants; never inferred from requested connection scopes. */
       grantedScopes?: string[];
       /** Metadata-only owner attribution from the immediate pre-use fence. */
@@ -809,28 +822,42 @@ export function buildConnectionTokenResolver(
     if (recordUsage) {
       await deps.recordUsed(db, cred.workspaceId, cred.id, cred.subjectId);
     }
+    // An address the deployment refused or could not find is a fact about the
+    // destination, not the credential, and can pass on its own (DNS answers
+    // NXDOMAIN while a record is being changed, an allowlist is updated). Keep
+    // the connection active and only record what happened; the guard is the
+    // exact active version this resolve read, so a reconnect or a newer
+    // diagnostic always wins.
+    const savedDestinationError = Object.values<string>(MCP_DESTINATION_CONNECTION_ERRORS).find(
+      (message) => message === cred.lastError,
+    );
+    const recordDestinationDiagnostic = (lastError: string | null) =>
+      deps.setStatus(db, cred.workspaceId, "active", lastError, {
+        id: cred.id,
+        version: cred.version,
+        subjectId: cred.subjectId,
+      });
+    const destinationDiagnostics =
+      recordUsage && inputCredentialTarget === "mcp" && connectionUseAttribution
+        ? {
+            reportMcpDestinationRefusal: async (
+              reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS,
+            ) =>
+              MCP_DESTINATION_CONNECTION_ERRORS[reason] === savedDestinationError
+                ? false
+                : await recordDestinationDiagnostic(MCP_DESTINATION_CONNECTION_ERRORS[reason]),
+            ...(savedDestinationError
+              ? { clearMcpDestinationRefusal: () => recordDestinationDiagnostic(null) }
+              : {}),
+          }
+        : {};
     return {
       status: "ok",
       headers,
       ...(material.placements ? { placements: material.placements } : {}),
       connectionId: cred.id,
       connectionVersion: cred.version,
-      ...(recordUsage && inputCredentialTarget === "mcp" && connectionUseAttribution
-        ? {
-            reportMcpDestinationRefusal: (reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS) =>
-              deps.setStatus(
-                db,
-                cred.workspaceId,
-                "error",
-                MCP_DESTINATION_CONNECTION_ERRORS[reason],
-                {
-                  id: cred.id,
-                  version: cred.version,
-                  subjectId: cred.subjectId,
-                },
-              ),
-          }
-        : {}),
+      ...destinationDiagnostics,
       // Reviewed bridges gate each tool on the provider's actual OAuth grants.
       ...(cred.providerDomain.toLowerCase() === "slack.com"
         ? { grantedScopes: normalizeSlackScopes(cred.grantedScopes) }

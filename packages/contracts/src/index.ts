@@ -15572,12 +15572,18 @@ export const ConnectionKind = /* @__PURE__ */ defineSchema(() =>
 );
 export type ConnectionKind = z.infer<typeof ConnectionKind>;
 
-/** Safe connection diagnostics written by MCP setup, also shown in connection settings. */
+/**
+ * Safe diagnostics MCP setup records on an active connection when this
+ * deployment refused or could not find the connector's address, shown in
+ * connection settings. They describe the address, never the credential: the
+ * connection stays active, every later setup tries again, and the first setup
+ * that reaches the address clears the diagnostic.
+ */
 export const MCP_DESTINATION_CONNECTION_ERRORS = {
   blocked:
-    "This deployment does not allow the connector’s address. Use an allowed address, then reconnect.",
+    "This deployment does not allow the connector’s address. It is tried again each time the connector is used, so it works once the address is allowed.",
   unresolvable:
-    "This deployment could not find the connector’s address. Check that the address is reachable from this deployment, then reconnect.",
+    "This deployment could not find the connector’s address the last time it tried. It is tried again each time the connector is used, so it works again once the address can be found.",
 } as const;
 
 export const ConnectionStatus = /* @__PURE__ */ defineSchema(() =>

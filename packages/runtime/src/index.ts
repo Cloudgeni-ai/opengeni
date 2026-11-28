@@ -1330,8 +1330,13 @@ export type ResolveConnectionCredentialResult =
       connectionId: string;
       authoritySource?: "host";
       authorizeProviderRequest?: () => Promise<boolean>;
-      /** Record a destination refusal against the exact native credential used for setup. */
+      /**
+       * Record a destination refusal against the exact native credential used
+       * for setup. A diagnostic only: the connection stays usable and retried.
+       */
       reportMcpDestinationRefusal?: (reason: "blocked" | "unresolvable") => Promise<boolean>;
+      /** Clear that saved diagnostic once setup reached the address. */
+      clearMcpDestinationRefusal?: () => Promise<boolean>;
       /** Metadata-only immutable authority binding supplied by the trusted worker resolver. */
       operationAuthorityDigest?: string;
       expiresAt?: Date | null;
@@ -8806,18 +8811,19 @@ function connectionBrokerFetch(
     if (!(await authorizeResolvedProviderRequest(first))) {
       return await authNeeded(request, providerRequestAuthorizationDenied(connectionRef, first));
     }
+    const setupRequest =
+      request.method === "server/discover" ||
+      request.method === "initialize" ||
+      request.method === "tools/list";
     const send = async (credential: typeof first) => {
+      let response: Response;
       try {
-        return await baseFetch(
+        response = await baseFetch(
           fetchInputForAttempt(input),
           withConnectionHeaders(input, init, credential.headers),
         );
       } catch (error) {
-        if (
-          request.method === "server/discover" ||
-          request.method === "initialize" ||
-          request.method === "tools/list"
-        ) {
+        if (setupRequest) {
           const refusal = mcpDestinationRefusal(
             mcpTransportRequestFailureDiagnostic(error)?.destinationPolicyReason,
           );
@@ -8828,6 +8834,18 @@ function connectionBrokerFetch(
         }
         throw error;
       }
+      // Any answer, even 401, proves this deployment found and allowed the
+      // address, so a saved destination diagnostic no longer holds.
+      const clear = setupRequest ? credential.clearMcpDestinationRefusal : undefined;
+      if (clear) {
+        try {
+          // The broker guards this write by the exact version it resolved.
+          await clear();
+        } catch {
+          // A diagnostic write failure must not replace the provider answer.
+        }
+      }
+      return response;
     };
     if (request.method === "tools/call") {
       assertMcpOperationObservationAuthority({
