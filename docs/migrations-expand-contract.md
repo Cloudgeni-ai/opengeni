@@ -296,6 +296,9 @@ ships in the release after the one that contains 1486.
 the pinned previous release and production already contain 1492.
 1599 created the setup connection request withheld and 1679 grants it; both
 the pinned previous release and production already contain 1599.
+1359 created the session content collector and its inventory withheld and
+1697 grants them; both the pinned previous release and production already
+contain 1359.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 Pin only the binary production really runs
