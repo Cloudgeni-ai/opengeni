@@ -4,6 +4,52 @@ import { configureRuntimeMetricsHooks, prepareAgentTools } from "../src/index";
 
 afterEach(() => configureRuntimeMetricsHooks(null));
 
+test("an answer from the address clears a saved destination diagnostic once", async () => {
+  const clearMcpDestinationRefusal = mock(async () => true);
+  const reportMcpDestinationRefusal = mock(async (_reason: "blocked" | "unresolvable") => true);
+  // Even a 401 proves the address was found and allowed.
+  const network = mock(async () => new Response("unauthorized", { status: 401 }));
+  let resolves = 0;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const prepared = await prepareAgentTools(
+      testSettings({
+        integrationsAllowPrivateNetworkTargets: true,
+        mcpServers: [
+          {
+            id: "flaky",
+            url: "http://127.0.0.1:9/mcp",
+            connectionRef: { providerDomain: "127.0.0.1", kind: "api_key" },
+          },
+        ],
+      }),
+      [{ kind: "mcp", id: "flaky", optional: true }],
+      {
+        workspaceId: crypto.randomUUID(),
+        mcpFetchImpl: network,
+        resolveCredential: async () => ({
+          status: "ok",
+          connectionId: crypto.randomUUID(),
+          headers: { Authorization: "Bearer test-only" },
+          reportMcpDestinationRefusal,
+          // Only the resolve that read the saved diagnostic offers to clear it.
+          ...(resolves++ === 0 ? { clearMcpDestinationRefusal } : {}),
+        }),
+      },
+    );
+    try {
+      expect(network).toHaveBeenCalled();
+      expect(clearMcpDestinationRefusal).toHaveBeenCalledTimes(1);
+      expect(reportMcpDestinationRefusal).not.toHaveBeenCalled();
+    } finally {
+      await prepared.close();
+    }
+  } finally {
+    console.warn = warn;
+  }
+});
+
 test.each([
   ["https://127.0.0.1/mcp", "blocked", "private_or_special_use"],
   ["https://does-not-exist.invalid/mcp", "unresolvable", "dns_not_found"],

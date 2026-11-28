@@ -18995,6 +18995,7 @@ export async function loadConnectionCredentialForBroker(
         version: row.version,
         authorityGeneration: row.authorityGeneration,
         metadata: row.metadata,
+        lastError: row.lastError,
       };
     },
   );

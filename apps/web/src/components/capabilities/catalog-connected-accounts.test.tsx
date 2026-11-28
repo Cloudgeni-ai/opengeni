@@ -156,9 +156,11 @@ describe("catalog connected accounts", () => {
       <CatalogConnectedAccounts
         item={item}
         connections={[
-          account({ status: "error", lastError: MCP_DESTINATION_CONNECTION_ERRORS.unresolvable }),
+          // Setup keeps an account whose address failed active and retries it.
+          account({ status: "active", lastError: MCP_DESTINATION_CONNECTION_ERRORS.unresolvable }),
           account({ status: "error", lastError: "raw provider diagnostic" }),
           account({ status: "active" }),
+          account({ status: "revoked", lastError: MCP_DESTINATION_CONNECTION_ERRORS.blocked }),
         ]}
       />,
     );
@@ -169,6 +171,7 @@ describe("catalog connected accounts", () => {
       ),
     ).toHaveLength(1);
     expect(view.container.textContent).not.toContain("raw provider diagnostic");
+    expect(view.container.textContent).not.toContain(MCP_DESTINATION_CONNECTION_ERRORS.blocked);
     await view.unmount();
   });
 
