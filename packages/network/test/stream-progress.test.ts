@@ -40,4 +40,35 @@ describe("SseProgressScanner", () => {
     const scanner = new SseProgressScanner();
     expect(scanner.push(encode(`: keepalive\n\nevent: ping\ndata: {}\n\n`))).toBe(false);
   });
+
+  test("an event name after the data still marks a keepalive event", () => {
+    const scanner = new SseProgressScanner();
+    expect(scanner.push(encode(`data: {}\nevent: ping\n\n`))).toBe(false);
+    expect(
+      scanner.push(encode(`data: {"sequence_number":1}\nevent: response.in_progress\n\n`)),
+    ).toBe(false);
+  });
+
+  test("a CRLF split across chunks does not end the event early", () => {
+    const scanner = new SseProgressScanner();
+    expect(scanner.push(encode(`event: ping\r`))).toBe(false);
+    expect(scanner.push(encode(`\ndata: {}\r\n\r\n`))).toBe(false);
+    expect(scanner.push(encode(`data: {"type":"response.output_text.delta"}\r`))).toBe(false);
+    expect(scanner.push(encode(`\n\r\n`))).toBe(true);
+  });
+
+  test("multi-line data is judged as one event", () => {
+    const scanner = new SseProgressScanner();
+    expect(
+      scanner.push(encode(`data: {"sequence_number":1,\ndata: "type":"response.in_progress"}\n\n`)),
+    ).toBe(false);
+    expect(scanner.push(encode(`data: {"delta":"a",\ndata: "type":"x.delta"}\n\n`))).toBe(true);
+  });
+
+  test("a very long data line counts as progress before it ends", () => {
+    const scanner = new SseProgressScanner();
+    expect(scanner.push(encode(`data: {"type":"response.output_item.done","x":"`))).toBe(false);
+    expect(scanner.push(encode("a".repeat(70 * 1024)))).toBe(true);
+    expect(scanner.push(encode(`"}\n\n`))).toBe(true);
+  });
 });
