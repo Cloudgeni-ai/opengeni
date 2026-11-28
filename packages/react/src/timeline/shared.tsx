@@ -1,5 +1,5 @@
 import { CameraIcon, CameraOffIcon, CheckIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
-import { useToolDetails } from "./tool-details";
+import { useStaticToolRow, useToolDetails } from "./tool-details";
 import {
   createContext,
   useContext,
@@ -136,7 +136,11 @@ export type ActivityDisclosureProps = {
    * `cancelled` is ignored when `failed` is also true (failure takes precedence).
    */
   cancelled?: boolean | undefined;
-  /** When false the row is a static line (no expand affordance). */
+  /**
+   * When false the row is a static line (no expand affordance). Under
+   * `OpenGeniProvider` `toolRows="static"` every tool-call row is static
+   * unless it shows a failure.
+   */
   expandable?: boolean | undefined;
   /** Seed this individual disclosure open; user interaction still owns it afterwards. */
   defaultOpen?: boolean | undefined;
@@ -189,10 +193,22 @@ export function ActivityDisclosure({
       : cancelled
         ? ({ tone: "interrupted", text: t("timeline.chip.interrupted") } satisfies DisclosureChip)
         : undefined);
+  // The embedder may keep tool-call rows static (`toolRows="static"`). A row
+  // that shows a failure (failed status, red icon or bad chip such as a
+  // non-zero exit) still opens: its body is the only place the error shows.
+  // So does a row its renderer opens by default (`defaultOpen`): its body is
+  // the result itself (a generated image, a published file to download).
+  const staticToolRow = useStaticToolRow();
+  const staticRow = staticToolRow && !defaultOpen && iconTone !== "failed" && chip?.tone !== "bad";
+  const opens = expandable && !staticRow;
   // An ancestor may seed the initial open state (screenshot instrumentation);
   // absent in normal app usage, where the row starts collapsed.
   const forcedDefaultOpen = useForcedDefaultOpen();
-  const [open, setOpen] = useState(defaultOpen ?? forcedDefaultOpen ?? false);
+  const [openState, setOpen] = useState(defaultOpen ?? forcedDefaultOpen ?? false);
+  // A static row is always closed, whatever seeded it open (screenshot
+  // instrumentation or a search reveal), so its header keeps its preview,
+  // thumbnail and chip and it never loads output.
+  const open = openState && !staticRow;
   const searchReveal = useTimelineSearchReveal();
   useEffect(() => {
     if (searchReveal) setOpen(true);
@@ -213,13 +229,13 @@ export function ActivityDisclosure({
   const titleRef = useRef<HTMLSpanElement>(null);
   const previewRef = useRef<HTMLSpanElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const childBody = expandable && (children != null || truncation != null);
+  const childBody = opens && (children != null || truncation != null);
   // A step with nothing behind it still opens when its one line is cut off,
-  // so its whole title and note can be read (and copied).
+  // so its whole title and note can be read (and copied). A static row never opens.
   const clipped = useClippedLine(
     titleRef,
     previewRef,
-    !compact && !childBody && !media,
+    !compact && !staticRow && !childBody && !media,
     open,
     `${typeof title === "string" ? title : ""}\u0000${typeof preview === "string" ? preview : ""}`,
   );
