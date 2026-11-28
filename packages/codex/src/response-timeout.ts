@@ -1,3 +1,4 @@
+import type { ModelSocketLiveness } from "@opengeni/network/responses-websocket";
 import {
   CODEX_RESPONSE_HEADERS_TIMEOUT_MS,
   CODEX_RESPONSE_NO_BYTE_RETRIES,
@@ -64,6 +65,13 @@ export function resolveCodexResponseTimeoutPolicy(
 export class CodexResponseTimeoutError extends Error {
   readonly code = CODEX_RESPONSE_TIMEOUT_ERROR_TYPE;
   readonly type = CODEX_RESPONSE_TIMEOUT_ERROR_TYPE;
+  /**
+   * Record-only ping/pong evidence of the WebSocket the response stalled on:
+   * whether pongs had stopped (a dead path) or kept coming (a provider stall).
+   */
+  socketLiveness?: ModelSocketLiveness;
+  /** Whether that socket had carried an earlier request. */
+  socketReused?: boolean;
 
   constructor(
     readonly timeoutClass: CodexResponseTimeoutClass,
