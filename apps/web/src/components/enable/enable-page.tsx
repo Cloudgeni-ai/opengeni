@@ -62,6 +62,7 @@ import {
   type EnableSubject,
 } from "./enable-subject";
 import { EnableView, type AskedVia, type EnableFact } from "./enable-view";
+import { retiredReadyMadeApp } from "./retired-ready-made-apps";
 
 type TriggerState =
   | { kind: "on" }
@@ -610,14 +611,22 @@ function AppEnable({
   // Already added here (opened again from Get started or the sidebar): it
   // opens that app instead of adding another.
   const packages = useAppPackageStatus(client, workspaceId);
-  const added = template ? addedReadyMadeApp(template, packages.apps.values()) : null;
+  // A retired ready-made app still opens a copy added here before.
+  const retired = template === null ? retiredReadyMadeApp(subject.templateKey) : null;
+  const added = template
+    ? addedReadyMadeApp(template, packages.apps.values())
+    : retired
+      ? ([...packages.apps.values()].find(
+          (app) => app.packageId === retired.packageId && !app.archived,
+        ) ?? null)
+      : null;
   const shownAppId = appId ?? added?.appId ?? null;
   const pagePath =
     returnPath ??
     enableHref(workspaceId, { kind: "app", templateKey: subject.templateKey }, "connect");
   const { asked, ask } = useAskAdmin(workspaceId, pagePath);
   const canAskAdmin = useCanAskAdmin(workspaceId);
-  const name = template?.name ?? subject.templateKey;
+  const name = template?.name ?? retired?.name ?? subject.templateKey;
   const connect = useConnect(workspaceId, pagePath, title ?? name, () =>
     setRevision((value) => value + 1),
   );
@@ -626,7 +635,11 @@ function AppEnable({
   const readiness = NOTHING_TO_CONNECT;
   const blocker =
     template === null
-      ? "This ready-made app isn't offered here."
+      ? retired
+        ? added
+          ? null
+          : `${retired.name} is no longer offered.`
+        : "This ready-made app isn't offered here."
       : turnOnBlocker({
           readiness,
           canAdd,

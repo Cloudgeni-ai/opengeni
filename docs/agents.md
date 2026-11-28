@@ -888,7 +888,10 @@ Connect GitHub, Slack and Linear), **Not an engineer** gets Your work
 Connections for Slack, Google Drive, Gmail and Google Calendar).
 Presets list only ready-mades that exist. The links open Get started, an
 agent's ready-made preview (Add leads to Enable), an app's Enable or
-Connections, so nothing is added until the person turns it on. It
+Connections, so nothing is added until the person turns it on. A saved link
+to a retired ready-made app (an older Not an engineer sidebar linked Feedback
+board) opens the copy added here, or says it is no longer offered
+(`apps/web/src/components/enable/retired-ready-made-apps.ts`). It
 is written only while their sidebar is unchanged, at the revision just read;
 they edit or reset it as usual
 (`apps/web/src/components/onboarding/persona-sidebar.ts`).
