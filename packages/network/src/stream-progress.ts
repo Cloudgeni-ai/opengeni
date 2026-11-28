@@ -31,18 +31,24 @@ export class SseProgressScanner {
   private pending = "";
   /** The last chunk ended in "\r", so a leading "\n" finishes that line ending. */
   private afterCarriageReturn = false;
-  // The event being read; a blank line ends it.
+  // The event being read; a blank line ends it. Its data is kept bounded: the
+  // first MAX_PENDING_LINE_CHARS characters and the last few, enough to read a
+  // top-level `type` at either end of a large object.
   private eventName = "";
-  private data: string[] = [];
+  private dataHead = "";
+  private dataTail = "";
   private dataChars = 0;
   private hasData = false;
-  private oversized = false;
+  private hasContent = false;
 
   push(chunk: Uint8Array): boolean {
     let text = this.decoder.decode(chunk, { stream: true });
     // A "\r\n" split across chunks is one line ending, not an extra blank line
     // that would end the event early.
-    if (this.afterCarriageReturn && text.startsWith("\n")) text = text.slice(1);
+    if (this.afterCarriageReturn && text.startsWith("\n")) {
+      text = text.slice(1);
+      this.afterCarriageReturn = false;
+    }
     if (text.length > 0) this.afterCarriageReturn = text.endsWith("\r");
     // Linear in the chunk: split once and keep only the incomplete tail.
     const lines = (this.pending + text).split(/\r\n|\r|\n/);
@@ -56,12 +62,19 @@ export class SseProgressScanner {
       }
     }
     if (this.pending.length > MAX_PENDING_LINE_CHARS) {
-      // A very long single data line (large output item) is itself progress.
+      // A very long data line still arriving: keep its bounded head and tail,
+      // and count it as progress now unless it is already known to be a
+      // keepalive (a large output item streaming in is progress).
       if (this.pending.startsWith("data:")) {
-        this.hasData = true;
-        this.oversized = true;
-        if (!isKeepaliveStreamEventType(this.eventName)) progress = true;
+        this.appendData(fieldValue(this.pending.slice(5)));
         this.pending = "data:";
+        const type = leadingType(this.dataHead.trimStart());
+        if (
+          !isKeepaliveStreamEventType(this.eventName) &&
+          (type === undefined || !isKeepaliveStreamEventType(type))
+        ) {
+          progress = true;
+        }
       } else {
         this.pending = "";
       }
@@ -73,40 +86,61 @@ export class SseProgressScanner {
     if (line.startsWith(":")) return;
     const colon = line.indexOf(":");
     const name = colon < 0 ? line : line.slice(0, colon);
-    let value = colon < 0 ? "" : line.slice(colon + 1);
-    if (value.startsWith(" ")) value = value.slice(1);
+    const value = colon < 0 ? "" : fieldValue(line.slice(colon + 1));
     if (name === "event") {
       this.eventName = value.trim();
     } else if (name === "data") {
-      this.hasData = true;
-      if (this.oversized) return;
-      this.dataChars += value.length;
-      if (this.dataChars > MAX_PENDING_LINE_CHARS) {
-        this.oversized = true;
-        this.data = [];
-      } else {
-        this.data.push(value);
-      }
+      this.appendData(value);
+    }
+  }
+
+  /** Add one data field (joined by "\n", as SSE does) within the memory bound. */
+  private appendData(value: string): void {
+    const piece = this.hasData ? `\n${value}` : value;
+    this.hasData = true;
+    if (!this.hasContent && value.trim().length > 0) this.hasContent = true;
+    this.dataChars += piece.length;
+    const room = MAX_PENDING_LINE_CHARS - this.dataHead.length;
+    if (room > 0) this.dataHead += piece.slice(0, room);
+    if (piece.length > room) {
+      this.dataTail = (this.dataTail + piece.slice(-DATA_TAIL_CHARS)).slice(-DATA_TAIL_CHARS);
     }
   }
 
   /** End the current event: was it model progress? */
   private dispatch(): boolean {
-    const { eventName, hasData, oversized } = this;
-    const data = this.data.join("\n").trim();
+    const { eventName, hasContent, dataTail } = this;
+    const truncated = this.dataChars > this.dataHead.length;
+    const data = this.dataHead.trim();
     this.eventName = "";
-    this.data = [];
+    this.dataHead = "";
+    this.dataTail = "";
     this.dataChars = 0;
     this.hasData = false;
-    this.oversized = false;
-    if (!hasData) return false;
+    this.hasContent = false;
+    if (!hasContent) return false;
     if (eventName && isKeepaliveStreamEventType(eventName)) return false;
-    if (oversized) return true;
-    if (data.length === 0) return false;
-    if (data === "[DONE]") return true;
-    const type = /^\{\s*"type"\s*:\s*"([^"\\]{1,128})"/.exec(data)?.[1] ?? topLevelType(data);
+    if (!truncated && data === "[DONE]") return true;
+    const type = leadingType(data) ?? (truncated ? trailingType(dataTail) : topLevelType(data));
     return type === undefined || !isKeepaliveStreamEventType(type);
   }
+}
+
+const DATA_TAIL_CHARS = 512;
+
+/** An SSE field value: one leading space after the colon is not part of it. */
+function fieldValue(raw: string): string {
+  return raw.startsWith(" ") ? raw.slice(1) : raw;
+}
+
+/** The `type` of a JSON object whose first property is `type`. */
+function leadingType(data: string): string | undefined {
+  return /^\{\s*"type"\s*:\s*"([^"\\]{1,128})"/.exec(data)?.[1];
+}
+
+/** The `type` of a large JSON object whose last property is `type`. */
+function trailingType(tail: string): string | undefined {
+  return /"type"\s*:\s*"([^"\\]{1,128})"\s*\}\s*$/.exec(tail)?.[1];
 }
 
 /** The top-level `type` of a JSON object whose `type` is not its first property. */
