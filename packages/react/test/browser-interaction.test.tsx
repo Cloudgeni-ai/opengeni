@@ -5207,7 +5207,7 @@ describe("BrowserViewer", () => {
       refuse = true;
       await fixture.frame(2, { controllerGeneration: "controller-stale" });
       // The first automatic retry waits about 250 ms before it attaches again.
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      await actRun(() => new Promise((resolve) => setTimeout(resolve, 600)));
       await flush(20);
       const text = fixture.rendered.container.textContent ?? "";
       expect(fixture.canvas.className).toContain("invisible");
