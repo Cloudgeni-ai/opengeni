@@ -668,11 +668,11 @@ export function createAppComposition(
   // Sessions created by this process freeze their code_search decision from
   // the boot-parsed deployment policy.
   configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));
-  const managedEmailTransport =
-    deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings);
-  assertManagedEmailTransportMetadata(managedEmailTransport);
   const observability =
     deps.observability ?? createObservability(deps.settings, { component: "api" });
+  const managedEmailTransport =
+    deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings, observability);
+  assertManagedEmailTransportMetadata(managedEmailTransport);
   // Connect attempt state lives in the db layer; count its committed
   // transitions with bounded provider/state labels (integration-connect-metrics).
   setConnectAttemptTransitionObserver((transition) =>

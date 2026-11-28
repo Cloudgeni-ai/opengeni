@@ -170,6 +170,14 @@ export const DEFAULT_MODEL_STREAM_IDLE_TIMEOUT_MS = 300_000;
  */
 export const DEFAULT_MODEL_STREAM_PROGRESS_TIMEOUT_MS = 600_000;
 
+/**
+ * Managed email sender used when OPENGENI_EMAIL_FROM is unset. Its domain is
+ * verified only on the hosted Opengeni service's Resend account; a deployment
+ * with its own OPENGENI_RESEND_API_KEY must set a sender on a domain verified
+ * in that account, or Resend refuses every send (the API warns at startup).
+ */
+export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
+
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const registryId = /^[A-Za-z0-9_-]+$/;
 
@@ -2727,7 +2735,7 @@ const SettingsSchema = z.object({
   // those deliveries settle as failed with errorClass "delivery_disabled".
   managedEmailDelivery: z.enum(["resend", "disabled"]).default("resend"),
   resendApiKey: z.string().optional(),
-  emailFrom: z.string().default("Opengeni <auth@mail.opengeni.ai>"),
+  emailFrom: z.string().default(DEFAULT_MANAGED_EMAIL_FROM),
   stripeSecretKey: z.string().optional(),
   stripeAccountDeletionOtherModeSecretKey: z.string().optional(),
   billingAutoTopUpEnabled: EnvBoolean.default(false),

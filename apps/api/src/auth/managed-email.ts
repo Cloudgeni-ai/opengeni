@@ -1,14 +1,26 @@
-import type { Settings } from "@opengeni/config";
+import { DEFAULT_MANAGED_EMAIL_FROM, type Settings } from "@opengeni/config";
 import type {
   ManagedEmailDeliveryResult,
   ManagedEmailMessage,
   ManagedEmailTransport,
 } from "@opengeni/core";
+import type { createObservability } from "@opengeni/observability";
 import { createHmac } from "node:crypto";
 import { Resend } from "resend";
 
 const CAPTURE_MAX_MESSAGES = 250;
 const CAPTURE_TTL_MS = 15 * 60 * 1000;
+
+/** Where managed email reports misconfiguration and failed deliveries. */
+export type ManagedEmailObservability = Pick<
+  ReturnType<typeof createObservability>,
+  "warn" | "error"
+>;
+
+type UndeliveredResult = Exclude<ManagedEmailDeliveryResult, { status: "sent" }>;
+
+/** What the provider itself answered, when it answered. */
+type ProviderAnswer = { statusCode: number | null; errorName: string | null };
 
 export type CapturedManagedEmail = ManagedEmailMessage & {
   capturedAt: string;
@@ -33,7 +45,7 @@ export class InMemoryManagedEmailTransport implements ManagedEmailTransport {
       idempotency?: ManagedEmailTransport["idempotency"];
     } = {},
   ) {
-    this.sender = options.sender ?? "Opengeni <auth@mail.opengeni.ai>";
+    this.sender = options.sender ?? DEFAULT_MANAGED_EMAIL_FROM;
     this.idempotency = options.idempotency ?? {
       scope: "opengeni-in-memory-v1",
       retentionSeconds: 86_400,
@@ -81,14 +93,28 @@ class UnconfiguredManagedEmailTransport implements ManagedEmailTransport {
     retentionSeconds: 0,
   } as const;
 
-  constructor(readonly sender: string) {}
+  constructor(
+    readonly sender: string,
+    private readonly observability: ManagedEmailObservability,
+  ) {}
 
-  async send(): Promise<ManagedEmailDeliveryResult> {
-    return { status: "failed", errorClass: "provider_not_configured" };
+  async send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult> {
+    const result = { status: "failed", errorClass: "provider_not_configured" } as const;
+    reportUndeliveredManagedEmail(this.observability, {
+      provider: "none",
+      kind: message.kind,
+      sender: this.sender,
+      result,
+    });
+    return result;
   }
 }
 
-/** Operator-selected OPENGENI_MANAGED_EMAIL_DELIVERY=disabled: never contacts a provider. */
+/**
+ * Operator-selected OPENGENI_MANAGED_EMAIL_DELIVERY=disabled: never contacts a
+ * provider. Its `delivery_disabled` results are the configured behaviour, not a
+ * failure, so they are not logged.
+ */
 class DisabledManagedEmailTransport implements ManagedEmailTransport {
   readonly idempotency = {
     scope: "opengeni-disabled-v1",
@@ -110,6 +136,7 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
     apiKey: string,
     readonly sender: string,
     scopeSecret: string,
+    private readonly observability: ManagedEmailObservability,
   ) {
     this.client = new Resend(apiKey);
     this.idempotency = {
@@ -121,8 +148,25 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
   }
 
   async send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult> {
+    const { result, providerAnswer } = await this.deliver(message);
+    if (result.status !== "sent") {
+      reportUndeliveredManagedEmail(this.observability, {
+        provider: "resend",
+        kind: message.kind,
+        sender: message.from,
+        result,
+        ...(providerAnswer ? { providerAnswer } : {}),
+      });
+    }
+    return result;
+  }
+
+  private async deliver(message: ManagedEmailMessage): Promise<{
+    result: ManagedEmailDeliveryResult;
+    providerAnswer?: ProviderAnswer;
+  }> {
     if (message.from !== this.sender) {
-      return { status: "failed", errorClass: "sender_changed" };
+      return { result: { status: "failed", errorClass: "sender_changed" } };
     }
     try {
       const result = await this.client.emails.send(
@@ -136,28 +180,47 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
         message.idempotencyKey ? { idempotencyKey: message.idempotencyKey } : undefined,
       );
       if (!result.error) {
-        return { status: "sent", providerMessageId: result.data?.id ?? null };
+        return { result: { status: "sent", providerMessageId: result.data?.id ?? null } };
       }
       const statusCode = "statusCode" in result.error ? Number(result.error.statusCode) : NaN;
-      return clearProviderRefusal(statusCode)
-        ? { status: "failed", errorClass: boundedErrorClass(result.error.name, "provider_refused") }
-        : {
-            status: "outcome_unknown",
-            errorClass: boundedErrorClass(result.error.name, "provider_ambiguous"),
-          };
+      const providerAnswer = {
+        // A transport failure inside the SDK reports a null status.
+        statusCode:
+          Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
+            ? statusCode
+            : null,
+        errorName: typeof result.error.name === "string" ? result.error.name : null,
+      };
+      return {
+        result: clearProviderRefusal(statusCode)
+          ? {
+              status: "failed",
+              errorClass: boundedErrorClass(result.error.name, "provider_refused"),
+            }
+          : {
+              status: "outcome_unknown",
+              errorClass: boundedErrorClass(result.error.name, "provider_ambiguous"),
+            },
+        providerAnswer,
+      };
     } catch (error) {
       return {
-        status: "outcome_unknown",
-        errorClass: boundedErrorClass(
-          error instanceof Error ? error.name : "transport_error",
-          "transport_error",
-        ),
+        result: {
+          status: "outcome_unknown",
+          errorClass: boundedErrorClass(
+            error instanceof Error ? error.name : "transport_error",
+            "transport_error",
+          ),
+        },
       };
     }
   }
 }
 
-export function createManagedEmailTransport(settings: Settings): ManagedEmailTransport {
+export function createManagedEmailTransport(
+  settings: Settings,
+  observability: ManagedEmailObservability,
+): ManagedEmailTransport {
   if (settings.managedEmailDelivery === "disabled") {
     return new DisabledManagedEmailTransport(settings.emailFrom);
   }
@@ -165,16 +228,81 @@ export function createManagedEmailTransport(settings: Settings): ManagedEmailTra
     if (!settings.betterAuthSecret) {
       throw new Error("OPENGENI_BETTER_AUTH_SECRET is required for managed email delivery");
     }
+    if (
+      settings.emailFrom === DEFAULT_MANAGED_EMAIL_FROM &&
+      settings.environment !== "local" &&
+      settings.environment !== "test"
+    ) {
+      // Not a config error: the hosted Opengeni service sends as this sender
+      // with its own key, and the value cannot tell its key from another one.
+      observability.warn(
+        `Managed email sends as the built-in default sender ${DEFAULT_MANAGED_EMAIL_FROM} with the configured OPENGENI_RESEND_API_KEY. Resend refuses every email from it unless that Resend account has verified ${managedEmailSenderDomain(DEFAULT_MANAGED_EMAIL_FROM)}; set OPENGENI_EMAIL_FROM to a sender on a domain verified in your Resend account.`,
+      );
+    }
     return new ResendManagedEmailTransport(
       settings.resendApiKey,
       settings.emailFrom,
       settings.betterAuthSecret,
+      observability,
     );
   }
   if (settings.environment === "local" || settings.environment === "test") {
     return new InMemoryManagedEmailTransport({ sender: settings.emailFrom });
   }
-  return new UnconfiguredManagedEmailTransport(settings.emailFrom);
+  return new UnconfiguredManagedEmailTransport(settings.emailFrom, observability);
+}
+
+/** The lowercase domain of a `Name <local@domain>` or `local@domain` sender. */
+export function managedEmailSenderDomain(sender: string): string | null {
+  const domain = /@([^@<>\s]+)>?$/.exec(sender.trim())?.[1]?.toLowerCase().replace(/\.$/, "");
+  return domain && /^[a-z0-9.-]{1,253}$/.test(domain) ? domain : null;
+}
+
+/**
+ * One structured error per undelivered managed email: its kind, outcome and
+ * errorClass, the provider's HTTP status and error name, and the sender
+ * domain. Recipients, bodies, links, tokens, provider message text and the
+ * API key are never logged. The facts are also in the message text, because
+ * unstructured logging prints only the message.
+ */
+function reportUndeliveredManagedEmail(
+  observability: ManagedEmailObservability,
+  input: {
+    provider: "resend" | "none";
+    kind: ManagedEmailMessage["kind"];
+    sender: string;
+    result: UndeliveredResult;
+    providerAnswer?: ProviderAnswer;
+  },
+): void {
+  const senderDomain = managedEmailSenderDomain(input.sender);
+  const builtInSender = input.sender === DEFAULT_MANAGED_EMAIL_FROM;
+  const answer = input.providerAnswer;
+  const parts = [
+    `Managed ${input.kind} email ${input.result.status} (${input.result.errorClass})`,
+    input.provider === "none"
+      ? "no email provider is configured; set OPENGENI_RESEND_API_KEY or OPENGENI_MANAGED_EMAIL_DELIVERY=disabled"
+      : answer
+        ? `Resend answered ${answer.statusCode ?? "without a status"} ${answer.errorName ?? "without an error name"}`
+        : "Resend gave no answer",
+    `sender domain ${senderDomain ?? "unparseable"}`,
+  ];
+  if (builtInSender && input.provider === "resend" && input.result.status === "failed") {
+    parts.push(
+      "this is the built-in default sender, which Resend accepts only on an account that verified its domain; set OPENGENI_EMAIL_FROM to a sender on a domain verified in your Resend account",
+    );
+  }
+  observability.error(parts.join("; "), {
+    errorClass: "ManagedEmailDeliveryError",
+    deliveryOutcome: input.result.status,
+    deliveryErrorClass: input.result.errorClass,
+    emailKind: input.kind,
+    emailProvider: input.provider,
+    ...(answer?.statusCode != null ? { status: answer.statusCode } : {}),
+    ...(answer?.errorName ? { providerErrorName: answer.errorName } : {}),
+    ...(senderDomain ? { senderDomain } : {}),
+    builtInSender,
+  });
 }
 
 function clearProviderRefusal(statusCode: number): boolean {
