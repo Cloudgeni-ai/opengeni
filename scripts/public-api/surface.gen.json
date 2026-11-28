@@ -45596,6 +45596,7 @@
       "isPreparingWork": "value",
       "isStaticToolRow": "value",
       "isTrimmedCompaction": "value",
+      "knownSkillTitles": "value",
       "learningRefusalBody": "value",
       "learningRefusalTitle": "value",
       "MACHINE_INPUT_META": "value",

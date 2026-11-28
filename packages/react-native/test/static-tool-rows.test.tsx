@@ -15,7 +15,8 @@ import type { OpenGeniReactNativeAdapters } from "../src/adapters";
  * `OpenGeniReactNativeProvider` `toolRows="static"`, as on the web: every
  * tool-call row is a single line that never opens, except a row that shows a
  * failure or one that opens on its result. Non-tool rows and the default are
- * unchanged. Host components are DOM stand-ins.
+ * unchanged. Also: a skill row takes the title the timeline already knows.
+ * Host components are DOM stand-ins.
  */
 function host(tag: string) {
   return function Host(props: {
@@ -151,6 +152,7 @@ const { SessionToolCallRow } = await import("../src/session-view");
 const { DEFAULT_OPENGENI_NATIVE_LABELS, DEFAULT_OPENGENI_NATIVE_THEME } =
   await import("../src/presentation");
 const { useOpenGeniText } = await import("@opengeni/react/messages");
+const { knownSkillTitles } = await import("@opengeni/react/timeline-model");
 
 function toolItem(overrides: Partial<ToolCallItem>): ToolCallItem {
   return {
@@ -373,5 +375,33 @@ test("the session view applies static to a renderTool row", async () => {
   );
   expect(view.container.textContent).toContain("custom");
   expect(toggles(view.container)).toHaveLength(0);
+  await view.unmount();
+});
+
+test("a skill's reference read shows the title the timeline already knows", async () => {
+  const files = (path: string, content: string) => ({
+    content: [{ type: "text", text: JSON.stringify({ files: [{ path, content }] }) }],
+  });
+  const plainRead = toolItem({
+    id: "plain",
+    name: "skill_read",
+    arguments: { skill: "workplace-safety" },
+    output: files("SKILL.md", "---\nname: workplace-safety\n---\n# Working safely"),
+  });
+  const referenceRead = toolItem({
+    id: "reference",
+    name: "skill_read",
+    arguments: { skill: "workplace-safety", paths: ["references/site-plan.md"] },
+    output: files("references/site-plan.md", "# Site plan"),
+  });
+  const view = await renderComponent(
+    <NativeActivityOptionsProvider
+      value={{ skillTitles: knownSkillTitles([plainRead, referenceRead]) }}
+    >
+      {rows([plainRead, referenceRead])}
+    </NativeActivityOptionsProvider>,
+  );
+  expect(view.container.textContent).toContain("Working safely · site-plan.md");
+  expect(view.container.textContent).not.toContain("Workplace safety");
   await view.unmount();
 });
