@@ -1,6 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { createContext, useContext, useMemo } from "react";
 
+import { returnToList } from "@opengeni/react/app/lib/list-search";
 import type { OrganizationAdminSection } from "@opengeni/react/app/lib/organization-admin";
 import type { OrganizationView } from "@/lib/organization-route";
 
@@ -63,4 +64,26 @@ export function useOrganizationNavigation(workspaceId: string): OrganizationNavi
     };
   }, [navigate, workspaceId]);
   return routes ?? app;
+}
+
+/**
+ * `useOrganizationNavigation` whose way back to `section` (a page's back link,
+ * after a removal) returns to that list's last search (list-search).
+ */
+export function useListReturnNavigation(
+  workspaceId: string,
+  section: OrganizationAdminSection,
+  listKey: string,
+): OrganizationNavigation {
+  const nav = useOrganizationNavigation(workspaceId);
+  return useMemo(
+    () => ({
+      ...nav,
+      openSection: (next) => {
+        if (next === section) returnToList(listKey);
+        nav.openSection(next);
+      },
+    }),
+    [listKey, nav, section],
+  );
 }

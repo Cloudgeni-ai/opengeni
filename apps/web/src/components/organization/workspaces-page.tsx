@@ -59,7 +59,7 @@ import {
   type OrganizationDirectory,
   type WorkspaceRoleId,
 } from "./organization-directory";
-import { useOrganizationNavigation, type OrganizationNavigation } from "./organization-nav";
+import { useListReturnNavigation, type OrganizationNavigation } from "./organization-nav";
 import {
   filterWorkspacesByName,
   initialsOf,
@@ -75,6 +75,7 @@ import {
 } from "./organization-people-model";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
+import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Workspaces: every shared workspace, who is in it
@@ -110,7 +111,12 @@ export function OrganizationWorkspacesPage({
   onEnterWorkspace?: ((workspaceId: string) => void) | undefined;
 }) {
   const directory = useOrganizationDirectory();
-  const nav = useOrganizationNavigation(workspaceId);
+  // A workspace's "← Workspaces" finds the search it was opened from.
+  const nav = useListReturnNavigation(
+    workspaceId,
+    "workspaces",
+    workspacesListKey(directory.identity.organizationId),
+  );
   if (view === "new-workspace") {
     return <NewWorkspacePage nav={nav} returnTo={returnTo} onEnterWorkspace={onEnterWorkspace} />;
   }
@@ -119,6 +125,13 @@ export function OrganizationWorkspacesPage({
 }
 
 /* ----------------------------------------------------------------- helpers */
+
+/** The workspaces list's search, kept in the address. */
+const WORKSPACES_LIST_PARAMS = ["q"] as const;
+
+function workspacesListKey(organizationId: string): string {
+  return listSearchKey("organization-workspaces", organizationId);
+}
 
 function youOf(directory: OrganizationDirectory) {
   return { subjectId: directory.identity.subjectId, label: directory.youLabel };
@@ -243,7 +256,12 @@ function WorkspacesList({
   nav: OrganizationNavigation;
 }) {
   const [joining, setJoining] = useState<OrganizationWorkspaceAccess | null>(null);
-  const [query, setQuery] = useState("");
+  const list = useListSearch(
+    workspacesListKey(directory.identity.organizationId),
+    WORKSPACES_LIST_PARAMS,
+  );
+  const query = list.values.q;
+  const setQuery = (q: string) => list.set({ q });
   const overview = directory.overview;
   if (overview.error && !overview.value) {
     return (

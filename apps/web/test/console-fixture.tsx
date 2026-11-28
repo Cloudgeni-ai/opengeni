@@ -1,6 +1,7 @@
 // Opengeni Console in a browser: the production Console pages and frame with
 // an in-memory client and sample data. `?path=` picks the page (default
 // `/console`); nothing reaches a server.
+import "../src/navigation-host";
 import type { SessionEvent } from "@opengeni/sdk";
 import {
   createMemoryHistory,

@@ -85,6 +85,8 @@ const { OrganizationDirectoryProvider, useOrganizationDirectory } =
   await import("./organization-directory");
 const { OrganizationPeoplePage } = await import("./people-page");
 const { OrganizationWorkspacesPage } = await import("./workspaces-page");
+const { RouterFrame } = await import("@/lib/list-search-test-router");
+const { forgetListSearches } = await import("@opengeni/react/app/lib/list-search");
 
 const timestamp = "2026-08-20T10:00:00.000Z";
 const identityA: OrganizationAdminIdentity = {
@@ -269,28 +271,33 @@ function Provider({
   identity = identityA,
   actorRole = "owner",
   singleUser = false,
+  url,
   children,
 }: {
   client: Client;
   identity?: OrganizationAdminIdentity;
   actorRole?: "owner" | "admin" | "member";
   singleUser?: boolean;
+  /** The page's address, such as `/settings?q=maria` after Back. */
+  url?: string;
   children: ReactNode;
 }) {
   return (
-    <OrganizationDirectoryProvider
-      client={client as unknown as ChatClient<OpenGeniBrowserClient>}
-      identity={identity}
-      actorRole={actorRole}
-      managedSession
-      singleUser={singleUser}
-      accessibleWorkspaceIds={new Set(["workspace-a"])}
-      onAuthorityChanged={() => undefined}
-      onCreateWorkspace={async () => "ws-new"}
-      onDeleteWorkspace={async () => undefined}
-    >
-      {children}
-    </OrganizationDirectoryProvider>
+    <RouterFrame url={url}>
+      <OrganizationDirectoryProvider
+        client={client as unknown as ChatClient<OpenGeniBrowserClient>}
+        identity={identity}
+        actorRole={actorRole}
+        managedSession
+        singleUser={singleUser}
+        accessibleWorkspaceIds={new Set(["workspace-a"])}
+        onAuthorityChanged={() => undefined}
+        onCreateWorkspace={async () => "ws-new"}
+        onDeleteWorkspace={async () => undefined}
+      >
+        {children}
+      </OrganizationDirectoryProvider>
+    </RouterFrame>
   );
 }
 
@@ -307,6 +314,27 @@ function button(container: ParentNode, label: string | RegExp): HTMLButtonElemen
 }
 
 let captured: ReturnType<typeof useOrganizationDirectory> | null = null;
+
+/** Types into a list's search box the way React sees a person typing. */
+async function typeInto(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    const key = Object.keys(input).find((property) => property.startsWith("__reactProps$"))!;
+    (
+      input as unknown as Record<
+        string,
+        { onChange: (event: { target: HTMLInputElement }) => void }
+      >
+    )[key]!.onChange({ target: input });
+  });
+  await flush();
+}
+
+function searchBox(container: ParentNode, label: string): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!input) throw new Error(`Missing search: ${label}`);
+  return input;
+}
 function Capture() {
   captured = useOrganizationDirectory();
   return null;
@@ -318,6 +346,7 @@ beforeEach(() => {
   undoToast.mockClear();
   navigate.mockClear();
   captured = null;
+  forgetListSearches();
 });
 
 afterAll(() => {
@@ -637,6 +666,50 @@ describe("organization directory", () => {
 });
 
 describe("People page", () => {
+  test("the search survives opening a person and coming back, by Back or ← People", async () => {
+    const client = makeClient();
+    // The browser's Back lands on the list's address, which keeps the search.
+    const list = mount(null);
+    await list.render(
+      <Provider client={client} url="/settings?section=people&q=maria">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(list.container, "Search people").value).toBe("maria");
+    expect(list.container.textContent).toContain("Maria Chen");
+    expect(list.container.textContent).not.toContain("Olivia Owner");
+    // Typing replaces the address rather than adding a history entry per key.
+    await typeInto(searchBox(list.container, "Search people"), "olivia");
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ replace: true, search: expect.objectContaining({ q: "olivia" }) }),
+    );
+    expect(list.container.textContent).toContain("Olivia Owner");
+    expect(list.container.textContent).not.toContain("Maria Chen");
+    await list.unmount();
+
+    // A person's own "← People" link returns to the same search.
+    const page = mount(null);
+    await page.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" person="owner" />
+      </Provider>,
+    );
+    await flush();
+    await act(async () => button(page.container, "People").click());
+    await page.unmount();
+    const back = mount(null);
+    await back.render(
+      <Provider client={client} url="/settings?section=people">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(back.container, "Search people").value).toBe("olivia");
+    expect(back.container.textContent).not.toContain("Maria Chen");
+    await back.unmount();
+  });
+
   test.each(["seat_limit_reached", "payment_required", "status-only"])(
     "%s refusal shows the upgrade action with the verified full plan",
     async (code) => {
@@ -1332,6 +1405,52 @@ describe("organization with many tenant workspaces", () => {
     });
     await flush();
   }
+
+  test("the Workspaces search survives opening a workspace and coming back", async () => {
+    const client = makeClient({
+      getOrganizationAdministrationOverview: mock(async () => manyTenants()),
+    });
+    const list = mount(null);
+    await list.render(
+      <Provider client={client} url="/settings?section=workspaces&q=tenant%2007">
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(list.container, "Search workspaces").value).toBe("tenant 07");
+    expect(list.container.textContent).toContain("Tenant 07");
+    expect(list.container.textContent).not.toContain("Tenant 11");
+    await typeInto(searchBox(list.container, "Search workspaces"), "tenant 11");
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        replace: true,
+        search: expect.objectContaining({ q: "tenant 11" }),
+      }),
+    );
+    await list.unmount();
+
+    // The workspace's own "← Workspaces" link returns to the same search.
+    const page = mount(null);
+    await page.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-tenant-11" />
+      </Provider>,
+    );
+    await flush();
+    await act(async () => button(page.container, "Workspaces").click());
+    await page.unmount();
+    const back = mount(null);
+    await back.render(
+      <Provider client={client} url="/settings?section=workspaces">
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(back.container, "Search workspaces").value).toBe("tenant 11");
+    expect(back.container.textContent).toContain("Tenant 11");
+    expect(back.container.textContent).not.toContain("Tenant 07");
+    await back.unmount();
+  });
 
   test("the Workspaces list searches by name and offers Join on a key-created workspace", async () => {
     const client = makeClient({

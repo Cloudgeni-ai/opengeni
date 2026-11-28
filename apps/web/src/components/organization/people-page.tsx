@@ -54,6 +54,7 @@ import {
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
 import { cn } from "@opengeni/react/app/lib/utils";
+import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import {
   isSeatLimitError,
@@ -76,7 +77,7 @@ import {
   type OrganizationDirectory,
   type WorkspaceRoleId,
 } from "./organization-directory";
-import { useOrganizationNavigation, type OrganizationNavigation } from "./organization-nav";
+import { useListReturnNavigation, type OrganizationNavigation } from "./organization-nav";
 import {
   canResendInvitation,
   expiresLabel,
@@ -244,7 +245,13 @@ export function OrganizationPeoplePage({
   consoleRoles?: ConsoleRolesView | undefined;
 }) {
   const directory = useOrganizationDirectory();
-  const nav = useOrganizationNavigation(workspaceId);
+  // Every way back to the list (a page's "← People", after removing someone)
+  // finds the search it was opened from.
+  const nav = useListReturnNavigation(
+    workspaceId,
+    "people",
+    peopleListKey(directory.identity.organizationId),
+  );
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const billing = canManageBilling ?? directory.actorRole === "owner";
   const actions = usePeopleActions(directory, setConfirm, billing);
@@ -599,6 +606,13 @@ function invitationWorkspaces(
 
 type PeopleFilter = "all" | "invited" | "suspended";
 
+/** The people list's search and filter, kept in the address. */
+const PEOPLE_LIST_PARAMS = ["q", "show"] as const;
+
+function peopleListKey(organizationId: string): string {
+  return listSearchKey("people", organizationId);
+}
+
 const COLUMNS: RowListColumn[] = [
   { id: "role", label: "Role", width: 136, hideLabel: true },
   { id: "workspaces", label: "Workspaces", width: 256, hideLabel: true },
@@ -625,8 +639,12 @@ function PeopleList({
   const columns = inConsole ? CONSOLE_COLUMNS : COLUMNS;
   const appConsoleRole = (member: OrganizationMember) =>
     consoleRoles?.mode === "app" ? memberConsoleRole(consoleRoles.roles, member) : undefined;
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<PeopleFilter>("all");
+  const list = useListSearch(peopleListKey(directory.identity.organizationId), PEOPLE_LIST_PARAMS);
+  const query = list.values.q;
+  const setQuery = (q: string) => list.set({ q });
+  const filter: PeopleFilter =
+    list.values.show === "invited" || list.values.show === "suspended" ? list.values.show : "all";
+  const setFilter = (show: PeopleFilter) => list.set({ show: show === "all" ? "" : show });
   const members = directory.members.value.filter(
     (member) =>
       member.status !== "revoked" &&

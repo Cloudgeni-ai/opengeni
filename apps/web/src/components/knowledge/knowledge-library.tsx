@@ -75,6 +75,62 @@ export function initialLibraryView(): LibraryView {
   return { query: "", scope: "all", filters: {}, layout: "list" };
 }
 
+/** The Library's search, scope, layout and filters in the /state address. */
+export const LIBRARY_SEARCH_PARAMS = [
+  "q",
+  "scope",
+  "layout",
+  "added",
+  "type",
+  "status",
+  "show",
+] as const;
+export type LibrarySearchParam = (typeof LIBRARY_SEARCH_PARAMS)[number];
+type LibraryFilterParam = Exclude<LibrarySearchParam, "q" | "scope" | "layout">;
+
+/** Filter values the address may carry; anything else is dropped. */
+function filterOptions(): Record<LibraryFilterParam, readonly string[]> {
+  return {
+    added: ADDED_GROUP.options.map((option) => option.id),
+    type: TYPE_FILTERS,
+    status: STATUS_GROUPS[0]!.options.map((option) => option.id),
+    show: STATUS_GROUPS[1]!.options.map((option) => option.id),
+  };
+}
+
+export function libraryViewFromSearch(
+  values: Readonly<Record<LibrarySearchParam, string>>,
+): LibraryView {
+  const filters: ToolbarFilterValue = {};
+  for (const [group, allowed] of Object.entries(filterOptions())) {
+    const ids = values[group as LibraryFilterParam]
+      .split(",")
+      .filter((id, index, all) => allowed.includes(id) && all.indexOf(id) === index);
+    if (ids.length > 0) filters[group] = ids;
+  }
+  const scope = values.scope;
+  return {
+    query: values.q,
+    scope:
+      scope === "workspace" || scope === "personal" || scope === "organization" ? scope : "all",
+    filters,
+    layout: values.layout === "collections" ? "collections" : "list",
+  };
+}
+
+export function librarySearchFromView(view: LibraryView): Record<LibrarySearchParam, string> {
+  const filter = (group: LibraryFilterParam) => (view.filters[group] ?? []).join(",");
+  return {
+    q: view.query,
+    scope: view.scope === "all" ? "" : view.scope,
+    layout: view.layout === "collections" ? "collections" : "",
+    added: filter("added"),
+    type: filter("type"),
+    status: filter("status"),
+    show: filter("show"),
+  };
+}
+
 const TYPE_FILTERS: KnowledgeEntryKind[] = [
   "source",
   "fact",
