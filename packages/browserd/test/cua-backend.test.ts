@@ -6142,3 +6142,70 @@ describe("CUA desktop boundary", () => {
     });
   });
 });
+
+test("a Windows launch of a packaged app observes the window it shows, not an old frame", async () => {
+  // Calculator runs in a frame owned by the frame host (1156). After it was
+  // minimized, its old frame stays parked far off screen; after it closed, a
+  // frame with nothing in it lingers a moment. Launching it again shows it
+  // in a new frame a moment later.
+  const shown = {
+    pid: 1156,
+    window_id: 328414,
+    title: "Calculator",
+    app_name: "ApplicationFrameHost.exe",
+    bounds: { x: 47, y: 32, width: 322, height: 534 },
+  };
+  const parked = {
+    ...shown,
+    window_id: 393476,
+    bounds: { x: -31993, y: -32000, width: 146, height: 28 },
+  };
+  const closed = { ...shown, window_id: 787828 };
+  for (const old of [parked, closed]) {
+    class PackagedAppFixture extends WindowsFixture {
+      launched = false;
+      listingsAfterLaunch = 0;
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        if (name === "launch_app") {
+          this.calls.push({ name, args });
+          this.launched = true;
+          return result({ pid: 1156, windows: [old] });
+        }
+        const response = await super.callTool(name, argumentsJson);
+        if (name === "list_windows") {
+          const data = JSON.parse(response.structuredJson!);
+          data.windows.push(old);
+          if (this.launched && ++this.listingsAfterLaunch > 2) data.windows.push(shown);
+          response.structuredJson = JSON.stringify(data);
+        }
+        if (name === "get_window_state" && args.pid === 1156) {
+          const data = JSON.parse(response.structuredJson!);
+          const window = args.window_id === parked.window_id ? parked : shown;
+          Object.assign(data, {
+            pid: 1156,
+            window_id: args.window_id,
+            window_bounds: window.bounds,
+          });
+          if (args.window_id === closed.window_id && data.elements) data.elements = [];
+          response.structuredJson = JSON.stringify(data);
+        }
+        return response;
+      }
+    }
+    const fixture = new PackagedAppFixture();
+    const backend = await CuaComputerBackend.open(fixture, "windows");
+    try {
+      const desktop = (await backend.targets()).find((target) => target.processId === 42)!;
+      const observation = await backend.observe(desktop.id);
+      const launched = await backend.dispatch({
+        ...command(observation),
+        action: { type: "launch", applicationId: "calc.exe" },
+      });
+      expect(launched?.target.id).toBe("cua:window:1156:328414");
+      expect(launched?.roots.length).toBeGreaterThan(0);
+    } finally {
+      await backend.close();
+    }
+  }
+});
