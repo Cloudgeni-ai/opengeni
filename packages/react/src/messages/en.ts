@@ -771,6 +771,32 @@ export const englishMessages = {
   "browserSelectControl.selectionDidNotComplete": "Selection did not complete.",
   "browserSelectControl.selectionFailedReadTheOptions": "Selection failed. Read the options again.",
   "browserSelectControl.thisControlIsDisabled": "This control is disabled.",
+  "browserViewer.tabs": "Tabs",
+  "browserViewer.closeTab": "Close tab",
+  /** Retries at once instead of waiting for the next automatic attempt. */
+  "browserViewer.tryNow": "Try now",
+  "browserViewer.cantReachTheBrowser": "Can't reach the browser",
+  /** Follows the reason the live view can't connect, while it keeps retrying by itself. */
+  "browserViewer.retryingAutomatically": "Trying again automatically.",
+  /** Small support reference under a live-view failure; {reference} is an opaque ID. */
+  "browserViewer.referenceValue": "Reference {reference}",
+  "browserViewer.failureOffline": "The computer running the browser is offline.",
+  "browserViewer.failureBusy": "The computer running the browser is busy.",
+  "browserViewer.failureTimeout": "The computer running the browser didn't answer in time.",
+  "browserViewer.failureMachine": "The computer running the browser couldn't open the live view.",
+  "browserViewer.failureConsent":
+    "Screen access isn't turned on for the computer running the browser.",
+  "browserViewer.failureUnsupported": "The computer running the browser can't show a live view.",
+  "browserViewer.failureNotFound": "This browser is no longer available.",
+  "browserViewer.failureChanged": "The browser changed while its live view was opening.",
+  "browserViewer.failureStalled": "The browser stopped sending its picture.",
+  "browserViewer.failureEnded": "The browser closed its live view.",
+  "browserViewer.failureForbidden": "You don't have access to this browser's live view.",
+  "browserViewer.failureRefused": "The live view of this browser was refused.",
+  "browserViewer.failureUnreachable": "The connection to the browser dropped.",
+  "browserViewer.couldNotLoadBrowsers": "Couldn't load browsers.",
+  "browserViewer.browserCouldNotReopenDetail":
+    "Try opening it again. Sign-ins and cookies are kept.",
   "browserViewer.aBrowserAppearsHereWhen":
     "A browser appears here when this agent—or another agent in the workspace—opens one.",
   "browserViewer.acting": "Acting",
@@ -834,10 +860,8 @@ export const englishMessages = {
   "browserViewer.currentAgent": "Current agent",
   "browserViewer.currentTab": "Current tab",
   "browserViewer.customRoute": "Custom route",
-  "browserViewer.debug": "Debug",
   "browserViewer.default": "Default",
   "browserViewer.defaultVersion": "Default version",
-  "browserViewer.desktop": "Desktop",
   "browserViewer.disconnected": "Disconnected",
   "browserViewer.download": "Download",
   "browserViewer.downloadFailed": "Download failed",
@@ -857,7 +881,6 @@ export const englishMessages = {
   "browserViewer.hiddenProfilesLength": "Hidden profiles · {length}",
   "browserViewer.hideFromNewBrowsers": "Hide from new browsers",
   "browserViewer.includesEarlierPagesInThis": "Includes earlier pages in this tab.",
-  "browserViewer.inputFailed": "Input failed",
   "browserViewer.inputResultUnknown": "Input result unknown",
   "browserViewer.inspectThePageBeforeContinuing": "Inspect the page before continuing.",
   "browserViewer.installTheOpengeniBrowserExtension":
@@ -867,7 +890,6 @@ export const englishMessages = {
     "Sign-ins and cookies are kept. The open page reloads, and unsaved form entries are lost.",
   "browserViewer.itStoppedAfterItWent": "It stopped after it went unused.",
   "browserViewer.itStoppedUnexpectedly": "It stopped unexpectedly.",
-  "browserViewer.live": "Live",
   "browserViewer.liveViewDisconnected": "Live view disconnected",
   "browserViewer.loadingDiagnostics": "Loading diagnostics…",
   "browserViewer.loadingDownloads": "Loading downloads…",
@@ -1924,9 +1946,6 @@ export const englishMessages = {
   "hooks.latestQuestion.theLatestQuestionIsChanging":
     "The latest question is changing queue state. Try again.",
   "hooks.latestQuestion.theLatestQuestionIsIn": "The latest question is in the prompt queue.",
-  "hooks.useBrowserFrameStream.browserViewLostConnection": "Browser view lost connection.",
-  "hooks.useBrowserFrameStream.browserPictureStopped":
-    "The browser stopped sending its picture. Reconnect to see the page as it is now.",
   "hooks.useBrowserSession.noBrowserTabIsSelected": "No browser tab is selected.",
   "hooks.useBrowserSession.theBrowserPageChangedOpen":
     "The browser page changed. Open the options again.",
