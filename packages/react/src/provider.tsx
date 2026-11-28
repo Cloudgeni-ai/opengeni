@@ -1,5 +1,5 @@
 import type { ChatClient, OpenGeniClient } from "@opengeni/sdk";
-import { ToolDetailsProvider } from "./timeline/tool-details";
+import { ToolDetailsProvider, ToolRowsProvider, type ToolRows } from "./timeline/tool-details";
 import type { ToolDetails } from "./timeline/tool-presentation";
 import {
   OpenGeniApiContractMismatchError,
@@ -79,6 +79,13 @@ export type OpenGeniProviderProps<Client extends ChatClient = OpenGeniClient> = 
    * whose people are not developers.
    */
   toolDetails?: ToolDetails | undefined;
+  /**
+   * Whether tool-call rows in the chat open. `"expandable"` (default) lets a row
+   * with details open to show them. `"static"` keeps every tool-call row, stock
+   * or custom, a single line that never opens, except a row that shows a failure,
+   * whose body is the only place its error shows.
+   */
+  toolRows?: ToolRows | undefined;
   children?: ReactNode;
 };
 
@@ -100,6 +107,7 @@ export function OpenGeniProvider({
   messages,
   productName,
   toolDetails = "full",
+  toolRows = "expandable",
   children,
 }: OpenGeniProviderProps<ChatClient>) {
   const [workspaceControlEvent, setWorkspaceControlEvent] = useState<WorkspaceControlEvent | null>(
@@ -441,8 +449,10 @@ export function OpenGeniProvider({
       <ErrorMessageContext.Provider value={formatError}>
         <OpenGeniContext.Provider value={value}>
           <ToolDetailsProvider value={toolDetails}>
-            {children}
-            {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
+            <ToolRowsProvider value={toolRows}>
+              {children}
+              {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
+            </ToolRowsProvider>
           </ToolDetailsProvider>
         </OpenGeniContext.Provider>
       </ErrorMessageContext.Provider>

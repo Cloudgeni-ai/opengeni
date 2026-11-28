@@ -18,3 +18,35 @@ export const ToolDetailsProvider = ToolDetailsContext.Provider;
 export function useToolDetails(): ToolDetails {
   return useContext(ToolDetailsContext);
 }
+
+/* ----------------------------------------------------------------------------
+   Tool rows
+
+   Whether each tool-call row in the timeline opens. `expandable` (the default)
+   lets a row with details open to show them. `static` keeps every tool-call row
+   a single line that never opens, except a failed one, whose body is the only
+   place its error shows. Set it once on `OpenGeniProvider` (`toolRows`).
+
+   It applies to the rows the timeline renders for tool calls, stock and custom
+   renderers alike: the activity rail marks each tool call's subtree and
+   `ActivityDisclosure` reads both. Reasoning, sandbox and other activity rows
+   are not tool calls and keep opening.
+   -------------------------------------------------------------------------- */
+
+export type ToolRows = "expandable" | "static";
+
+const ToolRowsContext = createContext<ToolRows>("expandable");
+
+export const ToolRowsProvider = ToolRowsContext.Provider;
+
+const ToolCallRowContext = createContext(false);
+
+/** Marks a subtree as one tool call's row, so `toolRows` applies to it. */
+export const ToolCallRowProvider = ToolCallRowContext.Provider;
+
+/** Whether a row here is a tool-call row the embedder chose to keep static. */
+export function useStaticToolRow(): boolean {
+  const rows = useContext(ToolRowsContext);
+  const toolCall = useContext(ToolCallRowContext);
+  return rows === "static" && toolCall;
+}

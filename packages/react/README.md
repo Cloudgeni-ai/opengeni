@@ -1367,6 +1367,19 @@ per-tool renderers, and the rendering primitives (`ActivityDisclosure`,
 `ScreenshotFigure`, `TermBlock`, `LightboxProvider`, …) compose custom rows with
 the same semantics.
 
+To keep tool-call rows from opening at all, pass `toolRows="static"` to
+`OpenGeniProvider`. Every tool-call row, stock or custom, then stays a single
+line with no chevron. A row that shows a failure (failed status, red icon or a
+bad chip such as a non-zero exit) still opens, because its body is where the
+error is. Reasoning and other non-tool rows, and the turn's collapsed work
+summary, still open. The default, `"expandable"`, is unchanged.
+
+```tsx
+<OpenGeniProvider client={client} workspaceId={workspaceId} toolRows="static">
+  <SessionConversation sessionId={sessionId} />
+</OpenGeniProvider>
+```
+
 Collapsed turn summaries can also be customized per `MessageTimeline` instance.
 Omit `turnSummary` to keep the built-in facets unchanged, use `add`/`remove` for
 small modifications, or `replace` for a complete ordered summary:
