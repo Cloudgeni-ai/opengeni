@@ -140,7 +140,7 @@ export type ActivityDisclosureProps = {
   /**
    * When false the row is a static line (no expand affordance). Under
    * `OpenGeniProvider` `toolRows="static"` every tool-call row is static
-   * unless it shows a failure.
+   * unless it can open and shows a failure, or opens by default.
    */
   expandable?: boolean | undefined;
   /** Seed this individual disclosure open; user interaction still owns it afterwards. */
@@ -195,11 +195,14 @@ export function ActivityDisclosure({
         ? ({ tone: "interrupted", text: t("timeline.chip.interrupted") } satisfies DisclosureChip)
         : undefined);
   // The embedder may keep tool-call rows static (`toolRows="static"`). A row
-  // that shows a failure (failed status, red icon or bad chip such as a
-  // non-zero exit) still opens: its body is the only place the error shows.
-  // So does a row its renderer opens by default (`defaultOpen`): its body is
-  // the result itself (a generated image, a published file to download).
+  // that can open and shows a failure (failed status, red icon or bad chip
+  // such as a non-zero exit) still opens: its body is the only place the error
+  // shows. A failed row with `expandable={false}` has no such body and stays
+  // static, so a clipped line does not open it either. A row its renderer
+  // opens by default (`defaultOpen`) also opens: its body is the result itself
+  // (a generated image, a published file to download).
   const staticRow = isStaticToolRow(useToolRowsHere(), {
+    expandable,
     failed,
     iconTone,
     chipTone: chip?.tone,

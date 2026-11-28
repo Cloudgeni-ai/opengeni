@@ -1371,7 +1371,8 @@ To keep tool-call rows from opening at all, pass `toolRows="static"` to
 `OpenGeniProvider`. Every tool-call row, stock or custom, then stays a single
 line with no chevron. A row that shows a failure (failed status, red icon or a
 bad chip such as a non-zero exit) still opens, because its body is where the
-error is. A row its renderer opens by default (`defaultOpen`) also stays as it
+error is; a failed custom row passed `expandable={false}` has no such body and
+stays a line. A row its renderer opens by default (`defaultOpen`) also stays as it
 is, because its body is the result: a generated image, or a published file and
 its download. Reasoning and other non-tool rows, and the turn's collapsed work
 summary, still open. The default, `"expandable"`, is unchanged.

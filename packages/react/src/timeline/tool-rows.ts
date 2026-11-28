@@ -12,14 +12,17 @@ export type ToolRows = "expandable" | "static";
 
 /**
  * Whether one tool-call row stays a single line that never opens. Only under
- * `static`, and never for a row that shows a failure (failed status, red icon
- * or a bad chip such as a non-zero exit), because its body is the only place
- * the error shows, nor for a row its renderer opens by default, because its
- * body is the result (a generated image, a published file).
+ * `static`, and never for a row that can open and shows a failure (failed
+ * status, red icon or a bad chip such as a non-zero exit), because its body is
+ * the only place the error shows, nor for a row its renderer opens by default,
+ * because its body is the result (a generated image, a published file). A
+ * failed row its renderer marks `expandable: false` has no error body, so it
+ * stays static like any other.
  */
 export function isStaticToolRow(
   toolRows: ToolRows,
   row: {
+    expandable?: boolean | undefined;
     failed?: boolean | undefined;
     iconTone?: string | undefined;
     chipTone?: string | undefined;
@@ -28,5 +31,5 @@ export function isStaticToolRow(
 ): boolean {
   if (toolRows !== "static") return false;
   const showsFailure = row.failed === true || row.iconTone === "failed" || row.chipTone === "bad";
-  return !showsFailure && row.defaultOpen !== true;
+  return !(showsFailure && row.expandable !== false) && row.defaultOpen !== true;
 }

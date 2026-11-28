@@ -828,6 +828,7 @@ function NativeActivityDisclosure({
         )
       : null;
   const staticRow = isStaticToolRow(useNativeToolRowsHere(), {
+    expandable: Boolean(presentation.detail),
     failed: presentation.tone === "failed",
     chipTone: exitCode != null && exitCode !== 0 ? "bad" : undefined,
   });

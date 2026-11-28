@@ -34,6 +34,13 @@ describe("isStaticToolRow (shared with the native timeline)", () => {
     expect(isStaticToolRow("static", { defaultOpen: true })).toBe(false);
     expect(isStaticToolRow("static", { iconTone: "accent", chipTone: "muted" })).toBe(true);
   });
+
+  test("a failure keeps only a row that can open from staying static", () => {
+    expect(isStaticToolRow("static", { failed: true, expandable: true })).toBe(false);
+    expect(isStaticToolRow("static", { failed: true, expandable: false })).toBe(true);
+    expect(isStaticToolRow("static", { chipTone: "bad", expandable: false })).toBe(true);
+    expect(isStaticToolRow("static", { defaultOpen: true, expandable: false })).toBe(false);
+  });
 });
 
 function toolItem(overrides: Partial<ToolCallItem>): ToolCallItem {
@@ -176,6 +183,46 @@ describe("toolRows", () => {
     expect(shut.container.textContent).toContain("custom c");
     expect(rows(shut.container)).toHaveLength(0);
     await shut.unmount();
+  });
+
+  test("static keeps a failed expandable={false} row a line even when its line is cut off", async () => {
+    function FailedLine({ item }: ToolRendererProps) {
+      return (
+        <ActivityDisclosure
+          icon={<span>i</span>}
+          title={`a failed step whose title is far too long for one narrow line ${item.id}`}
+          failed
+          expandable={false}
+        />
+      );
+    }
+    const registry = createToolRegistry([], defaultToolRegistry.fallback, {
+      entries: [{ match: "name", name: "failed_line", render: FailedLine }],
+    });
+    const item = toolItem({ id: "f", name: "failed_line", status: "failed" });
+    // A narrow width: every line is cut off.
+    const proto = HTMLElement.prototype;
+    const scrollWidth = Object.getOwnPropertyDescriptor(proto, "scrollWidth");
+    const clientWidth = Object.getOwnPropertyDescriptor(proto, "clientWidth");
+    Object.defineProperty(proto, "scrollWidth", { configurable: true, get: () => 400 });
+    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 120 });
+    try {
+      // By default a cut-off line still opens, to show its whole title.
+      const open = await renderRail([item], (node) => node, registry);
+      expect(rows(open.container)).toHaveLength(1);
+      await open.unmount();
+
+      const shut = await renderRail([item], asStatic, registry);
+      expect(shut.container.textContent).toContain("a failed step");
+      expect(rows(shut.container)).toHaveLength(0);
+      expect(shut.container.querySelector("[aria-expanded]")).toBeNull();
+      await shut.unmount();
+    } finally {
+      if (scrollWidth) Object.defineProperty(proto, "scrollWidth", scrollWidth);
+      else delete (proto as { scrollWidth?: unknown }).scrollWidth;
+      if (clientWidth) Object.defineProperty(proto, "clientWidth", clientWidth);
+      else delete (proto as { clientWidth?: unknown }).clientWidth;
+    }
   });
 
   test("static leaves rows that are not tool calls alone", async () => {
