@@ -43483,6 +43483,7 @@
       "ToolReviewAccessNeeded": "type",
       "ToolReviewDetailsLoader": "type",
       "ToolReviewHistoryProvider": "value",
+      "ToolRows": "type",
       "Tooltip": "value",
       "TooltipContent": "value",
       "TooltipProvider": "value",
