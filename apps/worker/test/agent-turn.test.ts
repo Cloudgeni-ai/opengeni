@@ -7388,11 +7388,30 @@ describe("transient provider error classifier", () => {
       error: "SuperGrok stopped sending valid response events. Partial output was preserved.",
       code: "xai_response_stream_idle_timeout",
       retryable: false,
+      timeoutClass: "idle_stream",
       responseObserved: true,
       eventCount: 7,
       silenceDurationMs: 300_012,
       requestId: "request-1",
       lastEventType: "response.output_text.delta",
+    });
+    expect(
+      agentRunFailurePayload(
+        new XaiSubscriptionStreamIdleTimeoutError(
+          "request-2",
+          true,
+          40,
+          "response.in_progress",
+          600_004,
+          "progress_stream",
+        ),
+      ),
+    ).toMatchObject({
+      code: "xai_response_stream_idle_timeout",
+      timeoutClass: "progress_stream",
+      eventCount: 40,
+      lastEventType: "response.in_progress",
+      silenceDurationMs: 600_004,
     });
   });
 

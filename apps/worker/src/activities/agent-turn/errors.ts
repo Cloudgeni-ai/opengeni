@@ -2919,6 +2919,7 @@ function baseAgentRunFailurePayload(
       error: "SuperGrok stopped sending valid response events. Partial output was preserved.",
       code: "xai_response_stream_idle_timeout",
       retryable: false,
+      timeoutClass: xaiStreamTimeout.timeoutClass,
       responseObserved: xaiStreamTimeout.responseObserved,
       eventCount: xaiStreamTimeout.eventCount,
       silenceDurationMs: xaiStreamTimeout.silenceDurationMs,
