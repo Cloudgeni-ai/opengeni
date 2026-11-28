@@ -33,9 +33,11 @@ import type {
 } from "@opengeni/react/session";
 import {
   isAgentWorkHumanInput,
+  isStaticToolRow,
   sessionStatusItemDisplayStatus,
   type SessionDisplayStatus,
 } from "@opengeni/react/timeline-model";
+import { NativeToolCallRowProvider, useNativeToolRowsHere } from "./timeline/tool-rows";
 import type { OpenGeniNativeSessionController } from "./use-native-session";
 import type { NativeFileAttachmentsResult } from "./attachments";
 import { StoredFileImage, useNativeComposerAttachments } from "./stored-file-image";
@@ -726,12 +728,15 @@ function TimelineRow({
 
   if (item.kind === "tool-call") {
     return (
-      <NativeActivityDisclosure
-        compact={compactActivity}
-        item={item}
-        labels={labels}
-        theme={theme}
-      />
+      // Marked as a tool call, so the host's `toolRows` applies to it.
+      <NativeToolCallRowProvider value={true}>
+        <NativeActivityDisclosure
+          compact={compactActivity}
+          item={item}
+          labels={labels}
+          theme={theme}
+        />
+      </NativeToolCallRowProvider>
     );
   }
 
@@ -789,8 +794,13 @@ function NativeActivityDisclosure({
   theme: OpenGeniNativeTheme;
 }) {
   const presentation = nativeActivityPresentation(item, labels);
-  const [open, setOpen] = useState(presentation.expandedByDefault);
-  const expandable = Boolean(presentation.detail);
+  // Under `toolRows="static"` a tool-call row that shows no failure never opens.
+  const staticRow = isStaticToolRow(useNativeToolRowsHere(), {
+    failed: presentation.tone === "failed",
+  });
+  const [openState, setOpen] = useState(presentation.expandedByDefault);
+  const open = openState && !staticRow;
+  const expandable = Boolean(presentation.detail) && !staticRow;
   const foreground =
     presentation.tone === "failed"
       ? theme.colors.danger

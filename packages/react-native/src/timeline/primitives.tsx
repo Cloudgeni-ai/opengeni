@@ -1,4 +1,4 @@
-import { redactPayload, stringifyPayload } from "@opengeni/react/timeline-model";
+import { isStaticToolRow, redactPayload, stringifyPayload } from "@opengeni/react/timeline-model";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View, type TextStyle } from "react-native";
 import Animated, {
@@ -14,6 +14,7 @@ import { Icon, type NativeIconName } from "./icon";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ToolOutputPreview } from "@opengeni/react/session";
+import { useNativeToolRowsHere } from "./tool-rows";
 
 /**
  * A reader opening or closing a disclosure owns the scroll position: the
@@ -190,15 +191,6 @@ export function ActivityDisclosure({
 }: ActivityDisclosureProps) {
   const theme = useNativeTimelineTheme();
   const t = useOpenGeniText();
-  const [open, setOpen] = useState(defaultOpen ?? false);
-  // A previewed output reads its exact output when the row opens (once: a
-  // failed read waits for Retry).
-  const loadOutput = outputPreview?.load;
-  const outputPending = outputPreview?.state === "preview";
-  useEffect(() => {
-    if (open && outputPending && !compact) loadOutput?.();
-  }, [open, outputPending, loadOutput, compact]);
-  const releaseFollow = useReleaseFollow();
   const iconTone = failed && iconToneProp === "muted" ? "failed" : iconToneProp;
   const chip =
     chipProp ??
@@ -207,6 +199,25 @@ export function ActivityDisclosure({
       : cancelled
         ? ({ tone: "interrupted", text: "interrupted" } as const)
         : undefined);
+  // The host may keep tool-call rows static (`toolRows="static"`); the shared
+  // rule still opens a row that shows a failure or opens on its result. A
+  // static row stays closed whatever seeded it open.
+  const staticRow = isStaticToolRow(useNativeToolRowsHere(), {
+    failed,
+    iconTone,
+    chipTone: chip?.tone,
+    defaultOpen,
+  });
+  const [openState, setOpen] = useState(defaultOpen ?? false);
+  const open = openState && !staticRow;
+  // A previewed output reads its exact output when the row opens (once: a
+  // failed read waits for Retry).
+  const loadOutput = outputPreview?.load;
+  const outputPending = outputPreview?.state === "preview";
+  useEffect(() => {
+    if (open && outputPending && !compact) loadOutput?.();
+  }, [open, outputPending, loadOutput, compact]);
+  const releaseFollow = useReleaseFollow();
   const tint = iconToneColor(theme, iconTone);
   const iconNode =
     typeof icon === "string" ? <Icon name={icon as NativeIconName} size={14} color={tint} /> : icon;
@@ -287,7 +298,7 @@ export function ActivityDisclosure({
     );
   }
 
-  const hasBody = expandable && children != null;
+  const hasBody = expandable && !staticRow && children != null;
   const row = (
     <View
       style={{

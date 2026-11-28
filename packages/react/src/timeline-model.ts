@@ -100,6 +100,8 @@ export type {
   ToolRowPresentation,
   WebSearchResult,
 } from "./timeline/tool-presentation";
+export { isStaticToolRow } from "./timeline/tool-rows";
+export type { ToolRows } from "./timeline/tool-rows";
 
 export {
   namedAgentTitle,

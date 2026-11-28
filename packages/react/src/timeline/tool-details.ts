@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { ToolDetails } from "./tool-presentation";
+import type { ToolRows } from "./tool-rows";
 
 /* ----------------------------------------------------------------------------
    Tool details
@@ -31,11 +32,12 @@ export function useToolDetails(): ToolDetails {
 
    It applies to the rows the timeline renders for tool calls, stock and custom
    renderers alike: the activity rail marks each tool call's subtree and
-   `ActivityDisclosure` reads both. Reasoning, sandbox and other activity rows
+   `ActivityDisclosure` reads both, then decides with `isStaticToolRow`, the
+   rule the native timeline shares. Reasoning, sandbox and other activity rows
    are not tool calls and keep opening.
    -------------------------------------------------------------------------- */
 
-export type ToolRows = "expandable" | "static";
+export type { ToolRows };
 
 const ToolRowsContext = createContext<ToolRows>("expandable");
 
@@ -46,9 +48,9 @@ const ToolCallRowContext = createContext(false);
 /** Marks a subtree as one tool call's row, so `toolRows` applies to it. */
 export const ToolCallRowProvider = ToolCallRowContext.Provider;
 
-/** Whether a row here is a tool-call row the embedder chose to keep static. */
-export function useStaticToolRow(): boolean {
+/** The `toolRows` setting for a row here: the embedder's inside a tool call, else `expandable`. */
+export function useToolRowsHere(): ToolRows {
   const rows = useContext(ToolRowsContext);
   const toolCall = useContext(ToolCallRowContext);
-  return rows === "static" && toolCall;
+  return toolCall ? rows : "expandable";
 }

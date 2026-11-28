@@ -43,6 +43,7 @@ import {
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { annotationSourceTestId } from "./text-selection";
+import { NativeToolCallRowProvider } from "./tool-rows";
 
 /* ----------------------------------------------------------------------------
    Native activity rows. Tool rows draw from the shared presentation model
@@ -447,7 +448,16 @@ export function PresentedToolRow({
   );
 }
 
+/** A tool call's row, marked so the host's `toolRows` applies to whatever draws it. */
 function ToolCallRow({ item, compact }: { item: ToolCallItem; compact: boolean }) {
+  return (
+    <NativeToolCallRowProvider value={true}>
+      <ToolCallRowContent item={item} compact={compact} />
+    </NativeToolCallRowProvider>
+  );
+}
+
+function ToolCallRowContent({ item, compact }: { item: ToolCallItem; compact: boolean }) {
   const t = useOpenGeniText();
   const options = useNativeActivityOptions();
   const presentation = toolRowPresentation(t, item, {

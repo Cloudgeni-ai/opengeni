@@ -1,5 +1,6 @@
 import { CameraIcon, CameraOffIcon, CheckIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
-import { useStaticToolRow, useToolDetails } from "./tool-details";
+import { useToolDetails, useToolRowsHere } from "./tool-details";
+import { isStaticToolRow } from "./tool-rows";
 import {
   createContext,
   useContext,
@@ -198,8 +199,12 @@ export function ActivityDisclosure({
   // non-zero exit) still opens: its body is the only place the error shows.
   // So does a row its renderer opens by default (`defaultOpen`): its body is
   // the result itself (a generated image, a published file to download).
-  const staticToolRow = useStaticToolRow();
-  const staticRow = staticToolRow && !defaultOpen && iconTone !== "failed" && chip?.tone !== "bad";
+  const staticRow = isStaticToolRow(useToolRowsHere(), {
+    failed,
+    iconTone,
+    chipTone: chip?.tone,
+    defaultOpen,
+  });
   const opens = expandable && !staticRow;
   // An ancestor may seed the initial open state (screenshot instrumentation);
   // absent in normal app usage, where the row starts collapsed.

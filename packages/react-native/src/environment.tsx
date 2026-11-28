@@ -9,6 +9,8 @@ import {
 } from "react";
 import type { NativeLinkAdapter, OpenGeniReactNativeAdapters } from "./adapters";
 import { sha256HexToArrayBuffer } from "./adapters";
+import type { ToolRows } from "@opengeni/react/timeline-model";
+import { NativeToolRowsProvider } from "./timeline/tool-rows";
 
 /**
  * The event a shimmed `window` or `document` listener receives. Web listeners
@@ -307,12 +309,20 @@ export interface OpenGeniReactNativeProviderProps {
   adapters: OpenGeniReactNativeAdapters;
   children: ReactNode;
   loadingFallback?: ReactNode;
+  /**
+   * Whether tool-call rows in the timeline open, as on the web. `"expandable"`
+   * (default) lets a row with details open. `"static"` keeps every tool-call
+   * row a single line that never opens, except a row that shows a failure,
+   * whose body is where the error is, and a row that opens on its result.
+   */
+  toolRows?: ToolRows | undefined;
 }
 
 export function OpenGeniReactNativeProvider({
   adapters,
   children,
   loadingFallback = null,
+  toolRows = "expandable",
 }: OpenGeniReactNativeProviderProps) {
   const [hydrated, setHydrated] = useState(false);
   const [active, setActive] = useState(adapters.lifecycle.currentState() === "active");
@@ -343,7 +353,9 @@ export function OpenGeniReactNativeProvider({
   const value = useMemo(() => ({ adapters, active }), [active, adapters]);
   if (!hydrated) return loadingFallback;
   return (
-    <NativeEnvironmentContext.Provider value={value}>{children}</NativeEnvironmentContext.Provider>
+    <NativeEnvironmentContext.Provider value={value}>
+      <NativeToolRowsProvider value={toolRows}>{children}</NativeToolRowsProvider>
+    </NativeEnvironmentContext.Provider>
   );
 }
 
