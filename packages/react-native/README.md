@@ -19,6 +19,14 @@ import { createExpoOpenGeniAdapters } from "@opengeni/react-native/expo";
 </OpenGeniReactNativeProvider>;
 ```
 
+To keep tool-call rows from opening, pass `toolRows="static"` to
+`OpenGeniReactNativeProvider`, the same option as `OpenGeniProvider` on the web.
+Every tool-call row, built-in or from your own renderer, then stays a single
+line with no chevron. A row that shows a failure (failed status, red icon or a
+bad chip such as a non-zero exit) still opens, because its body is where the
+error is, and so does a row that opens on its result. Reasoning and other
+non-tool rows still open. The default, `"expandable"`, is unchanged.
+
 To reopen a recently viewed conversation instantly, keep reads for the signed-in
 person's client with `useRetainedReads(client)` from `@opengeni/react/session`
 in a component that stays mounted while they are signed in. The screen then

@@ -20,8 +20,21 @@ import {
 } from "../src/timeline";
 import { ToolRowsProvider } from "../src/timeline/tool-details";
 import { DisclosureDefaultsProvider } from "../src/timeline/disclosure-context";
+import { isStaticToolRow } from "../src/timeline-model";
 
 registerDom();
+
+describe("isStaticToolRow (shared with the native timeline)", () => {
+  test("only static rows without a failure or a result stay closed", () => {
+    expect(isStaticToolRow("expandable", {})).toBe(false);
+    expect(isStaticToolRow("static", {})).toBe(true);
+    expect(isStaticToolRow("static", { failed: true })).toBe(false);
+    expect(isStaticToolRow("static", { iconTone: "failed" })).toBe(false);
+    expect(isStaticToolRow("static", { chipTone: "bad" })).toBe(false);
+    expect(isStaticToolRow("static", { defaultOpen: true })).toBe(false);
+    expect(isStaticToolRow("static", { iconTone: "accent", chipTone: "muted" })).toBe(true);
+  });
+});
 
 function toolItem(overrides: Partial<ToolCallItem>): ToolCallItem {
   return {
