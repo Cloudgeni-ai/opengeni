@@ -16062,7 +16062,7 @@
   display: none;
 }
 :where(.og-root).og-connection-catalog[data-layout="row"] > *,:where(.og-root) .og-connection-catalog[data-layout="row"] > * {
-  flex: 0 0 85%;
+  flex: 1 0 85%;
   scroll-snap-align: start;
 }
 :where(.og-root).og-connection-catalog[data-layout="row"] .og-capability-catalog-copy > span,:where(.og-root) .og-connection-catalog[data-layout="row"] .og-capability-catalog-copy > span {
