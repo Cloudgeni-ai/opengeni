@@ -8,7 +8,9 @@ GlobalRegistrator.register({ url: "https://app.example.test" });
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { mountListRoutes } = await import("./list-search-test-router");
-const { returnToList, useListSearch } = await import("@opengeni/react/app/lib/list-search");
+const { listReturnSearch, returnToList, useForgetListSearchesOnSubjectChange, useListSearch } =
+  await import("@opengeni/react/app/lib/list-search");
+const { createRoot } = await import("react-dom/client");
 
 afterAll(() => {
   setSystemTime();
@@ -79,6 +81,29 @@ test("a trailing slash and an oversized value don't break the list", async () =>
     await view.back();
     expect(view.searchbox()?.value).toBe("short");
   } finally {
+    await view.unmount();
+  }
+});
+
+test("an access recheck keeps remembered searches; another person signing in forgets them", async () => {
+  const view = await mountListRoutes(routes, "/things");
+  function Subject({ id }: { id: string | null }) {
+    useForgetListSearchesOnSubjectChange(id);
+    return null;
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await view.type("eng");
+    await act(async () => root.render(<Subject id="user-a" />));
+    // A recheck may clear and reinstall the same person.
+    await act(async () => root.render(<Subject id={null} />));
+    await act(async () => root.render(<Subject id="user-a" />));
+    expect(listReturnSearch("things:ws")).toEqual({ q: "eng" });
+    await act(async () => root.render(<Subject id="user-b" />));
+    expect(listReturnSearch("things:ws")).toEqual({});
+  } finally {
+    await act(async () => root.unmount());
     await view.unmount();
   }
 });

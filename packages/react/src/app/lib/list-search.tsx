@@ -21,8 +21,8 @@ export type ListSearchValues<Name extends string> = Readonly<Record<Name, string
 type Remembered = { values: Record<string, string>; scroll: Map<string, number> };
 
 // Presentation state only, per tab, newest last. Keys name the workspace, so
-// one workspace's search never shows in another's list; a new sign-in
-// forgets them all (app-state).
+// one workspace's search never shows in another's list; another person
+// signing in forgets them all (app-state).
 const remembered = new Map<string, Remembered>();
 // Lists an in-app back link is returning to, with when it asked. A return
 // that never lands (the page didn't open) lapses, so a later fresh open of
@@ -77,6 +77,19 @@ function takeReturn(key: string, consume: boolean): boolean {
 export function forgetListSearches(): void {
   remembered.clear();
   returning.clear();
+}
+
+/**
+ * Forgets every remembered list when another person signs in to this tab.
+ * Access rechecks and sign-outs for the same person keep them.
+ */
+export function useForgetListSearchesOnSubjectChange(subject: string | null): void {
+  const last = useRef<string | null>(null);
+  useEffect(() => {
+    if (subject === null) return;
+    if (last.current !== null && last.current !== subject) forgetListSearches();
+    last.current = subject;
+  }, [subject]);
 }
 
 function readValues<Name extends string>(

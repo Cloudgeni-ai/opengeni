@@ -391,7 +391,8 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const hasQuery = query.trim().length > 0;
   const catalogScrollRef = useListScrollPosition(
     capabilitiesListKey(workspaceId),
-    { ...listSearch.values, section: activeTab },
+    // Per tab, and only for a filtered list: an unfiltered list opens at the top.
+    query || listSearch.values.owner ? { ...listSearch.values, section: activeTab } : {},
     !loading,
   );
 
@@ -2210,7 +2211,13 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                   />
                 }
                 tabs={
-                  focused ? undefined : <SetupTabs workspaceId={workspaceId} active={activeTab} />
+                  focused ? undefined : (
+                    <SetupTabs
+                      workspaceId={workspaceId}
+                      active={activeTab}
+                      search={{ q: query, owner: listSearch.values.owner }}
+                    />
+                  )
                 }
               />
             </WindowBarTitleBoundary>

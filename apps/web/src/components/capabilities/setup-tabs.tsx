@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 
-import { listReturnSearch, listSearchKey } from "@opengeni/react/app/lib/list-search";
+import { listSearchKey } from "@opengeni/react/app/lib/list-search";
 import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
 import type { CapabilitiesSection } from "./capabilities-section";
 
@@ -29,12 +29,17 @@ export function capabilitiesListKey(workspaceId: string): string {
 export function SetupTabs({
   workspaceId,
   active,
+  search,
 }: {
   workspaceId: string;
   active: CapabilitiesSection;
+  /** The page's current search and Skills owner filter, kept when switching tabs. */
+  search: { q: string; owner: string };
 }) {
-  // Switching tabs keeps the search and the Skills owner filter.
-  const kept = listReturnSearch(capabilitiesListKey(workspaceId));
+  const kept: Record<string, string> = {
+    ...(search.q ? { q: search.q } : {}),
+    ...(search.owner ? { owner: search.owner } : {}),
+  };
   return (
     <LineTabsNav aria-label="Capabilities">
       {TAB_ORDER.map((tab) => (
