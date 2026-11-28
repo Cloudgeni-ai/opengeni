@@ -164,8 +164,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted it, 1283 withheld it again and 1361 grants it.
  * 1344 withholds the end of a call's ring on the other phones; until it is
  * granted, settling a call sends no ended push and those phones ring out.
- * 1359 withholds the session content collector and its inventory; until they
- * are granted, unreferenced content blobs stay until the session is archived.
+ * 1359 withheld the session content collector and its inventory and 1697
+ * granted them.
  * 1404 withheld the inventory of cold sandboxes whose chats are all archived
  * and 1502 grants it.
  * 1475 withheld the organization-wide sandbox counts and 1479 granted them.
@@ -192,8 +192,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_organization_member_names_v1(uuid)",
   "list_due_slack_agent_update_installations_v1(integer)",
   "end_agent_call_rings_v1(uuid)",
-  "session_content_garbage_candidates_v1(integer)",
-  "collect_session_content_garbage_v1(uuid, uuid, integer)",
   "discard_refused_session_create_v1(uuid, uuid)",
   "sync_subscription_relogin_notice_v1(uuid)",
   "deliver_app_notification_v1(uuid)",
