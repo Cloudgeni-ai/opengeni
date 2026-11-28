@@ -21,11 +21,18 @@ export type ListSearchValues<Name extends string> = Readonly<Record<Name, string
 type Remembered = { values: Record<string, string>; scroll: Map<string, number> };
 
 // Presentation state only, per tab, newest last. Keys name the workspace, so
-// one workspace's search never shows in another's list.
+// one workspace's search never shows in another's list; a new sign-in
+// forgets them all (app-state).
 const remembered = new Map<string, Remembered>();
-const returning = new Set<string>();
+// Lists an in-app back link is returning to, with when it asked. A return
+// that never lands (the page didn't open) lapses, so a later fresh open of
+// that list stays unfiltered.
+const returning = new Map<string, number>();
+const RETURN_WINDOW_MS = 5_000;
 const MAX_LISTS = 40;
 const MAX_SCROLL_POSITIONS = 10;
+/** The longest value a list reads from its address. */
+const MAX_VALUE_LENGTH = 500;
 
 function entry(key: string): Remembered {
   let found = remembered.get(key);
@@ -51,7 +58,19 @@ export function listReturnSearch(key: string): Record<string, string> {
 
 /** Call before an in-app back link navigates: the list shows its last search again. */
 export function returnToList(key: string): void {
-  if (Object.keys(listReturnSearch(key)).length > 0) returning.add(key);
+  if (Object.keys(listReturnSearch(key)).length > 0) returning.set(key, Date.now());
+}
+
+/** Takes a pending return to this list, if it was asked for just now. */
+function takeReturn(key: string, consume: boolean): boolean {
+  const at = returning.get(key);
+  if (at === undefined) return false;
+  if (Date.now() - at > RETURN_WINDOW_MS) {
+    returning.delete(key);
+    return false;
+  }
+  if (consume) returning.delete(key);
+  return true;
 }
 
 /** Forget every remembered list (tests, sign-out). */
@@ -67,12 +86,13 @@ function readValues<Name extends string>(
   const values = {} as Record<Name, string>;
   for (const name of names) {
     const raw = search[name];
-    values[name] =
+    values[name] = (
       typeof raw === "string"
         ? raw
         : typeof raw === "number" || typeof raw === "boolean"
           ? String(raw)
-          : "";
+          : ""
+    ).slice(0, MAX_VALUE_LENGTH);
   }
   return values;
 }
@@ -103,6 +123,12 @@ function signature(values: Record<string, string>): string {
   return JSON.stringify(Object.entries(compact(values)).sort(([a], [b]) => a.localeCompare(b)));
 }
 
+/** `/a/list/` and `/a/list` are the same page. */
+function samePage(a: string, b: string): boolean {
+  const trim = (path: string) => path.replace(/\/+$/u, "") || "/";
+  return trim(a) === trim(b);
+}
+
 /**
  * The list's search values from the address (`?q=…&kind=…`), `""` when unset,
  * and a setter that replaces the address. The input shows what you type at
@@ -126,13 +152,13 @@ export function useListSearch<Name extends string>(
   // still renders once with the new address: that isn't a change to the list.
   const listPath = useRef({ key, pathname: location.pathname });
   if (listPath.current.key !== key) listPath.current = { key, pathname: location.pathname };
-  const here = location.pathname === listPath.current.pathname;
+  const here = samePage(location.pathname, listPath.current.pathname);
   const active = (options.active ?? true) && here;
   const fromUrl = readValues(here ? location.search : {}, names);
   const urlSignature = signature(fromUrl);
   const [values, setValues] = useState<Record<Name, string>>(() => {
     const saved = savedValues(key, names);
-    return returning.has(key) && urlSignature === "[]" && saved ? saved : fromUrl;
+    return urlSignature === "[]" && saved && takeReturn(key, false) ? saved : fromUrl;
   });
   const valuesRef = useRef(values);
   valuesRef.current = values;
@@ -162,6 +188,7 @@ export function useListSearch<Name extends string>(
         to: listPath.current.pathname,
         search,
         hash: true,
+        state: true,
         replace: true,
         resetScroll: false,
       });
@@ -174,8 +201,7 @@ export function useListSearch<Name extends string>(
       seen.current = null;
       return;
     }
-    if (returning.has(key)) {
-      returning.delete(key);
+    if (takeReturn(key, true)) {
       const saved = savedValues(key, namesRef.current);
       if (saved && urlSignature === "[]") {
         seen.current = urlSignature;
@@ -212,8 +238,9 @@ export function useListSearch<Name extends string>(
       const next = { ...current, ...updates } as Record<Name, string>;
       if (signature(next) === signature(current)) return;
       valuesRef.current = next;
-      // At once, so a link built in the same moment returns to it.
-      if (activeRef.current) rememberValues(key, namesRef.current, next);
+      // At once, so a link built in the same moment returns to it; also while
+      // the list is hidden, so it shows these when it comes back.
+      rememberValues(key, namesRef.current, next);
       setValues(next);
       write(next);
     },
@@ -243,7 +270,8 @@ export function useListScrollPosition(
     if (restored.current !== position) {
       restored.current = position;
       const top = remembered.get(key)?.scroll.get(position);
-      if (top !== undefined) scroller.scrollTop = top;
+      // An unfiltered list opens at its top; a search comes back where it was.
+      if (top !== undefined && position !== "[]") scroller.scrollTop = top;
     }
     const remember = () => {
       const scroll = entry(key).scroll;

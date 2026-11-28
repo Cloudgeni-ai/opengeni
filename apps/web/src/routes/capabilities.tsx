@@ -87,11 +87,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import {
-  listSearchKey,
-  useListScrollPosition,
-  useListSearch,
-} from "@opengeni/react/app/lib/list-search";
+import { useListScrollPosition, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { AddCustomDialog } from "@/components/capabilities/add-custom-dialog";
 import { BundlesSection } from "@/components/capabilities/bundles-section";
 import type {
@@ -99,7 +95,11 @@ import type {
   ReadyMadeKind,
 } from "@/components/capabilities/capabilities-section";
 import { ReadyMadeSection } from "@/components/capabilities/ready-made-section";
-import { SetupTabs, setupTabLabel } from "@/components/capabilities/setup-tabs";
+import {
+  capabilitiesListKey,
+  SetupTabs,
+  setupTabLabel,
+} from "@/components/capabilities/setup-tabs";
 import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SKILL_OWNER_FILTER_OPTIONS, SkillsPanel, type SkillOwnerFilter } from "./skills-panel";
@@ -381,10 +381,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const [moreAppsShown, setMoreAppsShown] = useState(false);
   // The search and the Skills owner filter are the address's (`?q=`,
   // `?owner=`), with the tab, so Back from anything opened here finds them.
-  const listSearch = useListSearch(
-    listSearchKey("capabilities", workspaceId),
-    CAPABILITIES_LIST_PARAMS,
-  );
+  const listSearch = useListSearch(capabilitiesListKey(workspaceId), CAPABILITIES_LIST_PARAMS);
   const query = listSearch.values.q;
   const setListSearch = listSearch.set;
   const setQuery = useCallback((q: string) => setListSearch({ q }), [setListSearch]);
@@ -393,8 +390,8 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     setListSearch({ owner: owner === "all" ? "" : owner });
   const hasQuery = query.trim().length > 0;
   const catalogScrollRef = useListScrollPosition(
-    listSearchKey("capabilities", workspaceId),
-    listSearch.values,
+    capabilitiesListKey(workspaceId),
+    { ...listSearch.values, section: activeTab },
     !loading,
   );
 

@@ -176,6 +176,7 @@ import type {
 } from "./types";
 import { errorMessage } from "@opengeni/contracts/values";
 import { rememberRouteRecoveryNotice } from "./lib/route-recovery-notice";
+import { forgetListSearches } from "./lib/list-search";
 
 /**
  * The least time between two "who is signed in?" checks caused by a refused
@@ -602,6 +603,10 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const [hasAccessKey, setHasAccessKey] = useState(() => getStoredAccessKey() !== null);
   const [accessKeyDraft, setAccessKeyDraft] = useState("");
   const [accessKeyVersion, setAccessKeyVersion] = useState(0);
+  // Another sign-in in this tab never sees the previous one's list searches.
+  useEffect(() => {
+    if (accessKeyVersion > 0) forgetListSearches();
+  }, [accessKeyVersion]);
   const keyAuthRequired =
     host.authority === "app" &&
     (clientConfig?.auth.mode === "deploymentKey" || clientConfig?.auth.mode === "configuredToken");

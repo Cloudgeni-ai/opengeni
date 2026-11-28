@@ -1,5 +1,5 @@
 import type { ConsoleReviewLevel, ConsoleSessionSummary, ConsoleWorkspace } from "@opengeni/sdk";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { LockIcon, MessagesSquareIcon, ThumbsDownIcon, ThumbsUpIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -13,7 +13,7 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 
-import type { ConsoleSessionsSearch } from "@/lib/console-route";
+import { parseConsoleSessionsSearch } from "@/lib/console-route";
 import {
   ConsoleLoadError,
   ConsolePage,
@@ -96,12 +96,14 @@ export function sessionTitle(
 export function ConsoleSessionsRoute() {
   const { client, organizationId, search, access } = useConsole();
   const navigate = useNavigate();
-  const { workspace: workspaceFilter } = useSearch({ strict: false }) as ConsoleSessionsSearch;
   // The search and workspace are the address's, so a session's "← Sessions"
   // and Back find them.
   const list = useListSearch(consoleSessionsListKey(organizationId), SESSIONS_LIST_PARAMS);
   const query = list.values.q;
   const setQuery = (q: string) => list.set({ q });
+  const { workspace: workspaceFilter } = parseConsoleSessionsSearch({
+    workspace: list.values.workspace,
+  });
   const [debounced, setDebounced] = useState(() => query.trim());
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query.trim()), 300);

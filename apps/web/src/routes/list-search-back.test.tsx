@@ -184,6 +184,17 @@ function Enable() {
   const location = useLocation();
   return <EnableRoute workspaceId={workspaceId} search={parseEnableSearch(location.search)} />;
 }
+function Capabilities() {
+  const { section } = useLocation().search;
+  return (
+    <TooltipProvider>
+      <CapabilitiesRoute
+        workspaceId={workspaceId}
+        {...(section === "skills" || section === "ready-made" ? { initialSection: section } : {})}
+      />
+    </TooltipProvider>
+  );
+}
 const appsRoutes = [
   { path: "/workspaces/$workspaceId/apps", render: () => <Apps /> },
   { path: "/workspaces/$workspaceId/apps/$appId", render: () => <h1>App page</h1> },
@@ -239,16 +250,12 @@ test("Apps: Enable's back link returns to the search and its Ready-made matches"
   }
 });
 
-test("Capabilities: browser Back after leaving shows the same search and results", async () => {
+test("Capabilities: Back after leaving, and switching tabs, keep the search and results", async () => {
   const view = await mountListRoutes(
     [
       {
         path: "/workspaces/$workspaceId/plugins",
-        render: () => (
-          <TooltipProvider>
-            <CapabilitiesRoute workspaceId={workspaceId} />
-          </TooltipProvider>
-        ),
+        render: () => <Capabilities />,
       },
     ],
     `/workspaces/${workspaceId}/plugins`,
@@ -263,6 +270,16 @@ test("Capabilities: browser Back after leaving shows the same search and results
     await view.back();
     expect(view.searchbox()?.value).toBe("lin");
     expect(view.text()).toContain("Linear");
+    expect(view.text()).not.toContain("Notion");
+
+    // Switching tabs and back keeps the search too.
+    await act(async () => button(view.container, /^Skills$/).click());
+    await settle();
+    expect(view.search().get("section")).toBe("skills");
+    expect(view.search().get("q")).toBe("lin");
+    await act(async () => button(view.container, /^Connections$/).click());
+    await settle();
+    expect(view.searchbox()?.value).toBe("lin");
     expect(view.text()).not.toContain("Notion");
   } finally {
     await view.unmount();
