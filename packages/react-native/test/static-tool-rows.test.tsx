@@ -147,6 +147,10 @@ const { NativeToolRowsProvider } = (await import("../src/timeline/tool-rows")) a
   NativeToolRowsProvider: ComponentType<{ value: "expandable" | "static"; children: ReactNode }>;
 };
 const { OpenGeniReactNativeProvider } = await import("../src/environment");
+const { SessionToolCallRow } = await import("../src/session-view");
+const { DEFAULT_OPENGENI_NATIVE_LABELS, DEFAULT_OPENGENI_NATIVE_THEME } =
+  await import("../src/presentation");
+const { useOpenGeniText } = await import("@opengeni/react/messages");
 
 function toolItem(overrides: Partial<ToolCallItem>): ToolCallItem {
   return {
@@ -304,5 +308,70 @@ test("OpenGeniReactNativeProvider passes toolRows to the timeline", async () => 
   });
   expect(view.container.textContent).toContain("Looked through files");
   expect(toggles(view.container)).toHaveLength(1);
+  await view.unmount();
+  // The provider restores the real `document` one tick after unmounting.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+/* OpenGeniNativeSessionView draws each tool call through `SessionToolCallRow`. */
+function SessionRows({
+  items,
+  renderTool,
+}: {
+  items: ToolCallItem[];
+  renderTool?: (item: ToolCallItem) => ReactNode;
+}) {
+  const labels = DEFAULT_OPENGENI_NATIVE_LABELS(useOpenGeniText());
+  return (
+    <>
+      {items.map((item) => (
+        <SessionToolCallRow
+          compact={false}
+          item={item}
+          key={item.id}
+          labels={labels}
+          renderTool={renderTool}
+          theme={DEFAULT_OPENGENI_NATIVE_THEME}
+        />
+      ))}
+    </>
+  );
+}
+
+test("the session view keeps a clean row static but opens a failed row and a bad exit", async () => {
+  const view = await renderComponent(
+    asStatic(<SessionRows items={[command, failedCommand, badExit]} />),
+  );
+  const open = toggles(view.container);
+  expect(open).toHaveLength(2);
+  await act(async () => {
+    for (const row of open) row.click();
+  });
+  expect(view.container.textContent).toContain("build exploded");
+  expect(view.container.textContent).toContain("assertion failed");
+  await view.unmount();
+});
+
+test("the session view's default still opens a clean row", async () => {
+  const view = await renderComponent(<SessionRows items={[command]} />);
+  expect(toggles(view.container)).toHaveLength(1);
+  await view.unmount();
+});
+
+test("the session view applies static to a renderTool row", async () => {
+  const view = await renderComponent(
+    asStatic(
+      <SessionRows
+        items={[command]}
+        renderTool={() => (
+          <ActivityDisclosure icon="wrench" title="custom">
+            <span>hidden detail</span>
+          </ActivityDisclosure>
+        )}
+      />,
+    ),
+  );
+  expect(view.container.textContent).toContain("custom");
+  expect(toggles(view.container)).toHaveLength(0);
   await view.unmount();
 });

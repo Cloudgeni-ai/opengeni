@@ -24,7 +24,8 @@ To keep tool-call rows from opening, pass `toolRows="static"` to
 Every tool-call row, built-in or from your own renderer, then stays a single
 line with no chevron. A row that shows a failure (failed status, red icon or a
 bad chip such as a non-zero exit) still opens, because its body is where the
-error is, and so does a row that opens on its result. Reasoning and other
+error is (a failed custom row passed `expandable={false}` has no such body and
+stays a line), and so does a row that opens on its result. Reasoning and other
 non-tool rows still open. The default, `"expandable"`, is unchanged.
 
 To reopen a recently viewed conversation instantly, keep reads for the signed-in

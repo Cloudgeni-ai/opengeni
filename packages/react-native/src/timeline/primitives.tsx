@@ -200,9 +200,10 @@ export function ActivityDisclosure({
         ? ({ tone: "interrupted", text: "interrupted" } as const)
         : undefined);
   // The host may keep tool-call rows static (`toolRows="static"`); the shared
-  // rule still opens a row that shows a failure or opens on its result. A
-  // static row stays closed whatever seeded it open.
+  // rule still opens a row that can open and shows a failure, or opens on its
+  // result. A static row stays closed whatever seeded it open.
   const staticRow = isStaticToolRow(useNativeToolRowsHere(), {
+    expandable,
     failed,
     iconTone,
     chipTone: chip?.tone,
