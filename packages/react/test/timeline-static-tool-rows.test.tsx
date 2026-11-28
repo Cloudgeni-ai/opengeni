@@ -19,6 +19,7 @@ import {
   type ToolRendererProps,
 } from "../src/timeline";
 import { ToolRowsProvider } from "../src/timeline/tool-details";
+import { DisclosureDefaultsProvider } from "../src/timeline/disclosure-context";
 
 registerDom();
 
@@ -174,6 +175,52 @@ describe("toolRows", () => {
     );
     await flush();
     expect(rows(r.container)).toHaveLength(1);
+    await r.unmount();
+  });
+
+  test("static keeps a row its renderer opens by default, which shows the result", async () => {
+    function Result({ item }: ToolRendererProps) {
+      return (
+        <ActivityDisclosure icon={<span>i</span>} title={`result ${item.id}`} defaultOpen>
+          <div>the result</div>
+        </ActivityDisclosure>
+      );
+    }
+    const registry = createToolRegistry([], defaultToolRegistry.fallback, {
+      entries: [{ match: "name", name: "result_tool", render: Result }],
+    });
+    const r = await renderRail([toolItem({ id: "r", name: "result_tool" })], asStatic, registry);
+    expect(r.container.textContent).toContain("the result");
+    expect(rows(r.container)).toHaveLength(1);
+    await r.unmount();
+  });
+
+  test("a static row stays closed, keeping its header, when something seeds it open", async () => {
+    function Media({ item }: ToolRendererProps) {
+      return (
+        <ActivityDisclosure
+          icon={<span>i</span>}
+          title={`media ${item.id}`}
+          preview="a note"
+          media={<span data-testid="thumb">thumb</span>}
+        >
+          <div>details</div>
+        </ActivityDisclosure>
+      );
+    }
+    const registry = createToolRegistry([], defaultToolRegistry.fallback, {
+      entries: [{ match: "name", name: "media_tool", render: Media }],
+    });
+    const r = await renderRail(
+      [toolItem({ id: "m", name: "media_tool" }), openedPage],
+      (node) =>
+        asStatic(<DisclosureDefaultsProvider defaultOpen>{node}</DisclosureDefaultsProvider>),
+      registry,
+    );
+    expect(r.container.querySelector('[data-testid="thumb"]')).not.toBeNull();
+    expect(r.container.textContent).not.toContain("details");
+    expect(r.container.textContent).toContain("Opened web page");
+    expect(rows(r.container)).toHaveLength(0);
     await r.unmount();
   });
 

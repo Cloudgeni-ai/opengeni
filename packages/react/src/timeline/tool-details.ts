@@ -25,7 +25,9 @@ export function useToolDetails(): ToolDetails {
    Whether each tool-call row in the timeline opens. `expandable` (the default)
    lets a row with details open to show them. `static` keeps every tool-call row
    a single line that never opens, except a failed one, whose body is the only
-   place its error shows. Set it once on `OpenGeniProvider` (`toolRows`).
+   place its error shows, and one its renderer opens by default because its body
+   is the result (a generated image, a published file). Set it once on
+   `OpenGeniProvider` (`toolRows`).
 
    It applies to the rows the timeline renders for tool calls, stock and custom
    renderers alike: the activity rail marks each tool call's subtree and

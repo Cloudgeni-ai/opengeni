@@ -196,13 +196,19 @@ export function ActivityDisclosure({
   // The embedder may keep tool-call rows static (`toolRows="static"`). A row
   // that shows a failure (failed status, red icon or bad chip such as a
   // non-zero exit) still opens: its body is the only place the error shows.
+  // So does a row its renderer opens by default (`defaultOpen`): its body is
+  // the result itself (a generated image, a published file to download).
   const staticToolRow = useStaticToolRow();
-  const staticRow = staticToolRow && iconTone !== "failed" && chip?.tone !== "bad";
+  const staticRow = staticToolRow && !defaultOpen && iconTone !== "failed" && chip?.tone !== "bad";
   const opens = expandable && !staticRow;
   // An ancestor may seed the initial open state (screenshot instrumentation);
   // absent in normal app usage, where the row starts collapsed.
   const forcedDefaultOpen = useForcedDefaultOpen();
-  const [open, setOpen] = useState(defaultOpen ?? forcedDefaultOpen ?? false);
+  const [openState, setOpen] = useState(defaultOpen ?? forcedDefaultOpen ?? false);
+  // A static row is always closed, whatever seeded it open (screenshot
+  // instrumentation or a search reveal), so its header keeps its preview,
+  // thumbnail and chip and it never loads output.
+  const open = openState && !staticRow;
   const searchReveal = useTimelineSearchReveal();
   useEffect(() => {
     if (searchReveal) setOpen(true);
