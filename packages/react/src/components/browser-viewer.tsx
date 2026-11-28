@@ -80,6 +80,7 @@ import { copyTextToClipboard } from "../lib/clipboard";
 import { formatBytes } from "../lib/format";
 import {
   isInteractionControlUnavailable,
+  isNonRetryableInteractionError,
   isSourcePlacementChangedError,
   isSourcePlacementElsewhereError,
 } from "../lib/interaction-errors";
@@ -964,8 +965,25 @@ export function BrowserViewer({
     );
   }
   if (liveSessions.length === 0 || (!showAdvancedControls && !selectedRegistrySession)) {
-    if (showAdvancedControls && renderEmpty && !unavailableBrowser)
-      return <>{renderEmpty(() => createBrowser(), creating)}</>;
+    if (showAdvancedControls && renderEmpty && !unavailableBrowser) {
+      const empty = renderEmpty(() => createBrowser(), creating);
+      // The host's own empty screen keeps the host's toolbar actions above it.
+      return toolbarEnd ? (
+        <TooltipProvider delayDuration={400}>
+          <div
+            className={cn(
+              "og-root flex h-full min-h-0 flex-col overflow-hidden bg-og-bg",
+              className,
+            )}
+          >
+            <BrowserChromeRow end={toolbarEnd} />
+            <div className="flex min-h-0 flex-1 flex-col">{empty}</div>
+          </div>
+        </TooltipProvider>
+      ) : (
+        <>{empty}</>
+      );
+    }
     return (
       <BrowserFrame className={className} toolbarEnd={toolbarEnd}>
         <div className="max-w-sm text-center">
@@ -3082,12 +3100,19 @@ function BrowserViewport(props: {
     input(event.currentTarget.value || event.data);
   };
 
+  // A live view that stopped for good explains itself and offers recovery
+  // instead of leaving a frozen picture on screen.
+  const liveViewFailed = props.streamFailure != null && !props.streamFailure.retrying;
   const showCanvas =
     !props.controlUnavailable &&
+    !liveViewFailed &&
     props.frame !== null &&
     paintedFrame !== null &&
     sameBrowserTarget(props.frame, paintedFrame);
-  const placeholder = !showCanvas && !props.controlUnavailable ? props.placeholderFrame : null;
+  const placeholder =
+    !showCanvas && !props.controlUnavailable && !liveViewFailed && !props.connectionError
+      ? props.placeholderFrame
+      : null;
   const pictureShown = showCanvas || Boolean(placeholder);
   const pageLoading = showCanvas && props.pageLoading === true;
   pageLoadingRef.current = pageLoading;
@@ -3294,7 +3319,10 @@ function SemanticBrowserFallback(props: {
       : elsewhere
         ? t("browserViewer.chatIsOnAnotherComputer")
         : browserFailureText(t, cause, streamFailure);
-  const retrying = longOutage || (controlUnavailable && !generationLoss);
+  // Only claim an automatic retry when one runs: the live view's own retry, or
+  // inventory polling, which stops on a non-retryable control error.
+  const retrying =
+    longOutage || (controlUnavailable && !generationLoss && !isNonRetryableInteractionError(cause));
   return (
     <div className="absolute inset-0 grid place-items-center overflow-y-auto bg-og-surface-1 p-6">
       <div role={failed ? "alert" : "status"} className="w-full max-w-sm text-center">

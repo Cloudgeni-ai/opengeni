@@ -4032,6 +4032,32 @@ describe("BrowserViewer", () => {
     },
   );
 
+  test("a host's own empty screen keeps the host's toolbar actions", async () => {
+    const client = fakeClient({
+      listBrowserSessions: async () => ({ revision: 1, sessions: [] }),
+    });
+    const rendered = await renderComponent(
+      <BrowserViewer
+        client={client}
+        workspaceId={WORKSPACE_ID}
+        sessionId={SESSION_ID}
+        renderEmpty={() => <p>Custom empty viewer</p>}
+        toolbarEnd={<button type="button">Hide the browser</button>}
+      />,
+    );
+    try {
+      await flush(60);
+      expect(rendered.container.textContent).toContain("Custom empty viewer");
+      expect(
+        [...rendered.container.querySelectorAll("button")].some(
+          (button) => button.textContent === "Hide the browser",
+        ),
+      ).toBe(true);
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
   test("does not show a peer's loss or a loss older than the task's closed browser", async () => {
     const own = { ...browserSession(), lifecycle: "ended" as const };
     const old = {
@@ -5126,6 +5152,74 @@ describe("BrowserViewer", () => {
       // The server's own sentence is a diagnostic; people read the viewer's words.
       expect(fixture.rendered.container.textContent).not.toContain("Browser control unavailable");
       expect(fixture.rendered.container.textContent).toContain("Trying again automatically.");
+    } finally {
+      await fixture.rendered.unmount();
+      canvasMock.restore();
+    }
+  });
+
+  test("a control error that stops retrying does not promise an automatic retry", async () => {
+    jest.useRealTimers();
+    const canvasMock = mockBrowserCanvas();
+    const fixture = await renderViewerInputFixture(async () => {
+      throw new OpenGeniApiError(
+        503,
+        JSON.stringify({
+          error: {
+            status: 503,
+            code: "upstream_unavailable",
+            message: "Browser control unavailable",
+            retryable: false,
+            requestId: "control-request",
+          },
+        }),
+      );
+    });
+    try {
+      await fixture.frame(1);
+      await actRun(() => {
+        fixture.keyboard.value = "a";
+        fixture.keyboard.dispatchEvent(new InputEvent("input", { bubbles: true, data: "a" }));
+      });
+      await flush(50);
+      await fixture.frame(2);
+      const text = fixture.rendered.container.textContent ?? "";
+      expect(text).toContain("Browser controls unavailable");
+      expect(text).not.toContain("Trying again automatically.");
+      expect(text).not.toContain("Browser control unavailable");
+    } finally {
+      await fixture.rendered.unmount();
+      canvasMock.restore();
+    }
+  });
+
+  test("a refused live view replaces the frozen picture with its reason and a retry", async () => {
+    jest.useRealTimers();
+    const canvasMock = mockBrowserCanvas();
+    let refuse = false;
+    const fixture = await renderViewerInputFixture(undefined, false, false, undefined, {
+      refuseAttach: () => refuse,
+    });
+    try {
+      await fixture.frame(1);
+      expect(fixture.canvas.className).not.toContain("invisible");
+      // The attachment goes stale and the server now refuses the live view for good.
+      refuse = true;
+      await fixture.frame(2, { controllerGeneration: "controller-stale" });
+      // The first automatic retry waits about 250 ms before it attaches again.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await flush(20);
+      const text = fixture.rendered.container.textContent ?? "";
+      expect(fixture.canvas.className).toContain("invisible");
+      expect(text).toContain("You don't have access to this browser's live view.");
+      expect(text).toContain("Reference refused-request");
+      expect(text).not.toContain("Trying again automatically.");
+      expect(text).not.toContain("missing permission");
+      expect(
+        [...fixture.rendered.container.querySelectorAll("button")].some((button) =>
+          /Try again|Reconnect/u.test(button.textContent ?? ""),
+        ),
+      ).toBe(true);
     } finally {
       await fixture.rendered.unmount();
       canvasMock.restore();
@@ -6473,6 +6567,8 @@ async function renderViewerInputFixture(
     initialTarget?: BrowserTarget;
     noTargets?: boolean;
     selectTarget?: () => Promise<void>;
+    /** Later attaches are refused with a 403 while this returns true. */
+    refuseAttach?: () => boolean;
   } = {},
 ) {
   const current = browserSession();
@@ -6497,11 +6593,27 @@ async function renderViewerInputFixture(
       observeInput
         ? await observeInput(observation(BROWSER_SESSION_ID, currentTarget))
         : observation(BROWSER_SESSION_ID, currentTarget),
-    attachBrowserSession: async () => ({
-      ...attachment(currentTarget.id),
-      ...(fencedInputBatches ? { fencedInputBatches: true as const } : {}),
-      ...(focusedInputObservations ? { focusedInputObservations: true as const } : {}),
-    }),
+    attachBrowserSession: async () => {
+      if (options.refuseAttach?.())
+        throw new OpenGeniApiError(
+          403,
+          JSON.stringify({
+            error: {
+              status: 403,
+              code: "forbidden",
+              message: "missing permission: browser:control",
+              retryable: false,
+              requestId: "refused-request",
+            },
+          }),
+          { mutation: true },
+        );
+      return {
+        ...attachment(currentTarget.id),
+        ...(fencedInputBatches ? { fencedInputBatches: true as const } : {}),
+        ...(focusedInputObservations ? { focusedInputObservations: true as const } : {}),
+      };
+    },
     selectBrowserTarget: async () => {
       await options.selectTarget?.();
       currentTarget = { ...secondTarget, selected: true };
@@ -6533,6 +6645,7 @@ async function renderViewerInputFixture(
   await dispatch(socket, "open");
   return {
     rendered,
+    socket,
     actions,
     get canvas() {
       const canvas = rendered.container.querySelector<HTMLCanvasElement>(
