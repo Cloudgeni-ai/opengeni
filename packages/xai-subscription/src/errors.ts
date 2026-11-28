@@ -1,4 +1,5 @@
 import { parseXaiClientVersionRejection } from "./client-version";
+import type { XaiStreamTimeoutClass } from "./request-context";
 
 export type XaiSubscriptionErrorKind =
   | "invalid_response"
@@ -232,6 +233,12 @@ export function classifyXaiSubscriptionStreamingTerminalError(
   return null;
 }
 
+/**
+ * The response stream stopped making progress: no valid event arrived
+ * (`idle_stream`), or only status events did (`progress_stream`). For
+ * `progress_stream`, `silenceDurationMs` is the time since the last
+ * model-progress event.
+ */
 export class XaiSubscriptionStreamIdleTimeoutError extends XaiSubscriptionError {
   readonly code = "xai_response_stream_idle_timeout";
 
@@ -241,10 +248,13 @@ export class XaiSubscriptionStreamIdleTimeoutError extends XaiSubscriptionError 
     readonly eventCount: number,
     readonly lastEventType: string | null,
     readonly silenceDurationMs: number,
+    readonly timeoutClass: XaiStreamTimeoutClass = "idle_stream",
   ) {
     super(
       "timeout",
-      "SuperGrok stopped sending valid response events. The partial response was preserved and was not replayed automatically.",
+      timeoutClass === "progress_stream"
+        ? "SuperGrok sent only status events, with no model progress. The partial response was preserved and was not replayed automatically."
+        : "SuperGrok stopped sending valid response events. The partial response was preserved and was not replayed automatically.",
     );
     this.name = "XaiSubscriptionStreamIdleTimeoutError";
   }
@@ -256,6 +266,7 @@ export type XaiSubscriptionStreamIdleTimeoutInfo = {
   eventCount: number;
   lastEventType: string | null;
   silenceDurationMs: number;
+  timeoutClass: XaiStreamTimeoutClass;
 };
 
 export function classifyXaiSubscriptionStreamIdleTimeoutError(
@@ -280,6 +291,7 @@ export function classifyXaiSubscriptionStreamIdleTimeoutError(
           typeof value.silenceDurationMs === "number" && Number.isFinite(value.silenceDurationMs)
             ? Math.max(0, value.silenceDurationMs)
             : 0,
+        timeoutClass: value.timeoutClass === "progress_stream" ? "progress_stream" : "idle_stream",
       };
     }
     current = value.cause;

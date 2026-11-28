@@ -24,6 +24,7 @@ export type XaiModelRequestEvent = {
   durationMs: number;
   responseObserved: boolean;
   streamIdleTimeoutMs: number;
+  streamProgressTimeoutMs: number;
   status?: number;
   providerRequestId?: string;
   eventCount: number;
@@ -31,6 +32,8 @@ export type XaiModelRequestEvent = {
   lastProgressDurationMs?: number;
   interEventGapMs?: number;
   silenceDurationMs?: number;
+  /** Set on `timed_out`: which liveness bound fired. */
+  timeoutClass?: XaiStreamTimeoutClass;
   willRetry?: boolean;
   /**
    * Set on `completed`: the response carried real work (assistant text, a
@@ -38,6 +41,13 @@ export type XaiModelRequestEvent = {
    */
   meaningfulOutput?: boolean;
 };
+
+/**
+ * `idle_stream`: no complete, valid SSE event arrived. `progress_stream`:
+ * valid events kept arriving, but none carried model progress (only status
+ * or keepalive events such as `response.in_progress`).
+ */
+export type XaiStreamTimeoutClass = "idle_stream" | "progress_stream";
 
 export type XaiSubscriptionRequestContext = {
   clientVersion: string;
@@ -51,6 +61,12 @@ export type XaiSubscriptionRequestContext = {
   nextRequestId?: () => string;
   /** Maximum silence between complete, valid SSE data events. */
   streamIdleTimeoutMs?: number;
+  /**
+   * Maximum wait for the next model-progress event. Status and keepalive
+   * events (`response.in_progress`, `ping`) reset only the silence bound
+   * above, not this one. Never shorter than `streamIdleTimeoutMs`.
+   */
+  streamProgressTimeoutMs?: number;
   /** @deprecated Use streamIdleTimeoutMs. Retained as a compatibility alias. */
   hostedToolContinuationTimeoutMs?: number;
   /** Synchronous, best-effort diagnostics; never receives bodies, auth, or output. */
