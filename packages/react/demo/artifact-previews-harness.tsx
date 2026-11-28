@@ -1,5 +1,5 @@
-// The real artifact library gallery with realistic Sites (an issue tracker and
-// a work summary from the app templates, a script-drawn dashboard, a page that
+// The real artifact library gallery with realistic Sites (a work summary from
+// the app templates, a script-drawn dashboard, a page that
 // draws nothing) and a document, spreadsheet and presentation, whose pictures
 // come from core's preview drawing. A synthetic client answers.
 //   ?theme=light|dark   ?frameHost=<origin of a served HTML frame host>
@@ -14,7 +14,6 @@ import { defaultArtifactFilters } from "@opengeni/react/app/lib/artifact-catalog
 import { useMemoryNavigation } from "@opengeni/react/app/embed/memory-navigation";
 import { ArtifactLibrary } from "@opengeni/react/app/components/artifacts/artifact-library";
 import workSummary from "../../core/src/app-templates/work-summary.app.json";
-import issueTracker from "../../core/src/app-templates/issue-tracker.app.json";
 import { MockOpenGeniClient } from "./mock";
 import { PREVIEW_PICTURES, PREVIEW_SITES } from "./artifact-previews-fixtures";
 import "./agent-settings.css";
@@ -46,12 +45,10 @@ const item = (
   }) as ArtifactCatalogItem;
 
 const SITE_HTML: Record<string, string> = {
-  tracker: issueTracker.package.app.html,
   summary: workSummary.package.app.html,
   ...PREVIEW_SITES,
 };
 const ITEMS: ArtifactCatalogItem[] = [
-  item("tracker", "site", "Issue tracker", 0),
   item("deployments", "site", "Deployments", 0),
   item("benchmarks", "site", "Opengeni benchmark results", 1),
   item("summary", "site", "Work summary", 2),

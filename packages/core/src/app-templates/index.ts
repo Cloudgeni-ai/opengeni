@@ -1,9 +1,5 @@
 import { AppTemplate, parseAppPackage } from "@opengeni/contracts";
 
-import decisionLog from "./decision-log.app.json";
-import feedbackBoard from "./feedback-board.app.json";
-import incidentLog from "./incident-log.app.json";
-import issueTracker from "./issue-tracker.app.json";
 import workSummary from "./work-summary.app.json";
 
 /**
@@ -14,15 +10,11 @@ import workSummary from "./work-summary.app.json";
  * from it. Adding one installs the package as a new app (with any Skills
  * and automations it carries) and opens it. These use only Site Data, so
  * they work right away; tool-backed ones (a GitHub or Linear board) come
- * later.
+ * later. Only apps worth using over a team's own tools ship: generic issue,
+ * incident, feedback or decision logs were removed, and copies already
+ * added keep working as ordinary apps.
  */
-const APP_TEMPLATE_FILES: readonly unknown[] = [
-  workSummary,
-  issueTracker,
-  incidentLog,
-  feedbackBoard,
-  decisionLog,
-];
+const APP_TEMPLATE_FILES: readonly unknown[] = [workSummary];
 
 let parsed: readonly AppTemplate[] | undefined;
 

@@ -4,10 +4,6 @@ import { OpenGeniProvider } from "@opengeni/react";
 import { AppContext } from "@opengeni/react/app/app-context";
 import { AvailableApps } from "@opengeni/react/app/components/artifacts/available-apps";
 import { Button } from "@opengeni/react/ui/button";
-import decisionLog from "../../../../../../packages/core/src/app-templates/decision-log.app.json";
-import feedbackBoard from "../../../../../../packages/core/src/app-templates/feedback-board.app.json";
-import incidentLog from "../../../../../../packages/core/src/app-templates/incident-log.app.json";
-import issueTracker from "../../../../../../packages/core/src/app-templates/issue-tracker.app.json";
 import workSummary from "../../../../../../packages/core/src/app-templates/work-summary.app.json";
 import { EnablePage } from "../../../components/enable/enable-page";
 import { GetStartedPage } from "../../../components/get-started/get-started-page";
@@ -44,7 +40,7 @@ const STATES: { value: State; label: string }[] = [
 ];
 
 // The real ready-made apps, as listAppTemplates returns them.
-const APP_TEMPLATES = [workSummary, issueTracker, feedbackBoard, incidentLog, decisionLog];
+const APP_TEMPLATES = [workSummary];
 
 const SETUP_NONE = {
   connections: [],

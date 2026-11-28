@@ -530,6 +530,45 @@ test("a ready-made app already added here: it offers Open app and never installs
   root.unmount();
 });
 
+test("a retired ready-made app: a saved link opens the copy added here, or says it's no longer offered", async () => {
+  // An older first-run sidebar linked Feedback board, which isn't offered anymore.
+  appTemplates = [workSummary];
+  installedApps = [
+    {
+      appId: "app-9",
+      title: "Feedback board",
+      packageId: "4e8b2d6f-3a1c-8b97-8c45-7f0e1d3a9b62",
+      packageVersion: "1.0.0",
+      archived: false,
+      customized: false,
+      skills: [],
+      automations: [],
+      previous: null,
+      update: null,
+    },
+  ];
+  client.installAppPackage.mockClear();
+  navigations.length = 0;
+  let view = await render({ kind: "app", templateKey: "feedback-board" });
+  expect(view.container.textContent).toContain("Feedback board is ready.");
+  const open = [...view.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Open app",
+  )!;
+  await act(async () => open.click());
+  expect(navigations).toContainEqual(
+    expect.objectContaining({ params: expect.objectContaining({ appId: "app-9" }) }),
+  );
+  view.root.unmount();
+  // Not added here: it names the app and says so; nothing installs.
+  installedApps = [];
+  view = await render({ kind: "app", templateKey: "feedback-board" });
+  expect(view.container.textContent).toContain("Feedback board is no longer offered.");
+  expect(view.container.textContent).not.toContain("feedback-board");
+  expect(client.installAppPackage).not.toHaveBeenCalled();
+  view.root.unmount();
+  appTemplates = [];
+});
+
 test("a ready-made app: Turn on stays off until it is known whether the app is already here", async () => {
   appTemplates = [workSummary];
   context.accessContext = {

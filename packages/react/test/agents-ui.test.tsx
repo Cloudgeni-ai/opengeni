@@ -2551,6 +2551,25 @@ test("Ready-made is one sideways row; See all shows every one when the row can't
   }
 });
 
+test("one ready-made app fills the row, with no See all", async () => {
+  const client = Object.assign(fakeAgentsClient([]), {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <AvailableApps workspaceId={WORKSPACE_ID} installed={[]} />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelectorAll("[data-ready-made-app]").length).toBe(1);
+  expect(container.textContent).not.toContain("See all");
+  // Tiles grow into spare room, so a lone tile isn't left small at the start.
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../styles/connect.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.og-connection-catalog\[data-layout="row"\] > \* \{ flex:1 0 85%;/);
+});
+
 async function chooseOutcome(dialog: HTMLElement, title: string) {
   const card = [...dialog.querySelectorAll<HTMLElement>("[data-slot='choice-card']")].find(
     (entry) => entry.textContent?.includes(title),

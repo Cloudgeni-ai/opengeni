@@ -356,12 +356,12 @@ recorded export objects.
 `listAppTemplates`) lists ready-made apps: content files in
 `packages/core/src/app-templates/*.app.json` (schema `AppTemplate`: `key`,
 `name`, `description`, `team`, a `package` and `preview` sample records). A file that isn't a valid
-package, or whose package has problems, is skipped. Five ship, in this
-order: Work summary, Issue tracker, Incident log, Feedback board and Decision
-log. Each has a fixed `packageId` and a `packageVersion`; raising the version
+package, or whose package has problems, is skipped. One ships: Work summary
+(generic issue, incident, feedback and decision logs were removed; copies
+already added stay as ordinary apps and get no more updates). Each has a fixed
+`packageId` and a `packageVersion`; raising the version
 in the file offers the update to every app installed from it. Each keeps its
-records in Site Data, so it works right after it is added (Feedback board's
-votes are a `per_viewer` collection). **Work summary** comes with a
+records in Site Data, so it works right after it is added. **Work summary** comes with a
 `work-summary` Skill (what agents add and how) and a weekday "Update the work
 summary" automation, added off. The Apps page lists them under **Ready-made**, above **Your apps** and under the search bar (which filters both); it installs one
 through the ordinary install above, keyed `ready-made:<key>`. Install keys belong to the person and the package, so the
