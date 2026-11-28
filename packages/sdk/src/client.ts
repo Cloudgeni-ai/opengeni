@@ -734,6 +734,8 @@ import type {
   CreateOrganizationWorkspaceRequest,
   OrganizationInvitation,
   OrganizationAdministrationOverview,
+  OrganizationAdministrationOverviewQuery,
+  OrganizationWorkspaceAccessQuery,
   OrganizationMember,
   OrganizationRecoveryMutationResponse,
   OrganizationRecoveryOperationCommandRequest,
@@ -7517,13 +7519,50 @@ export class OpenGeniClient {
     );
   }
 
-  /** Canonical organization identity and every non-personal workspace access roster. */
+  /**
+   * Canonical organization identity, the role catalog, the number of shared
+   * (non-personal) workspaces, and one page of them in name order with one
+   * page of each access roster. Pass `nextCursor` back as `cursor` (with the
+   * same `query`) for the next page; `limit: 0` reads only the summary.
+   */
   async getOrganizationAdministrationOverview(
     organizationId: string,
+    options: OrganizationAdministrationOverviewQuery = {},
   ): Promise<OrganizationAdministrationOverview> {
+    const query = new URLSearchParams();
+    if (options.cursor) query.set("cursor", options.cursor);
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.query) query.set("query", options.query);
+    if (options.memberLimit !== undefined) query.set("memberLimit", String(options.memberLimit));
+    if (options.organizationMembershipId) {
+      query.set("organizationMembershipId", options.organizationMembershipId);
+    }
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
     return await this.requestJson<OrganizationAdministrationOverview>(
       "GET",
-      `/v1/organizations/${organizationId}/overview`,
+      `/v1/organizations/${organizationId}/overview${suffix}`,
+    );
+  }
+
+  /**
+   * One shared workspace with one page of its access roster. Pass
+   * `membersNextCursor` back as `memberCursor` for the roster's next page.
+   */
+  async getOrganizationWorkspace(
+    organizationId: string,
+    workspaceId: string,
+    options: OrganizationWorkspaceAccessQuery = {},
+  ): Promise<OrganizationWorkspaceAccess> {
+    const query = new URLSearchParams();
+    if (options.memberCursor) query.set("memberCursor", options.memberCursor);
+    if (options.memberLimit !== undefined) query.set("memberLimit", String(options.memberLimit));
+    if (options.organizationMembershipId) {
+      query.set("organizationMembershipId", options.organizationMembershipId);
+    }
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
+    return await this.requestJson<OrganizationWorkspaceAccess>(
+      "GET",
+      `/v1/organizations/${organizationId}/workspaces/${workspaceId}${suffix}`,
     );
   }
 

@@ -407,6 +407,7 @@ const client = {
         status: "active",
         authorizationRevision: 1,
         sharedWorkspaceAccess: [],
+        sharedWorkspaceCount: 0,
         revokedAt: null,
         createdAt: "2026-08-01T08:00:00.000Z",
         updatedAt: "2026-08-01T08:00:00.000Z",
@@ -423,7 +424,9 @@ const client = {
         updatedAt: "2026-08-01T08:00:00.000Z",
       },
       roles: [],
+      workspaceCount: 0,
       workspaces: [],
+      nextCursor: null,
     };
   },
   async listOrganizationInvitationsForOrganization() {

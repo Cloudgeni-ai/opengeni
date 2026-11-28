@@ -226,7 +226,7 @@ describe("workspace deletion reconciliation", () => {
     ).resolves.toBeUndefined();
   });
 
-  test("reconciles organization-admin deletion through the administration overview", async () => {
+  test("reconciles organization-admin deletion by reading the workspace itself", async () => {
     const mutationError = new OpenGeniApiError(503, "unavailable", {
       mutation: true,
       outcomeUnknown: true,
@@ -239,10 +239,13 @@ describe("workspace deletion reconciliation", () => {
           deleteOrganizationWorkspace: async () => {
             throw mutationError;
           },
-          getOrganizationAdministrationOverview: async () => {
+          getOrganizationWorkspace: async () => {
             reads += 1;
-            return { workspaces: [{ id: "remaining-workspace" }] };
+            throw new OpenGeniApiError(404, "organization resource not found");
           },
+          getOrganizationAdministrationOverview: async () => ({
+            workspaces: [{ id: "remaining-workspace" }],
+          }),
         },
         organizationId: "organization",
         workspaceId: "deleted-workspace",
@@ -251,7 +254,7 @@ describe("workspace deletion reconciliation", () => {
     expect(reads).toBe(1);
   });
 
-  test("confirms organization-admin deletion once the overview stops listing it", async () => {
+  test("confirms organization-admin deletion once the workspace reads as gone", async () => {
     const clock = recordingSleep();
     let reads = 0;
 
@@ -261,12 +264,14 @@ describe("workspace deletion reconciliation", () => {
           deleteOrganizationWorkspace: async () => {
             throw new TypeError("network failed");
           },
-          getOrganizationAdministrationOverview: async () => {
+          getOrganizationWorkspace: async () => {
             reads += 1;
-            return reads === 1
-              ? { workspaces: [{ id: "deleted-workspace" }, { id: "remaining-workspace" }] }
-              : { workspaces: [{ id: "remaining-workspace" }] };
+            if (reads === 1) return { id: "deleted-workspace" };
+            throw new OpenGeniApiError(404, "organization resource not found");
           },
+          getOrganizationAdministrationOverview: async () => ({
+            workspaces: [{ id: "remaining-workspace" }],
+          }),
         },
         organizationId: "organization",
         workspaceId: "deleted-workspace",
@@ -284,6 +289,7 @@ describe("workspace deletion reconciliation", () => {
       deleteOrganizationWorkspaceWithReconciliation({
         client: {
           deleteOrganizationWorkspace: async () => {},
+          getOrganizationWorkspace: async () => ({ id: "deleted-workspace" }),
           getOrganizationAdministrationOverview: async () => {
             reads += 1;
             return { workspaces: [{ id: "current-workspace" }] };
@@ -301,6 +307,7 @@ describe("workspace deletion reconciliation", () => {
       deleteOrganizationWorkspaceWithReconciliation({
         client: {
           deleteOrganizationWorkspace: async () => {},
+          getOrganizationWorkspace: async () => ({ id: "deleted-workspace" }),
           getOrganizationAdministrationOverview: async () => {
             throw new TypeError("network failed");
           },
@@ -321,6 +328,7 @@ describe("workspace deletion reconciliation", () => {
           deleteOrganizationWorkspace: async () => {
             throw mutationError;
           },
+          getOrganizationWorkspace: async () => ({ id: "target-workspace" }),
           getOrganizationAdministrationOverview: async () => ({
             workspaces: [{ id: "target-workspace" }],
           }),

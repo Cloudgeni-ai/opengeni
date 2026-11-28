@@ -816,6 +816,36 @@ private-session, and recovery operations remain managed-human-only. API keys,
 configured access, delegated bearers, services, and agents are rejected from
 the local exception.
 
+### Paged administration directory (1699)
+
+`GET /v1/organizations/:organizationId/overview` returns the organization, its
+role catalog, `workspaceCount` (every shared workspace) and one page of shared
+workspaces in name order, at most 200 (`limit`, 0 for the summary only).
+`nextCursor` reads the next page with the same `query`, a case-insensitive part
+of a workspace name. Each workspace carries `memberCount` and one page of its
+roster (`memberLimit`, default 100, at most 200); `organizationMembershipId`
+narrows every roster to one person. `GET
+/v1/organizations/:organizationId/workspaces/:workspaceId` reads one shared
+workspace and pages its roster with `memberCursor`; a Personal or unknown
+workspace is a 404. A cursor the server did not issue is a 422.
+
+Before migration 1699, `get_organization_administration_overview` returned
+every shared workspace and every roster in one response and refused the whole
+overview with SQLSTATE 54000 above 500 shared workspaces or 1000 access rows in
+one roster. Because the same function is the organization-administrator
+authority check for several routes, those routes failed for such an
+organization too. Migration 1699 keeps the function's name, signature and
+grants and replaces its body: each call reads one bounded page, taking the page
+request from the transaction-local setting `opengeni.organization_administration_page`
+(JSON), which it clears before anything else. With no setting it returns the
+first page, which stays within the old bounds, so the previous release keeps
+working during a rolling deploy. Authority-only callers request `limit: 0`.
+Migrations 1700 and 1701 add the indexes the pages seek on. The members list
+(`list_organization_administration_members`) previews at most 50 shared
+workspaces per member with `sharedWorkspaceCount`; its refusal above 1000
+members remains and maps to `422 limit_exceeded`. No designed size refusal is a
+500.
+
 ### Pre-registration invitations and signup convergence (0314)
 
 Migration `0314_unregistered_organization_invitations.sql` lets an owner or

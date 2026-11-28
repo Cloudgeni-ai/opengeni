@@ -76,6 +76,7 @@ import {
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
 import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
+import { useWorkspacePages } from "./workspace-pages";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Workspaces: every shared workspace, who is in it
@@ -133,6 +134,11 @@ function workspacesListKey(organizationId: string): string {
   return listSearchKey("organization-workspaces", organizationId);
 }
 
+/** Everyone with access to a workspace; its `members` may be the first page only. */
+function memberCount(workspace: OrganizationWorkspaceAccess): number {
+  return Math.max(workspace.memberCount ?? 0, workspace.members.length);
+}
+
 function youOf(directory: OrganizationDirectory) {
   return { subjectId: directory.identity.subjectId, label: directory.youLabel };
 }
@@ -181,7 +187,14 @@ function YourAccess({
   );
 }
 
-function PeopleStack({ members }: { members: readonly OrganizationWorkspaceAccessMember[] }) {
+function PeopleStack({
+  members,
+  count,
+}: {
+  members: readonly OrganizationWorkspaceAccessMember[];
+  /** Everyone with access; `members` may be only the first of them. */
+  count: number;
+}) {
   const directory = useOrganizationDirectory();
   const you = youOf(directory);
   const humans = members.filter((member) => member.principalKind === "human");
@@ -198,7 +211,7 @@ function PeopleStack({ members }: { members: readonly OrganizationWorkspaceAcces
         ))}
       </span>
       <span className="text-fg-muted tabular-nums">
-        {members.length} {members.length === 1 ? "person" : "people"}
+        {count} {count === 1 ? "person" : "people"}
       </span>
     </span>
   );
@@ -263,6 +276,10 @@ function WorkspacesList({
   const query = list.values.q;
   const setQuery = (q: string) => list.set({ q });
   const overview = directory.overview;
+  const complete = directory.workspacesComplete;
+  const filtered = query.trim().length > 0;
+  // A search over pages not all read yet goes to the server.
+  const search = useWorkspacePages(directory, query, {}, !complete && filtered);
   if (overview.error && !overview.value) {
     return (
       <ErrorMessage
@@ -283,7 +300,8 @@ function WorkspacesList({
     );
   }
   const workspaces = overview.value.workspaces;
-  if (workspaces.length === 0) {
+  const total = Math.max(overview.value.workspaceCount ?? 0, workspaces.length);
+  if (total === 0) {
     return (
       <EmptyState
         variant="page"
@@ -299,9 +317,21 @@ function WorkspacesList({
       />
     );
   }
-  const searchable = workspaces.length > WORKSPACE_SEARCH_THRESHOLD;
-  const shown = searchable ? filterWorkspacesByName(workspaces, query) : workspaces;
-  const filtered = searchable && query.trim().length > 0;
+  const searchable = total > WORKSPACE_SEARCH_THRESHOLD || !complete;
+  const searching = searchable && filtered;
+  const serverSearch = searching && !complete;
+  const shown = !searching
+    ? workspaces
+    : serverSearch
+      ? search.workspaces
+      : filterWorkspacesByName(workspaces, query);
+  const more = serverSearch
+    ? search.loading || search.complete
+      ? null
+      : { busy: search.loadingMore, load: search.loadMore }
+    : !searching && !complete
+      ? { busy: directory.loadingMoreWorkspaces, load: directory.loadMoreWorkspaces }
+      : null;
   return (
     <>
       {searchable ? (
@@ -314,14 +344,32 @@ function WorkspacesList({
               aria-label="Search workspaces"
             />
           </Toolbar>
-          {filtered ? (
+          {searching && !(serverSearch && search.loading) ? (
             <ToolbarSummary>
-              {shown.length} of {workspaces.length} workspaces
+              {serverSearch && !search.complete
+                ? `${shown.length}+ of ${total} workspaces`
+                : `${shown.length} of ${total} workspaces`}
+            </ToolbarSummary>
+          ) : !searching && !complete ? (
+            <ToolbarSummary>
+              {workspaces.length} of {total} workspaces
             </ToolbarSummary>
           ) : null}
         </div>
       ) : null}
-      {filtered && shown.length === 0 ? (
+      {serverSearch && search.error ? (
+        <ErrorMessage
+          variant="inline"
+          title="Couldn't search the workspaces."
+          {...apiErrorDetails(search.error)}
+        >
+          {userErrorTextWithoutReference(search.error)}
+        </ErrorMessage>
+      ) : serverSearch && search.loading ? (
+        <RowList columns={COLUMNS} label="Workspaces" busy flush>
+          <ListRowSkeleton count={3} />
+        </RowList>
+      ) : searching && shown.length === 0 ? (
         <EmptyState
           variant="page"
           icon={<SquareStackIcon />}
@@ -342,7 +390,7 @@ function WorkspacesList({
               leading={<LogoTile name={workspace.name} />}
               title={workspace.name}
               cells={{
-                people: <PeopleStack members={workspace.members} />,
+                people: <PeopleStack members={workspace.members} count={memberCount(workspace)} />,
                 access: <YourAccess workspace={workspace} onJoin={() => setJoining(workspace)} />,
                 created: <RelativeTime date={workspace.createdAt} format="date" />,
               }}
@@ -352,6 +400,22 @@ function WorkspacesList({
           ))}
         </RowList>
       )}
+      {more ? (
+        <div className="pt-3">
+          <RowButton
+            disabled={more.busy}
+            onClick={() =>
+              void more.load().catch((error: unknown) =>
+                toast.error("Couldn't show more workspaces", {
+                  description: userErrorText(error),
+                }),
+              )
+            }
+          >
+            {more.busy ? "Loading…" : "Show more workspaces"}
+          </RowButton>
+        </div>
+      ) : null}
       {joining ? (
         <JoinDialog
           workspace={joining}
@@ -455,15 +519,29 @@ function AddPeople({
         if (!member) return;
         setValue(id);
         setSaving(true);
-        void directory
-          .setWorkspaceRole({
-            workspaceId: workspace.id,
-            organizationMembershipId: member.id,
-            role: "member",
-            current: null,
+        // With part of the roster shown, they may already have access: never
+        // replace a role they hold with Member.
+        const alreadyIn = workspace.membersNextCursor
+          ? directory
+              .readWorkspace(workspace.id, { organizationMembershipId: member.id, memberLimit: 1 })
+              .then((found) => (found?.members.length ?? 0) > 0)
+          : Promise.resolve(false);
+        void alreadyIn
+          .then(async (hasAccess) => {
+            if (hasAccess) return false;
+            await directory.setWorkspaceRole({
+              workspaceId: workspace.id,
+              organizationMembershipId: member.id,
+              role: "member",
+              current: null,
+            });
+            return true;
           })
           .then(
-            () => toast.success(`Added ${memberName(member)} to ${workspace.name} as a member`),
+            (added) =>
+              added
+                ? toast.success(`Added ${memberName(member)} to ${workspace.name} as a member`)
+                : toast.info(`${memberName(member)} already has access to ${workspace.name}`),
             (error: unknown) =>
               toast.error(`Couldn't add ${memberName(member)}`, {
                 description: userErrorText(error),
@@ -485,25 +563,40 @@ function WorkspacePage({ workspaceId, nav }: { workspaceId: string; nav: Organiz
   const [renameOpen, setRenameOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
+  const [loadingMorePeople, setLoadingMorePeople] = useState(false);
   const slackAgents = useWorkspaceSlackAgentNames(directory, workspaceId, deleteOpen);
   const back = {
     label: "Workspaces",
     onClick: () => nav.openSection("workspaces"),
   };
   const overview = directory.overview.value;
-  const workspace = overview?.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
+  const listed = overview?.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
+  // A workspace beyond the loaded pages, or with more people than its row
+  // holds, is read on its own with its roster.
+  const detail = directory.workspaceDetail(workspaceId);
+  const needsDetail =
+    overview !== null &&
+    (listed ? Boolean(listed.membersNextCursor) : !directory.workspacesComplete);
+  const { loadWorkspaceDetail } = directory;
+  const detailRequested = detail !== null;
+  useEffect(() => {
+    if (needsDetail && !detailRequested) void loadWorkspaceDetail(workspaceId);
+  }, [detailRequested, loadWorkspaceDetail, needsDetail, workspaceId]);
+  const workspace = detail?.value ?? listed;
+  const readingDetail = needsDetail && (!detail || detail.loading);
 
-  if (!overview) {
+  if (!overview || (!workspace && (readingDetail || detail?.error))) {
+    const error = directory.overview.error ?? detail?.error ?? null;
     return (
       <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
-        {directory.overview.error ? (
+        {error && !(overview && readingDetail) ? (
           <ErrorMessage
             variant="inline"
             title="Couldn't load this workspace."
             action={<RowButton onClick={() => void directory.reload()}>Try again</RowButton>}
-            {...apiErrorDetails(directory.overview.error)}
+            {...apiErrorDetails(error)}
           >
-            {userErrorTextWithoutReference(directory.overview.error)}
+            {userErrorTextWithoutReference(error)}
           </ErrorMessage>
         ) : (
           <DetailSkeleton />
@@ -529,7 +622,8 @@ function WorkspacePage({ workspaceId, nav }: { workspaceId: string; nav: Organiz
   const members = accessMembers(directory, workspace);
   const canOpen = directory.singleUser || directory.accessibleWorkspaceIds.has(workspace.id);
   const byId = new Map(workspace.members.map((member) => [member.membershipId, member]));
-  const peopleLine = `${workspace.members.length} ${workspace.members.length === 1 ? "person" : "people"}`;
+  const people = memberCount(workspace);
+  const peopleLine = `${people} ${people === 1 ? "person" : "people"}`;
 
   const changeRole = async (member: AccessMember<WorkspaceRoleId>, role: WorkspaceRoleId) => {
     const current = byId.get(member.id);
@@ -689,6 +783,28 @@ function WorkspacePage({ workspaceId, nav }: { workspaceId: string; nav: Organiz
               }}
             />
           </div>
+          {detail?.value?.membersNextCursor ? (
+            <div className="pt-3">
+              <RowButton
+                disabled={loadingMorePeople}
+                onClick={() => {
+                  setLoadingMorePeople(true);
+                  void directory
+                    .loadMoreWorkspaceMembers(workspace.id)
+                    .catch((error: unknown) =>
+                      toast.error("Couldn't show more people", {
+                        description: userErrorText(error),
+                      }),
+                    )
+                    .finally(() => setLoadingMorePeople(false));
+                }}
+              >
+                {loadingMorePeople
+                  ? "Loading…"
+                  : `Show more people (${workspace.members.length} of ${people})`}
+              </RowButton>
+            </div>
+          ) : null}
         </DetailSection>
       </DetailPageBody>
       <RenameWorkspaceDialog workspace={workspace} open={renameOpen} onOpenChange={setRenameOpen} />
@@ -700,8 +816,8 @@ function WorkspacePage({ workspaceId, nav }: { workspaceId: string; nav: Organiz
         confirmPlaceholder="Type the workspace name"
         title={`Delete ${workspace.name}?`}
         consequences={[
-          workspace.members.length > 0
-            ? `${peopleLine} ${workspace.members.length === 1 ? "loses" : "lose"} access.`
+          people > 0
+            ? `${peopleLine} ${people === 1 ? "loses" : "lose"} access.`
             : "Nobody has access to it right now.",
           "Its chats, files, automations, agents and knowledge are deleted.",
           ...(slackAgents.length > 0
@@ -841,11 +957,18 @@ function NewWorkspacePage({
           setError("Name the workspace.");
           return false;
         }
-        if (
-          directory.overview.value?.workspaces.some(
-            (workspace) => workspace.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase(),
-          )
-        ) {
+        const sameName = (workspace: { name: string }) =>
+          workspace.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase();
+        // Pages not all read: ask the server for workspaces with that name.
+        const taken =
+          directory.overview.value?.workspaces.some(sameName) ||
+          (!directory.workspacesComplete &&
+            (
+              await directory
+                .readWorkspacePage({ query: trimmed, memberLimit: 0 })
+                .catch(() => null)
+            )?.workspaces.some(sameName));
+        if (taken) {
           setError(`There's already a workspace called ${trimmed}.`);
           return false;
         }
