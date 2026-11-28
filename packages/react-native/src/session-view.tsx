@@ -34,7 +34,9 @@ import type {
 import {
   isAgentWorkHumanInput,
   isStaticToolRow,
+  sandboxCommandExitCode,
   sessionStatusItemDisplayStatus,
+  stringifyPayload,
   type SessionDisplayStatus,
 } from "@opengeni/react/timeline-model";
 import { NativeToolCallRowProvider, useNativeToolRowsHere } from "./timeline/tool-rows";
@@ -649,9 +651,16 @@ function TimelineRow({
   theme: OpenGeniNativeTheme;
 }) {
   if (item.kind === "turn-steps") return <TurnStepsAction item={item} theme={theme} />;
-  if (item.kind === "tool-call" && renderTool) {
-    const rendered = renderTool(item, { compact: compactActivity, labels, theme });
-    if (rendered !== null && rendered !== undefined) return <>{rendered}</>;
+  if (item.kind === "tool-call") {
+    return (
+      <SessionToolCallRow
+        compact={compactActivity}
+        item={item}
+        labels={labels}
+        renderTool={renderTool}
+        theme={theme}
+      />
+    );
   }
 
   if (item.kind === "user-message" || item.kind === "agent-message") {
@@ -726,20 +735,6 @@ function TimelineRow({
     return <SessionStatusRow item={item} labels={labels} theme={theme} />;
   }
 
-  if (item.kind === "tool-call") {
-    return (
-      // Marked as a tool call, so the host's `toolRows` applies to it.
-      <NativeToolCallRowProvider value={true}>
-        <NativeActivityDisclosure
-          compact={compactActivity}
-          item={item}
-          labels={labels}
-          theme={theme}
-        />
-      </NativeToolCallRowProvider>
-    );
-  }
-
   if (isActivityItem(item)) {
     return (
       <NativeActivityDisclosure
@@ -782,6 +777,36 @@ function TimelineRow({
   );
 }
 
+/**
+ * One tool call's row in the session view, from the host's `renderTool` or the
+ * built-in disclosure. Marked as a tool call, so the host's `toolRows` applies
+ * to either (a custom row built on `ActivityDisclosure` follows it too).
+ */
+export function SessionToolCallRow({
+  compact,
+  item,
+  labels,
+  renderTool,
+  theme,
+}: {
+  compact: boolean;
+  item: ToolCallItem;
+  labels: OpenGeniNativeLabels;
+  renderTool?: NativeToolRenderer | undefined;
+  theme: OpenGeniNativeTheme;
+}) {
+  const rendered = renderTool?.(item, { compact, labels, theme });
+  return (
+    <NativeToolCallRowProvider value={true}>
+      {rendered !== null && rendered !== undefined ? (
+        rendered
+      ) : (
+        <NativeActivityDisclosure compact={compact} item={item} labels={labels} theme={theme} />
+      )}
+    </NativeToolCallRowProvider>
+  );
+}
+
 function NativeActivityDisclosure({
   compact,
   item,
@@ -794,9 +819,17 @@ function NativeActivityDisclosure({
   theme: OpenGeniNativeTheme;
 }) {
   const presentation = nativeActivityPresentation(item, labels);
-  // Under `toolRows="static"` a tool-call row that shows no failure never opens.
+  // Under `toolRows="static"` a tool-call row that shows no failure never
+  // opens. A command that exited non-zero shows one even when it completed.
+  const exitCode =
+    item.kind === "tool-call" && item.output !== undefined
+      ? sandboxCommandExitCode(
+          typeof item.output === "string" ? item.output : stringifyPayload(item.output),
+        )
+      : null;
   const staticRow = isStaticToolRow(useNativeToolRowsHere(), {
     failed: presentation.tone === "failed",
+    chipTone: exitCode != null && exitCode !== 0 ? "bad" : undefined,
   });
   const [openState, setOpen] = useState(presentation.expandedByDefault);
   const open = openState && !staticRow;
