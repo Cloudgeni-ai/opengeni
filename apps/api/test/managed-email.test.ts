@@ -133,6 +133,27 @@ describe("managed email failure diagnostics", () => {
     expect(observability.lines[0]!.message).toContain("set OPENGENI_EMAIL_FROM");
   });
 
+  test("a free-form provider error name never reaches the log", async () => {
+    const freeForm = "Refused for person@recipient.test because PRIVATE_RESET_TOKEN ".repeat(4);
+    answerResendWith(422, { statusCode: 422, name: freeForm, message: "refused" });
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(
+      resendSettings({ emailFrom: "auth@example.test" }),
+      observability,
+    );
+
+    expect(await transport.send(resetMessage("auth@example.test"))).toEqual({
+      status: "failed",
+      errorClass: "provider_refused",
+    });
+
+    expect(observability.lines).toHaveLength(1);
+    expect(observability.lines[0]!.attributes).not.toHaveProperty("providerErrorName");
+    expect(observability.lines[0]!.message).toContain("Resend answered 422 without an error name");
+    expectNoSecrets(JSON.stringify(observability.lines[0]));
+    expect(JSON.stringify(observability.lines[0]).toLowerCase()).not.toContain("recipient");
+  });
+
   test("an ambiguous provider answer and a lost connection log outcome_unknown", async () => {
     const observability = recordingObservability();
     const transport = createManagedEmailTransport(

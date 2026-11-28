@@ -10,6 +10,7 @@ import { Resend } from "resend";
 
 const CAPTURE_MAX_MESSAGES = 250;
 const CAPTURE_TTL_MS = 15 * 60 * 1000;
+const PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 /** Where managed email reports misconfiguration and failed deliveries. */
 export type ManagedEmailObservability = Pick<
@@ -189,7 +190,12 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
           Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
             ? statusCode
             : null,
-        errorName: typeof result.error.name === "string" ? result.error.name : null,
+        // Provider-controlled text: only an identifier-shaped name is kept.
+        errorName:
+          typeof result.error.name === "string" &&
+          PROVIDER_ERROR_NAME_PATTERN.test(result.error.name)
+            ? result.error.name
+            : null,
       };
       return {
         result: clearProviderRefusal(statusCode)
@@ -310,10 +316,8 @@ function clearProviderRefusal(statusCode: number): boolean {
 }
 
 function boundedErrorClass(value: string, fallback: string): string {
-  const normalized = value
-    .trim()
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9_-]+/g, "_")
-    .slice(0, 64);
-  return normalized || fallback;
+  // Provider-controlled text becomes an errorClass only when it is an
+  // identifier, so free-form text never reaches delivery rows or logs.
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return PROVIDER_ERROR_NAME_PATTERN.test(trimmed) ? trimmed.toLowerCase() : fallback;
 }
