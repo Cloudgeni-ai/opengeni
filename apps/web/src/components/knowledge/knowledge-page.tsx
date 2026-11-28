@@ -30,6 +30,7 @@ import {
 } from "@opengeni/react/app/lib/permissions";
 import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import { useListSearch } from "@opengeni/react/app/lib/list-search";
+import { useLocation } from "@opengeni/react/app/lib/navigation";
 
 import { errorText, useArchiveKnowledge } from "./knowledge-data";
 import { AddKnowledgePage, EntryEditPage, EntryPage, NewCollectionDialog } from "./knowledge-entry";
@@ -60,6 +61,7 @@ import {
   entrySearch,
   keepAgentContext,
   knowledgeLibraryKey,
+  parseKnowledgeSearch,
   showsLibraryList,
   useKnowledgeNavigation,
   type KnowledgeSearch,
@@ -122,8 +124,12 @@ export function KnowledgePage({
   const fromAgent = useAgent(workspaceId, fromAgentId).agent ?? null;
   // The Library's search and filters are the address's, so Back (the
   // browser's or a back link) from an entry finds them again.
+  // Whether the list shows is read from the same address the hook reads: the
+  // router moves its location a render before the route's search follows, and
+  // in that render an entry's address must not count as an empty Library.
+  const location = useLocation();
   const librarySearch = useListSearch(knowledgeLibraryKey(workspaceId), LIBRARY_SEARCH_PARAMS, {
-    active: showsLibraryList(search),
+    active: showsLibraryList(parseKnowledgeSearch(location.search)),
   });
   const library = libraryViewFromSearch(librarySearch.values);
   const setLibraryValues = librarySearch.set;

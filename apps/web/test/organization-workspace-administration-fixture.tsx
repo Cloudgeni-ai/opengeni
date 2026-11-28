@@ -1,3 +1,4 @@
+import "../src/navigation-host";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import {
   createHashHistory,

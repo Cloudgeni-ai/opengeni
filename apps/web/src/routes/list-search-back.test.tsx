@@ -5,8 +5,14 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 
 import workSummary from "../../../../packages/core/src/app-templates/work-summary.app.json";
-import issueTracker from "../../../../packages/core/src/app-templates/issue-tracker.app.json";
-import incidentLog from "../../../../packages/core/src/app-templates/incident-log.app.json";
+
+// A second ready-made app, so a search can hide one and keep the other.
+const incidentLog = {
+  ...workSummary,
+  key: "incident-log",
+  name: "Incident log",
+  description: "Incidents and what was done about them.",
+};
 
 GlobalRegistrator.register({ url: "https://app.example.test" });
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -82,7 +88,7 @@ const known: Record<string, unknown> = {
     return { items: apps.filter((each) => each.title.toLowerCase().includes(q)), nextCursor: null };
   },
   listAppPackageStatus: async () => [],
-  listAppTemplates: async () => [workSummary, issueTracker, incidentLog],
+  listAppTemplates: async () => [workSummary, incidentLog],
   catalogAssetUrl: () => "",
 };
 const client = new Proxy(known, {
