@@ -18,6 +18,7 @@ import {
   useEmbeddedBrowserInteraction,
 } from "../session-context";
 import { isNonRetryableInteractionError } from "../lib/interaction-errors";
+import { orderBrowserTargets, replaceBrowserTarget } from "./browser-target-order";
 import { usePageLiveActivity } from "./internal";
 import { useOpenGeniText } from "../messages/runtime";
 
@@ -966,7 +967,7 @@ export function useBrowserSession(options: UseBrowserSessionOptions): UseBrowser
 
   return {
     session: visible.session,
-    targets: visible.targets,
+    targets: orderBrowserTargets(visible.targets, visible.session),
     selectedTarget:
       visible.targets.find((target) => target.id === visible.selectedTargetId) ?? null,
     observation: visible.observation,
@@ -1016,9 +1017,7 @@ function chooseTarget(
 }
 
 function replaceTarget(targets: readonly BrowserTarget[], target: BrowserTarget): BrowserTarget[] {
-  const next = targets.filter((candidate) => candidate.id !== target.id);
-  next.push(target);
-  return next.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return replaceBrowserTarget(targets, target);
 }
 
 function sameObservationTarget(
