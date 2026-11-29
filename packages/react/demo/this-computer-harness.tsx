@@ -270,6 +270,16 @@ function Board() {
             rationale="I can sort the files in your Downloads folder directly on your computer."
           />
         </Tile>
+        <Tile title="web: install steps">
+          <ThisComputerCard
+            productName="Acme"
+            machines={[]}
+            downloads={[{ label: "Download Acme", url: "https://example.com/download" }]}
+            openAppUrl="acme://open"
+            stepKey="demo-install-steps"
+            rationale="I can sort the files in your Downloads folder directly on your computer."
+          />
+        </Tile>
       </div>
     </div>
   );
