@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import {
   CLAUDE_DEFAULT_CONNECTION_MODEL_IDS,
   environmentsEncryptionKeyBytes,
@@ -210,11 +211,11 @@ export async function withOrganizationProviderAdministrator<T>(
     { accountId: input.organizationId, workspaceId: null },
     async (scopedDb) => {
       await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      await scopedDb.execute(sql`
-        select get_organization_administration_overview(
-          ${input.organizationId}::uuid, ${input.actorSubjectId}
-        )
-      `);
+      await assertOrganizationAdministrationAuthority(
+        scopedDb,
+        input.organizationId,
+        input.actorSubjectId,
+      );
       return await use(scopedDb);
     },
   );

@@ -4338,7 +4338,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "id": "getOrganizationAdministrationOverview",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/overview",
-    "request": [],
+    "request": [
+      "OrganizationAdministrationOverviewQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "memberLimit",
+      "organizationMembershipId",
+      "query"
+    ],
     "response": [
       "OrganizationAdministrationOverview"
     ]
@@ -4557,6 +4566,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "OrganizationWebhook"
+    ]
+  },
+  {
+    "id": "getOrganizationWorkspace",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/workspaces/:workspaceId",
+    "request": [
+      "OrganizationWorkspaceAccessQuery"
+    ],
+    "query": [
+      "memberCursor",
+      "memberLimit",
+      "organizationMembershipId"
+    ],
+    "response": [
+      "OrganizationWorkspaceAccess"
     ]
   },
   {

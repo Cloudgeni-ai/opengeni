@@ -1125,12 +1125,10 @@ describe("the organization access editor for a workspace-managed Codex account",
   function editor() {
     coreRoutes();
     mock("assertOrganizationCodexAdministrator", async () => undefined);
-    mock("getOrganizationAdministrationOverview", async () => ({
-      workspaces: [
-        { id: WS, name: "Research" },
-        { id: MANAGER, name: "Platform" },
-      ],
-    }));
+    mock("listAllOrganizationAdministrationWorkspaces", async () => [
+      { id: WS, name: "Research" },
+      { id: MANAGER, name: "Platform" },
+    ]);
     const member = (id: string, subjectId: string, status = "active") => ({
       id,
       organizationId: ACCOUNT,
@@ -1411,9 +1409,7 @@ describe("the organization account list's wire shape", () => {
 describe("the organization access editor for an organization API key", () => {
   test("offers Personal workspaces for every organization key, like a subscription", async () => {
     mock("assertOrganizationCodexAdministrator", async () => undefined);
-    mock("getOrganizationAdministrationOverview", async () => ({
-      workspaces: [{ id: WS, name: "Research" }],
-    }));
+    mock("listAllOrganizationAdministrationWorkspaces", async () => [{ id: WS, name: "Research" }]);
     mock("listOrganizationModelProviderCustomModels", async () => []);
     const read = mock("getModelConnectionAccess", async () => ({
       allowedModels: null,

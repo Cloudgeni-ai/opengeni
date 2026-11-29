@@ -8,7 +8,8 @@ import {
   WorkspaceRealtimeVoicePatch,
   WorkspaceSessionDefaults,
 } from "@opengeni/contracts";
-import { eq, sql } from "drizzle-orm";
+import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
+import { eq } from "drizzle-orm";
 
 import { type Database, setSubjectRlsContext, withRlsContext } from "./database";
 import * as schema from "./schema";
@@ -87,11 +88,11 @@ async function withOrganizationAdministrator<T>(
     async (scopedDb) => {
       await setSubjectRlsContext(scopedDb, input.actorSubjectId);
       // Raises 42501 unless the actor is an active owner or admin.
-      await scopedDb.execute(sql`
-        select get_organization_administration_overview(
-          ${input.organizationId}::uuid, ${input.actorSubjectId}
-        )
-      `);
+      await assertOrganizationAdministrationAuthority(
+        scopedDb,
+        input.organizationId,
+        input.actorSubjectId,
+      );
       return await use(scopedDb);
     },
   );

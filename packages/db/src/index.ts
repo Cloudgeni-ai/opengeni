@@ -1561,7 +1561,8 @@ import { VIEWER_ONLY_OPEN_SESSION_STATUSES } from "./sandbox-viewer-only-drain";
 export * from "./organization-membership-lifecycle";
 import {
   assertActiveManagedHumanOrganizationMembership,
-  getOrganizationAdministrationOverview,
+  assertOrganizationAdministrationAuthority,
+  listAllOrganizationAdministrationWorkspaces,
 } from "./organization-membership-lifecycle";
 // Deliberately NOT `export *`: `accountIdInRlsScope` is an internal convenience
 // for seams already inside an RLS scope, and publishing it would put a helper
@@ -27347,12 +27348,11 @@ async function withOrganizationCodexAdministrator<T>(
         subjectId: input.actorSubjectId,
       });
       if (!accountAdministrator) {
-        await scopedDb.execute(sql`
-          select get_organization_administration_overview(
-            ${input.organizationId}::uuid,
-            ${input.actorSubjectId}
-          )
-        `);
+        await assertOrganizationAdministrationAuthority(
+          scopedDb,
+          input.organizationId,
+          input.actorSubjectId,
+        );
       }
       return await use(scopedDb);
     },
@@ -27425,14 +27425,17 @@ export async function resolveOrganizationCodexRedemptionWorkspace(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
 ): Promise<string | null> {
-  const { workspaces } = await getOrganizationAdministrationOverview(db, input);
+  // Each workspace's roster holds only the actor's own access.
+  const workspaces = await listAllOrganizationAdministrationWorkspaces(db, {
+    ...input,
+    memberLimit: 1,
+    subjectId: input.actorSubjectId,
+  });
   const ordered = [...workspaces].sort(
     (left, right) =>
       left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
   );
-  const own = ordered.find((workspace) =>
-    workspace.members.some((member) => member.subjectId === input.actorSubjectId),
-  );
+  const own = ordered.find((workspace) => workspace.members.length > 0);
   return (own ?? ordered[0])?.id ?? null;
 }
 

@@ -2054,7 +2054,11 @@ describe("One Models page for the organization and the workspace", () => {
       // The label says it; no description restating it.
       expect(text).not.toContain("It's all of them or none.");
       // Admins only ever see shared workspaces here, never someone's Personal one.
-      expect(client.getOrganizationAdministrationOverview).toHaveBeenCalledWith("organization-a");
+      // Read page by page without access rosters.
+      expect(client.getOrganizationAdministrationOverview).toHaveBeenCalledWith("organization-a", {
+        limit: 200,
+        memberLimit: 0,
+      });
     } finally {
       await cleanup(view);
     }
