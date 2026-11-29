@@ -68,8 +68,11 @@ Clients keep their own retry budget and honour the passed-on headers.
 
 ## Models
 
-An organization owner or admin adds the embeddings model or deployment as an
-organization custom model with `kind: "embedding"`:
+An organization owner or admin adds the embeddings model or deployment in
+Organization settings › Models: open OpenAI or Azure OpenAI, choose
+**Embeddings** above the add field, and enter the model id or deployment name.
+That saves an organization custom model with `kind: "embedding"`, the same as
+this signed-in request:
 
 ```http
 POST /v1/organizations/{organizationId}/model-providers/azure_openai/custom-models
