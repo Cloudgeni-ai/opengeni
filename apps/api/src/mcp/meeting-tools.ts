@@ -393,6 +393,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           return {
             id: recording.id,
             title: recording.title,
+            named: recording.titleSource !== "default",
             startedAt: recording.startedAt,
             duration: formatMeetingTimestamp(recording.durationMilliseconds),
             status: meetingStatus(recording),
@@ -979,6 +980,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     return {
       id: recording.id,
       title: recording.title,
+      named: recording.titleSource !== "default",
       startedAt: recording.startedAt,
       duration: formatMeetingTimestamp(recording.durationMilliseconds),
       status: meetingStatus(recording),

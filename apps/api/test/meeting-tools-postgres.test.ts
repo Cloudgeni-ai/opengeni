@@ -16,6 +16,7 @@ import {
   ensureManagedAccessForUser,
   finalizeRecording,
   getRecording,
+  importRecordingTranscript,
   listRecordingNotes,
   markRecordingChunksUploaded,
   rememberEndUserLabel,
@@ -547,6 +548,58 @@ describe("meeting tools", () => {
       }),
     ).toMatchObject({ saved: true, titleUsed: true });
     expect((await titleOf(long)).title.length).toBeLessThanOrEqual(300);
+  });
+
+  test("search and read say whether a meeting has a name of its own, recorded or imported", async () => {
+    if (!client) return;
+    const scope = await fixture();
+    const tools = toolsFor(scope.grantFor(scope.owner));
+    const recorded = await scope.meeting({ visibility: "workspace" });
+    // A transcript imported without a title is named after when it started,
+    // as a recorded meeting nobody named is.
+    const imported = crypto.randomUUID();
+    await importRecordingTranscript(client.db, {
+      ...scope.actor,
+      accountId: scope.accountId,
+      recordingId: imported,
+      versionId: crypto.randomUUID(),
+      startedAt: new Date("2026-11-29T09:15:00Z"),
+      visibility: "workspace",
+      segments: [{ startMilliseconds: 0, endMilliseconds: 4_000, speaker: "Kari", text: "Hi." }],
+    });
+    expect(await getRecording(client.db, { ...scope.actor, recordingId: imported })).toMatchObject({
+      title: "Recording 2026-11-29 09:15 UTC",
+      titleSource: "default",
+    });
+    const budget = await scope.meeting({ title: "Budget", visibility: "workspace" });
+
+    const found = await tools("meetings_search", {});
+    const namedIn = (id: string) =>
+      found.meetings.find((meeting: { id: string }) => meeting.id === id);
+    expect(namedIn(recorded)).toMatchObject({ named: false });
+    expect(namedIn(imported)).toMatchObject({
+      title: "Recording 2026-11-29 09:15 UTC",
+      named: false,
+    });
+    expect(namedIn(budget)).toMatchObject({ title: "Budget", named: true });
+    // It comes right after the title.
+    expect(Object.keys(namedIn(budget)).slice(0, 3)).toEqual(["id", "title", "named"]);
+    const read = (await tools("meeting_read", { meetingId: imported })).meeting;
+    expect(read).toMatchObject({ named: false });
+    expect(Object.keys(read).slice(0, 3)).toEqual(["id", "title", "named"]);
+
+    expect(
+      await tools("meeting_update", { meetingId: imported, title: "Crane day" }),
+    ).toMatchObject({ updated: true, title: "Crane day" });
+    expect((await tools("meeting_read", { meetingId: imported })).meeting).toMatchObject({
+      title: "Crane day",
+      named: true,
+    });
+    expect(
+      (await tools("meetings_search", { query: "Crane" })).meetings.map(
+        (meeting: { id: string; named: boolean }) => [meeting.id, meeting.named],
+      ),
+    ).toEqual([[imported, true]]);
   });
 
   test("the person's own Only me meetings from their other workspaces of the organization, never another organization's", async () => {

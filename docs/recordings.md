@@ -1104,6 +1104,9 @@ newer save answers `notes_changed`. The meeting page shows notes an agent's
 chat saved as "Written by an agent".
 
 Every meeting `meetings_search` and `meeting_read` return carries
+`named` right after its `title` (false while the title is still the default
+"Recording <date> UTC" nobody chose, true once a person, calendar event,
+conversation or app named it) and
 `link: "meeting:<id>"`, and agents link a meeting for the person as
 `[its title](meeting:<id>)`. The link names no workspace: it opens in the
 conversation's workspace, whose meeting page shows the same meetings the
