@@ -84,7 +84,7 @@ export function siteVisualDefects(options: SiteVisualCheckOptions = {}): SiteVis
     return s.length > 48 ? s.slice(0, 47) + "…" : s;
   };
   const visible = (el: Element) => {
-    if (el.closest("[hidden],[aria-hidden=true] .og-tip,.og-tip[hidden]")) return false;
+    if (el.closest("[hidden]")) return false;
     const st = getComputedStyle(el);
     if (st.visibility === "hidden" || st.display === "none" || Number(st.opacity) === 0)
       return false;
@@ -443,7 +443,8 @@ export function siteDashboardFindings(): SiteDashboardFinding[] {
   for (const el of document.querySelectorAll(headings)) {
     if (!shown(el)) continue;
     const t = (el.textContent || "").trim().replace(/\s+/g, " ");
-    if (t.split(" ").length > 8 || /[;.!]$|; /.test(t))
+    const n = t.split(" ").length;
+    if (n > 8 || /; /.test(t) || (n >= 4 && /[.!]$/.test(t)))
       out.push({ rule: "sentence-heading", where: where(el), detail: t.slice(0, 80) });
   }
   for (const row of document.querySelectorAll(".og-kpis")) {
@@ -470,7 +471,7 @@ export type SiteStyleFinding = {
   declaration: string;
 };
 
-/** The text sizes of the Opengeni look, in rem (12, 13, 14, 16, 18, 20, 24, 28, 32px). */
+/** Text sizes an app may use, in rem (12, 13, 14, 16, 18, 20, 24, 28, 32px): the kit's tokens (12–28px) plus 18, 24 and 32px for an app's own display text. */
 export const SITE_UI_FONT_SCALE_REM = [0.75, 0.8125, 0.875, 1, 1.125, 1.25, 1.5, 1.75, 2] as const;
 /** Spacing steps in px (padding, margin, gap). */
 export const SITE_UI_SPACE_SCALE_PX = [

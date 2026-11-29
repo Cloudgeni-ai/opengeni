@@ -559,7 +559,7 @@ nothing on its own; it defines:
 `siteVisualDefects()` runs in the rendered page (for example through
 Playwright's `page.evaluate`) and lists sideways scrolling, cut-off,
 overlapping or tiny text, low contrast, small touch targets and uneven cards
-or spacing; `siteDashboardFindings()`, also run in the page, lists what
+or spacing; `siteDashboardFindings()`, also run in the page, lists heuristically what
 makes a dashboard slow to read: prose in the first screen, headings written
 as sentences, more than six KPIs in a row, line charts with more than five
 unhighlighted series and tables showing more than 15 rows;
@@ -580,9 +580,9 @@ an installed design Skill, still come first.
 and date formats (`og.fmt`), KPI cards (`og.kpis`), horizontal bars
 (`og.bars`), line and scatter charts (`og.line`, `og.scatter`) and a sortable
 table (`og.table`). A KPI with `trend` draws a sparkline under its value,
-and a money KPI of 10,000 or more reads compact (`$69.3K`) unless its format
-sets `compact: false`. A line chart labels each x-axis value once (hourly
-points under day labels), and a table of more than 15 rows opens at 10 behind
+and a money KPI of 10,000 or more reads compact (`$69.3K`, the exact figure
+on hover) unless its format sets `compact: false`. A line chart labels a run
+of points sharing one x-axis label once (hours under their day), and a table of more than 25 rows opens at 15 behind
 Show all unless it sets `limit` (`false` shows every row). They draw with the classes above, size themselves to their
 container, follow the theme and show an empty state for empty data. The path
 is reserved and served like the stylesheet; inside Opengeni

@@ -89,10 +89,10 @@
       });
       const kinds = ["VM", "Database", "Storage", "Cache", "Queue"];
       og.table("#resources", {
-        rows: Array.from({ length: 24 }, (_, i) => ({
+        rows: Array.from({ length: 40 }, (_, i) => ({
           name: `resource-${String(i + 1).padStart(2, "0")}`,
           kind: kinds[i % kinds.length],
-          cost: 2400 - i * 90,
+          cost: 4000 - i * 90,
           change: ((i * 37) % 21) - 10,
         })),
         columns: [

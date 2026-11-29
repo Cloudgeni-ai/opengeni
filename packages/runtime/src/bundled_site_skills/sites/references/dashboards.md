@@ -35,7 +35,7 @@ this page takes precedence over general layout advice.
 | `og.bars(el, {data, label, value or series, format, highlight, ci, sort})` | Comparing categories: sorted horizontal bars with values at the ends; negatives diverge from zero. `ci: [lowKey, highKey]` draws intervals. |
 | `og.line(el, {data, x, y or series, format, refs, zero, area})` | Change over time; `refs: [{value, label}]` for targets and limits. |
 | `og.scatter(el, {data, x, y, label, group, xFormat, yFormat, xLabel, yLabel, better, highlight, ci})` | Trade-offs such as cost against quality; `better: {x: "lower", y: "higher"}` marks the good corner. |
-| `og.table(el, {rows, columns: [{key, label, format, better, bar, optional}], sort, highlight, limit})` | Exact values: sortable, numbers right-aligned, best value bold, `optional` columns hidden on phones; over 15 rows open at 10 behind Show all (`limit` sets the count, `false` shows all). |
+| `og.table(el, {rows, columns: [{key, label, format, better, bar, optional}], sort, highlight, limit})` | Exact values: sortable, numbers right-aligned, best value bold, `optional` columns hidden on phones; over 25 rows open at 15 behind Show all (`limit` sets the count, `false` shows all). |
 
 - Formats: `"num"`, `"int"`, `"compact"`, `"money"` (`{type: "money", currency: "EUR"}`), `"pct"` (already in percent), `"ratio"` (0–1), `"ms"`, `"minutes"`, `"date"`, `"month"`, `"time"` or a function. `og.fmt.<name>(value)` formats your own text; `og.fmt.delta(value, {unit, better})` returns `{text, tone}` for class `og-good`, `og-bad` or `og-flat`.
 - `highlight`: a series, group or label name (a table matches its first column), or `row => boolean`. It colours that item and greys the rest.

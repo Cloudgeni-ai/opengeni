@@ -245,10 +245,17 @@ export const SITE_CHARTS_JS = String.raw`(function () {
       return fmt.money(it.value, Object.assign({}, typeof f === "object" ? f : {}, { compact: true }));
     return format(f)(it.value);
   }
+  // The exact figure behind a compact one, for its tooltip.
+  function kpiExact(it) {
+    var f = it.format, name = typeof f === "string" ? f : f && typeof f === "object" ? f.type : null;
+    if (name !== "money" || !isNum(it.value) || Math.abs(it.value) < 10000) return null;
+    return NF({ style: "currency", currency: (f && f.currency) || "USD", maximumFractionDigits: 0 }).format(it.value);
+  }
   // trend: numbers, oldest first. A small line right under the value, in the
   // same place on every card, shows the history behind the number.
   function spark(trend) {
-    var vs = (trend || []).map(function (v) { return isNum(v) ? v : null; });
+    if (!Array.isArray(trend)) return null;
+    var vs = trend.map(function (v) { return isNum(v) ? v : null; });
     var nums = vs.filter(function (v) { return v != null; });
     if (nums.length < 2) return null;
     var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums), span = hi - lo || 1;
@@ -266,12 +273,19 @@ export const SITE_CHARTS_JS = String.raw`(function () {
     var node = host(el);
     node.classList.add("og-kpis");
     node.replaceChildren();
-    items.forEach(function (it) {
+    // When any card has a sparkline, the others keep its space, so the
+    // changes below line up across the row.
+    var sparks = items.map(function (it) { return spark(it.trend); });
+    var anySpark = sparks.some(Boolean);
+    items.forEach(function (it, i) {
       var card = h("div", "og-kpi" + (it.highlight ? " og-kpi-highlight" : ""));
       card.appendChild(h("div", "og-kpi-label", it.label));
-      card.appendChild(h("div", "og-kpi-value", kpiValue(it)));
-      var sp = spark(it.trend);
-      if (sp) card.appendChild(sp);
+      var value = h("div", "og-kpi-value", kpiValue(it));
+      var exact = kpiExact(it);
+      if (exact && exact !== value.textContent) value.title = exact;
+      card.appendChild(value);
+      if (sparks[i]) card.appendChild(sparks[i]);
+      else if (anySpark) card.appendChild(h("div", "og-kpi-spark og-kpi-spark-none"));
       if (it.delta != null) {
         var d = typeof it.delta === "object" ? it.delta : fmt.delta(it.delta, { unit: it.deltaUnit, better: it.better, digits: it.deltaDigits });
         // The change ("▲ +0.1 pp") never splits; the label wraps after it as a whole.
@@ -420,13 +434,12 @@ export const SITE_CHARTS_JS = String.raw`(function () {
       return { txt: txt, x: x, anchor: anchor, a: start, b: start + tw, p: i === 0 || /\d{4}/.test(txt) ? 0 : 1, i: i };
     });
     var placed = [];
-    var seen = {};
     cand.slice().sort(function (m, n) { return m.p - n.p || m.i - n.i; }).forEach(function (c) {
-      // Hourly points share a day label: show each label once.
-      if (seen[c.txt]) return;
+      // Points that share a label with the point before them (hours of one
+      // day) are labelled once, at the first.
+      if (c.i > 0 && cand[c.i - 1].txt === c.txt) return;
       if (placed.some(function (q) { return c.a < q.b + 8 && c.b > q.a - 8; })) return;
       placed.push(c);
-      seen[c.txt] = true;
       var el = s("text", { x: c.x, y: fr.H - fr.pad.b + 16, "text-anchor": c.anchor }, fr.svg);
       el.textContent = c.txt;
     });
@@ -634,9 +647,9 @@ export const SITE_CHARTS_JS = String.raw`(function () {
           return state.dir === "asc" ? r : -r;
         });
       }
-      // A long table opens at its first 10 rows behind Show all, unless the
+      // A long table opens at its first 15 rows behind Show all, unless the
       // app sets limit (false shows every row).
-      var lim = o.limit === undefined && rows.length > 15 ? 10 : o.limit;
+      var lim = o.limit === undefined && rows.length > 25 ? 15 : o.limit;
       var limit = lim && !state.all ? lim : list.length;
       var wrap = h("div", "og-table-wrap");
       var t = h("table", "og-table");
