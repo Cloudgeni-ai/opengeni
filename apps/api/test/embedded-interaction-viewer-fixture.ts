@@ -281,11 +281,16 @@ test("a product-origin Chromium viewer fits, paints and controls a browser and p
         const response = await heartbeat;
         expect(response.status()).toBe(200);
         expect(await response.json()).toMatchObject({ browserSessionId, alive: true });
-        expect(await page.getByRole("textbox", { name: "Address" }).inputValue()).toBe(
-          browserTarget.url,
+        // The address shows host and path at rest and the full URL while being edited.
+        const address = page.getByRole("textbox", { name: "Address" });
+        expect(await address.inputValue()).toBe(
+          browserTarget.url.replace(/^https?:\/\//, "").replace(/\/$/, ""),
         );
+        await address.focus();
+        expect(await address.inputValue()).toBe(browserTarget.url);
+        await address.blur();
         expect(await page.getByRole("button", { name: "New browser" }).count()).toBe(0);
-        expect(await page.getByRole("button", { name: "Debug" }).count()).toBe(0);
+        expect(await page.getByRole("button", { name: "Tab diagnostics" }).count()).toBe(0);
       }
       await canvas.click();
       await expectPixel(0, 255);
