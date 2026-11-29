@@ -432,238 +432,244 @@ function SessionScreenBody({
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.bg }}>
       {topBar}
-      <MessageTimeline
-        onAnnotate={composer.addAnnotation}
-        draftAnnotations={composer.annotations}
-        onDraftAnnotationSelect={composer.requestAnnotationReview}
-        annotationRevealRef={annotationReveal}
-        followLatestSignal={followLatestSignal}
-        {...timelineProps}
-        agentSignals={agentSignals}
-        hasOlder={controller.hasOlder}
-        loadingOlder={controller.loadingOlder}
-        onLoadOlder={controller.loadOlder}
-        contentInsetBottom={composerHeight + 20}
-        overlayInsetBottom={composerHeight}
-        renderMessageActions={feedback || hostMessageActions ? renderMessageActions : undefined}
-        renderAuthNeeded={renderAuthNeeded}
-        renderUserAttachments={
-          timelineProps.renderUserAttachments ??
-          (client
-            ? (item) => (
-                <NativeMessageAttachments
-                  client={client}
-                  workspaceId={controller.workspaceId}
-                  sessionId={controller.sessionId}
-                  resources={item.resources}
-                />
-              )
-            : undefined)
-        }
-        items={items}
-        events={controller.events}
-        status={status}
-        pause={timelineLivePause(
-          queue.effectiveControl ?? controller.session.session?.effectiveControl,
-        )}
-        emptyState={
-          empty && failed ? (
-            <LoadFailure
-              message={loadFailureMessage(controller.error, m.connectionFailed)}
-              onRetry={() => void controller.refresh()}
-            />
-          ) : empty && controller.initialLoading ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
-              <ActivityIndicator color={theme.colors["fg-muted"]} />
-            </View>
-          ) : (
-            timelineProps.emptyState
-          )
-        }
-        trailing={
-          <>
-            {controller.admissionBlocked && !paused && controller.session.session ? (
-              <StuckCard
-                session={controller.session.session}
-                client={controller.client}
-                workspaceId={controller.workspaceId}
-                busy={composer.resuming || control.controlling}
-                onSessionChanged={async () => {
-                  await Promise.all([controller.session.refresh(), queue.refresh()]);
-                }}
-              />
-            ) : null}
-            {waitingOnInput ? (
-              <HumanInputCard
-                requests={humanInput.requests}
-                respondingRequestId={humanInput.respondingRequestId}
-                error={humanInput.mutationError?.message}
-                messages={humanInputMessages}
-                renderMarkdown={timelineProps.renderMarkdown}
-                onSubmit={(requestId, response) =>
-                  humanInput.respond(requestId, response).then(() => undefined)
-                }
-              />
-            ) : null}
-            {trailing}
-          </>
-        }
-      />
-      {(renderComposer ?? renderSharedComposer)({
-        floating: true,
-        onHeightChange: (height) => setComposerHeight(Math.round(height)),
-        onActionFeedback: composerSlots?.onActionFeedback,
-        value: composer.value,
-        onChangeText: composer.setValue,
-        // A quote without its note cannot be sent: Send opens that note instead
-        // of staying disabled with no reason given.
-        onSend: () => {
-          if (annotationsIncomplete) composer.requestAnnotationReview?.();
-          else {
-            followLatest();
-            void composer.send();
+      {/* The conversation and its floating composer share the room under the
+          host's top bar, which bounds how tall the composer's cards may grow. */}
+      <View style={{ flex: 1 }}>
+        <MessageTimeline
+          onAnnotate={composer.addAnnotation}
+          draftAnnotations={composer.annotations}
+          onDraftAnnotationSelect={composer.requestAnnotationReview}
+          annotationRevealRef={annotationReveal}
+          followLatestSignal={followLatestSignal}
+          {...timelineProps}
+          agentSignals={agentSignals}
+          hasOlder={controller.hasOlder}
+          loadingOlder={controller.loadingOlder}
+          onLoadOlder={controller.loadOlder}
+          contentInsetBottom={composerHeight + 20}
+          overlayInsetBottom={composerHeight}
+          renderMessageActions={feedback || hostMessageActions ? renderMessageActions : undefined}
+          renderAuthNeeded={renderAuthNeeded}
+          renderUserAttachments={
+            timelineProps.renderUserAttachments ??
+            (client
+              ? (item) => (
+                  <NativeMessageAttachments
+                    client={client}
+                    workspaceId={controller.workspaceId}
+                    sessionId={controller.sessionId}
+                    resources={item.resources}
+                  />
+                )
+              : undefined)
           }
-        },
-        // The other choice beside Send while the agent works: Queue when
-        // Send steers, Steer when Send queues.
-        alternateSend: composer.alternateSend ?? null,
-        ...(composer.sendAlternate
-          ? {
-              onAlternateSend: () => {
-                if (annotationsIncomplete) {
-                  composer.requestAnnotationReview?.();
-                  return;
-                }
-                followLatest();
-                void composer.sendAlternate?.();
-              },
-            }
-          : {}),
-        canSend: (composer.canSend || (annotationsIncomplete && !composer.sending)) && !busy,
-        sending: composer.sending,
-        running: controller.runActive,
-        paused: paused,
-        pauseBusy: composer.pausing || composer.resuming,
-        onPause: () => void composer.pause(),
-        onResume: () => void composer.resume(),
-        onAttach: composerSlots?.onAttach ?? (() => void attachments.pickImages()),
-        onPasteImages: (files) => void attachments.addFiles(files),
-        renderLeading: composerSlots?.renderLeading,
-        options: composerSlots?.options,
-        placeholder: composerSlots?.placeholder,
-        bottomInset: bottomInset,
-        keyboardBottomOffset: keyboardBottomOffset,
-        inputRef: composerInput,
-        messages: composerSlots?.messages,
-        voice: composerSlots?.voice,
-        call: composerSlots?.call,
-        below: composer.draftConflict ? (
-          <DraftConflictStrip
-            messages={composerSlots?.messages}
-            onResolve={(choice) => void composer.resolveDraftConflict(choice)}
-          />
-        ) : null,
-        header: (
-          <>
-            {composerSlots?.header}
-            <AttachmentChips
-              attachments={attachments}
-              restoredResources={composer.restoredResources}
-              onRemoveRestoredResource={composer.removeRestoredResource}
-              fileSource={composer.fileSource}
-            />
-            {draftAnnotations.length > 0 && composer.removeAnnotation ? (
-              <View style={{ paddingHorizontal: 12, paddingTop: 10 }}>
-                <AnnotationsChip
-                  annotations={draftAnnotations}
-                  onPress={() => composer.requestAnnotationReview?.()}
-                  onClear={() => {
-                    const removeAll = () => {
-                      for (const annotation of draftAnnotations) {
-                        composer.removeAnnotation?.(annotation.id);
-                      }
-                    };
-                    // Bare quotes go at once; written notes are worth one confirm,
-                    // since the × sits right beside the chip.
-                    if (!draftAnnotations.some((item) => annotationHasNote(item.note))) {
-                      removeAll();
-                      return;
-                    }
-                    Alert.alert(
-                      t("native.timeline.annotations.removeAllTitle", {
-                        count: draftAnnotations.length,
-                      }),
-                      t("native.timeline.annotations.removeAllMessage", {
-                        count: draftAnnotations.filter((item) => annotationHasNote(item.note))
-                          .length,
-                      }),
-                      [
-                        { text: t("native.timeline.annotations.cancel"), style: "cancel" },
-                        {
-                          text: t("native.timeline.annotations.removeAllConfirm"),
-                          style: "destructive",
-                          onPress: removeAll,
-                        },
-                      ],
-                    );
+          items={items}
+          events={controller.events}
+          status={status}
+          pause={timelineLivePause(
+            queue.effectiveControl ?? controller.session.session?.effectiveControl,
+          )}
+          emptyState={
+            empty && failed ? (
+              <LoadFailure
+                message={loadFailureMessage(controller.error, m.connectionFailed)}
+                onRetry={() => void controller.refresh()}
+              />
+            ) : empty && controller.initialLoading ? (
+              <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
+                <ActivityIndicator color={theme.colors["fg-muted"]} />
+              </View>
+            ) : (
+              timelineProps.emptyState
+            )
+          }
+          trailing={
+            <>
+              {controller.admissionBlocked && !paused && controller.session.session ? (
+                <StuckCard
+                  session={controller.session.session}
+                  client={controller.client}
+                  workspaceId={controller.workspaceId}
+                  busy={composer.resuming || control.controlling}
+                  onSessionChanged={async () => {
+                    await Promise.all([controller.session.refresh(), queue.refresh()]);
                   }}
                 />
-              </View>
-            ) : null}
-          </>
-        ),
-        above: (
-          <>
-            <QueueDock
-              queue={queue}
-              composer={composer}
-              singleSend={composer.singleSend === true}
-              fileSource={composer.fileSource ?? attachments.fileSource}
-              onComposerFocus={() => composerInput.current?.focus()}
-              onReviewAnnotations={setQueuedReview}
-              leading={
-                signals.goal || signals.agents || signals.commands ? (
-                  <SessionSignals
-                    goal={signals.goal ? controller.goal : null}
-                    agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
-                    commandsCount={
-                      signals.commands
-                        ? (controller.session.session?.backgroundCommandActivity?.count ?? 0)
-                        : 0
-                    }
-                    onOpenSession={timelineProps.onOpenSession}
-                    models={models}
-                    readOnly={status === "failed" || status === "cancelled" || controller.archived}
-                    renderCommands={() =>
-                      client ? (
-                        <NativeSessionCommands
-                          client={client}
-                          workspaceId={controller.workspaceId}
-                          sessionId={controller.sessionId}
-                        />
-                      ) : null
-                    }
-                  />
-                ) : null
+              ) : null}
+              {waitingOnInput ? (
+                <HumanInputCard
+                  requests={humanInput.requests}
+                  respondingRequestId={humanInput.respondingRequestId}
+                  error={humanInput.mutationError?.message}
+                  messages={humanInputMessages}
+                  renderMarkdown={timelineProps.renderMarkdown}
+                  onSubmit={(requestId, response) =>
+                    humanInput.respond(requestId, response).then(() => undefined)
+                  }
+                />
+              ) : null}
+              {trailing}
+            </>
+          }
+        />
+        {(renderComposer ?? renderSharedComposer)({
+          floating: true,
+          onHeightChange: (height) => setComposerHeight(Math.round(height)),
+          onActionFeedback: composerSlots?.onActionFeedback,
+          value: composer.value,
+          onChangeText: composer.setValue,
+          // A quote without its note cannot be sent: Send opens that note instead
+          // of staying disabled with no reason given.
+          onSend: () => {
+            if (annotationsIncomplete) composer.requestAnnotationReview?.();
+            else {
+              followLatest();
+              void composer.send();
+            }
+          },
+          // The other choice beside Send while the agent works: Queue when
+          // Send steers, Steer when Send queues.
+          alternateSend: composer.alternateSend ?? null,
+          ...(composer.sendAlternate
+            ? {
+                onAlternateSend: () => {
+                  if (annotationsIncomplete) {
+                    composer.requestAnnotationReview?.();
+                    return;
+                  }
+                  followLatest();
+                  void composer.sendAlternate?.();
+                },
               }
+            : {}),
+          canSend: (composer.canSend || (annotationsIncomplete && !composer.sending)) && !busy,
+          sending: composer.sending,
+          running: controller.runActive,
+          paused: paused,
+          pauseBusy: composer.pausing || composer.resuming,
+          onPause: () => void composer.pause(),
+          onResume: () => void composer.resume(),
+          onAttach: composerSlots?.onAttach ?? (() => void attachments.pickImages()),
+          onPasteImages: (files) => void attachments.addFiles(files),
+          renderLeading: composerSlots?.renderLeading,
+          options: composerSlots?.options,
+          placeholder: composerSlots?.placeholder,
+          bottomInset: bottomInset,
+          keyboardBottomOffset: keyboardBottomOffset,
+          inputRef: composerInput,
+          messages: composerSlots?.messages,
+          voice: composerSlots?.voice,
+          call: composerSlots?.call,
+          below: composer.draftConflict ? (
+            <DraftConflictStrip
+              messages={composerSlots?.messages}
+              onResolve={(choice) => void composer.resolveDraftConflict(choice)}
             />
-            {/* The pause's other approvals stay up while a decision resumes the turn. */}
-            {approvals.length > 0 && approvalsDecidable(status) ? (
-              <ApprovalStrip
-                approvals={approvals}
-                messages={approvalMessages}
-                loadReview={approvalReviews}
-                onDecide={(id, decision, answer) =>
-                  (decision === "approve"
-                    ? control.approve(id, undefined, answer)
-                    : control.reject(id)
-                  ).then(() => undefined)
+          ) : null,
+          header: (
+            <>
+              {composerSlots?.header}
+              <AttachmentChips
+                attachments={attachments}
+                restoredResources={composer.restoredResources}
+                onRemoveRestoredResource={composer.removeRestoredResource}
+                fileSource={composer.fileSource}
+              />
+              {draftAnnotations.length > 0 && composer.removeAnnotation ? (
+                <View style={{ paddingHorizontal: 12, paddingTop: 10 }}>
+                  <AnnotationsChip
+                    annotations={draftAnnotations}
+                    onPress={() => composer.requestAnnotationReview?.()}
+                    onClear={() => {
+                      const removeAll = () => {
+                        for (const annotation of draftAnnotations) {
+                          composer.removeAnnotation?.(annotation.id);
+                        }
+                      };
+                      // Bare quotes go at once; written notes are worth one confirm,
+                      // since the × sits right beside the chip.
+                      if (!draftAnnotations.some((item) => annotationHasNote(item.note))) {
+                        removeAll();
+                        return;
+                      }
+                      Alert.alert(
+                        t("native.timeline.annotations.removeAllTitle", {
+                          count: draftAnnotations.length,
+                        }),
+                        t("native.timeline.annotations.removeAllMessage", {
+                          count: draftAnnotations.filter((item) => annotationHasNote(item.note))
+                            .length,
+                        }),
+                        [
+                          { text: t("native.timeline.annotations.cancel"), style: "cancel" },
+                          {
+                            text: t("native.timeline.annotations.removeAllConfirm"),
+                            style: "destructive",
+                            onPress: removeAll,
+                          },
+                        ],
+                      );
+                    }}
+                  />
+                </View>
+              ) : null}
+            </>
+          ),
+          above: (
+            <>
+              <QueueDock
+                queue={queue}
+                composer={composer}
+                singleSend={composer.singleSend === true}
+                fileSource={composer.fileSource ?? attachments.fileSource}
+                onComposerFocus={() => composerInput.current?.focus()}
+                onReviewAnnotations={setQueuedReview}
+                leading={
+                  signals.goal || signals.agents || signals.commands ? (
+                    <SessionSignals
+                      goal={signals.goal ? controller.goal : null}
+                      agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
+                      commandsCount={
+                        signals.commands
+                          ? (controller.session.session?.backgroundCommandActivity?.count ?? 0)
+                          : 0
+                      }
+                      onOpenSession={timelineProps.onOpenSession}
+                      models={models}
+                      readOnly={
+                        status === "failed" || status === "cancelled" || controller.archived
+                      }
+                      renderCommands={() =>
+                        client ? (
+                          <NativeSessionCommands
+                            client={client}
+                            workspaceId={controller.workspaceId}
+                            sessionId={controller.sessionId}
+                          />
+                        ) : null
+                      }
+                    />
+                  ) : null
                 }
               />
-            ) : null}
-          </>
-        ),
-      })}
+              {/* The pause's other approvals stay up while a decision resumes the turn. */}
+              {approvals.length > 0 && approvalsDecidable(status) ? (
+                <ApprovalStrip
+                  approvals={approvals}
+                  messages={approvalMessages}
+                  loadReview={approvalReviews}
+                  onDecide={(id, decision, answer) =>
+                    (decision === "approve"
+                      ? control.approve(id, undefined, answer)
+                      : control.reject(id)
+                    ).then(() => undefined)
+                  }
+                />
+              ) : null}
+            </>
+          ),
+        })}
+      </View>
       <AnnotationsSheet
         open={reviewOpen}
         onClose={closeReview}
