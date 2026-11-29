@@ -699,7 +699,8 @@ import {
   requireSiteVersionPublishOpen,
 } from "../site-publishing/service";
 import { sitePlatformBrakeToolRefusal } from "../site-publishing/platform-usage";
-import { withSitePageSizeWarnings } from "../site-publishing/page-size";
+import { SITE_PAGE_HEAVY_BYTES, withSitePageSizeWarnings } from "../site-publishing/page-size";
+import { withSitePageScriptWarnings } from "../site-publishing/page-scripts";
 
 import {
   createSessionAdminReach,
@@ -4586,6 +4587,22 @@ function registerWorkspaceArtifactTools(
       ...(requestedTools ? { requestedTools } : {}),
     });
   };
+  // The published page's HTML, for its script warnings: inline HTML as sent,
+  // an upload read back from storage. Null when it is too heavy to read or
+  // can't be read; the publish never waits on or fails for this.
+  const publishedHtml = async (
+    prepared: { contentKey: string; sizeBytes: number },
+    html: string | undefined,
+  ): Promise<string | null> => {
+    if (html !== undefined) return html;
+    if (prepared.sizeBytes > SITE_PAGE_HEAVY_BYTES || !deps.objectStorage) return null;
+    try {
+      const object = await deps.objectStorage.getObjectBytes(prepared.contentKey);
+      return object ? new TextDecoder().decode(object.bytes) : null;
+    } catch {
+      return null;
+    }
+  };
   const provenance = (
     idempotencyKey: string,
     sourceToolName:
@@ -4712,7 +4729,7 @@ function registerWorkspaceArtifactTools(
     "artifacts_create",
     {
       description:
-        'Create and publish an app from a complete HTML document. Its audience follows this chat unless you set visibility: in an Only me chat it is Only me (just the person you act for can see it; they can share it with the workspace from the app page, and in a Personal workspace publishing it to the web shares it), otherwise everyone in the workspace can open it. Set visibility to "workspace" or "private" only when the person asks for that audience. The exact HTML runs in an opaque-origin sandboxed iframe with JavaScript, external resources, forms, popups, and downloads enabled, but without parent-origin authority or top-level navigation. Keep the HTML small: compress images and link video or large media instead of embedding them; the result lists warnings for a heavy page.',
+        'Create and publish an app from a complete HTML document. Its audience follows this chat unless you set visibility: in an Only me chat it is Only me (just the person you act for can see it; they can share it with the workspace from the app page, and in a Personal workspace publishing it to the web shares it), otherwise everyone in the workspace can open it. Set visibility to "workspace" or "private" only when the person asks for that audience. The exact HTML runs in an opaque-origin sandboxed iframe with JavaScript, external resources, forms, popups, and downloads enabled, but without parent-origin authority or top-level navigation. Keep the HTML small: compress images and link video or large media instead of embedding them; the result lists warnings for a heavy page and for inline scripts that fail before they run.',
       inputSchema: {
         title: z4.string().min(1).max(120),
         description: z4.string().max(2000).nullable().optional(),
@@ -4773,20 +4790,24 @@ function registerWorkspaceArtifactTools(
       const artifactId = crypto.randomUUID();
       const slugBase = slug ?? (normalizeWorkspaceArtifactSlug(title) || "artifact");
       const resolvedSlug = slug ?? `${slugBase.slice(0, 87)}-${artifactId.slice(0, 8)}`;
+      const prepared = await prepare(html, source, requestedTools, uploadId);
       return json(
-        withSitePageSizeWarnings(
-          await mutation(
-            await createWorkspaceArtifact(deps.db, {
-              artifactId,
-              slug: resolvedSlug,
-              requestedSlug: slug ?? null,
-              title,
-              description: description ?? null,
-              ...audience,
-              ...(await prepare(html, source, requestedTools, uploadId)),
-              ...provenance(idempotencyKey, "artifacts_create"),
-            }),
+        withSitePageScriptWarnings(
+          withSitePageSizeWarnings(
+            await mutation(
+              await createWorkspaceArtifact(deps.db, {
+                artifactId,
+                slug: resolvedSlug,
+                requestedSlug: slug ?? null,
+                title,
+                description: description ?? null,
+                ...audience,
+                ...prepared,
+                ...provenance(idempotencyKey, "artifacts_create"),
+              }),
+            ),
           ),
+          await publishedHtml(prepared, html),
         ),
       );
     },
@@ -4796,7 +4817,7 @@ function registerWorkspaceArtifactTools(
     "artifacts_publish",
     {
       description:
-        "Publish a new immutable HTML version. The exact HTML runs in an opaque-origin sandboxed iframe. First read the current source and pass its version id for optimistic concurrency. The result lists warnings for a heavy page (embedded images or video): compress or link them instead.",
+        "Publish a new immutable HTML version. The exact HTML runs in an opaque-origin sandboxed iframe. First read the current source and pass its version id for optimistic concurrency. The result lists warnings for a heavy page (embedded images or video: compress or link them instead) and for inline scripts that fail before they run.",
       inputSchema: {
         artifactId: z4.string().uuid(),
         expectedCurrentVersionId: z4.string().uuid(),
@@ -4851,20 +4872,24 @@ function registerWorkspaceArtifactTools(
         ),
       );
       if (braked) return braked;
+      const prepared = await prepare(html, source, requestedTools, uploadId);
       return json(
-        withSitePageSizeWarnings(
-          await siteMutation(
-            await publishWorkspaceArtifactVersion(deps.db, {
-              artifactId,
-              viewer: await siteViewerForGrant(deps.db, grant),
-              expectedCurrentVersionId,
-              ...(title !== undefined ? { title } : {}),
-              ...(description !== undefined ? { description } : {}),
-              ...(await prepare(html, source, requestedTools, uploadId)),
-              ...provenance(idempotencyKey, "artifacts_publish"),
-            }),
-            true,
+        withSitePageScriptWarnings(
+          withSitePageSizeWarnings(
+            await siteMutation(
+              await publishWorkspaceArtifactVersion(deps.db, {
+                artifactId,
+                viewer: await siteViewerForGrant(deps.db, grant),
+                expectedCurrentVersionId,
+                ...(title !== undefined ? { title } : {}),
+                ...(description !== undefined ? { description } : {}),
+                ...prepared,
+                ...provenance(idempotencyKey, "artifacts_publish"),
+              }),
+              true,
+            ),
           ),
+          await publishedHtml(prepared, html),
         ),
       );
     },

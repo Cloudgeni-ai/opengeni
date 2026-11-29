@@ -57,6 +57,8 @@ let otherGrant: Grant;
 let objectStorage: ObjectStorageDependency;
 const objects = new Map<string, { bytes: Uint8Array; contentType: string }>();
 let objectPutCount = 0;
+const PUBLISHED_HTML =
+  '<!doctype html><main>Published through MCP</main><script>const top = document.querySelector("main");</script>';
 
 async function acquireWorkspaceArtifactsTestDatabase(): Promise<SharedTestDatabase | null> {
   if (Boolean(externalAdminUrl) !== Boolean(externalAppUrl)) {
@@ -1301,7 +1303,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
         arguments: {
           artifactId: created.artifact.id,
           expectedCurrentVersionId: created.version.id,
-          html: "<!doctype html><main>Published through MCP</main>",
+          html: PUBLISHED_HTML,
           idempotencyKey: "agent-publish-map",
         },
       });
@@ -1312,7 +1314,13 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       expect(JSON.parse(publishedText.text).artifactReference).toBe(
         `[Open app](artifact:${published.artifact.id})`,
       );
-      expect(JSON.parse(publishedText.text)).not.toHaveProperty("warnings");
+      // The page's script stops on `const top` in a browser and draws
+      // nothing: published, with a warning that says why.
+      const publishedWarnings = JSON.parse(publishedText.text).warnings;
+      expect(publishedWarnings.map((warning: { code: string }) => warning.code)).toEqual([
+        "script_error",
+      ]);
+      expect(publishedWarnings[0].message).toContain("`top`");
       expect(published.version.sourceAttemptId).toBe(attempt.attemptId);
       expect(published.version.sourceExecutionGeneration).toBe(attempt.executionGeneration);
 
@@ -1325,9 +1333,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       if (!smallSourceText || smallSourceText.type !== "text")
         throw new Error("missing MCP small source result");
       const smallSource = JSON.parse(smallSourceText.text);
-      expect(smallSource.downloads.html.content).toBe(
-        "<!doctype html><main>Published through MCP</main>",
-      );
+      expect(smallSource.downloads.html.content).toBe(PUBLISHED_HTML);
       expect(smallSource.downloads.html.url).toStartWith("https://storage.example.test/");
 
       const rollbackResult = await mcp.callTool({
