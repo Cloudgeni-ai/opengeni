@@ -3869,6 +3869,7 @@ describe("Temporal workflow integration", () => {
         nextCheckAt: new Date(Date.now() + 60_000).toISOString(),
         wakeRevision: 9,
       };
+      const durableWake = durableCapacityWake(waiter);
       let waiterReads = 0;
       let resumed = false;
       let failSessionCalls = 0;
@@ -3885,6 +3886,7 @@ describe("Temporal workflow integration", () => {
       });
       const worker = await testWorker(nativeConnection, taskQueue, {
         ...admission.activities,
+        peekSessionWork: durableWake.peek(admission.activities.peekSessionWork),
         markSessionIdle: async () => undefined,
         failSessionAttempt: async () => {
           failSessionCalls += 1;
@@ -3897,6 +3899,7 @@ describe("Temporal workflow integration", () => {
           return resumed ? null : waiter;
         },
         reconcileCodexCapacityWait: async () => {
+          durableWake.observe();
           resumed = true;
           admission.resumeCapacity();
           return { action: "resumed" };
@@ -3911,7 +3914,7 @@ describe("Temporal workflow integration", () => {
           args: [{ ...scope, sessionId, initialEventId: "event-1", ...noCapacityWakeJitter }],
         });
         await waitFor(() => waiterReads === 1);
-        await handle.signal("codexCapacityChanged", waiter.wakeRevision + 1);
+        await durableWake.signal(handle, waiter.wakeRevision + 1);
         await handle.result();
         expect(failSessionCalls).toBe(0);
         expect(attempts).toHaveLength(2);
