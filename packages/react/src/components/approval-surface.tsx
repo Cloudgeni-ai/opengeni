@@ -25,6 +25,7 @@ import {
   ToolActionReviewDetails,
   ToolReviewFrame,
   DeclineButton,
+  FitReviewsToRoom,
   UNRECOVERABLE_TEXT,
   type ToolReviewDetailsLoader,
 } from "./tool-action-review";
@@ -586,14 +587,19 @@ export function ApprovalSurface({
     <section
       ref={surface}
       aria-label={messages.title}
-      className={cn("og-root box-border w-full min-w-0 space-y-2 py-2", className)}
+      // As tall as its card, up to the height its container allows; then the
+      // card's facts give up height (see `FitReviewsToRoom`).
+      className={cn(
+        "og-root box-border flex w-full min-h-0 min-w-0 flex-col space-y-2 py-2",
+        className,
+      )}
       data-og-approval-surface=""
     >
       {/* The run's progress stays while its last action is decided. */}
       {(approvals.length > 1 || bulk) && (
         <nav
           aria-label={t("approvalSurface.actionsToReview")}
-          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-og-xs text-og-fg-muted"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 text-og-xs text-og-fg-muted"
         >
           {approvals.length > 1 ? (
             <span className="inline-flex items-center gap-1.5 font-medium text-og-fg">
@@ -676,43 +682,48 @@ export function ApprovalSurface({
           </div>
         </nav>
       )}
-      <div>
-        {[selected].map((approval) => (
-          <ApprovalRequest
-            key={approval.id}
-            approval={approval}
-            loadReview={sharedLoadReview}
-            loadDetails={loadDetails}
-            messages={messages}
-            custom={renderApproval?.(approval)}
-            onViewDetails={onViewDetails}
-            submitting={pending?.id === approval.id ? pending.decision : decidedBy(approval)}
-            consentPending={pending?.id === approval.id ? pending.consent : undefined}
-            allowsAccess={Boolean(onAllowAccess)}
-            accessAllowed={accessAllowed}
-            disabled={
-              // Waiting on the provider's window leaves this card's own
-              // buttons pressable, so the person can stop that wait.
-              (bulkBusy && !(pending?.id === approval.id && pending.consent)) ||
-              decidedBy(approval) !== null
-            }
-            onApprove={(access) => void decide(approval, "approve", undefined, access)}
-            onAnswer={(content) =>
-              approval.elicitation
-                ? void decide(approval, "approve", {
-                    content,
-                    elicitationRound: approval.elicitation.round,
-                  })
-                : undefined
-            }
-            onReject={() => void decide(approval, "reject")}
-          />
-        ))}
+      {/* Content that cannot give up height (a host's own card, the details
+          page) scrolls here instead of spilling over what follows. The bottom
+          padding keeps the card's shadow. */}
+      <div className="-mb-3 flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-3">
+        <FitReviewsToRoom>
+          {[selected].map((approval) => (
+            <ApprovalRequest
+              key={approval.id}
+              approval={approval}
+              loadReview={sharedLoadReview}
+              loadDetails={loadDetails}
+              messages={messages}
+              custom={renderApproval?.(approval)}
+              onViewDetails={onViewDetails}
+              submitting={pending?.id === approval.id ? pending.decision : decidedBy(approval)}
+              consentPending={pending?.id === approval.id ? pending.consent : undefined}
+              allowsAccess={Boolean(onAllowAccess)}
+              accessAllowed={accessAllowed}
+              disabled={
+                // Waiting on the provider's window leaves this card's own
+                // buttons pressable, so the person can stop that wait.
+                (bulkBusy && !(pending?.id === approval.id && pending.consent)) ||
+                decidedBy(approval) !== null
+              }
+              onApprove={(access) => void decide(approval, "approve", undefined, access)}
+              onAnswer={(content) =>
+                approval.elicitation
+                  ? void decide(approval, "approve", {
+                      content,
+                      elicitationRound: approval.elicitation.round,
+                    })
+                  : undefined
+              }
+              onReject={() => void decide(approval, "reject")}
+            />
+          ))}
+        </FitReviewsToRoom>
       </div>
       {shownFailures.length > 0 && bulkFailures && (
         <ul
           role="alert"
-          className="m-0 list-none space-y-1 p-0 px-1 text-og-sm text-og-status-failed"
+          className="m-0 shrink-0 list-none space-y-1 p-0 px-1 text-og-sm text-og-status-failed"
         >
           {shownFailures.map((item) => (
             <li key={item.id}>
@@ -734,7 +745,7 @@ export function ApprovalSurface({
         </ul>
       )}
       {errorText && (
-        <p role="alert" className="m-0 px-1 text-og-sm text-og-status-failed">
+        <p role="alert" className="m-0 shrink-0 px-1 text-og-sm text-og-status-failed">
           {errorText}
         </p>
       )}
@@ -954,7 +965,11 @@ function ApprovalRequest({
     );
   if (undecidable)
     return (
-      <div data-approval-id={approval.id} data-review-origin="pending">
+      <div
+        className="flex min-h-0 flex-col"
+        data-approval-id={approval.id}
+        data-review-origin="pending"
+      >
         {custom}
         <ToolReviewFrame
           tone="waiting"
@@ -984,7 +999,11 @@ function ApprovalRequest({
     );
   if (!loaded && stableApproval.arguments === undefined)
     return (
-      <div data-approval-id={approval.id} data-review-origin="pending">
+      <div
+        className="flex min-h-0 flex-col"
+        data-approval-id={approval.id}
+        data-review-origin="pending"
+      >
         {custom}
         <ToolReviewFrame
           tone="waiting"
@@ -1041,7 +1060,11 @@ function ApprovalRequest({
     );
   if (stableApproval.elicitation)
     return (
-      <div data-approval-id={approval.id} data-review-origin="pending">
+      <div
+        className="flex min-h-0 flex-col"
+        data-approval-id={approval.id}
+        data-review-origin="pending"
+      >
         {custom}
         <McpElicitationRequest
           // A new question on the same call starts a fresh answer.
@@ -1069,7 +1092,11 @@ function ApprovalRequest({
       </div>
     );
   return (
-    <div data-approval-id={approval.id} data-review-origin="pending">
+    <div
+      className="flex min-h-0 flex-col"
+      data-approval-id={approval.id}
+      data-review-origin="pending"
+    >
       {custom}
       <ToolActionReviewCard
         review={review}
