@@ -79,6 +79,13 @@ describe("windowBarTrail", () => {
     expect(crumb?.href).toBe("/state?q=deploy");
     expect(crumb?.onClick).toBe(list.onClick);
   });
+
+  test("a page whose section is its list keeps that crumb, so the bar carries its back link", () => {
+    const crumb = { label: "Artifacts", href: "/artifacts?q=deploy", onClick: () => {} };
+    const trail = windowBar.windowBarTrail("Release notes", crumb, crumb);
+    expect(trail).toEqual([crumb]);
+    expect(trail.includes(crumb)).toBe(true);
+  });
 });
 
 describe("page identity in the window bar", () => {

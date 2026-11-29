@@ -311,6 +311,7 @@ export function windowBarTrail(
   const first =
     section &&
     parent &&
+    section !== parent &&
     same(section.label, parent.label) &&
     (parent.onClick !== undefined || parent.href !== undefined)
       ? { ...section, href: parent.href, onClick: parent.onClick }
