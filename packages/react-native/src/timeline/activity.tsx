@@ -72,6 +72,12 @@ export interface NativeActivityOptions {
    * never shows raw arguments, output or JSON. Defaults to `"full"`.
    */
   toolDetails?: ToolDetails | undefined;
+  /**
+   * Titles of the skills the timeline has read (`knownSkillTitles` over its
+   * items), so a skill row whose own result carries no title shows the title,
+   * not the skill's folder name. `MessageTimeline` fills it in.
+   */
+  skillTitles?: ReadonlyMap<string, string> | undefined;
   renderMarkdown?:
     | ((text: string, options: { tone: "body" | "muted"; streaming?: boolean }) => ReactNode)
     | undefined;
@@ -463,6 +469,7 @@ function ToolCallRowContent({ item, compact }: { item: ToolCallItem; compact: bo
   const presentation = toolRowPresentation(t, item, {
     computeLabel: options.computeLabel ?? null,
     details: options.toolDetails ?? "full",
+    skillTitles: options.skillTitles,
   });
   const leaf = item.name.includes("__")
     ? item.name.slice(item.name.lastIndexOf("__") + 2)

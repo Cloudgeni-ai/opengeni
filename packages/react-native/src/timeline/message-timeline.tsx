@@ -37,6 +37,7 @@ import {
   noticeDisplayText,
   noticeIsResolvedApproval,
   noticeTone,
+  knownSkillTitles,
   QUESTION_NAV_MARGIN_PX,
   recordedWaitSummaryText,
   questionNavTarget,
@@ -271,6 +272,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     [t, items, pauses],
   );
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(items), [items]);
+  const skillTitles = useMemo(() => knownSkillTitles(items), [items]);
   const unloadedStepTurns = useMemo(() => timelineTurnsWithUnloadedSteps(items), [items]);
   const sources = useMemo(() => annotationSources(items), [items]);
   useNativeTextAnnotation(sources, props.onAnnotate);
@@ -664,6 +666,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       computeLabel: props.computeLabel,
       renderMarkdown: props.renderMarkdown,
       onOpenSession: props.onOpenSession,
+      skillTitles,
     }),
     [
       props.toolRenderers,
@@ -671,6 +674,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       props.computeLabel,
       props.renderMarkdown,
       props.onOpenSession,
+      skillTitles,
     ],
   );
   const context: GroupContext = {

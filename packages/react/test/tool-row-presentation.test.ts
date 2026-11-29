@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { toolRowPresentation } from "../src/timeline-model";
+import { knownSkillTitles, toolRowPresentation } from "../src/timeline-model";
 import type { ToolCallItem } from "../src/timeline/types";
 import { createOpenGeniText } from "../src/messages/runtime";
 
@@ -104,6 +104,63 @@ describe("shared tool row presentation", () => {
       text: "Done",
     });
     expect(preview(`builtin:${id}`, "no front matter")).toEqual({ kind: "text", text: "Done" });
+  });
+
+  test("every step for one skill reads with its title once the timeline knows it", () => {
+    const skillFile = (content: string) => ({
+      content: [{ type: "text", text: JSON.stringify({ files: [{ path: "SKILL.md", content }] }) }],
+    });
+    const plainRead = call({
+      id: "plain",
+      name: "skill_read",
+      arguments: { skill: "workplace-safety" },
+      output: skillFile("---\nname: workplace-safety\n---\n# Working safely"),
+    });
+    const referenceRead = call({
+      id: "reference",
+      name: "skill_read",
+      arguments: { skill: "workplace-safety", paths: ["references/site-plan.md"] },
+      output: {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              files: [{ path: "references/site-plan.md", content: "# Site plan" }],
+            }),
+          },
+        ],
+      },
+    });
+    const running = call({
+      id: "running",
+      name: "skill_read",
+      status: "running",
+      arguments: { skill: "builtin:Workplace-Safety" },
+    });
+    const failed = call({
+      id: "failed",
+      name: "skill_read",
+      status: "failed",
+      arguments: { skill: "workplace-safety" },
+      output: "Skill read failed",
+    });
+    const skillTitles = knownSkillTitles([plainRead, referenceRead, running, failed]);
+    const shown = (item: ToolCallItem) =>
+      toolRowPresentation(englishText, item, { skillTitles }).preview;
+
+    expect(shown(plainRead)).toMatchObject({ text: "Working safely" });
+    expect(shown(referenceRead)).toMatchObject({ text: "Working safely · site-plan.md" });
+    expect(shown(running)).toMatchObject({ text: "Working safely" });
+    // A failed read shows its error, never the folder name.
+    expect(shown(failed)).toMatchObject({ text: "Skill read failed" });
+
+    // Nothing known yet: the folder name, and the file a reference read opened.
+    expect(toolRowPresentation(englishText, referenceRead).preview).toMatchObject({
+      text: "Workplace safety · site-plan.md",
+    });
+    expect(toolRowPresentation(englishText, running).preview).not.toMatchObject({
+      text: "Working safely",
+    });
   });
 
   test("a replay preview preserves titles and stable names on ID-addressed skill reads", () => {

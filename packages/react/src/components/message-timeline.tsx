@@ -214,6 +214,8 @@ import {
   noticeTone,
 } from "../timeline/notice-presentation";
 import { TimelineComputeLabelProvider } from "../timeline/compute-label";
+import { TimelineSkillTitlesProvider } from "../timeline/skill-titles";
+import { knownSkillTitles } from "../timeline/tool-presentation";
 import { ProviderLogoProvider } from "../timeline/provider-logo";
 import { EntranceAnimationProvider, useEntranceAnimation } from "../timeline/entrance";
 import {
@@ -1256,6 +1258,7 @@ export function MessageTimeline({
     liveNoteIdsByWorkRef.current = liveNoteIdsByWork;
   }, [liveNoteIdsByWork]);
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(resolvedItems), [resolvedItems]);
+  const skillTitles = useMemo(() => knownSkillTitles(resolvedItems), [resolvedItems]);
   // By value, so a new timeline with the same unloaded turns re-renders no rows.
   const unloadedStepTurnsKey = useMemo(
     () => [...timelineTurnsWithUnloadedSteps(resolvedItems)].join("\n"),
@@ -3220,7 +3223,9 @@ export function MessageTimeline({
           <ProviderLogoProvider value={resolveProviderLogo}>
             <AgentSignalsContext.Provider value={agentSignals}>
               <UnloadedStepTurnsContext.Provider value={unloadedStepTurns}>
-                {timeline}
+                <TimelineSkillTitlesProvider value={skillTitles}>
+                  {timeline}
+                </TimelineSkillTitlesProvider>
               </UnloadedStepTurnsContext.Provider>
             </AgentSignalsContext.Provider>
           </ProviderLogoProvider>

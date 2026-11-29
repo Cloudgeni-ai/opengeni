@@ -102,6 +102,7 @@ export type {
 } from "./timeline/tool-presentation";
 export { isStaticToolRow } from "./timeline/tool-rows";
 export type { ToolRows } from "./timeline/tool-rows";
+export { knownSkillTitles } from "./timeline/tool-presentation";
 
 export {
   namedAgentTitle,

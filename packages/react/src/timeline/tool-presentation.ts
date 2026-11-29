@@ -223,6 +223,12 @@ export type ToolPresentationContext = {
   computeLabel?: string | null | undefined;
   /** See `ToolDetails`. Defaults to `full`. */
   details?: ToolDetails | undefined;
+  /**
+   * Skill titles the timeline already knows, from `knownSkillTitles`. A skill
+   * step whose own result carries no title (a reference read, a running or a
+   * failed read) shows the title instead of the skill's folder name.
+   */
+  skillTitles?: ReadonlyMap<string, string> | undefined;
 };
 
 /** Prefix a collapsed preview with the host-supplied active compute label. */
@@ -918,11 +924,69 @@ function completeLines(text: string): string {
   return text.slice(0, text.lastIndexOf("\n") + 1);
 }
 
+/** The skill a skill step was called with: its name, else its id. */
+function requestedSkill(args: Record<string, unknown>): string | null {
+  return typeof args.skill === "string"
+    ? args.skill
+    : typeof args.name === "string"
+      ? args.name
+      : typeof args.skillId === "string"
+        ? args.skillId
+        : null;
+}
+
+/** One key per skill however it was named: "builtin:Documents" and "documents" match. */
+function skillTitleKey(name: string): string {
+  return name
+    .trim()
+    .replace(/^builtin:/, "")
+    .toLowerCase();
+}
+
+/**
+ * The titles of the skills whose SKILL.md the timeline holds, keyed by the
+ * name or id each was called with and by its stable name. Every other step
+ * for the same skill then reads with that title (`skillTitles`).
+ */
+export function knownSkillTitles(items: readonly { kind: string }[]): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const entry of items) {
+    if (entry.kind !== "tool-call") continue;
+    const item = entry as ToolCallItem;
+    if (item.status === "running" || !SKILL_TOOLS.has(mcpToolLeaf(item.name))) continue;
+    const markdown = skillMarkdownInOutput(item.output);
+    if (markdown === null) continue;
+    const labels = skillReadLabels(markdown);
+    const title = labels.title ?? readableSkillName(labels.name ?? "");
+    if (!title) continue;
+    for (const name of [requestedSkill(parseToolArgs(item.arguments)), labels.name]) {
+      if (name && name.trim()) titles.set(skillTitleKey(name), title);
+    }
+  }
+  return titles;
+}
+
+/** "references/plan.md" → "plan.md": the files a reference read opened, SKILL.md aside. */
+function skillReferenceNote(args: Record<string, unknown>): string | null {
+  if (!Array.isArray(args.paths)) return null;
+  const files = args.paths
+    .filter((path): path is string => typeof path === "string")
+    .map((path) => path.trim().split("/").pop() ?? "")
+    .filter((file) => file && file !== "SKILL.md");
+  return files.length > 0 ? files.join(", ") : null;
+}
+
 /**
  * Which skill a skill step used: its authored title, else its stable name or
- * the name or query it was called with. A bare id is never shown.
+ * the name or query it was called with. A step whose result carries no title
+ * (a reference read, a running or a failed read) takes the title the timeline
+ * already knows for the same skill (`skillTitles`), so one skill never reads
+ * as two. A reference read names the files it opened. A bare id is never shown.
  */
-export function skillToolPreview(item: ToolCallItem): string | null {
+export function skillToolPreview(
+  item: ToolCallItem,
+  skillTitles?: ReadonlyMap<string, string>,
+): string | null {
   const leaf = mcpToolLeaf(item.name);
   if (!SKILL_TOOLS.has(leaf)) return null;
   const args = parseToolArgs(item.arguments);
@@ -933,16 +997,17 @@ export function skillToolPreview(item: ToolCallItem): string | null {
   }
   const markdown = item.status === "running" ? null : skillMarkdownInOutput(item.output);
   const returned = markdown === null ? null : skillReadLabels(markdown);
-  const requested =
-    typeof args.skill === "string"
-      ? args.skill
-      : typeof args.name === "string"
-        ? args.name
-        : typeof args.skillId === "string"
-          ? args.skillId
-          : null;
-  const name = returned?.title ?? readableSkillName(returned?.name ?? requested ?? "");
-  return name ? truncatePreview(name, 72) : null;
+  const requested = requestedSkill(args);
+  const known = (name: string | null | undefined) =>
+    name && name.trim() ? skillTitles?.get(skillTitleKey(name)) : undefined;
+  const name =
+    returned?.title ??
+    known(returned?.name) ??
+    known(requested) ??
+    readableSkillName(returned?.name ?? requested ?? "");
+  const reference = skillReferenceNote(args);
+  const shown = name && reference ? `${name} · ${reference}` : (name ?? reference);
+  return shown ? truncatePreview(shown, 72) : null;
 }
 
 /**
@@ -1366,9 +1431,17 @@ function computerActPreview(action: ComputerActAction): string | undefined {
  * status preview (Running… / Done / error snippet).
  */
 export function genericToolPresentation(t: OpenGeniText, item: ToolCallItem): ToolRowPresentation {
+  return genericToolRow(t, item, {});
+}
+
+function genericToolRow(
+  t: OpenGeniText,
+  item: ToolCallItem,
+  context: ToolPresentationContext,
+): ToolRowPresentation {
   const goalPreview =
     goalToolPreview(item.name, parseToolArgs(item.arguments)) ??
-    skillToolPreview(item) ??
+    skillToolPreview(item, context.skillTitles) ??
     callUserPreview(t, item);
   const title = toolDisplayName(t, item.name, item.display, callStepPhase(item));
   if (item.status !== "running") {
@@ -2076,7 +2149,7 @@ function presentedToolRow(
     case "write_stdin":
       return writeStdinPresentation(t, item);
     case "apply_patch":
-      return applyPatchPresentation(t, item) ?? genericToolPresentation(t, item);
+      return applyPatchPresentation(t, item) ?? genericToolRow(t, item, context);
     case "web_search":
       return webSearchPresentation(t, item);
     case "ask":
@@ -2092,6 +2165,6 @@ function presentedToolRow(
     case "machine":
       return machinePresentation(t, item);
     default:
-      return genericToolPresentation(t, item);
+      return genericToolRow(t, item, context);
   }
 }
