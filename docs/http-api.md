@@ -27,6 +27,8 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
 - `GET /v1/access/me`
 - `POST /v1/workspaces/:workspaceId/decisions` (stateless typed judgments;
   see [`model-inference.md`](model-inference.md))
+- `POST /v1/workspaces/:workspaceId/embeddings` (stateless OpenAI-compatible
+  embeddings on an organization embedding model; see [`embeddings.md`](embeddings.md))
 - `GET /v1/organization-memberships` (managed-human self membership and personal-workspace identity)
 - `POST /v1/organizations/additional` (managed-human creation of another isolated organization with its first shared workspace)
 - bounded/keyset `GET /v1/organization-invitations` and exact subject-bound

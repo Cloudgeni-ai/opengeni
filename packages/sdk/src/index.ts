@@ -23,6 +23,8 @@ export type {
 export type {
   ModelDecisionRequest,
   ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
   DecisionQuestion,
   DecisionResult,
   DecisionUsage,
@@ -1267,6 +1269,7 @@ export type {
   OrganizationProviderCustomModel,
   OrganizationProviderCustomModelsResponse,
   CreateOrganizationProviderCustomModelRequest,
+  OrganizationCustomModelKind,
   DeleteOrganizationProviderCustomModelRequest,
   OrganizationCompatibleEndpoint,
   OrganizationCompatibleEndpointsResponse,

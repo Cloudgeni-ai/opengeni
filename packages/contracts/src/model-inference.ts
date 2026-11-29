@@ -156,6 +156,67 @@ export type ModelDecisionResponse<
   usage: DecisionUsage;
 };
 
+/** Most inputs one embeddings request may carry (the OpenAI and Azure OpenAI limit). */
+export const EMBEDDING_INPUTS_MAX = 2048;
+/**
+ * Most characters one embeddings request may carry across its inputs. The
+ * providers count tokens (8,192 per input and 300,000 per request); this
+ * bound sits above anything those limits let through, at 10 characters per
+ * token, so the provider's own token check decides every ordinary request.
+ */
+export const EMBEDDING_INPUT_MAX_CHARACTERS = 3_000_000;
+
+const EmbeddingText = z.string().min(1, "An input must not be empty");
+
+/**
+ * The OpenAI embeddings request, on a workspace's organization OpenAI model
+ * or Azure OpenAI embeddings deployment. Other OpenAI fields are ignored.
+ */
+export const ModelEmbeddingRequest = z
+  .object({
+    model: z.string().min(1),
+    input: z.union([
+      EmbeddingText,
+      z
+        .array(EmbeddingText)
+        .min(1, "At least one input is required")
+        .max(EMBEDDING_INPUTS_MAX, `A request may carry at most ${EMBEDDING_INPUTS_MAX} inputs`),
+    ]),
+    dimensions: z.number().int().positive().optional(),
+    encoding_format: z.enum(["float", "base64"]).optional(),
+    /** Reporting only: never changes caller identity, workspace or funding. */
+    tenantLabel: z.string().min(1).max(256).optional(),
+  })
+  .superRefine((request, ctx) => {
+    const inputs = typeof request.input === "string" ? [request.input] : request.input;
+    const characters = inputs.reduce((sum, text) => sum + text.length, 0);
+    if (characters > EMBEDDING_INPUT_MAX_CHARACTERS)
+      ctx.addIssue({
+        code: "custom",
+        path: ["input"],
+        message: `A request's inputs may total at most ${EMBEDDING_INPUT_MAX_CHARACTERS} characters`,
+      });
+  });
+export type ModelEmbeddingRequest = {
+  /** An embedding model id, such as `organization-azure-openai/<deployment>`. */
+  model: string;
+  input: string | string[];
+  /** Forwarded unchanged; models that support it shorten their vectors. */
+  dimensions?: number;
+  /** Forwarded unchanged; the provider's default is `float`. */
+  encoding_format?: "float" | "base64";
+  /** Reporting only: never changes caller identity, workspace or funding. */
+  tenantLabel?: string;
+};
+/** The provider's answer, byte for byte as it sent it. */
+export type ModelEmbeddingResponse<Embedding = number[] | string> = {
+  object: "list";
+  data: { object: "embedding"; index: number; embedding: Embedding }[];
+  /** The model the provider reported serving (an Azure deployment's base model). */
+  model: string;
+  usage: { prompt_tokens: number; total_tokens: number };
+};
+
 export type {
   DecisionAssets,
   DecisionImageAsset,

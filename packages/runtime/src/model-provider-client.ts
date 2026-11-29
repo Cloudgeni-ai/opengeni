@@ -554,6 +554,39 @@ function azureEntraRefusedResponse(): Response {
   );
 }
 
+/**
+ * An authenticated fetch for a request the OpenAI SDK does not send (the
+ * embeddings endpoint) to an organization OpenAI or Azure OpenAI route,
+ * signed exactly as its model client signs: the organization's OpenAI key as
+ * a bearer, Azure's key as the `api-key` header, or a current Microsoft Entra
+ * ID token. A missing or revoked credential fails closed with the same
+ * errors as {@link buildProviderClient}; nothing falls back to the
+ * deployment's own credentials.
+ */
+export function organizationDirectProviderFetch(
+  provider: ResolvedModelProvider,
+  settings: Settings,
+  inner: typeof fetch = globalThis.fetch,
+): typeof fetch {
+  const withHeaders = (headersToSet: Record<string, string>): typeof fetch =>
+    (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const headers = new Headers(init?.headers);
+      for (const [name, value] of Object.entries(headersToSet)) headers.set(name, value);
+      return await inner(input, { ...init, headers });
+    }) as typeof fetch;
+  if (provider.kind === "direct-openai-organization") {
+    if (!provider.apiKey?.trim()) throw new OrganizationOpenAIUnavailableError();
+    return withHeaders({ authorization: `Bearer ${provider.apiKey}` });
+  }
+  if (provider.kind === "direct-azure-organization") {
+    if (provider.apiKey?.trim()) return withHeaders({ "api-key": provider.apiKey });
+    const tokenSource = organizationAzureEntraTokenSource(provider, settings);
+    if (!tokenSource) throw new OrganizationAzureOpenAIUnavailableError();
+    return azureEntraBearerFetch(inner, tokenSource);
+  }
+  throw new Error(`Provider ${provider.id} is not an organization OpenAI or Azure OpenAI route`);
+}
+
 export function buildProviderClient(provider: ResolvedModelProvider, settings: Settings): OpenAI {
   const residency = inferenceResidencyRequirement(settings);
   if (

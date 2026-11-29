@@ -6107,6 +6107,26 @@ export const defaultModelPricing: Record<string, ModelPricingScheduleV1> = {
 
 /** Reviewed comparison rates only; never debit or execution-definition defaults. */
 export const reviewedModelListPricing: Record<string, ModelPricingScheduleV1> = {
+  // Reviewed 2026-11-29 against
+  // https://developers.openai.com/api/docs/models/text-embedding-3-large and
+  // https://developers.openai.com/api/docs/models/text-embedding-3-small.
+  // Embeddings bill input tokens only; there is no cache discount or output.
+  "text-embedding-3-large": {
+    default: {
+      inputMicrosPerMillionTokens: 130_000,
+      cachedInputMicrosPerMillionTokens: 130_000,
+      outputMicrosPerMillionTokens: 0,
+      marginBps: 500,
+    },
+  },
+  "text-embedding-3-small": {
+    default: {
+      inputMicrosPerMillionTokens: 20_000,
+      cachedInputMicrosPerMillionTokens: 20_000,
+      outputMicrosPerMillionTokens: 0,
+      marginBps: 500,
+    },
+  },
   // Reviewed 2026-10-03 against https://developers.openai.com/api/docs/pricing
   // and https://ai-gateway.vercel.sh/v1/models. GPT-6.1 Sol's cache-read rate
   // is 5% of input, not GPT-6 Sol's 10%. The long-context boundary is >272K.
@@ -8865,9 +8885,16 @@ function organizationDirectRegistryProvider(
     models: readonly ({
       upstreamModelId: string;
       label?: string | null;
+      kind?: OrganizationCustomModelKind;
     } & ConnectedModelListPrice)[];
     apiKey?: string;
     azureEntra?: AzureEntraProviderCredential;
+    /**
+     * The kind of model the route serves: chat models (the default) for
+     * agents and chat completions, or `embedding` models for the embeddings
+     * endpoint only.
+     */
+    purpose?: OrganizationCustomModelKind;
   },
 ): InternalRegistryProvider | null {
   const route = ORGANIZATION_DIRECT_ROUTES[provider];
@@ -8880,7 +8907,9 @@ function organizationDirectRegistryProvider(
   if (!baseUrl) return null;
   const seen = new Set<string>();
   const models: RegistryProvider["models"] = [];
+  const purpose = input.purpose ?? "chat";
   for (const model of input.models) {
+    if ((model.kind ?? "chat") !== purpose) continue;
     if (seen.has(model.upstreamModelId)) continue;
     seen.add(model.upstreamModelId);
     models.push({
@@ -8946,6 +8975,50 @@ function withOrganizationDirectProvider(
     (candidate) => candidate.id !== ORGANIZATION_DIRECT_ROUTES[provider].id,
   );
   return { ...settings, modelProvidersJson: JSON.stringify([...providers, overlay]) };
+}
+
+/** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
+export type OrganizationCustomModelKind = "chat" | "embedding";
+
+/**
+ * Runtime overlay for the embeddings endpoint: the organization OpenAI or
+ * Azure OpenAI route with only its embedding models, signed in with the
+ * organization's key or Azure's Microsoft Entra ID sign-in. Pricing and
+ * funding come from the same configured-model fields as its chat models. A
+ * route without a usable credential keeps none and fails closed at the call.
+ */
+export function withOrganizationDirectEmbeddingProvider(
+  settings: Settings,
+  provider: OrganizationDirectModelProvider,
+  input: {
+    endpoint?: string | null | undefined;
+    models: readonly ({
+      upstreamModelId: string;
+      label?: string | null;
+      kind?: OrganizationCustomModelKind;
+    } & ConnectedModelListPrice)[];
+    apiKey?: string;
+    azureEntra?: AzureEntraProviderCredential;
+  },
+): Settings {
+  const azureEntra =
+    input.azureEntra && provider === "azure_openai"
+      ? AzureEntraProviderCredential.parse(input.azureEntra)
+      : undefined;
+  return withOrganizationDirectProvider(
+    settings,
+    provider,
+    organizationDirectRegistryProvider(settings, provider, {
+      endpoint: input.endpoint,
+      models: input.models,
+      purpose: "embedding",
+      ...(input.apiKey?.trim() ? { apiKey: input.apiKey } : {}),
+      ...(azureEntra &&
+      (azureEntra.source === "client_secret" || azureOpenAIDeploymentIdentityAvailable(settings))
+        ? { azureEntra }
+        : {}),
+    }),
+  );
 }
 
 /** Secret-free organization OpenAI or Azure OpenAI catalog overlay (models, and Azure's endpoint). */
