@@ -684,8 +684,9 @@ export function ApprovalSurface({
       )}
       {/* Content that cannot give up height (a host's own card, the details
           page) scrolls here instead of spilling over what follows. The bottom
-          padding keeps the card's shadow. */}
-      <div className="-mb-3 flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-3">
+          padding keeps the card's shadow; it overlaps the section's own
+          padding exactly, so the stack around it never overflows. */}
+      <div className="-mb-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain pb-2">
         <FitReviewsToRoom>
           {[selected].map((approval) => (
             <ApprovalRequest
