@@ -19,6 +19,8 @@ let springs: number[] = [];
 const layouts = new Map<string, (event: { nativeEvent: { layout: { width: number } } }) => void>();
 type RootProps = {
   onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
+  accessibilityRole?: string;
+  accessibilityValue?: { text?: string };
 };
 let levelRoot: RootProps | null = null;
 
@@ -158,6 +160,7 @@ const { LabelText } = await import("../src/timeline/label-text");
 const { textLayoutMode } = await import("../src/timeline/theme");
 const { OpenGeniMessagesProvider } = await import("@opengeni/react/messages");
 const { ActivityDisclosure } = await import("../src/timeline/primitives");
+const { MessageFooter } = await import("../src/timeline/message-footer");
 
 const AX5 = 3.1;
 
@@ -386,5 +389,105 @@ test("the rolling ticker keeps one line at the largest sizes instead of wrapping
   } finally {
     await view.unmount();
     fontScale = 1;
+  }
+});
+
+function failedRowAt(scale: number) {
+  fontScale = scale;
+  return renderComponent(
+    <ActivityDisclosure
+      icon="search"
+      title="Search projects"
+      chip={{ tone: "bad", text: "Failed" }}
+    >
+      <p>Details</p>
+    </ActivityDisclosure>,
+  );
+}
+
+test("at the largest sizes a failed row's chip sits under its title instead of beside it", async () => {
+  const view = await failedRowAt(AX5);
+  try {
+    const chip = view.container.querySelector('[data-testid="activity-row-chip"]')!;
+    // Inside the title column, which stacks, so the title keeps the full width.
+    expect(chip.parentElement!.getAttribute("data-testid")).toBe("activity-row-title-column");
+    expect(styleOf(view.container, "activity-row-title-column").flexDirection).toBe("column");
+    expect(chip.textContent).toContain("Failed");
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+test("at the default size a failed row's chip stays in the right gutter", async () => {
+  const view = await failedRowAt(1);
+  try {
+    const chip = view.container.querySelector('[data-testid="activity-row-chip"]')!;
+    expect(chip.parentElement!.getAttribute("data-testid")).not.toBe("activity-row-title-column");
+    expect(styleOf(view.container, "activity-row-title-column").flexDirection).toBe("row");
+    expect(styleOf(view.container, "activity-row-chip").paddingLeft).toBe(8);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("at the largest sizes a model off the levels wraps between whole parts, with no stray separator", async () => {
+  fontScale = AX5;
+  const view = await renderComponent(levelControl("codex/small"));
+  try {
+    const parts = view.container.querySelector('[data-testid="model-level-custom-parts"]')!;
+    expect(styleOf(view.container, "model-level-custom-parts").flexWrap).toBe("wrap");
+    expect([...parts.querySelectorAll("span")].map((span) => span.textContent)).toEqual([
+      "Small",
+      "High",
+    ]);
+    expect(parts.textContent).not.toContain("·");
+    // Its own line, so no fixed width cuts it.
+    expect(styleOf(view.container, "model-level-control").flexShrink).toBe(1);
+    // A screen reader hears the model and effort; the control stays adjustable
+    // because swiping still moves it onto a level.
+    expect(levelRoot?.accessibilityRole).toBe("adjustable");
+    expect(levelRoot?.accessibilityValue?.text).toBe("Small, High");
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+test("at the default size a model off the levels keeps its one-line label", async () => {
+  const view = await renderComponent(levelControl("codex/small"));
+  try {
+    expect(view.container.querySelector('[data-testid="model-level-custom-parts"]')).toBeNull();
+    expect(view.container.textContent).toContain("Small · High");
+    expect(styleOf(view.container, "model-level-control").flexShrink).toBe(0);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a message footer wraps inside its column instead of pushing the time off screen", async () => {
+  for (const scale of [1, AX5]) {
+    fontScale = scale;
+    const view = await renderComponent(
+      <MessageFooter
+        text="Hi"
+        occurredAt="2026-11-29T21:00:00.000Z"
+        align="end"
+        onCopy={() => {}}
+      />,
+    );
+    try {
+      const footer = styleOf(view.container, "message-footer-end");
+      // Wrapping, bounded by its column and at least one 44 pt line tall; a
+      // fixed 44 pt row that couldn't wrap overflowed past the right edge.
+      expect(footer.flexWrap).toBe("wrap");
+      expect(footer.maxWidth).toBe("100%");
+      expect(footer.minHeight).toBe(44);
+      expect(footer.height).toBeUndefined();
+      expect(footer.justifyContent).toBe("flex-end");
+    } finally {
+      await view.unmount();
+      fontScale = 1;
+    }
   }
 });

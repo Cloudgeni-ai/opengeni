@@ -25,3 +25,16 @@ Fix the remaining layout problems at the largest accessibility text sizes in the
   layout until reload.
 - Reply prose sets its line-break strategy explicitly on both platforms: words break between
   words, never hyphenated, and are split only when one word alone is wider than the line.
+- A failed or cancelled work row puts its chip (and media) under the title at accessibility
+  sizes, so the title keeps the row's width instead of wrapping one letter per line.
+- Dragging on the pinned work header copy or on the jump-button lane scrolls the conversation,
+  as dragging the content beneath would, instead of being taken as a tap on the header.
+- The composer field never takes more than a third of the window, so at accessibility sizes it
+  scrolls sooner instead of filling most of a small phone. Ordinary text sizes are unchanged.
+- A model off the levels wraps between its whole name and effort at accessibility sizes, with no
+  stray separator, and a screen reader reads it as "name, effort". `ModelLevelsView` gains
+  `customParts`; the unused `modelLevelPicker.outsideLevels` message is removed.
+- A message's footer (copy, host actions, time) wraps inside its column instead of pushing the
+  time past the screen's edge.
+- On iOS a composer that mounts while the keyboard is already up lifts above it at once, instead
+  of leaving Send under the keyboard until the keyboard's next event.

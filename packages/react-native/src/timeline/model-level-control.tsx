@@ -19,7 +19,7 @@ import {
   type LayoutChangeEvent,
 } from "react-native";
 import { Icon, useTextScale } from "./icon";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextLayoutKey } from "./theme";
 import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
@@ -386,8 +386,10 @@ function LevelStrip(props: {
   };
 
   const current = view.levels[index]!.level.label;
+  // Off the levels the value is the chat's own model and effort, read as two
+  // phrases. The role stays adjustable: swiping still moves it onto a level.
   const valueText = custom
-    ? t("modelLevelPicker.outsideLevels", { label: view.customLabel })
+    ? view.customParts.join(", ")
     : view.ultrafast
       ? t("modelLevelPicker.levelWithUltrafast", { label: current })
       : current;
@@ -417,6 +419,10 @@ function LevelStrip(props: {
   // system text size.
   const { fontScale } = useWindowDimensions();
   const reelHeight = Math.ceil(18 * (fontScale > 0 ? fontScale : 1));
+  // At accessibility sizes the control has its own line (see the composer),
+  // so it may take the line's width, and a label off the levels wraps between
+  // its whole parts instead of mid-label at a fixed width.
+  const wrapping = useTextLayoutKey() === "accessibility";
   const tint = (alpha: number) => withAlpha(c.charge, alpha);
 
   return (
@@ -442,7 +448,7 @@ function LevelStrip(props: {
         borderColor: charged ? tint(0.45) : "transparent",
         backgroundColor: charged ? tint(0.1) : "transparent",
         opacity: props.disabled ? 0.5 : 1,
-        flexShrink: 0,
+        ...(wrapping ? { flexShrink: 1, maxWidth: "100%" } : { flexShrink: 0 }),
       }}
     >
       <Animated.View
@@ -481,7 +487,26 @@ function LevelStrip(props: {
           );
         })}
       </View>
-      {custom ? (
+      {custom && wrapping ? (
+        // Each part whole on a line when they don't fit side by side, with no
+        // separator to strand at a line's start.
+        <View
+          testID="model-level-custom-parts"
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            columnGap: scaled(8),
+            flexShrink: 1,
+            minWidth: 0,
+          }}
+        >
+          {view.customParts.map((part) => (
+            <Text key={part} style={{ ...text, color: c["fg-muted"] }}>
+              {part}
+            </Text>
+          ))}
+        </View>
+      ) : custom ? (
         <LabelText style={{ ...text, color: c["fg-muted"], maxWidth: 140 }}>
           {view.customLabel}
         </LabelText>

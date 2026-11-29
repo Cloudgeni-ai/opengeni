@@ -58,6 +58,12 @@ export type ModelLevelsView = {
   ultrafast: boolean;
   /** The chat's own model and effort, for the state outside the levels. */
   customLabel: string;
+  /**
+   * The same as its whole parts, model first, then effort when it has one
+   * ("Small", "Medium"), for layouts that wrap between them and for a
+   * screen reader's value.
+   */
+  customParts: string[];
   /** What Ultrafast costs on the chat's level, or null. */
   ultrafastCost: string | null;
 };
@@ -104,24 +110,26 @@ export function modelLevelsView(t: OpenGeniText, input: ModelLevelsInput): Model
       coerceReasoningEffortForModel(row.catalog, level.effort) === effort,
   );
   const onLevel = index >= 0 ? levels[index]! : null;
+  const parts = customParts(t, input, current);
   return {
     levels,
     index,
     ultrafast: onLevel?.ultrafastAvailable === true && input.latencyMode === "ultrafast",
-    customLabel: customLabel(t, input, current),
+    customLabel: parts.join(" · "),
+    customParts: parts,
     ultrafastCost: onLevel?.ultrafastCost ?? null,
   };
 }
 
-/** "Small · Medium": the chat's own model, short, with its effort when it has one. */
-function customLabel(
+/** ["Small", "Medium"]: the chat's own model, short, with its effort when it has one. */
+function customParts(
   t: OpenGeniText,
   input: ModelLevelsInput,
   row: ClientPickerModelRow | null,
-): string {
+): string[] {
   const name = row ? (row.shortLabel ?? row.label) : modelDisplayName(input.model);
-  if (row && !modelOffersEffortChoice(row.catalog)) return name;
-  return `${name} · ${labelReasoningEffort(t, input.effort)}`;
+  if (row && !modelOffersEffortChoice(row.catalog)) return [name];
+  return [name, labelReasoningEffort(t, input.effort)];
 }
 
 function ultrafastCost(row: ClientPickerModelRow, usageHint: string | undefined): string | null {

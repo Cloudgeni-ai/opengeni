@@ -342,6 +342,16 @@ export function ActivityDisclosure({
   // the whole block, which put them beside the second line.
   const align = wrapping ? "flex-start" : "center";
   const firstLine = { height: scaled(TITLE_LINE_HEIGHT), justifyContent: "center" } as const;
+  const trailing =
+    media != null && !open ? (
+      <View testID="activity-row-media" style={wrapping ? null : { paddingLeft: 8, flexShrink: 0 }}>
+        {media}
+      </View>
+    ) : chip && !open ? (
+      <View testID="activity-row-chip" style={wrapping ? null : { paddingLeft: 8 }}>
+        <Chip chip={chip} />
+      </View>
+    ) : null;
   const row = (
     <View
       style={{
@@ -367,19 +377,28 @@ export function ActivityDisclosure({
       <View testID="activity-row-icon" style={firstLine}>
         {iconNode}
       </View>
-      <View style={{ flexDirection: "row", alignItems: align, gap: 8, flex: 1, minWidth: 0 }}>
-        <View style={{ flexShrink: 1, minWidth: 0 }}>{titleNode}</View>
-        {previewNode && !open && media == null ? (
-          <View style={{ flex: 1, minWidth: 0 }}>{previewNode}</View>
-        ) : null}
-      </View>
-      {media != null && !open ? (
-        <View style={{ paddingLeft: 8, flexShrink: 0 }}>{media}</View>
-      ) : chip && !open ? (
-        <View style={{ paddingLeft: 8 }}>
-          <Chip chip={chip} />
+      {/* At accessibility sizes the title takes the whole column: the preview
+          and the chip or media stack under it instead of taking width beside
+          it, which left the title one letter per line next to a wide chip. */}
+      <View
+        testID="activity-row-title-column"
+        style={
+          wrapping
+            ? { flexDirection: "column", alignItems: "flex-start", gap: 4, flex: 1, minWidth: 0 }
+            : { flexDirection: "row", alignItems: align, gap: 8, flex: 1, minWidth: 0 }
+        }
+      >
+        <View style={wrapping ? { maxWidth: "100%" } : { flexShrink: 1, minWidth: 0 }}>
+          {titleNode}
         </View>
-      ) : null}
+        {previewNode && !open && media == null ? (
+          <View style={wrapping ? { maxWidth: "100%" } : { flex: 1, minWidth: 0 }}>
+            {previewNode}
+          </View>
+        ) : null}
+        {wrapping ? trailing : null}
+      </View>
+      {wrapping ? null : trailing}
     </View>
   );
   if (!hasBody) return row;

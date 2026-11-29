@@ -3513,8 +3513,6 @@ export const englishMessages = {
   /** Screen-reader value while the chat runs Ultrafast on that level. */
   "modelLevelPicker.levelWithUltrafast": "{label}, Ultrafast",
   "modelLevelPicker.loading": "Loading levels",
-  /** Screen-reader value while the chat runs a model that is none of the levels. */
-  "modelLevelPicker.outsideLevels": "{label}, not one of the levels",
   /** Screen-reader action that turns Ultrafast off and keeps the level. */
   "modelLevelPicker.turnOffUltrafast": "Turn off Ultrafast",
   /** Screen-reader action standing in for the hold and push gestures. */

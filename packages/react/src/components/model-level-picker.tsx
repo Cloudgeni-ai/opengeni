@@ -445,8 +445,10 @@ function LevelStrip(props: {
   };
 
   const current = view.levels[index]!.level.label;
+  // Off the levels the value is the chat's own model and effort, read as two
+  // phrases; the slider role already says it can be moved onto a level.
   const valueText = custom
-    ? t("modelLevelPicker.outsideLevels", { label: view.customLabel })
+    ? view.customParts.join(", ")
     : view.ultrafast
       ? t("modelLevelPicker.levelWithUltrafast", { label: current })
       : current;

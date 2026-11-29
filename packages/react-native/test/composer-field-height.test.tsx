@@ -21,6 +21,8 @@ let fontScale = 1;
 let platform: "ios" | "android" = "ios";
 let keyboardMetrics: { height: number; screenY: number } | undefined;
 let animatedHeight = 0;
+/** Reanimated's keyboard state; 0 (UNKNOWN) until its first keyboard event. */
+let animatedState = 2;
 let dockBottom = 844;
 let edgeToEdge = true;
 let reactNativeMinor = 86;
@@ -158,7 +160,11 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: animatedHeight } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({
+    state: { value: animatedState },
+    height: { value: animatedHeight },
+  }),
   useAnimatedStyle: (getStyle: () => unknown) => getStyle(),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -375,5 +381,40 @@ test("Android compares the keyboard and dock in content coordinates when measure
     reactNativeMinor = 86;
     edgeToEdge = true;
     keyboardMetrics = undefined;
+  }
+});
+
+test("iOS lifts a composer that mounts under a keyboard that is already up", async () => {
+  platform = "ios";
+  // Reanimated has heard no keyboard event since this composer subscribed, so
+  // it reports 0; React Native already knows the keyboard is up.
+  animatedState = 0;
+  animatedHeight = 0;
+  keyboardMetrics = { height: 336, screenY: windowHeight - 336 };
+  const view = await renderComponent(dock());
+  try {
+    expect(padding(view)).toBe(336 + 8);
+  } finally {
+    await view.unmount();
+  }
+  // Once Reanimated reports, its animated height leads, as before.
+  animatedState = 2;
+  animatedHeight = 300;
+  const reported = await renderComponent(dock());
+  try {
+    expect(padding(reported)).toBe(300 + 8);
+  } finally {
+    await reported.unmount();
+    animatedHeight = 0;
+    keyboardMetrics = undefined;
+  }
+  // No keyboard: the resting inset.
+  animatedState = 0;
+  const resting = await renderComponent(dock());
+  try {
+    expect(padding(resting)).toBe(20);
+  } finally {
+    await resting.unmount();
+    animatedState = 2;
   }
 });

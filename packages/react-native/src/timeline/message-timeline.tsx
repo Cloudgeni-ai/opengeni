@@ -24,7 +24,6 @@ import {
   compactedLandmarkCount,
   durationBetween,
   flattenActivityItems,
-  formatClockTime,
   formatRelativeTime,
   isAgentWorkHumanInput,
   isAutomationRunBatch,
@@ -100,6 +99,7 @@ import { humanInputAnswerLines } from "./secret-field-model";
 import { answerReadingOffset } from "./reading-position";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { PROSE_LINE_BREAK } from "./prose-text";
+import { useDragScroll } from "./drag-scroll";
 import {
   ActivityRail,
   FoldMemoryProvider,
@@ -111,7 +111,7 @@ import {
   type NativeTurnStatus,
   type PreparingProps,
 } from "./turn";
-import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
+import { useOpenGeniText } from "@opengeni/react/messages";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import { TurnStepsLoader } from "./turn-steps";
@@ -133,6 +133,7 @@ import {
   type InlineInputNode,
 } from "./inline-input-focus";
 import { LabelText } from "./label-text";
+import { MessageFooter, nativeClockTime } from "./message-footer";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /** Room kept above a focused card field, so its label and card stay in view. */
@@ -633,6 +634,25 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     setShowJump(false);
     followAnswer(true);
   }, [followLatestSignal, followAnswer]);
+  // The pinned header copy and the navigation lane sit outside the scroll
+  // view's touch area. Dragging on them scrolls the transcript, as it would on
+  // the content beneath, instead of being taken as a tap on the header.
+  const dragScroll = useDragScroll({
+    offset: () => scrollY.current,
+    contentHeight: () => contentHeight.current,
+    viewportHeight: () => viewportHeight.current,
+    scrollTo: (y, animated) => {
+      scrollY.current = y;
+      scrollRef.current?.scrollTo({ y, animated });
+    },
+    onStart: () => {
+      following.current = false;
+    },
+    onEnd: (y) => {
+      following.current = contentHeight.current - viewportHeight.current - y < 48;
+      followTail.current = following.current;
+    },
+  });
   // Landing on a moment: each group's offset, read as it lays out.
   const groupTops = useRef(new Map<string, number>()).current;
   const landed = useRef<number | null>(null);
@@ -801,6 +821,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                   </ScrollView>
                   {pinned && stickyHeaders.get(pinned.key) ? (
                     <View
+                      testID="pinned-work-header"
+                      {...dragScroll}
                       style={{
                         position: "absolute",
                         top: 0,
@@ -816,6 +838,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                   ) : null}
                   {/* Navigation owns a lane outside the reading viewport, above the composer. */}
                   <View
+                    testID="timeline-nav-lane"
+                    {...dragScroll}
                     style={{
                       height: 44,
                       flexDirection: "row",
@@ -1245,14 +1269,6 @@ function AutomationRunRow({
   );
 }
 
-/**
- * The web footer stamp. Hermes/iOS ICU joins date and time with " at " where the
- * browser's ICU uses ", "; normalize to the web form.
- */
-function nativeClockTime(t: OpenGeniText, iso: string): string {
-  return formatClockTime(t, iso).replace(" at ", ", ");
-}
-
 function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }) {
   const theme = useNativeTimelineTheme();
   const t = useOpenGeniText();
@@ -1435,68 +1451,6 @@ function SeparatorRow({ text, dot }: { text: string; dot?: string | undefined })
 }
 
 /** Copy + time under a message: the web CopyHoverFrame footer at coarse pointer. */
-function MessageFooter({
-  text,
-  occurredAt,
-  align,
-  actions,
-  onCopy,
-}: {
-  text: string;
-  occurredAt: string;
-  align: "start" | "end";
-  actions?: ReactNode;
-  onCopy?: ((text: string) => void) | undefined;
-}) {
-  const theme = useNativeTimelineTheme();
-  const m = useNativeTimelineMessages();
-  const t = useOpenGeniText();
-  const [copied, setCopied] = useState(false);
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        alignSelf: align === "end" ? "flex-end" : "flex-start",
-        gap: 6,
-        height: 44,
-      }}
-    >
-      {onCopy ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={m.copyMessage}
-          onPress={() => {
-            onCopy(text);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1400);
-          }}
-          style={{
-            width: 44,
-            height: 44,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: theme.radius.sm,
-          }}
-        >
-          <Icon name={copied ? "check" : "copy"} size={14} color={theme.colors["fg-subtle"]} />
-        </Pressable>
-      ) : null}
-      {actions}
-      <Text
-        style={{
-          ...fontStyle(theme),
-          fontSize: theme.size.xs,
-          color: theme.colors["fg-subtle"],
-          fontVariant: ["tabular-nums"],
-        }}
-      >
-        {nativeClockTime(t, occurredAt)}
-      </Text>
-    </View>
-  );
-}
-
 /**
  * Web's long-message disclosure: a sent message taller than the phone clamp
  * shows its top with a fade and "Show more"; the full text stays mounted.
