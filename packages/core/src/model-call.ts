@@ -44,6 +44,10 @@ export type ModelCallModel = {
   id: string;
   label: string;
   providerLabel: string;
+  /** What a call may send this model: `image` admits image parts. */
+  inputModalities: Array<"text" | "image" | "audio">;
+  /** Whether `json_schema` output is accepted. */
+  structuredOutput: boolean;
 };
 
 export interface ModelCallService {

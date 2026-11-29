@@ -170,6 +170,8 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
           id: model.id,
           label: model.label,
           providerLabel: model.providerLabel,
+          inputModalities: [...model.capabilities.inputModalities],
+          structuredOutput: model.capabilities.structuredOutput.runnable,
         }));
     },
 

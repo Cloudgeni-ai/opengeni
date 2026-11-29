@@ -70,6 +70,11 @@ export function registerChatCompletionRoutes(
           created: 0,
           owned_by: model.providerLabel,
           name: model.label,
+          // Opengeni extension: what POST /chat/completions accepts for this model.
+          capabilities: {
+            input_modalities: model.inputModalities,
+            structured_output: model.structuredOutput,
+          },
         })),
       });
     } catch (error) {

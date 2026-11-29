@@ -37,7 +37,13 @@ function fakeService(behavior: Behavior = async () => OUTPUT) {
   const calls: ModelCallInput[] = [];
   const service: ModelCallService = {
     listModels: async () => [
-      { id: "codex/gpt-6-luna", label: "GPT-6 Luna", providerLabel: "ChatGPT subscription" },
+      {
+        id: "codex/gpt-6-luna",
+        label: "GPT-6 Luna",
+        providerLabel: "ChatGPT subscription",
+        inputModalities: ["text", "image"],
+        structuredOutput: true,
+      },
     ],
     call: async (input) => {
       calls.push(input);
@@ -435,6 +441,7 @@ describe("chat completions route", () => {
           created: 0,
           owned_by: "ChatGPT subscription",
           name: "GPT-6 Luna",
+          capabilities: { input_modalities: ["text", "image"], structured_output: true },
         },
       ],
     });
