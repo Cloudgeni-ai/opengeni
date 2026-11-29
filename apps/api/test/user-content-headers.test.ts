@@ -26,9 +26,9 @@ const RAW_BODY_RESPONSES: Record<string, { count: number; userContent: boolean; 
     why: "operator-curated catalog asset; already sandboxed and embeddable by hosts",
   },
   "chat-completions.ts": {
-    count: 1,
+    count: 2,
     userContent: false,
-    why: "Chat Completions server-sent event stream of JSON chunks, never a rendered document",
+    why: "Chat Completions server-sent event stream of JSON chunks and the embeddings provider's JSON answer passed through byte for byte, never a rendered document",
   },
   "company-brain.ts": { count: 1, userContent: true, why: "Company Brain export" },
   "computer-sessions.ts": { count: 1, userContent: true, why: "live computer frame" },
