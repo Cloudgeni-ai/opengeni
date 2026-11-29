@@ -265,8 +265,8 @@ test("by default the screen shows the goal, agents and commands chips", async ()
   const view = await renderComponent(createElement(Screen));
   await flush();
   expect(chip(view.container, "Goal")).not.toBeNull();
-  expect(chip(view.container, "1 agent")).not.toBeNull();
-  expect(chip(view.container, "1 command")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0command")).not.toBeNull();
   await view.unmount();
 });
 
@@ -274,10 +274,10 @@ test("agentSignals={false} hides the chips but keeps the queue, approvals and th
   const view = await renderComponent(createElement(Screen, { agentSignals: false }));
   await flush();
   expect(chip(view.container, "Goal")).toBeNull();
-  expect(chip(view.container, "1 agent")).toBeNull();
-  expect(chip(view.container, "1 command")).toBeNull();
+  expect(chip(view.container, "1\u00a0agent")).toBeNull();
+  expect(chip(view.container, "1\u00a0command")).toBeNull();
   const text = view.container.textContent ?? "";
-  expect(text).toContain("1 queued");
+  expect(text).toContain("1\u00a0queued");
   expect(text).toContain("Approval needed");
   expect(text).toContain("Which colour should the kitchen wall be?");
   await view.unmount();
@@ -287,9 +287,9 @@ test("{ goal: false } hides only the goal chip: queue, agents and commands stay"
   const view = await renderComponent(createElement(Screen, { agentSignals: { goal: false } }));
   await flush();
   expect(chip(view.container, "Goal")).toBeNull();
-  expect(chip(view.container, "1 agent")).not.toBeNull();
-  expect(chip(view.container, "1 command")).not.toBeNull();
-  expect(view.container.textContent).toContain("1 queued");
+  expect(chip(view.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0command")).not.toBeNull();
+  expect(view.container.textContent).toContain("1\u00a0queued");
   await view.unmount();
 });
 
@@ -299,16 +299,16 @@ test("{ agents: false } and { commands: false } each hide only their chip", asyn
   );
   await flush();
   expect(chip(noAgents.container, "Goal")).not.toBeNull();
-  expect(chip(noAgents.container, "1 agent")).toBeNull();
-  expect(chip(noAgents.container, "1 command")).not.toBeNull();
+  expect(chip(noAgents.container, "1\u00a0agent")).toBeNull();
+  expect(chip(noAgents.container, "1\u00a0command")).not.toBeNull();
   await noAgents.unmount();
   const noCommands = await renderComponent(
     createElement(Screen, { agentSignals: { commands: false } }),
   );
   await flush();
   expect(chip(noCommands.container, "Goal")).not.toBeNull();
-  expect(chip(noCommands.container, "1 agent")).not.toBeNull();
-  expect(chip(noCommands.container, "1 command")).toBeNull();
+  expect(chip(noCommands.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(noCommands.container, "1\u00a0command")).toBeNull();
   await noCommands.unmount();
 });
 
@@ -326,8 +326,8 @@ test("the chips share the composer's own block with the queue", async () => {
   const view = await renderComponent(createElement(Screen, { agentSignals: { goal: false } }));
   await flush();
   const above = view.container.querySelector('[data-testid="above-composer"]');
-  expect(above?.contains(chip(view.container, "1 agent"))).toBe(true);
-  expect(above?.textContent).toContain("1 queued");
+  expect(above?.contains(chip(view.container, "1\u00a0agent"))).toBe(true);
+  expect(above?.textContent).toContain("1\u00a0queued");
   await view.unmount();
 });
 

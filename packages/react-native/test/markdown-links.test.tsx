@@ -266,3 +266,28 @@ describe("the native link token matches the web stylesheet", () => {
     }
   });
 });
+
+describe("reply prose breaks between words", () => {
+  test("a paragraph of reply text wraps at word boundaries, without hyphenation", async () => {
+    rendered = undefined;
+    const shell = await renderComponent(
+      <NativeTimelineThemeProvider scheme="dark">
+        {createWebMarkdownRenderer()("The main contractor signs off.", { tone: "body" })}
+      </NativeTimelineThemeProvider>,
+    );
+    const { rules, style } = rendered!;
+    const textgroup = rules.textgroup as unknown as (
+      node: { key: string },
+      children: ReactNode,
+      parent: unknown[],
+      styles: Record<string, unknown>,
+    ) => ReactElement<Record<string, unknown>>;
+    const group = textgroup({ key: "group-1" }, "The main contractor signs off.", [], style);
+    expect(group.props).toMatchObject({
+      lineBreakStrategyIOS: "standard",
+      textBreakStrategy: "highQuality",
+      android_hyphenationFrequency: "none",
+    });
+    await shell.unmount();
+  });
+});

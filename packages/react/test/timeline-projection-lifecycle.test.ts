@@ -150,7 +150,9 @@ describe("an answered approval", () => {
       decide(4, "call-1", "approve"),
       decide(5, "call-2", "reject"),
     ]);
-    expect(noticeDisplayText(englishText, notice(answered))).toBe("You approved 1 and declined 1.");
+    expect(noticeDisplayText(englishText, notice(answered))).toBe(
+      "You approved 1\u00a0and declined 1.",
+    );
   });
 
   test("without a recorded decision, never says the person answered", () => {

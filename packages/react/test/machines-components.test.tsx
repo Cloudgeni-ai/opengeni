@@ -498,7 +498,7 @@ describe("MachineCard — attach/swap affordance", () => {
     const r = await renderComponent(<MachineCard machine={m} onAttach={() => {}} />);
     await flush();
     expect(r.container.querySelector("[data-shared-disclosure]")).not.toBeNull();
-    expect(r.container.textContent).toContain("2 sessions are on this machine");
+    expect(r.container.textContent).toContain("2\u00a0sessions are on this machine");
     await r.unmount();
   });
 
@@ -723,9 +723,9 @@ describe("MachineDetail — agent and connection", () => {
     await flush();
     expect(r.container.querySelector('[data-connection-authority="active"]')).not.toBeNull();
     expect(r.container.textContent).toContain("Agent connected");
-    expect(r.container.textContent).toContain("Reconnected 3 times since setup");
+    expect(r.container.textContent).toContain("Reconnected 3\u00a0times since setup");
     expect(r.container.querySelector('[data-runner-conflict="past"]')?.textContent).toContain(
-      "Kept out 8 extra copies of the agent",
+      "Kept out 8\u00a0extra copies of the agent",
     );
     expect(r.container.querySelector('[data-runner-conflict="active"]')).toBeNull();
     expect(r.container.textContent).not.toContain("generation");
@@ -1000,7 +1000,7 @@ describe("MachineDockBar + SharedMachineDisclosure (dock parity)", () => {
     const r = await renderComponent(<SharedMachineDisclosure sharedSessionCount={3} />);
     await flush();
     expect(r.container.querySelector("[data-shared-disclosure]")).not.toBeNull();
-    expect(r.container.textContent).toContain("2 other sessions are on this machine");
+    expect(r.container.textContent).toContain("2\u00a0other sessions are on this machine");
     await r.unmount();
   });
 });

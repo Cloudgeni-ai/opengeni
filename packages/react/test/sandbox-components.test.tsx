@@ -595,7 +595,7 @@ describe("SandboxFiles guarded-file routing", () => {
       />,
     );
     await flush();
-    expect(r.container.textContent).toContain("2 repositories");
+    expect(r.container.textContent).toContain("2\u00a0repositories");
     expect(r.container.textContent).not.toContain("(detached)");
     await r.unmount();
   });
@@ -705,7 +705,7 @@ describe("SandboxFiles guarded-file routing", () => {
     );
     await flush();
     const status = r.container.querySelector('[role="status"]');
-    expect(status?.textContent).toContain("Line 99 is past the end of this file");
+    expect(status?.textContent).toContain("Line 99\u00a0is past the end of this file");
     expect(r.container.querySelector("[data-opengeni-focus-line]")).toBeNull();
     await r.unmount();
   });

@@ -369,7 +369,7 @@ describe("HumanInputForm async host boundary", () => {
     const heading = () => form!.querySelector("h2")?.textContent;
     const step = (id: string) =>
       mounted!.container.querySelector<HTMLElement>(`[data-human-input-question="${id}"]`)!;
-    expect(mounted.container.textContent).toContain("Question 1 of 2");
+    expect(mounted.container.textContent).toContain("Question 1\u00a0of 2");
     expect(heading()).toBe("First?");
     expect(submitButton()?.textContent).toBe("Next");
     // Every step stays mounted so drafts and secrets survive; only the current one shows.
@@ -397,7 +397,7 @@ describe("HumanInputForm async host boundary", () => {
       await Promise.resolve();
       await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
     });
-    expect(mounted.container.textContent).toContain("Question 2 of 2");
+    expect(mounted.container.textContent).toContain("Question 2\u00a0of 2");
     expect(heading()).toBe("Second?");
     expect(step("q1").hidden).toBe(true);
     expect(step("q2").hidden).toBe(false);

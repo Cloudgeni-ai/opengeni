@@ -208,7 +208,7 @@ describe("shared tool row presentation", () => {
       }),
     );
     expect(row.title).toBe("Looked up tools");
-    expect(row.preview).toEqual({ kind: "text", text: "2 tools · entries_list" });
+    expect(row.preview).toEqual({ kind: "text", text: "2\u00a0tools · entries_list" });
     expect(row.body).toMatchObject({
       kind: "listing",
       note: "capability query: time entries",
@@ -250,7 +250,7 @@ describe("shared tool row presentation", () => {
       }),
     );
     expect(docs.title).toBe("Search \u201crelease notes\u201d");
-    expect(docs.preview).toEqual({ kind: "text", text: "1 hit" });
+    expect(docs.preview).toEqual({ kind: "text", text: "1\u00a0hit" });
     const title = toolRowPresentation(
       englishText,
       call({ name: "set_session_title", arguments: { title: "Fibonacci script" } }),

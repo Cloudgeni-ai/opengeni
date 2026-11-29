@@ -167,7 +167,7 @@ test("reopened presentation waits for its original writer receipt before authori
     );
     expect(
       rendered.container.querySelector('[role="application"]')?.getAttribute("aria-label"),
-    ).toBe("Slide 2 editor");
+    ).toBe("Slide 2\u00a0editor");
     await actRun(() => add.click());
     expect(submitted).toHaveLength(1);
     expect(await storage.listPending(scope)).toHaveLength(1);

@@ -191,14 +191,14 @@ test("one Send: waiting messages without Queue or Steer words and no Steer actio
       <Dock queue={steerQueue({ queue: turns })} singleSend />
     </SingleSendWording>,
   );
-  expect(single.container.textContent).toContain("2 waiting");
+  expect(single.container.textContent).toContain("2\u00a0waiting");
   expect(single.container.textContent).toContain("First follow-up");
   expect(words(single.container)).not.toMatch(/queue|steer/i);
   await single.unmount();
 
   // Without one Send the dock still offers Steer.
   const choice = await renderComponent(<Dock queue={steerQueue({ queue: turns })} />);
-  expect(choice.container.textContent).toContain("2 queued");
+  expect(choice.container.textContent).toContain("2\u00a0queued");
   expect(words(choice.container)).toMatch(/steer/i);
   await choice.unmount();
 });

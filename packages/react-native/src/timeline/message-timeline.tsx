@@ -99,6 +99,7 @@ import {
 import { humanInputAnswerLines } from "./secret-field-model";
 import { answerReadingOffset } from "./reading-position";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { PROSE_LINE_BREAK } from "./prose-text";
 import {
   ActivityRail,
   FoldMemoryProvider,
@@ -1709,6 +1710,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
                   ) : (
                     <Text
                       selectable
+                      {...PROSE_LINE_BREAK}
                       style={{
                         ...fontStyle(theme),
                         fontSize: theme.size.md,
@@ -1799,6 +1801,7 @@ function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: G
         ) : (
           <Text
             selectable
+            {...PROSE_LINE_BREAK}
             style={{
               ...fontStyle(theme),
               fontSize: theme.size.md,

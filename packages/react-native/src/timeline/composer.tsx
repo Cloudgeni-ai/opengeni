@@ -39,6 +39,7 @@ import {
   fontStyle,
   useLabelLines,
   useNativeTimelineTheme,
+  useTextLayoutKey,
   useTextFieldSelectionColors,
 } from "./theme";
 import type { NativeVoiceInput } from "../voice-input";
@@ -989,6 +990,8 @@ export function ComposerPill({
   // and its name and detail wrap as one label instead of being cut off.
   const lines = useLabelLines();
   const wraps = lines === undefined;
+  // The pill changes shape between the two modes: fresh views, not a re-layout.
+  const layoutKey = useTextLayoutKey();
   const speedLabel = ultrafast
     ? t("native.timeline.composer.ultrafast")
     : fast
@@ -996,6 +999,7 @@ export function ComposerPill({
       : null;
   return (
     <Pressable
+      key={layoutKey}
       accessibilityRole="button"
       accessibilityLabel={[label, detail, speedLabel].filter(Boolean).join(", ")}
       onPress={onPress}

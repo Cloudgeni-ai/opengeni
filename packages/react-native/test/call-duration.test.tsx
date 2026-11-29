@@ -49,6 +49,7 @@ mock.module("../src/timeline/theme", () => ({
   useNativeTimelineTheme: () => ({ colors: {}, scheme: "light" }),
   fontStyle: () => ({}),
   useLabelLines: (lines = 1) => lines,
+  useTextLayoutKey: () => "regular",
 }));
 mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
 mock.module("../src/timeline/thinking-orb", () => ({ ThinkingOrb: () => null }));

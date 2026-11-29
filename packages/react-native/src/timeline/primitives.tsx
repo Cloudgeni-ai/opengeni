@@ -16,6 +16,7 @@ import {
   fontStyle,
   useLabelLines,
   useNativeTimelineTheme,
+  useTextLayoutKey,
   type NativeTimelineTheme,
 } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
@@ -124,6 +125,7 @@ export function ShimmerText({
   // A shimmering line is a title (Thinking, a work row): it wraps whole at
   // accessibility text sizes like any label.
   const lines = useLabelLines(numberOfLines);
+  const layoutKey = useTextLayoutKey();
   useEffect(() => {
     if (!active) return;
     value.value = withRepeat(
@@ -140,13 +142,18 @@ export function ShimmerText({
   }));
   if (!active) {
     return (
-      <Text style={style} numberOfLines={numberOfLines === undefined ? undefined : lines}>
+      <Text
+        key={layoutKey}
+        style={style}
+        numberOfLines={numberOfLines === undefined ? undefined : lines}
+      >
         {children}
       </Text>
     );
   }
   return (
     <Animated.Text
+      key={layoutKey}
       style={[style, animated]}
       numberOfLines={numberOfLines === undefined ? undefined : lines}
     >

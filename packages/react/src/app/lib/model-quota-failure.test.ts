@@ -97,7 +97,7 @@ test("a retained short Gemini quota diagnostic does not override the worker rate
 test("an exhausted overload on a recorded model route names the model, provider and remedies", () => {
   const payload = {
     error:
-      "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock). Opengeni retried 5 times without success. Try again in a few minutes, or switch to another model.",
+      "Claude Opus 5.5 is overloaded at the provider (Amazon Bedrock). Opengeni retried 5\u00a0times without success. Try again in a few minutes, or switch to another model.",
     code: "provider_unavailable",
     providerCondition: "overloaded",
     model: "claude-opus-5-5",
@@ -150,7 +150,7 @@ test("a legacy exhausted overload without a recorded route keeps the classified 
   );
   // The timeline reason no longer leaks the internal wrapper wording.
   expect(summary.reason).toBe(
-    "The model is overloaded at the provider. Opengeni retried 5 times without success. Try again in a few minutes, or switch to another model.",
+    "The model is overloaded at the provider. Opengeni retried 5\u00a0times without success. Try again in a few minutes, or switch to another model.",
   );
   expect(failedSessionCopy(summary, false, false, true).reason).toBe(
     "This model is temporarily unavailable. Select a different model, or try again in a few minutes.",

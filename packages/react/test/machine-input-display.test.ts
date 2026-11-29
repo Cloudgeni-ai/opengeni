@@ -38,7 +38,7 @@ describe("machineInputBatchLabel", () => {
         member("scheduled_occurrence", "", "a"),
         member("scheduled_occurrence", "", "b"),
       ]),
-    ).toBe("2 automation runs");
+    ).toBe("2\u00a0automation runs");
   });
 
   test("counts result receipts without claiming their agents finished", () => {
@@ -48,7 +48,7 @@ describe("machineInputBatchLabel", () => {
         member("child_terminal_result", "", "b"),
         member("child_terminal_result", "", "c"),
       ]),
-    ).toBe("3 agent results received");
+    ).toBe("3\u00a0agent results received");
   });
 
   test("labels child lifecycle notices", () => {
@@ -60,7 +60,7 @@ describe("machineInputBatchLabel", () => {
         member("child_requires_action", "", "a"),
         member("child_requires_action", "", "b"),
       ]),
-    ).toBe("2 agents need input");
+    ).toBe("2\u00a0agents need input");
     expect(machineInputBatchLabel(englishText, [member("child_requires_action_resolved")])).toBe(
       "Agent unblocked",
     );
@@ -74,7 +74,7 @@ describe("machineInputBatchLabel", () => {
         member("child_requires_action", "", "a"),
         member("child_progress", "", "b"),
       ]),
-    ).toBe("2 updates · Agent needs input, Agent progress");
+    ).toBe("2\u00a0updates · Agent needs input, Agent progress");
   });
 
   test("keeps a short mixed-kind label", () => {
@@ -83,7 +83,7 @@ describe("machineInputBatchLabel", () => {
         member("agent_message", "", "a"),
         member("child_terminal_result", "", "b"),
       ]),
-    ).toBe("2 updates · Agent update, Agent result received");
+    ).toBe("2\u00a0updates · Agent update, Agent result received");
   });
 
   test("single member uses the typed meta label", () => {
@@ -115,7 +115,7 @@ describe("machineInputBatchLabel", () => {
         [from("agent_message", "a"), from("child_progress", "b")],
         titleFor,
       ),
-    ).toBe("2 updates from Release audit");
+    ).toBe("2\u00a0updates from Release audit");
     // Other kinds of update follow the named agent part.
     expect(
       machineInputBatchLabel(
@@ -134,7 +134,7 @@ describe("machineInputBatchLabel", () => {
         [from("agent_message", "a"), member("agent_message", "", "b")],
         titleFor,
       ),
-    ).toBe("2 agent updates");
+    ).toBe("2\u00a0agent updates");
   });
 
   test("names two senders, then counts", () => {
@@ -155,9 +155,9 @@ describe("machineInputBatchLabel", () => {
         [from(0), from(1), member("session_wait_timeout", "", "w")],
         titleFor,
       ),
-    ).toBe("2 updates from Audit and Flake · Wait ended");
+    ).toBe("2\u00a0updates from Audit and Flake · Wait ended");
     expect(machineInputBatchLabel(englishText, [from(0), from(1), from(2)], titleFor)).toBe(
-      "3 updates from 3 agents",
+      "3\u00a0updates from 3\u00a0agents",
     );
   });
 });
@@ -268,7 +268,7 @@ describe("automationRunLine", () => {
   test("counts the events it does not name", () => {
     expect(
       automationRunLine(englishText, [run("Task assigned to you", ["Replace the gutter"], 3)]),
-    ).toBe("Task assigned to you: Replace the gutter and 2 more");
+    ).toBe("Task assigned to you: Replace the gutter and 2\u00a0more");
   });
 
   test("a scheduled run is its name", () => {
@@ -279,9 +279,9 @@ describe("automationRunLine", () => {
     const legacy = member("scheduled_occurrence", "Continue this conversation when …");
     expect(automationRunLine(englishText, [legacy])).toBe("Automation run");
     expect(automationRunLine(englishText, [legacy, { ...legacy, id: "b" }])).toBe(
-      "2 automation runs",
+      "2\u00a0automation runs",
     );
-    expect(automationRunLine(englishText, [run("A"), run("B")])).toBe("2 automation runs");
+    expect(automationRunLine(englishText, [run("A"), run("B")])).toBe("2\u00a0automation runs");
   });
 
   test("only batches of automation runs read as one", () => {

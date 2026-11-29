@@ -899,7 +899,7 @@ describe("Meeting page", () => {
     );
     try {
       // The transcript has loaded once the header counts its speakers.
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       await openTab(view.container, "Transcript");
       const text = view.container.textContent ?? "";
       expect(text).toContain("Weekly product sync");
@@ -907,13 +907,13 @@ describe("Meeting page", () => {
       expect(text).toContain("Tomas Eriksen");
       expect(text).toContain("Speaker 2");
       expect(text).toContain("Version 1");
-      expect(text).toContain("4 speakers");
+      expect(text).toContain("4\u00a0speakers");
       // Speakers still to name sit at the top of the transcript, and each
       // unnamed turn says it can be named.
       const review = view.container.querySelector('[aria-label="Speakers to review"]');
       expect(review?.textContent).toContain("Speaker 2");
       expect(review?.textContent).not.toContain("Tomas Eriksen");
-      expect(text).toContain("Who spoke? 1 speaker to name, 1 name to confirm.");
+      expect(text).toContain("Who spoke? 1\u00a0speaker to name, 1\u00a0name to confirm.");
       expect(
         view.container.querySelectorAll('ol [aria-label="Speaker 2, name this speaker"]').length,
       ).toBeGreaterThan(0);
@@ -949,7 +949,7 @@ describe("Meeting page", () => {
       />,
     );
     try {
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       await openTab(view.container, "Transcript");
       const items = [...view.container.querySelectorAll("ol > li")];
       const lines = items.filter((item) => item.hasAttribute("data-unrecorded"));
@@ -1128,7 +1128,7 @@ describe("Meeting page", () => {
     );
     try {
       // The transcript has loaded once the header counts its speakers.
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       await openTab(view.container, "Transcript");
       const turns = [...view.container.querySelectorAll('ol[aria-label="Transcript"] > li')];
       expect(turns.length).toBeGreaterThan(3);
@@ -1275,7 +1275,7 @@ describe("Meeting page", () => {
     );
     try {
       await waitForText(view.container, "mocks both pricing tables");
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       const summary = () => view.container.querySelector('[data-meeting-tab="summary"]')!;
       const edit = [...summary().querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Edit",
@@ -1335,7 +1335,7 @@ describe("Meeting page", () => {
       const leaChip = () =>
         [...view.container.querySelectorAll("[data-mention]")].map((chip) => chip.textContent);
       await waitForText(view.container, "mocks both pricing tables");
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       expect(leaChip()).toContain("Lea Haugen");
       const text = view.container.textContent ?? "";
       expect(text).toContain("Suggested by voice");
@@ -1352,7 +1352,7 @@ describe("Meeting page", () => {
       const after = view.container.textContent ?? "";
       expect(after).not.toContain("Suggested by voice");
       expect(after).toContain("Speaker 3");
-      expect(after).toContain("Who spoke? 2 speakers have no name yet.");
+      expect(after).toContain("Who spoke? 2\u00a0speakers have no name yet.");
     } finally {
       await view.unmount();
     }
@@ -1414,7 +1414,7 @@ describe("Meeting page", () => {
       await settle(300);
     };
     try {
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       expect(trigger().getAttribute("aria-label")).toBe("Who can see this: Only me");
       await choose("Sales");
       expect(await fixture.client.getRecording(fixture.workspaceId, fixture.readyId)).toMatchObject(
@@ -1447,7 +1447,7 @@ describe("Meeting page", () => {
       />,
     );
     try {
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       const trigger = view.container.querySelector<HTMLElement>('[aria-label^="Who can see this"]');
       expect(trigger?.getAttribute("aria-label")).toBe("Who can see this: Only me");
       await act(async () => {
@@ -1482,7 +1482,7 @@ describe("Meeting page", () => {
     );
     try {
       await waitForText(view.container, "mocks both pricing tables");
-      await waitForText(view.container, "4 speakers");
+      await waitForText(view.container, "4\u00a0speakers");
       const text = view.container.textContent ?? "";
       expect(text).toContain("Shared with the workspace");
       expect(view.container.querySelector('[aria-label^="Who can see this"]')).toBeNull();
@@ -2018,9 +2018,9 @@ describe("Share targets", () => {
 describe("Retention settings", () => {
   test("names periods and warns only when a change deletes sooner", async () => {
     const { retentionPeriodName, retentionChangeWarning } = await import("./meeting-settings");
-    expect(retentionPeriodName(30)).toBe("30 days");
-    expect(retentionPeriodName(365)).toBe("1 year");
-    expect(retentionPeriodName(730)).toBe("2 years");
+    expect(retentionPeriodName(30)).toBe("30\u00a0days");
+    expect(retentionPeriodName(365)).toBe("1\u00a0year");
+    expect(retentionPeriodName(730)).toBe("2\u00a0years");
     expect(retentionChangeWarning(undefined, { transcriptDays: 365 })?.confirmLabel).toBe(
       "Delete old meetings",
     );
@@ -2065,7 +2065,7 @@ describe("Transcription model picker", () => {
       "Connect your ChatGPT subscription first",
     );
     const scribe = { ...entry, providerName: "ElevenLabs", funding: "workspace_key" as const };
-    expect(transcriptionModelMeta({ ...scribe, usdPerHour: 0.22 })).toBe("$0.22 per hour");
+    expect(transcriptionModelMeta({ ...scribe, usdPerHour: 0.22 })).toBe("$0.22\u00a0per hour");
     expect(transcriptionModelUnavailableReason(scribe)).toBe("Connect ElevenLabs first");
     const azure = { ...entry, providerName: "Azure Speech", funding: "deployment" as const };
     expect(transcriptionModelMeta(azure)).toBe("Azure Speech");

@@ -1,0 +1,330 @@
+import { expect, mock, test } from "bun:test";
+import { act, createElement, useEffect, type ReactNode } from "react";
+import { LEVEL_MODELS, LEVELS } from "../../react/test/fixtures/level-models";
+import { flush, registerDom, renderComponent } from "../../react/test/render-hook";
+
+/*
+ * Layout that follows the system text size: the level control's marks and
+ * first frame, the work row header at the largest sizes, and the key that
+ * remounts a label when the text size crosses into accessibility sizes.
+ *
+ * Bun cannot parse react-native's Flow sources, so host components are DOM
+ * stand-ins that record their resolved style, line limit and mounts. Animated
+ * values resolve to their current value when a host renders; springs are
+ * recorded, not run, so a value that only a spring would set stays put.
+ */
+let fontScale = 1;
+let textMounts = 0;
+let springs: number[] = [];
+const layouts = new Map<string, (event: { nativeEvent: { layout: { width: number } } }) => void>();
+type RootProps = {
+  onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
+};
+let levelRoot: RootProps | null = null;
+
+class AnimatedValue {
+  value: number;
+  constructor(value = 0) {
+    this.value = value;
+  }
+  setValue(value: number) {
+    this.value = value;
+  }
+  stopAnimation() {}
+  interpolate(config: { outputRange: Array<number | string> }) {
+    return { interpolated: config.outputRange };
+  }
+}
+function resolve(value: unknown): unknown {
+  if (value instanceof AnimatedValue) return value.value;
+  if (value && typeof value === "object" && "interpolated" in value) {
+    return (value as { interpolated: unknown[] }).interpolated[0];
+  }
+  return value;
+}
+function flatten(style: unknown): Record<string, unknown> {
+  if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));
+  if (!style || typeof style !== "object") return {};
+  return Object.fromEntries(
+    Object.entries(style as Record<string, unknown>)
+      .filter(([key]) => key !== "transform")
+      .map(([key, value]) => [key, resolve(value)]),
+  );
+}
+function host(tag: string) {
+  return function Host(props: { children?: ReactNode; testID?: string; style?: unknown }) {
+    if (props.testID === "model-level-control") levelRoot = props as RootProps;
+    return createElement(
+      tag,
+      { "data-testid": props.testID, "data-style": JSON.stringify(flatten(props.style)) },
+      props.children,
+    );
+  };
+}
+function TextHost(props: {
+  children?: ReactNode;
+  testID?: string;
+  numberOfLines?: number;
+  style?: unknown;
+  onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
+}) {
+  useEffect(() => {
+    textMounts += 1;
+  }, []);
+  if (props.onLayout) layouts.set(String(props.children), props.onLayout);
+  return createElement(
+    "span",
+    {
+      "data-testid": props.testID,
+      "data-lines": props.numberOfLines === undefined ? "none" : String(props.numberOfLines),
+      "data-style": JSON.stringify(flatten(props.style)),
+    },
+    props.children,
+  );
+}
+
+mock.module("react-native", () => ({
+  View: host("div"),
+  Text: TextHost,
+  ScrollView: host("div"),
+  ActivityIndicator: () => null,
+  Pressable: (props: {
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+    onPress?: () => void;
+  }) =>
+    createElement(
+      "button",
+      { type: "button", onClick: () => props.onPress?.() },
+      typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
+    ),
+  Animated: {
+    View: host("div"),
+    Text: TextHost,
+    Value: AnimatedValue,
+    spring: (_value: AnimatedValue, config: { toValue: number }) => ({
+      start: () => springs.push(config.toValue),
+    }),
+    timing: () => ({ start: () => {} }),
+  },
+  Easing: { out: () => (value: number) => value, cubic: (value: number) => value },
+  PanResponder: { create: () => ({ panHandlers: {} }) },
+  AccessibilityInfo: {
+    isReduceMotionEnabled: async () => false,
+    addEventListener: () => ({ remove: () => {} }),
+  },
+  AppState: { addEventListener: () => ({ remove: () => {} }), currentState: "active" },
+  useWindowDimensions: () => ({ width: 375, height: 667, fontScale }),
+  Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
+  StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+}));
+mock.module("react-native-svg", () => {
+  const nothing = () => null;
+  return {
+    default: nothing,
+    Circle: nothing,
+    Defs: nothing,
+    Line: nothing,
+    LinearGradient: nothing,
+    Path: nothing,
+    Polyline: nothing,
+    Rect: nothing,
+    Stop: nothing,
+  };
+});
+const layoutAnimation = { duration: () => layoutAnimation, delay: () => layoutAnimation };
+mock.module("react-native-reanimated", () => ({
+  default: { View: host("div"), Text: TextHost, ScrollView: host("div") },
+  cancelAnimation: () => undefined,
+  Easing: { linear: (value: number) => value, inOut: () => (value: number) => value },
+  FadeIn: layoutAnimation,
+  FadeInDown: layoutAnimation,
+  FadeOut: layoutAnimation,
+  FadeOutDown: layoutAnimation,
+  FadeOutUp: layoutAnimation,
+  LinearTransition: layoutAnimation,
+  interpolateColor: () => "#000",
+  useAnimatedStyle: () => ({}),
+  useReducedMotion: () => true,
+  useSharedValue: (value: unknown) => ({ value }),
+  withRepeat: (value: unknown) => value,
+  withTiming: (value: unknown) => value,
+}));
+
+registerDom();
+
+const { ModelLevelControl } = await import("../src/timeline/model-level-control");
+const { TurnSummary, StickyWorkHeaderProvider } = await import("../src/timeline/turn");
+const { LabelText } = await import("../src/timeline/label-text");
+const { textLayoutMode } = await import("../src/timeline/theme");
+const { OpenGeniMessagesProvider } = await import("@opengeni/react/messages");
+
+const AX5 = 3.1;
+
+function styleOf(root: HTMLElement, testID: string): Record<string, unknown> {
+  const node = root.querySelector(`[data-testid="${testID}"]`);
+  if (!node) throw new Error(`no ${testID}`);
+  return JSON.parse(node.getAttribute("data-style") ?? "{}") as Record<string, unknown>;
+}
+
+function levelControl(model: string) {
+  return createElement(ModelLevelControl, {
+    levels: LEVELS,
+    models: LEVEL_MODELS,
+    model,
+    effort: "high",
+    latencyMode: "standard",
+    onModelChange: () => {},
+    onEffortChange: () => {},
+    onLatencyModeChange: () => {},
+  });
+}
+
+test("the level marks grow with the text size", async () => {
+  for (const scale of [1, AX5]) {
+    fontScale = scale;
+    const view = await renderComponent(levelControl("codex/everyday"));
+    try {
+      const active = styleOf(view.container, "model-level-mark-0");
+      const other = styleOf(view.container, "model-level-mark-1");
+      expect(active.height).toBe(Math.round(4 * scale));
+      expect(active.width).toBe(Math.round(11 * scale));
+      expect(other.width).toBe(Math.round(4 * scale));
+    } finally {
+      await view.unmount();
+      fontScale = 1;
+    }
+  }
+});
+
+test("the level name is there on the first frame and never grows in after measuring", async () => {
+  springs = [];
+  layouts.clear();
+  const view = await renderComponent(levelControl("codex/everyday"));
+  try {
+    // Before measuring: the current name holds the reel's place at its own width.
+    const placeholder = view.container.querySelector('[data-testid="model-level-placeholder"]');
+    expect(placeholder?.textContent).toBe("Standard");
+    expect(styleOf(view.container, "model-level-reel").width).toBeUndefined();
+    await act(async () => {
+      layouts.get("Standard")!({ nativeEvent: { layout: { width: 72 } } });
+      layouts.get("Thorough")!({ nativeEvent: { layout: { width: 84 } } });
+    });
+    // Measured: the reel is at the current name's width at once, with no spring.
+    expect(styleOf(view.container, "model-level-reel").width).toBe(72);
+    expect(view.container.querySelector('[data-testid="model-level-placeholder"]')).toBeNull();
+    expect(springs).toEqual([]);
+    // Choosing the other level slides to it.
+    await view.rerender(levelControl("codex/deep"));
+    expect(springs).toEqual([-72, 84]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the hold hint floats above the strip instead of widening the toolbar", async () => {
+  levelRoot = null;
+  const view = await renderComponent(levelControl("codex/everyday"));
+  try {
+    // Stepping onto the level that allows Ultrafast shows the how-to once.
+    await act(async () =>
+      levelRoot!.onAccessibilityAction!({ nativeEvent: { actionName: "increment" } }),
+    );
+    const note = styleOf(view.container, "model-level-note");
+    expect(note.position).toBe("absolute");
+    expect(note.bottom).toBe("100%");
+    expect(view.container.textContent).toContain("Hold for Ultrafast");
+  } finally {
+    await view.unmount();
+  }
+});
+
+function workRow(registered: Array<string | null>) {
+  return createElement(
+    OpenGeniMessagesProvider,
+    { messages: { "timeline.turnSummaryModel.seconds": "{count} s" } },
+    createElement(
+      StickyWorkHeaderProvider,
+      {
+        value: {
+          register: (key: string, entry: unknown) => registered.push(entry ? key : null),
+          reveal: () => {},
+        },
+      },
+      <TurnSummary
+        items={[]}
+        status={{ kind: "worked", durationMs: 40_000 }}
+        outcome="failed"
+        failureText="1 step failed"
+        foldKey="work-1"
+        defaultOpen
+      >
+        <p>Steps</p>
+      </TurnSummary>,
+    ),
+  );
+}
+
+test("at the largest text sizes the work header wraps whole and scrolls away", async () => {
+  fontScale = AX5;
+  const registered: Array<string | null> = [];
+  const view = await renderComponent(workRow(registered));
+  await flush(10);
+  try {
+    const words = view.container.querySelector('[data-testid="turn-summary-words"]');
+    // One wrapping line of words: the duration keeps its unit, the failure is whole.
+    expect(words?.getAttribute("data-lines")).toBe("none");
+    expect(words?.textContent).toContain("40\u00a0s");
+    expect(words?.textContent).toContain("1 step failed");
+    // Never pinned: no header is registered for the pinned copy.
+    expect(registered.filter((key) => key !== null)).toEqual([]);
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+test("at the default size the work header keeps one line and stays pinned", async () => {
+  const registered: Array<string | null> = [];
+  const view = await renderComponent(workRow(registered));
+  await flush(10);
+  try {
+    expect(view.container.querySelector('[data-testid="turn-summary-words"]')).toBeNull();
+    const failure = [...view.container.querySelectorAll("span[data-lines]")].find((span) =>
+      span.textContent?.includes("1 step failed"),
+    );
+    expect(failure?.getAttribute("data-lines")).toBe("1");
+    expect(registered).toContain("work-1");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the layout key is stable within a text-size mode and changes across it", async () => {
+  expect(textLayoutMode(1)).toBe("regular");
+  expect(textLayoutMode(1.35)).toBe("regular");
+  expect(textLayoutMode(1.5)).toBe("accessibility");
+  expect(textLayoutMode(AX5)).toBe("accessibility");
+
+  const label = () => createElement(LabelText, null, "Quarterly report");
+  fontScale = 1;
+  textMounts = 0;
+  const view = await renderComponent(label());
+  try {
+    expect(textMounts).toBe(1);
+    // A step within ordinary sizes re-lays out the same label.
+    fontScale = 1.3;
+    await view.rerender(label());
+    expect(textMounts).toBe(1);
+    // Crossing into accessibility sizes mounts it fresh, now unlimited.
+    fontScale = AX5;
+    await view.rerender(label());
+    expect(textMounts).toBe(2);
+    expect(view.container.querySelector("span")?.getAttribute("data-lines")).toBe("none");
+    fontScale = 3.5;
+    await view.rerender(label());
+    expect(textMounts).toBe(2);
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});

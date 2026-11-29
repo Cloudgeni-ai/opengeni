@@ -5826,7 +5826,7 @@ describe("BrowserViewer", () => {
       advanceDefault: true,
     });
     expect(rendered.container.textContent).toMatch(/Work\s*·\s*v1/u);
-    expect(notifications).toContain("Work version 1 saved for future browsers.");
+    expect(notifications).toContain("Work version 1\u00a0saved for future browsers.");
     await rendered.unmount();
   });
 
@@ -5969,7 +5969,8 @@ describe("BrowserViewer", () => {
     const launchMenu = launchSummary!.closest("details");
     const work = [...(launchMenu?.querySelectorAll("button") ?? [])].find(
       (button) =>
-        button.textContent?.includes("Work") && button.textContent?.includes("1 saved version"),
+        button.textContent?.includes("Work") &&
+        button.textContent?.includes("1\u00a0saved version"),
     );
     expect(work).toBeDefined();
     await actRun(() => work!.click());
@@ -6149,7 +6150,7 @@ describe("BrowserViewer", () => {
       "Saved browser data can be copied; a website may still expire or re-verify its own session.",
     );
     const chooseDefault = rendered.container.querySelector<HTMLButtonElement>(
-      "button[aria-label='Use Work version 2 by default']",
+      "button[aria-label='Use Work version 2\u00a0by default']",
     );
     expect(chooseDefault).not.toBeNull();
     await actRun(() => chooseDefault!.click());
@@ -6161,7 +6162,7 @@ describe("BrowserViewer", () => {
       defaultRevisionId: secondRevisionId,
     });
     expect(current.baseRevisionId).toBe(secondRevisionId);
-    expect(notifications).toContain("Work version 2 will open by default in future browsers.");
+    expect(notifications).toContain("Work version 2\u00a0will open by default in future browsers.");
 
     const archive = [...rendered.container.querySelectorAll("button")].find(
       (button) => button.textContent?.trim() === "Hide from new browsers",

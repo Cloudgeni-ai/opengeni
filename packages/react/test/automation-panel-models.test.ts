@@ -455,7 +455,7 @@ describe("sessionAutomationWaitWords", () => {
     ).toEqual({
       kind: "event",
       label:
-        "Waiting for deploy.finished or deploy.failed from Deploys. Next run: Tomorrow, 09:00. 1 more automation is waiting too.",
+        "Waiting for deploy.finished or deploy.failed from Deploys. Next run: Tomorrow, 09:00. 1\u00a0more automation is waiting too.",
       short: "Waiting on Deploys",
     });
   });
@@ -507,7 +507,7 @@ describe("sessionAutomationWaitWords", () => {
       kind: "event",
       label:
         "Waiting for deploy.finished or deploy.failed from Deploys, every event from Gmail, push from Acme, or message.received from a source you can't see",
-      short: "Waiting on Deploys, Gmail, and 2 more",
+      short: "Waiting on Deploys, Gmail, and 2\u00a0more",
     });
   });
 
@@ -602,7 +602,7 @@ describe("sessionAutomationWaitLines", () => {
       ),
     ).toEqual([
       { kind: "event", text: "deploy.finished from Deploys" },
-      { kind: "event", text: "2 more automations are waiting too" },
+      { kind: "event", text: "2\u00a0more automations are waiting too" },
     ]);
   });
 
