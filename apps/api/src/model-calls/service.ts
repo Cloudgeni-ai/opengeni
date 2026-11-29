@@ -516,12 +516,11 @@ export function assertModelSupportsRequest(
   model: ConfiguredModel,
   request: ModelCallInput["request"],
 ) {
-  const capabilities = singleModelCallCapabilities(model);
   const hasImage = request.messages.some(
     (message) =>
       typeof message.content !== "string" && message.content.some((part) => part.type === "image"),
   );
-  if (hasImage && !capabilities.inputModalities.includes("image")) {
+  if (hasImage && !singleModelCallCapabilities(model).inputModalities.includes("image")) {
     throw new ModelCallError({
       status: 400,
       type: "invalid_request_error",
@@ -530,7 +529,10 @@ export function assertModelSupportsRequest(
       message: `The model '${model.id}' does not accept image input.`,
     });
   }
-  if (request.outputFormat?.type === "json_schema" && !capabilities.structuredOutput) {
+  if (
+    request.outputFormat?.type === "json_schema" &&
+    !singleModelCallCapabilities(model).structuredOutput
+  ) {
     throw new ModelCallError({
       status: 400,
       type: "invalid_request_error",
