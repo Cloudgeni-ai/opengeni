@@ -1004,6 +1004,61 @@ describe("meeting tools", () => {
       title: "Crane day",
       link: `meeting:${meetingId}`,
     });
+    // Only its recorder passes visibility, even the one it already has.
+    expect(await theirs("meeting_update", { meetingId, visibility: "workspace" })).toMatchObject({
+      isError: true,
+      error: { code: "not_owner" },
+    });
+    // Already so: nothing changed, and it says so.
+    expect(
+      await call("meeting_update", {
+        meetingId,
+        title: "Crane day",
+        visibility: "workspace",
+        speakers: [{ label: "speaker_1", name: "Kari Nordmann" }],
+      }),
+    ).toEqual({
+      updated: false,
+      title: "Crane day",
+      visibility: "workspace",
+      speakers: [{ label: "speaker_1", name: "Kari Nordmann" }],
+      link: `meeting:${meetingId}`,
+      isError: false,
+    });
+    // A name that is exactly one person in the directory links that person;
+    // namesakes keep the plain name.
+    for (const id of [crypto.randomUUID(), crypto.randomUUID()]) {
+      await createRecordingPerson(client.db, {
+        ...inTeam,
+        accountId: team.accountId,
+        personId: id,
+        displayName: "Ola Hansen",
+      });
+    }
+    expect(
+      await theirs("meeting_update", {
+        meetingId,
+        speakers: [
+          { label: "speaker_1", name: " ingrid  SOLBERG " },
+          { label: "speaker_2", name: "Ola Hansen" },
+        ],
+      }),
+    ).toEqual({
+      updated: true,
+      speakers: [
+        { label: "speaker_1", name: "Ingrid Solberg", personId: ingrid },
+        { label: "speaker_2", name: "Ola Hansen" },
+      ],
+      link: `meeting:${meetingId}`,
+      isError: false,
+    });
+    await theirs("meeting_update", {
+      meetingId,
+      speakers: [
+        { label: "speaker_1", name: "Kari Nordmann" },
+        { label: "speaker_2", personId: ingrid },
+      ],
+    });
     expect(await theirs("meeting_update", { meetingId, visibility: "only_me" })).toMatchObject({
       isError: true,
       error: { code: "not_owner" },

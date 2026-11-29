@@ -35,6 +35,7 @@ import {
   getRecordingTranscriptPage,
   listRecordingLiveSegments,
   listRecordingNotes,
+  listRecordingPeople,
   listRecordingsWithOwnElsewhere,
   listRecordingTranscriptVersions,
   meetingSummarySessionScope,
@@ -705,7 +706,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           .max(64)
           .optional()
           .describe(
-            "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion.",
+            "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion. A name that matches exactly one person in the workspace's people directory is linked to that person.",
           ),
       },
     },
@@ -742,6 +743,12 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return notVisible();
         throw error;
+      }
+
+      // Only its recorder shares it or makes it Only me, even to what it is
+      // already: the page shows them alone the Share menu.
+      if (request.visibility !== undefined && recording.ownerSubjectId !== who.subjectId) {
+        return notOwner();
       }
 
       // Who can open it, decided as the meeting page's Share menu decides,
@@ -790,6 +797,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
 
       // Speakers are named by the labels meeting_read gave, in the transcript it reads.
       let assignments: Array<{ label: string; name?: string; personId?: string }> | undefined;
+      let before = new Map<string, RecordingSpeaker>();
       if (request.speakers) {
         let current: RecordingSpeaker[];
         try {
@@ -809,6 +817,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           );
         }
         const byLabel = new Map(current.map((speaker) => [speaker.label, speaker]));
+        before = byLabel;
         const unknown = request.speakers.filter((speaker) => !byLabel.has(speaker.label));
         if (unknown.length > 0) {
           return failure(
@@ -817,16 +826,25 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
             `This meeting has no speaker ${unknown.map((speaker) => speaker.label).join(", ")}; its labels are ${[...byLabel.keys()].join(", ") || "none"}.`,
           );
         }
-        assignments = request.speakers.map((speaker) => {
-          if ("personId" in speaker) return { label: speaker.label, personId: speaker.personId };
-          // The suggested person, by name: confirmed, as the page's confirm does.
-          const suggested = byLabel.get(speaker.label)!;
-          return suggested.source === "suggested" &&
-            suggested.personId &&
-            sameName(suggested.name, speaker.name)
-            ? { label: speaker.label, personId: suggested.personId }
-            : { label: speaker.label, name: speaker.name.trim() };
-        });
+        assignments = await Promise.all(
+          request.speakers.map(async (speaker) => {
+            if ("personId" in speaker) return { label: speaker.label, personId: speaker.personId };
+            // The suggested person, by name: confirmed, as the page's confirm does.
+            const suggested = byLabel.get(speaker.label)!;
+            if (
+              suggested.source === "suggested" &&
+              suggested.personId &&
+              sameName(suggested.name, speaker.name)
+            ) {
+              return { label: speaker.label, personId: suggested.personId };
+            }
+            // Else the one person in the meeting's people directory by that name.
+            const personId = await personNamed(who, speaker.name);
+            return personId
+              ? { label: speaker.label, personId }
+              : { label: speaker.label, name: speaker.name.trim() };
+          }),
+        );
       }
 
       try {
@@ -854,8 +872,25 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           }
           return { updated: saved, named: speakers };
         });
+        // Truthful when it was already so: the same name, sharing or speakers.
+        const changed =
+          updated.title !== recording.title ||
+          updated.titleSource !== recording.titleSource ||
+          updated.visibility !== recording.visibility ||
+          (updated.sharedWorkspaceId ?? null) !== (recording.sharedWorkspaceId ?? null) ||
+          JSON.stringify(updated.reachWorkspaceIds ?? null) !==
+            JSON.stringify(recording.reachWorkspaceIds ?? null) ||
+          (named ?? []).some((speaker) => {
+            const was = before.get(speaker.label);
+            return (
+              !was ||
+              was.name !== speaker.name ||
+              was.personId !== speaker.personId ||
+              was.source !== speaker.source
+            );
+          });
         return json({
-          updated: true,
+          updated: changed,
           ...(title !== undefined ? { title: updated.title } : {}),
           ...(sharing
             ? { visibility: updated.visibility === "private" ? "only_me" : "workspace" }
@@ -880,13 +915,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           );
         }
         if (error instanceof RecordingNotFoundError) return notVisible();
-        if (error instanceof RecordingForbiddenError) {
-          return failure(
-            json,
-            "not_owner",
-            "Only the person who recorded this meeting can share it or make it Only me.",
-          );
-        }
+        if (error instanceof RecordingForbiddenError) return notOwner();
         if (error instanceof RecordingConflictError) {
           return failure(json, error.code, error.message);
         }
@@ -894,6 +923,22 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       }
     },
   );
+
+  function notOwner() {
+    return failure(
+      json,
+      "not_owner",
+      "Only the person who recorded this meeting can share it or make it Only me.",
+    );
+  }
+
+  /** The one person in the meeting's people directory with this name, if exactly one. */
+  async function personNamed(who: RecordingActor, name: string): Promise<string | null> {
+    const query = name.replace(/\s+/gu, " ").trim();
+    const people = await listRecordingPeople(deps.db, { ...who, query, limit: 500 });
+    const matches = people.filter((person) => sameName(person.displayName, name));
+    return matches.length === 1 ? matches[0]!.id : null;
+  }
 
   async function details(
     recording: Recording,

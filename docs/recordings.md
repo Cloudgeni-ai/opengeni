@@ -1121,8 +1121,12 @@ paths as `PATCH …/recordings/:recordingId` and `PATCH …/speakers`: a `title`
 `visibility` of `workspace` or `only_me`, and `speakers` named by their
 `meeting_read` labels with a plain `name` or a directory `personId`. Naming a
 suggested speaker with its suggested person (by id, or by the same name)
-confirms the suggestion. Anyone who can see the meeting may rename it and
-name its speakers; only its owner shares it or makes it Only me. `workspace`
+confirms the suggestion, and a plain `name` that matches exactly one person in
+the meeting workspace's people directory (ignoring case and spacing) links
+that person; with no match or several, it stays a plain name. Anyone who can
+see the meeting may rename it and name its speakers; only its owner passes
+`visibility`, even the one it already has (`not_owner`). A call is all or
+nothing, and `updated` is `false` when everything was already so. `workspace`
 shares it with the conversation's workspace, the way the page's share menu
 there does: a meeting stored there is shared there; one stored in the owner's
 Personal workspace is shared with this team workspace; one another team
