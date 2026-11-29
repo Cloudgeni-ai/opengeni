@@ -44,6 +44,17 @@ its chunks matched: 42 MiB to fetch. Changing the copy took 4.5 s.
   was built over. Untouched space costs nothing: the file is sparse, and
   stored copies skip zeros.
 - **Hosts need `rsync`** besides e2fsprogs; the installer adds it.
+- **A store of an image built over another names what that one's stored
+  copy holds at the same offsets** (amended 2026-11-29). Since archives
+  store chunks in packs (ADR 31), a pack is named by its own bytes, not by
+  a chunk's, so an image stored with nothing to reuse packed every chunk
+  again: on one fleet, each rebuild of a 1.2 GB image stored about 1.2 GB
+  of chunks the image before already held, and the 40 images sandboxes
+  still named held 38 GB of such copies. The store reads the stored copy
+  of the image the build started from, after its pointer is begun, as an
+  archive reads its earlier copy. Each object it would name is asked
+  about first, and what the store lacks is uploaded, so an image built
+  from scratch, or over one no longer stored, is stored as before.
 
 ## Consequences
 

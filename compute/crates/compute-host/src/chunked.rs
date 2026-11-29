@@ -935,8 +935,12 @@ impl Store for Chunked {
         self.get_rootfs(image, path, seed.as_deref()).await
     }
 
-    async fn put_image(&self, path: &Path) -> Result<Option<ImageId>, EngineError> {
-        self.put_rootfs(path).await.map(Some)
+    async fn put_image(
+        &self,
+        path: &Path,
+        over: Option<ImageId>,
+    ) -> Result<Option<ImageId>, EngineError> {
+        self.put_rootfs(path, over).await.map(Some)
     }
 
     /// Points the sandbox at its disk alone, without the memory image or
