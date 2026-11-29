@@ -562,7 +562,7 @@ overlapping or tiny text, low contrast, small touch targets and uneven cards
 or spacing; `siteDashboardFindings()`, also run in the page, lists heuristically what
 makes a dashboard slow to read: prose in the first screen, headings written
 as sentences, more than six KPIs in a row, line charts with more than five
-unhighlighted series and tables showing more than 15 rows;
+unhighlighted series and tables showing more than 25 rows;
 `lintSiteStyles(source)` lists font sizes and spacing off the scale in HTML
 or CSS.
 

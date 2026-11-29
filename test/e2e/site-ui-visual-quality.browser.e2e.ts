@@ -94,7 +94,7 @@ describe("Site UI visual quality", () => {
         <script>
           og.kpis("#kpis", Array.from({ length: 7 }, (_, i) => ({ label: "K" + i, value: i })));
           og.line("#line", { data: [{ x: 1 }, { x: 2 }].map((r) => ({ ...r, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 })), x: "x", series: ["a", "b", "c", "d", "e", "f"].map((key) => ({ key })) });
-          og.table("#table", { rows: Array.from({ length: 20 }, (_, i) => ({ n: i })), columns: [{ key: "n" }], limit: false });
+          og.table("#table", { rows: Array.from({ length: 30 }, (_, i) => ({ n: i })), columns: [{ key: "n" }], limit: false });
         </script></body>`,
       );
       const rules = new Set((await page.evaluate(siteDashboardFindings)).map((d) => d.rule));

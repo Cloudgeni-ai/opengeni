@@ -386,7 +386,7 @@ export type SiteDashboardFinding = {
  * Lists what makes a rendered dashboard hard to read at a glance: paragraphs
  * of prose in the first screen, headings written as sentences, more than six
  * KPIs in a row, line charts with more than five unhighlighted series, and
- * tables showing more than 15 rows at once. Self-contained, like
+ * tables showing more than 25 rows at once. Self-contained, like
  * `siteVisualDefects`, so it can be passed to a browser's evaluate.
  */
 export function siteDashboardFindings(): SiteDashboardFinding[] {
@@ -458,7 +458,7 @@ export function siteDashboardFindings(): SiteDashboardFinding[] {
   }
   for (const table of document.querySelectorAll("table")) {
     const rows = [...table.querySelectorAll("tbody tr")].filter(shown).length;
-    if (shown(table) && rows > 15)
+    if (shown(table) && rows > 25)
       out.push({ rule: "long-table", where: where(table), detail: `${rows} rows shown` });
   }
   return out;
