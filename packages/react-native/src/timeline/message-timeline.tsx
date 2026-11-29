@@ -955,9 +955,14 @@ function TimelineGroupView({
       const startupDismissed =
         insideTurn ||
         group.items.some((item) => item.turnId && context.turnsWithOutput.has(item.turnId));
+      // Startup decoration leaves once the reply has output. A turn read back
+      // from history holds only its startup phases until its steps are read,
+      // so steps not loaded yet keep its work row: they are work the reader
+      // can open, not startup.
       if (
         !insideTurn &&
         startupDismissed &&
+        !(group.work?.steps && group.work.steps.state !== "complete") &&
         group.items.every(
           (item) =>
             item.kind === "startup-phase" &&
