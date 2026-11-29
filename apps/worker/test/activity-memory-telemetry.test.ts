@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createObservability, type Observability } from "@opengeni/observability";
 import {
   ACTIVITY_MEMORY_LOG_GROWTH_BYTES,
   ACTIVITY_MEMORY_METRIC,
@@ -7,14 +8,14 @@ import {
 
 const MIB = 1024 * 1024;
 
-function harness() {
+function harness(observability?: Pick<Observability, "observeHistogram" | "warn">) {
   let rss = 400 * MIB;
   let clock = 1_000;
   const intervals: Array<{ callback: () => void; stopped: boolean }> = [];
   const histogram: Array<{ name: string; labels?: Record<string, unknown>; value: number }> = [];
   const warnings: Array<{ message: string; attributes: Record<string, unknown> }> = [];
   const telemetry = createActivityMemoryTelemetry({
-    observability: {
+    observability: observability ?? {
       observeHistogram: (input) => {
         histogram.push(input);
       },
@@ -93,9 +94,8 @@ describe("per-activity memory telemetry", () => {
       {
         message: "worker activity raised process memory",
         attributes: expect.objectContaining({
-          activityType: "captureSandboxWorkspace",
+          activity: "captureSandboxWorkspace",
           workflowType: "sandboxLeaseWorkflow",
-          workflowId: "wf-1",
           outcome: "completed",
           durationMs: 42_000,
           startRssBytes: 400 * MIB,
@@ -105,8 +105,46 @@ describe("per-activity memory telemetry", () => {
         }),
       },
     ]);
+    expect(h.warnings[0]!.attributes).not.toHaveProperty("workflowId");
     // The sampler runs only while an activity does.
     expect(h.intervals.every((entry) => entry.stopped)).toBe(true);
+  });
+
+  test("the structured log line keeps the activity's name and memory figures", async () => {
+    const lines: string[] = [];
+    const original = console.warn;
+    console.warn = (line: string) => lines.push(line);
+    try {
+      const observability = createObservability(
+        {
+          observabilityStructuredLogs: true,
+          serviceName: "opengeni",
+          environment: "test",
+        } as never,
+        { component: "worker-control" },
+      );
+      const h = harness(observability);
+      await h.run("captureSandboxWorkspace", async () => {
+        h.setRss(3_300 * MIB);
+        h.tick();
+      });
+    } finally {
+      console.warn = original;
+    }
+    const logged = lines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.message === "worker activity raised process memory");
+    expect(logged).toMatchObject({
+      level: "warn",
+      activity: "captureSandboxWorkspace",
+      workflowType: "sandboxLeaseWorkflow",
+      attempt: 1,
+      outcome: "completed",
+      startRssBytes: 400 * MIB,
+      peakRssBytes: 3_300 * MIB,
+      peakRssGrowthBytes: 2_900 * MIB,
+      concurrentActivities: 0,
+    });
   });
 
   test("a flat activity is measured but not logged, and failures keep their error", async () => {

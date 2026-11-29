@@ -17,7 +17,6 @@ const GROWTH_BUCKETS = [16, 64, 128, 256, 512, 1024, 2048, 4096, 8192].map((mib)
 type Running = {
   activityType: string;
   workflowType: string;
-  workflowId: string;
   attempt: number;
   startedAt: number;
   startRss: number;
@@ -80,10 +79,12 @@ export function createActivityMemoryTelemetry(input: {
         value: growth,
       });
       if (growth >= logGrowthBytes) {
+        // Only fields the public log projection admits: `activity` and
+        // `workflowType` are code-registered names; the workflow id is an
+        // identifier and stays out of logs.
         input.observability.warn("worker activity raised process memory", {
-          activityType: entry.activityType,
+          activity: entry.activityType,
           workflowType: entry.workflowType,
-          workflowId: entry.workflowId,
           attempt: entry.attempt,
           outcome,
           durationMs: Math.max(0, now() - entry.startedAt),
@@ -107,7 +108,6 @@ export function createActivityMemoryTelemetry(input: {
         const entry: Running = {
           activityType: info.activityType,
           workflowType: info.workflowType ?? "",
-          workflowId: info.workflowExecution?.workflowId ?? "",
           attempt: info.attempt,
           startedAt: now(),
           startRss: start,

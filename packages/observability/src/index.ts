@@ -628,6 +628,16 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "finishWallSeconds",
 ]);
 
+/** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
+ * process resident set at an activity's start and peak, their difference, and
+ * how many activities ran beside it. Non-negative numbers only. */
+const PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS = new Set([
+  "startRssBytes",
+  "peakRssBytes",
+  "peakRssGrowthBytes",
+  "concurrentActivities",
+]);
+
 /**
  * A failed provider request's own error message, the one other free-text
  * field, reviewed as a deliberate exception so a failed speech-to-text call
@@ -2070,7 +2080,10 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
       Object.entries(attributes).filter(([key, value]) => {
         if (value === undefined) return false;
         if (PUBLIC_TELEMETRY_ATTRIBUTE_KEYS.has(key)) return true;
-        if (PUBLIC_RECORDING_NUMBER_FIELDS.has(key)) {
+        if (
+          PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
+          PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key)
+        ) {
           return typeof value === "number" && Number.isFinite(value) && value >= 0;
         }
         const clientErrorField = PUBLIC_TELEMETRY_CLIENT_ERROR_TEXT_ATTRIBUTES.get(key);
