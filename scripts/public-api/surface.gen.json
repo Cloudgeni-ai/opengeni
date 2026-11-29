@@ -42762,6 +42762,15 @@
       "SITE_UI_CSS": "value",
       "SITE_UI_STYLESHEET_PATH": "value"
     },
+    "@opengeni/sdk/site-ui-qa": {
+      "lintSiteStyles": "value",
+      "SITE_UI_FONT_SCALE_REM": "value",
+      "SITE_UI_SPACE_SCALE_PX": "value",
+      "SiteStyleFinding": "type",
+      "SiteVisualCheckOptions": "type",
+      "SiteVisualDefect": "type",
+      "siteVisualDefects": "value"
+    },
     "@opengeni/sdk/teams": {
       "teamsApi": "value",
       "TeamsBotStatus": "type",
