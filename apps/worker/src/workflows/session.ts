@@ -22,6 +22,7 @@ import {
   SESSION_READ_ONLY_FAILURE_TYPE,
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_MESSAGE,
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_TYPE,
+  PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS,
   PRE_CLAIM_FAILURE_MESSAGE,
   PRE_CLAIM_FAILURE_TYPE,
   type EscapedMcpTimeoutRecoveryDetail,
@@ -360,13 +361,15 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
         sqlState?: unknown;
         reason?: unknown;
         retryPolicy?: unknown;
+        errorClass?: unknown;
       }
     | undefined;
   if (
     detail?.code !== "db_deadlock" &&
     detail?.code !== "db_serialization_failure" &&
     detail?.code !== "db_failure" &&
-    detail?.code !== "claim_invariant"
+    detail?.code !== "claim_invariant" &&
+    detail?.code !== "contract_skew"
   ) {
     return undefined;
   }
@@ -400,7 +403,31 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
     return undefined;
   }
   if (detail.code === "claim_invariant" && disposition !== "permanent") return undefined;
-  return { disposition, code: detail.code };
+  if (detail.code === "contract_skew" && disposition !== "retryable") return undefined;
+  const errorClass =
+    (detail.code === "claim_invariant" || detail.code === "contract_skew") &&
+    typeof detail.errorClass === "string" &&
+    /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(detail.errorClass)
+      ? detail.errorClass
+      : undefined;
+  return { disposition, code: detail.code, ...(errorClass ? { errorClass } : {}) };
+}
+
+/**
+ * Admission that fails only because this worker cannot read data a newer
+ * release wrote is retried while a rolling deploy can still replace the worker.
+ * `skewSince` is the workflow time of the first such failure in the current
+ * run of consecutive failures; past the window the same failure is permanent,
+ * keeping its `contract_skew` code and error class.
+ */
+export function boundPreClaimContractSkew(
+  detail: PreClaimFailureDetail | undefined,
+  skewSince: number,
+  now: number,
+): PreClaimFailureDetail | undefined {
+  if (detail?.code !== "contract_skew") return detail;
+  if (now - skewSince < PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS) return detail;
+  return { ...detail, disposition: "permanent" };
 }
 
 export function preClaimFailureDisposition(error: unknown): PreClaimFailureDisposition | undefined {
@@ -573,6 +600,8 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
   let turnsThisRun = 0;
   let capacityChecksThisRun = 0;
   let unclaimedAttemptFailures = 0;
+  // Workflow time of the first consecutive contract-skew admission failure.
+  let preClaimContractSkewSince: number | undefined;
 
   setHandler(userMessage, () => {
     signalVersion += 1;
@@ -1345,7 +1374,17 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         return false;
       }
       const retryDelayMs = unclaimedAttemptRetryDelayMs(unclaimedAttemptFailures + 1);
-      const admissionFailure = preClaimFailureDetail(outcome.error);
+      const classifiedAdmissionFailure = preClaimFailureDetail(outcome.error);
+      if (classifiedAdmissionFailure?.code === "contract_skew") {
+        preClaimContractSkewSince ??= Date.now();
+      } else {
+        preClaimContractSkewSince = undefined;
+      }
+      const admissionFailure = boundPreClaimContractSkew(
+        classifiedAdmissionFailure,
+        preClaimContractSkewSince ?? Date.now(),
+        Date.now(),
+      );
       const admissionFailureDisposition = admissionFailure?.disposition;
       deprecatePatch("session-postclaim-database-recovery-v1");
       const postClaimDatabaseRecovery = postClaimDatabaseRecoveryDetail(outcome.error);
@@ -1388,10 +1427,12 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         return true;
       }
       unclaimedAttemptFailures = 0;
+      preClaimContractSkewSince = undefined;
       return failure.action !== "failed" && failure.action !== "terminal";
     }
 
     unclaimedAttemptFailures = 0;
+    preClaimContractSkewSince = undefined;
     if (outcome.result.status === "unclaimed") {
       return true;
     }

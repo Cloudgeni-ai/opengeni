@@ -935,6 +935,22 @@ The same database-owned transition covers a lost claim commit response: if the
 activity reports retryable pre-claim failure but the control lane finds its
 exact active attempt, that durable attempt wins and is recovered.
 
+During a rolling deploy a newer control worker or API can accept work whose
+durable data (for example a scheduled run's accepted execution snapshot) names
+a tool, union member, literal or strict-object key that an older turn worker's
+contracts do not know yet. Its parse failure is `contract_skew`, not a claim
+invariant: the activity reports it as retryable, the workflow re-peeks on the
+unclaimed-attempt backoff so a worker that can read the data claims it, and no
+terminal failure or owner notice is written. Consecutive skew longer than
+`PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS` (30 minutes of workflow time) is
+recorded as a permanent `contract_skew` failure. Only Zod issues a newer value
+produces (`invalid_value`, `unrecognized_keys`, a discriminated union's unknown
+discriminator) qualify; a wrong type or missing field stays `claim_invariant`.
+Permanent pre-claim failures carry `errorClass`, the underlying error's class
+name (never its message), in the wire detail and the `pre_claim_failure`
+status event's `admissionFailure`, and the turn worker logs every pre-claim
+classification.
+
 During an executing turn, own-client PostgreSQL connection outages use only
 `CONNECTION_CLOSED`, `CONNECTION_DESTROYED`, `CONNECTION_ENDED`, `ECONNREFUSED`,
 `ECONNRESET`, `CONNECT_TIMEOUT`, or SQLSTATE `57P01`–`57P03`/`08xxx` through an

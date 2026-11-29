@@ -341,17 +341,34 @@ export type PreClaimFailureDisposition = "retryable" | "permanent" | "blocked";
 
 export type PreClaimFailureDetail = {
   disposition: PreClaimFailureDisposition;
-  code: "db_deadlock" | "db_serialization_failure" | "db_failure" | "claim_invariant";
+  /** `contract_skew`: durable data from a newer release this worker cannot
+   * read yet (rolling deploy). Retryable from the activity; the workflow makes
+   * it permanent once it outlasts PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS. */
+  code:
+    | "db_deadlock"
+    | "db_serialization_failure"
+    | "db_failure"
+    | "claim_invariant"
+    | "contract_skew";
   sqlState?: string | null;
   reason?:
     | "database_claim_rejected"
     | "initiator_membership_required"
     | "personal_resource_grant_required";
   retryPolicy?: "explicit_recheck";
+  /** Class name of the underlying error (never its message), for
+   * `claim_invariant` and `contract_skew`. */
+  errorClass?: string;
 };
 
 export const PRE_CLAIM_FAILURE_TYPE = "OpenGeniPreClaimFailure";
 export const PRE_CLAIM_FAILURE_MESSAGE = "Agent turn admission failed before attempt claim.";
+/**
+ * How long a session keeps retrying admission that fails only because this
+ * release cannot read data a newer one wrote. A rolling deploy replaces every
+ * turn worker well within it; past it the failure is recorded as permanent.
+ */
+export const PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS = 30 * 60_000;
 
 export type PostClaimDatabaseRecoveryDetail = {
   turnId: string;
