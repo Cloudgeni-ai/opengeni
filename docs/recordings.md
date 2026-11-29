@@ -1095,7 +1095,9 @@ saves as people type, is not.
 
 Agents read a meeting with the `meeting_read` tool. Its details give each
 speaker's `label` (and `personId` for a person from the workspace's
-directory), the `notepad` and the `notes` with their `revision`. The
+directory), who recorded it (`recordedBy`, a person's or a product end user's
+name, and `recordedByYou`, true when it is the person the agent acts for), the
+`notepad` and the `notes` with their `revision`. The
 `meeting_notes_save` tool saves the `notes` through the same path as the
 `PUT` above, for the person the agent acts for, with `expectedRevision`; a
 newer save answers `notes_changed`. The meeting page shows notes an agent's

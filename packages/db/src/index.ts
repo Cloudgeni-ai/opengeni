@@ -67,6 +67,7 @@ import type { ActiveSessionHistoryFootprint } from "./active-session-history";
 export * from "./session-search-records";
 export * from "./session-first-request-tools";
 export * from "./console-sign-in-audit";
+import { readConsoleEndUsers } from "./console";
 export * from "./model-call-timing";
 export * from "./sandbox-stop-notice";
 export * from "./turn-timing-profile";
@@ -4379,6 +4380,41 @@ export async function getManagedUserProfilesByIds(
       sql`, `,
     )})`,
   );
+}
+
+/**
+ * The name to show for each subject: a person (`user:<id>`) by their name or
+ * email, and a product's end user (`external_user:`) by the display name or
+ * email the product sent, as Console shows them. Subjects with neither are
+ * absent. `accountId` is the organization the subjects belong to.
+ */
+export async function readSubjectNames(
+  db: Database,
+  accountId: string,
+  subjectIds: readonly string[],
+): Promise<Map<string, string>> {
+  const subjects = [...new Set(subjectIds)];
+  const users = subjects.filter((id) => id.startsWith("user:"));
+  const endUsers = subjects.filter((id) => id.startsWith("external_user:"));
+  const [profiles, labels] = await Promise.all([
+    getManagedUserProfilesByIds(
+      db,
+      users.map((id) => id.slice("user:".length)),
+    ),
+    endUsers.length > 0
+      ? withAccountRls(db, accountId, (tx) => readConsoleEndUsers(tx, accountId, endUsers))
+      : new Map<string, { displayName: string | null; email: string | null }>(),
+  ]);
+  const names = new Map<string, string>();
+  for (const profile of profiles) {
+    const name = profile.name?.trim() || profile.email;
+    if (name) names.set(`user:${profile.id}`, name);
+  }
+  for (const [subjectId, label] of labels) {
+    const name = label.displayName?.trim() || label.email;
+    if (name) names.set(subjectId, name);
+  }
+  return names;
 }
 
 /**

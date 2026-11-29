@@ -18,6 +18,7 @@ import {
   getRecording,
   listRecordingNotes,
   markRecordingChunksUploaded,
+  rememberEndUserLabel,
   reserveRecordingChunks,
   saveRecordingNote,
   startRecordingLiveTrack,
@@ -289,6 +290,7 @@ describe("meeting tools", () => {
       title: "Planning",
       status: "ready",
       recordedBy: "Ingrid Solberg",
+      recordedByYou: true,
       speakers: [
         { label: "speaker_0", name: "Ingrid" },
         { label: "speaker_1", name: "Speaker 2" },
@@ -296,6 +298,30 @@ describe("meeting tools", () => {
       link: meetingLink(recordingId),
     });
     expect(Object.keys(part.meeting).at(-1)).toBe("link");
+    // The recorder's name, and whether it is the person the agent acts for:
+    // a person, or someone who came in through a product.
+    const colleague = toolsFor(scope.grantFor(`user:colleague-${crypto.randomUUID()}`));
+    expect((await colleague("meeting_read", { meetingId: recordingId })).meeting).toMatchObject({
+      recordedBy: "Ingrid Solberg",
+      recordedByYou: false,
+    });
+    const endUser = `external_user:${crypto.randomUUID()}`;
+    await rememberEndUserLabel(client.db, {
+      accountId: scope.accountId,
+      subjectId: endUser,
+      source: "product",
+      externalId: "customer-42",
+      displayName: "Kari Nordmann",
+    });
+    const theirs = await scope.meeting({ title: "Site visit", visibility: "workspace" });
+    await shared!.admin`update recordings set owner_subject_id = ${endUser} where id = ${theirs}`;
+    expect(
+      (await toolsFor(scope.grantFor(endUser))("meeting_read", { meetingId: theirs })).meeting,
+    ).toMatchObject({ recordedBy: "Kari Nordmann", recordedByYou: true });
+    expect((await call("meeting_read", { meetingId: theirs })).meeting).toMatchObject({
+      recordedBy: "Kari Nordmann",
+      recordedByYou: false,
+    });
     expect(part.transcript).toMatchObject({ version: 1, model: "scribe_v2", current: true });
     const lines = part.lines.split("\n");
     // One speaker's consecutive segments read as one line.

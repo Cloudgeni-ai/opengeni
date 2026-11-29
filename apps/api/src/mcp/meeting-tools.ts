@@ -29,7 +29,7 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
-  getManagedUserProfilesByIds,
+  readSubjectNames,
   getRecording,
   getRecordingSearchDetails,
   getRecordingTranscriptPage,
@@ -673,7 +673,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_update",
     {
       description:
-        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, or name its speakers. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me.",
+        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, or name its speakers. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me; meeting_read's recordedByYou says whether they did.",
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         title: z
@@ -966,9 +966,9 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     /** The other workspace of the organization storing the person's own meeting. */
     recordedIn: string | null,
   ) {
-    const [owner] = recording.ownerSubjectId.startsWith("user:")
-      ? await getManagedUserProfilesByIds(deps.db, [recording.ownerSubjectId.slice(5)])
-      : [];
+    const recordedBy = (
+      await readSubjectNames(deps.db, grant.accountId, [recording.ownerSubjectId])
+    ).get(recording.ownerSubjectId);
     const versions = (
       await listRecordingTranscriptVersions(deps.db, { ...who, recordingId: recording.id })
     ).filter((version) => version.state === "complete");
@@ -984,7 +984,8 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       status: meetingStatus(recording),
       visibility: recording.visibility === "private" ? "only_me" : "workspace",
       ...(recordedIn ? { recordedIn } : {}),
-      ...(owner ? { recordedBy: owner.name ?? owner.email } : {}),
+      ...(recordedBy ? { recordedBy } : {}),
+      recordedByYou: recording.ownerSubjectId === who.subjectId,
       speakers: speakers.map((speaker) => ({
         label: speaker.label,
         name: speaker.name,
