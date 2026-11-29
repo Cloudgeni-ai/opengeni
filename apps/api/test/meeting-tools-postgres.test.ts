@@ -1026,6 +1026,26 @@ describe("meeting tools", () => {
         speakers: [{ label: "speaker_1", personId: crypto.randomUUID() }],
       }),
     ).toMatchObject({ isError: true, error: { code: "person_not_found" } });
+    // All or nothing: a refused speaker leaves the name and sharing as they were.
+    expect(
+      await call("meeting_update", {
+        meetingId,
+        title: "Half saved",
+        visibility: "workspace",
+        speakers: [
+          { label: "speaker_0", name: "Someone else" },
+          { label: "speaker_1", personId: crypto.randomUUID() },
+        ],
+      }),
+    ).toMatchObject({ isError: true, error: { code: "person_not_found" } });
+    expect(await getRecording(client.db, { ...inTeam, recordingId: meetingId })).toMatchObject({
+      title: "Crane day",
+      visibility: "private",
+    });
+    expect((await call("meeting_read", { meetingId })).meeting.speakers[0]).toMatchObject({
+      name: "Tomas Eriksen",
+      personId: tomas,
+    });
     expect(await call("meeting_update", { meetingId })).toMatchObject({
       isError: true,
       error: { code: "nothing_to_change" },

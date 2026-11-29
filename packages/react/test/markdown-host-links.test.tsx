@@ -104,15 +104,58 @@ describe("host-owned links in agent Markdown", () => {
     expect(html).not.toContain("data-og-standalone");
   });
 
-  test("Opengeni object links never reach the host renderer", () => {
-    const { seen, renderLink } = recording(() => <span>host</span>);
+  test("Opengeni object links reach the host renderer with their target, after the resolvers", () => {
+    const meeting = "44444444-4444-4444-8444-444444444444";
+    const links: OpenGeniHostLink[] = [];
+    const html = renderToStaticMarkup(
+      <OpenGeniLinkProvider
+        resolveLink={(target) =>
+          target.kind === "meeting" ? { href: `/meetings/${target.recordingId}` } : null
+        }
+      >
+        <Markdown
+          renderLink={(link) => {
+            links.push(link);
+            return link.target?.kind === "meeting" ? (
+              <span data-meeting-chip={link.target.recordingId}>{link.children}</span>
+            ) : undefined;
+          }}
+        >
+          {`[Q3 review](meeting:${meeting})\n\n[Ops](session:55555555-5555-4555-8555-555555555555) and [Docs](https://example.com)`}
+        </Markdown>
+      </OpenGeniLinkProvider>,
+    );
+    expect(html).toContain(`data-meeting-chip="${meeting}"`);
+    expect(html).toContain("Q3 review");
+    const [drawn, chat, web] = links;
+    expect(drawn).toMatchObject({
+      href: `meeting:${meeting}`,
+      standalone: true,
+      target: { kind: "meeting", recordingId: meeting, workspaceId: null },
+      resolution: { href: `/meetings/${meeting}` },
+    });
+    // Unresolved, it still arrives, with no resolution, and keeps the default when skipped.
+    expect(chat).toMatchObject({
+      standalone: false,
+      target: { kind: "session" },
+      resolution: null,
+    });
+    expect(html).toContain('data-og-link-unavailable="session"');
+    // The host's own links carry no target.
+    expect(web?.target).toBeUndefined();
+    expect(web?.resolution).toBeUndefined();
+  });
+
+  test("a renderer that skips object links keeps their default drawing", () => {
+    const { seen, renderLink } = recording(() => undefined);
     const html = renderToStaticMarkup(
       <Markdown renderLink={renderLink} artifactHref={(id) => `/download/${id}`}>
         {`[Export](artifact:${FILE})`}
       </Markdown>,
     );
-    expect(seen).toEqual([]);
+    expect(seen).toEqual([{ href: `artifact:${FILE}`, standalone: true }]);
     expect(html).toContain(`href="/download/${FILE}"`);
+    expect(html).toContain('target="_blank"');
   });
 
   test("a provider renderer applies below it, and the Markdown prop is asked first", () => {

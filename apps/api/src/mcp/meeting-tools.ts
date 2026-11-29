@@ -830,36 +830,30 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       }
 
       try {
-        const updated =
-          title !== undefined || sharing
-            ? await updateRecording(deps.db, {
-                ...who,
-                recordingId: recording.id,
-                ...(title !== undefined ? { title } : {}),
-                ...sharing,
-              })
-            : recording;
-        let named: RecordingSpeaker[] | undefined;
-        if (assignments) {
-          try {
-            const speakers = await updateRecordingSpeakers(deps.db, {
+        // One transaction: a refused speaker leaves the name and sharing as
+        // they were. Each write keeps its own checks and events.
+        const { updated, named } = await deps.db.transaction(async (tx) => {
+          const saved =
+            title !== undefined || sharing
+              ? await updateRecording(tx, {
+                  ...who,
+                  recordingId: recording.id,
+                  ...(title !== undefined ? { title } : {}),
+                  ...sharing,
+                })
+              : recording;
+          let speakers: RecordingSpeaker[] | undefined;
+          if (assignments) {
+            const all = await updateRecordingSpeakers(tx, {
               ...who,
               recordingId: recording.id,
               assignments,
             });
             const labels = new Set(assignments.map((assignment) => assignment.label));
-            named = speakers.filter((speaker) => labels.has(speaker.label));
-          } catch (error) {
-            if (error instanceof RecordingNotFoundError && error.message === "Person not found") {
-              return failure(
-                json,
-                "person_not_found",
-                "No person with that personId is in this meeting's workspace; name the speaker instead.",
-              );
-            }
-            throw error;
+            speakers = all.filter((speaker) => labels.has(speaker.label));
           }
-        }
+          return { updated: saved, named: speakers };
+        });
         return json({
           updated: true,
           ...(title !== undefined ? { title: updated.title } : {}),
@@ -878,6 +872,13 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           link: meetingLink(recording.id),
         });
       } catch (error) {
+        if (error instanceof RecordingNotFoundError && error.message === "Person not found") {
+          return failure(
+            json,
+            "person_not_found",
+            "No person with that personId is in this meeting's workspace; name the speaker instead.",
+          );
+        }
         if (error instanceof RecordingNotFoundError) return notVisible();
         if (error instanceof RecordingForbiddenError) {
           return failure(
