@@ -30,7 +30,7 @@ import {
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useNativeActivityOptions } from "./activity";
-import { Icon, type NativeIconName } from "./icon";
+import { Icon, useTextScale, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 
@@ -82,6 +82,7 @@ function Pill({
 }) {
   const theme = useNativeTimelineTheme();
   const colors = pillColors(theme, tone);
+  const scaled = useTextScale();
   return (
     <View
       accessibilityRole="text"
@@ -99,7 +100,7 @@ function Pill({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" }}>
-        <Icon name={icon} size={14} color={colors.fg} />
+        <Icon name={icon} size={scaled(14)} color={colors.fg} />
         <Text
           numberOfLines={wraps ? undefined : 1}
           style={{
@@ -269,6 +270,7 @@ export function NativeMachineInputBatchRow({ item }: { item: MachineInputBatchIt
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const [open, setOpen] = useState(false);
+  const scaled = useTextScale();
   const single = item.members.length === 1 ? item.members[0]! : null;
   if (single?.kind === "media_generation_result" && single.result)
     return <NativeVideoResultRow member={single} />;
@@ -304,7 +306,7 @@ export function NativeMachineInputBatchRow({ item }: { item: MachineInputBatchIt
         }}
       >
         <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-          <Icon name="chevron-right" size={14} color={colors.fg} />
+          <Icon name="chevron-right" size={scaled(14)} color={colors.fg} />
         </View>
         <Text
           numberOfLines={1}
@@ -542,6 +544,7 @@ function NativeAgentRow({
   const c = theme.colors;
   const { onOpenSession } = useNativeActivityOptions();
   const [open, setOpen] = useState(false);
+  const scaled = useTextScale();
   const hasBody = sections.length > 0;
   const titleColor = failed ? c["status-failed"] : c.fg;
   const row = (
@@ -555,11 +558,17 @@ function NativeAgentRow({
         paddingVertical: 10,
       }}
     >
-      <View style={{ marginTop: 3, width: 14, transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-        {hasBody ? <Icon name="chevron-right" size={14} color={c["fg-subtle"]} /> : null}
+      <View
+        style={{
+          marginTop: scaled(3),
+          width: scaled(14),
+          transform: [{ rotate: open ? "90deg" : "0deg" }],
+        }}
+      >
+        {hasBody ? <Icon name="chevron-right" size={scaled(14)} color={c["fg-subtle"]} /> : null}
       </View>
-      <View style={{ marginTop: 3 }}>
-        <Icon name={icon} size={14} color={failed ? c["status-failed"] : c["fg-subtle"]} />
+      <View style={{ marginTop: scaled(3) }}>
+        <Icon name={icon} size={scaled(14)} color={failed ? c["status-failed"] : c["fg-subtle"]} />
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text

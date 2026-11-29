@@ -28,7 +28,7 @@ import {
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { Icon, type NativeIconName } from "./icon";
+import { Icon, useTextScale, type NativeIconName } from "./icon";
 import {
   ActivityDisclosure,
   BodyNote,
@@ -57,7 +57,11 @@ export type NativeToolRendererProps = {
   compact: boolean;
 };
 
-/** Return null to fall back to the shared row. */
+/**
+ * Return null to fall back to the shared row. The renderer is called while
+ * the row renders, so decide there: an element whose component later renders
+ * nothing is still your row, and draws an empty one.
+ */
 export type NativeToolRenderer = (props: NativeToolRendererProps) => ReactNode | null;
 
 export interface NativeActivityOptions {
@@ -207,6 +211,7 @@ function keyedResults(results: readonly WebSearchResult[]) {
 function ToolBodyView({ body }: { body: ToolBody }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  const scaled = useTextScale();
   switch (body.kind) {
     case "term":
       return (
@@ -252,8 +257,8 @@ function ToolBodyView({ body }: { body: ToolBody }) {
         <View style={{ gap: 8 }}>
           {keyedResults(body.results).map(({ key, result }) => (
             <View key={key} style={{ flexDirection: "row", gap: 10 }}>
-              <View style={{ marginTop: 3 }}>
-                <Icon name="globe" size={14} color={theme.colors["fg-subtle"]} />
+              <View style={{ marginTop: scaled(3) }}>
+                <Icon name="globe" size={scaled(14)} color={theme.colors["fg-subtle"]} />
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text
@@ -650,6 +655,7 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const options = useNativeActivityOptions();
+  const scaled = useTextScale();
   const running = item.status === "running";
   const failed = item.status === "failed";
   const cancelled = item.status === "cancelled";
@@ -684,11 +690,11 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
         paddingVertical: 10,
       }}
     >
-      <View style={{ width: 14 }} />
-      <View style={{ marginTop: 3 }}>
+      <View style={{ width: scaled(14) }} />
+      <View style={{ marginTop: scaled(3) }}>
         <Icon
           name="bot"
-          size={14}
+          size={scaled(14)}
           color={failed ? theme.colors["status-failed"] : theme.colors.accent}
         />
       </View>
@@ -738,7 +744,7 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
       ) : cancelled ? (
         <Chip chip={{ tone: "interrupted", text: "interrupted" }} />
       ) : deepLink ? (
-        <Icon name="chevron-right" size={14} color={theme.colors["fg-subtle"]} />
+        <Icon name="chevron-right" size={scaled(14)} color={theme.colors["fg-subtle"]} />
       ) : null}
     </View>
   );
@@ -757,6 +763,7 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
 function ActivityNoteRow({ item }: { item: AgentMessageItem }) {
   const theme = useNativeTimelineTheme();
   const options = useNativeActivityOptions();
+  const scaled = useTextScale();
   if (!item.text.trim()) return null;
   return (
     <View
@@ -768,9 +775,9 @@ function ActivityNoteRow({ item }: { item: AgentMessageItem }) {
         paddingVertical: 6,
       }}
     >
-      <View style={{ width: 14 }} />
-      <View style={{ marginTop: 4 }}>
-        <Icon name="message-square-text" size={14} color={theme.colors["fg-subtle"]} />
+      <View style={{ width: scaled(14) }} />
+      <View style={{ marginTop: scaled(4) }}>
+        <Icon name="message-square-text" size={scaled(14)} color={theme.colors["fg-subtle"]} />
       </View>
       <View
         testID={annotationSourceTestId(item.annotationSource?.eventId)}

@@ -1,7 +1,21 @@
+import { useCallback } from "react";
+import { useWindowDimensions } from "react-native";
 import Svg, { Circle, Line, Path, Polyline, Rect } from "react-native-svg";
 import { iconNodes, type NativeIconName } from "./icon-nodes.generated";
 
 export type { NativeIconName };
+
+/**
+ * Sizes for a glyph set beside text, and for the space kept for one, that
+ * follow the system text size the way the text does: 14 stays 14 at the
+ * default size and grows with larger text, so a row's chevron and icon keep
+ * their proportion to its label.
+ */
+export function useTextScale(): (size: number) => number {
+  const { fontScale } = useWindowDimensions();
+  const scale = Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1;
+  return useCallback((size: number) => Math.round(size * scale), [scale]);
+}
 
 const ELEMENTS = { path: Path, circle: Circle, rect: Rect, line: Line, polyline: Polyline };
 

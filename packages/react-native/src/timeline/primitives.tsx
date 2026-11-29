@@ -10,7 +10,7 @@ import Animated, {
   withRepeat,
   withTiming,
 } from "react-native-reanimated";
-import { Icon, type NativeIconName } from "./icon";
+import { Icon, useTextScale, type NativeIconName } from "./icon";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ToolOutputPreview } from "@opengeni/react/session";
@@ -220,8 +220,13 @@ export function ActivityDisclosure({
   }, [open, outputPending, loadOutput, compact]);
   const releaseFollow = useReleaseFollow();
   const tint = iconToneColor(theme, iconTone);
+  const scaled = useTextScale();
   const iconNode =
-    typeof icon === "string" ? <Icon name={icon as NativeIconName} size={14} color={tint} /> : icon;
+    typeof icon === "string" ? (
+      <Icon name={icon as NativeIconName} size={scaled(14)} color={tint} />
+    ) : (
+      icon
+    );
   const titleStyle: TextStyle = titleMono
     ? {
         ...fontStyle(theme, 400, "mono"),
@@ -314,10 +319,10 @@ export function ActivityDisclosure({
     >
       {hasBody ? (
         <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-          <Icon name="chevron-right" size={14} color={theme.colors["fg-subtle"]} />
+          <Icon name="chevron-right" size={scaled(14)} color={theme.colors["fg-subtle"]} />
         </View>
       ) : (
-        <View style={{ width: 14 }} />
+        <View style={{ width: scaled(14) }} />
       )}
       {iconNode}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>

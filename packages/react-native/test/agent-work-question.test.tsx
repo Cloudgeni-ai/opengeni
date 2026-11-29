@@ -42,6 +42,8 @@ type ScrollProps = {
 let scrollProps: ScrollProps;
 let promptLayout: ((event: Layout) => void) | undefined;
 const scrollOffsets: number[] = [];
+/** The system text size a test reads with. */
+let fontScale = 1;
 
 function host(tag: string) {
   return function Host(props: {
@@ -170,14 +172,15 @@ mock.module("react-native", () => {
       isReduceMotionEnabled: async () => false,
       addEventListener: () => ({ remove: () => {} }),
     },
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
   };
 });
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
     // Only the drawing surface is a DOM stand-in, so a test can find the orb.
-    default: (props: { testID?: string }) => createElement("svg", { "data-testid": props.testID }),
+    default: (props: { testID?: string; width?: number }) =>
+      createElement("svg", { "data-testid": props.testID, width: props.width }),
     Circle: nothing,
     Defs: nothing,
     Line: nothing,
@@ -578,9 +581,53 @@ test("a turn read back from history keeps its work row before its steps are read
     await flush(20);
     await flush(20);
     expect(reloaded.container.textContent).toContain("Worked for 15s · Searched the web");
+    expect(reloaded.container.querySelector('[aria-label="Searched the web"]')).not.toBeNull();
   } finally {
     await reloaded.unmount();
   }
+});
+
+test("an open work group draws its web search row when the host's renderer declines it", async () => {
+  // A host renderer draws its own tools and returns null for the rest, which
+  // keep the shared row (plain details here, as a host may ask for).
+  const view = await renderComponent(
+    <MessageTimeline events={searchedTurn()} renderTool={() => null} toolDetails="plain" />,
+  );
+  try {
+    await pressLabelled(view.container, /Worked for/);
+    const row = view.container.querySelector('[aria-label="Searched the web"]');
+    expect(row).not.toBeNull();
+    expect(row!.textContent).toContain("Searched the web");
+    expect(view.container.textContent).toContain("Looking.");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a work group's chevrons and icons grow with the system text size", async () => {
+  const widths = async (scale: number) => {
+    fontScale = scale;
+    const view = await renderComponent(<MessageTimeline events={searchedTurn()} />);
+    try {
+      const header = [...view.container.querySelectorAll("button")].find((button) =>
+        /Worked for/.test(button.textContent ?? ""),
+      )!;
+      const headerChevron = Number(header.querySelector("svg")?.getAttribute("width"));
+      await pressLabelled(view.container, /Worked for/);
+      const search = view.container.querySelector('[aria-label="Searched the web"]')!;
+      // The row's chevron, then its tool icon.
+      const rowIcons = [...search.querySelectorAll("svg")].map((svg) =>
+        Number(svg.getAttribute("width")),
+      );
+      return { headerChevron, rowIcons };
+    } finally {
+      await view.unmount();
+      fontScale = 1;
+    }
+  };
+  expect(await widths(1)).toEqual({ headerChevron: 14, rowIcons: [14, 14] });
+  // The largest accessibility text size is about 3.1 times the default.
+  expect(await widths(3.1)).toEqual({ headerChevron: 43, rowIcons: [43, 43] });
 });
 
 test("layout and programmatic momentum keep the answer start; a reader's scroll releases it", async () => {
