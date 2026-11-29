@@ -39,6 +39,13 @@ const completion = await client.chat.completions.create({
 use the workspace default for new work. A model the caller cannot use returns
 `404 model_not_found`, exactly like an unknown one.
 
+Each `/models` entry also carries `capabilities`, an Opengeni extension to the
+OpenAI list shape, so a client can check at startup what a model accepts:
+`input_modalities` (for example `["text", "image"]`; image parts need
+`image`) and `structured_output` (whether `response_format: json_schema` is
+accepted). Calls that need a capability the model lacks are refused with
+`400 unsupported_content` or `400 unsupported_parameter`.
+
 ## Supported request
 
 - `messages` with roles `system`, `developer` (treated as system), `user` and
