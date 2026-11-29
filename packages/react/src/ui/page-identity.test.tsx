@@ -111,6 +111,39 @@ describe("page identity in the window bar", () => {
     );
   });
 
+  test("a section crumb that goes where the page's back link does navigates in the app", async () => {
+    let backs = 0;
+    await mount(
+      <windowBar.WindowBarPageTitle enabled section={{ label: "Artifacts", href: "/artifacts" }}>
+        <detail.DetailPage
+          back={{ label: "Artifacts", href: "/artifacts?q=deploy", onClick: () => void backs++ }}
+        >
+          <detail.DetailPageHeader title="Release notes" />
+        </detail.DetailPage>
+      </windowBar.WindowBarPageTitle>,
+      async (host) => {
+        const crumb = host.querySelector<HTMLAnchorElement>(
+          '[data-window-bar-title] nav[aria-label="Location"] a',
+        )!;
+        expect(crumb.getAttribute("href")).toBe("/artifacts?q=deploy");
+        const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+        await React.act(async () => void crumb.dispatchEvent(click));
+        expect(backs).toBe(1);
+        // No page load: that would lose the tab's remembered searches.
+        expect(click.defaultPrevented).toBe(true);
+        const opened = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          metaKey: true,
+        });
+        await React.act(async () => void crumb.dispatchEvent(opened));
+        expect(backs).toBe(1);
+        expect(opened.defaultPrevented).toBe(false);
+      },
+    );
+  });
+
   test("a back link the trail can't carry (it repeats the section) stays on the page", async () => {
     await mount(
       <windowBar.WindowBarPageTitle enabled section={{ label: "Workspace settings" }}>

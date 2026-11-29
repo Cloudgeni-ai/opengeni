@@ -170,6 +170,8 @@ const { useNavigate, useLocation } = await import("@opengeni/react/app/lib/navig
 const { WindowBarPageTitle } = await import("@opengeni/react/app/components/window-bar");
 const { useWindowBarTitle } = await import("@opengeni/react/ui/window-bar-title");
 const { workspaceSectionCrumb } = await import("@/components/rail/section-crumb");
+const { useArtifactsBackLink } =
+  await import("@opengeni/react/app/components/artifacts/artifact-page-chrome");
 
 afterAll(() => {
   mock.restore();
@@ -209,6 +211,15 @@ function OpenedAppInWindowBar() {
     >
       <OpenedAppTitle />
     </WindowBarPageTitle>
+  );
+}
+// An app's page opened from a chat: its address names only its kind.
+function AppFromChat() {
+  const back = useArtifactsBackLink(workspaceId, undefined, { kind: "site" });
+  return (
+    <a href={back.href} onClick={back.onClick}>
+      {back.label}
+    </a>
   );
 }
 function Capabilities() {
@@ -287,6 +298,27 @@ test("Apps: the window bar's Apps crumb from an opened app returns to the search
     await view.leave(appsUrl);
     expect(view.searchbox()?.value).toBe("");
     expect(view.text()).toContain("Launch checklist");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Apps: an app opened from a chat goes back to the Apps search left in this tab", async () => {
+  const view = await mountListRoutes(
+    [
+      { path: "/workspaces/$workspaceId/apps", render: () => <Apps /> },
+      { path: "/workspaces/$workspaceId/apps/$appId", render: () => <AppFromChat /> },
+    ],
+    appsUrl,
+  );
+  try {
+    await view.type("issue");
+    await view.leave(`/workspaces/${workspaceId}/apps/${apps[1]!.id}`);
+    await act(async () => button(view.container, /^\s*Apps\s*$/).click());
+    await settle(5);
+    expect(view.router.state.location.pathname).toBe(appsUrl);
+    expect(view.search().get("q")).toBe("issue");
+    expect(view.text()).not.toContain("Launch checklist");
   } finally {
     await view.unmount();
   }
