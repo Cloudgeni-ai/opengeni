@@ -509,7 +509,11 @@ async function requireSingleCallSessionUsageLimit(
   }
 }
 
-function assertModelSupportsRequest(model: ConfiguredModel, request: ModelCallInput["request"]) {
+/** Refuses image parts or JSON-schema output the model's declared capabilities do not cover. */
+export function assertModelSupportsRequest(
+  model: ConfiguredModel,
+  request: ModelCallInput["request"],
+) {
   const hasImage = request.messages.some(
     (message) =>
       typeof message.content !== "string" && message.content.some((part) => part.type === "image"),
