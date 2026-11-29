@@ -5437,7 +5437,7 @@ export const englishMessages = {
   "thisComputer.card.steps.download":
     "Download the {productName} app. It's a large file, so this can take a few minutes.",
   "thisComputer.card.steps.install.windows":
-    "Open the file you downloaded. It's in your browser's downloads (top right) or in the Downloads folder. If Windows asks whether to run it, choose Run or Yes. {productName} installs and opens by itself, then asks you to sign in.",
+    "Open the file you downloaded. It's in your browser's downloads (top right) or in the Downloads folder. If Windows shows “Windows protected your PC”, choose “More info” and then “Run anyway”. {productName} installs and opens by itself, then asks you to sign in.",
   "thisComputer.card.steps.install.macos":
     "Open the file you downloaded, from your browser's downloads or the Downloads folder, and drag {productName} into Applications. Then open {productName} from Applications and sign in.",
   "thisComputer.card.steps.install.linux":
@@ -5448,7 +5448,7 @@ export const englishMessages = {
   "thisComputer.card.steps.open.computer":
     "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there. This box moves on by itself once the computer is ready.",
   "thisComputer.card.steps.open.mac":
-    "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there, and say yes when your Mac asks whether {productName} may see the screen and use your files. This box moves on by itself once the Mac is ready.",
+    "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there, and say yes when your Mac asks whether {productName} may see the screen and use the mouse and keyboard. This box moves on by itself once the Mac is ready.",
   "thisComputer.card.steps.back": "Back",
   "thisComputer.card.steps.share": "Copy a note for a colleague",
   "thisComputer.card.steps.shareText":
