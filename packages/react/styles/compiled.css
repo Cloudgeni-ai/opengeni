@@ -17898,10 +17898,50 @@
 :where(.og-root).og-tc-card-foot > .og-tc-spinner,:where(.og-root) .og-tc-card-foot > .og-tc-spinner {
   flex-shrink: 0;
 }
+:where(.og-root).og-tc-card-foot > p.og-tc-card-why,:where(.og-root) .og-tc-card-foot > p.og-tc-card-why {
+  flex-basis: 100%;
+}
+:where(.og-root).og-tc-card-foot > p.og-tc-card-step,:where(.og-root) .og-tc-card-foot > p.og-tc-card-step {
+  flex-basis: 100%;
+  margin-bottom: -6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--og-color-fg-muted);
+}
+:where(.og-root).og-tc-card-foot > a ~ a,:where(.og-root) .og-tc-card-foot > a ~ a {
+  background: var(--og-color-surface-1);
+  border-color: var(--og-color-border);
+  color: var(--og-color-fg);
+}
+:where(.og-root).og-tc-card-step-nav,:where(.og-root) .og-tc-card-step-nav {
+  justify-content: flex-start;
+  gap: 6px 16px;
+  margin-top: -4px;
+}
+:where(.og-root).og-tc-card-step-nav > p,:where(.og-root) .og-tc-card-step-nav > p {
+  flex-basis: 100%;
+  color: var(--og-color-fg-muted);
+}
 @media (pointer: coarse) {
   :where(.og-root).og-tc-button,:where(.og-root) .og-tc-button,:where(.og-root) .og-tc-card-foot > :is(button, a),:where(.og-root)  .og-tc-card-foot > :is(button, a),:where(.og-root) .og-tc-card .og-tc-card-foot > :is(button, a),:where(.og-root)  .og-tc-card .og-tc-card-foot > :is(button, a) {
     min-height: 44px;
   }
+}
+:where(.og-root).og-tc-card .og-tc-card-step-nav > button,:where(.og-root) .og-tc-card .og-tc-card-step-nav > button {
+  width: auto;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--og-color-fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+:where(.og-root).og-tc-card .og-tc-card-step-nav > button:hover,:where(.og-root) .og-tc-card .og-tc-card-step-nav > button:hover {
+  color: var(--og-color-fg);
 }
 @media (max-width: 420px) {
   :where(.og-root).og-tc-body,:where(.og-root) .og-tc-body {

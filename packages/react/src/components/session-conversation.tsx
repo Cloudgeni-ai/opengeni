@@ -792,7 +792,11 @@ function ConversationView({
               renderAuthNeeded={(item) =>
                 timelineProps?.renderAuthNeeded?.(item) ??
                 (item.capability?.id === "api:connected-machine" && computerConnection ? (
-                  <ThisComputerCard {...computerConnection} rationale={item.capability.rationale} />
+                  <ThisComputerCard
+                    {...computerConnection}
+                    rationale={item.capability.rationale}
+                    stepKey={item.id}
+                  />
                 ) : (
                   renderStockAuthNeeded(item)
                 ))

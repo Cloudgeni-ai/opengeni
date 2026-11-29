@@ -5418,10 +5418,10 @@ export const englishMessages = {
   "thisComputer.card.getAppAction": "Get {productName} for desktop",
   "thisComputer.card.note":
     "Only you can use this computer. Your agents can work with files and use the screen after you allow system permissions. Turn it off anytime in the app.",
-  "thisComputer.card.openApp": "Open app and connect",
+  "thisComputer.card.openApp": "Open this chat in the app",
   "thisComputer.card.connectAnother": "Connect another computer",
   "thisComputer.card.anotherSteps":
-    "Do this on the computer you want to connect: open this chat there, install the app, then choose Open app and connect.",
+    "Do this on the computer you want to use: open this chat there, install the app, then choose “Open this chat in the app”.",
   "thisComputer.card.anotherGetApp":
     "Do this on the computer you want to connect: open this chat there, install the {productName} app, then turn on “Use this computer”.",
   "thisComputer.card.anotherIsThisOne": "If it's this computer:",
@@ -5430,6 +5430,32 @@ export const englishMessages = {
   "thisComputer.card.shareConversation": "Share link to this chat",
   "thisComputer.card.installThenOpen":
     "Install the app, then return here to open it and connect. The app will confirm your account and ask for any system permissions it needs.",
+  "thisComputer.card.steps.why.computer":
+    "From {productName} in the browser, agents can't reach the files and programs on this computer. That takes the {productName} app for this computer, which you install once.",
+  "thisComputer.card.steps.why.mac":
+    "From {productName} in the browser, agents can't reach the files and programs on this Mac. That takes the {productName} app for Mac, which you install once.",
+  "thisComputer.card.steps.download":
+    "Download the {productName} app. It's a large file, so this can take a few minutes.",
+  "thisComputer.card.steps.install.windows":
+    "Open the file you downloaded. It's in your browser's downloads (top right) or in the Downloads folder. If Windows asks whether to run it, choose Run or Yes. {productName} installs and opens by itself, then asks you to sign in.",
+  "thisComputer.card.steps.install.macos":
+    "Open the file you downloaded, from your browser's downloads or the Downloads folder, and drag {productName} into Applications. Then open {productName} from Applications and sign in.",
+  "thisComputer.card.steps.install.linux":
+    "Open the file you downloaded from the Downloads folder and choose Install. Then open {productName} from your apps and sign in.",
+  "thisComputer.card.steps.install.other":
+    "Open the file you downloaded and install it. Then open {productName} and sign in.",
+  "thisComputer.card.steps.installed": "It's installed",
+  "thisComputer.card.steps.open.computer":
+    "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there. This box moves on by itself once the computer is ready.",
+  "thisComputer.card.steps.open.mac":
+    "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there, and say yes when your Mac asks whether {productName} may see the screen and use your files. This box moves on by itself once the Mac is ready.",
+  "thisComputer.card.steps.back": "Back",
+  "thisComputer.card.steps.share": "Copy a note for a colleague",
+  "thisComputer.card.steps.shareText":
+    "Could you install the {productName} app on my computer? Download it here: {url} I'll turn it on myself afterwards.",
+  "thisComputer.card.steps.shared":
+    "Copied. Paste it into a message to whoever helps you. Once the app is installed, come back here and choose “{installed}”.",
+  "thisComputer.card.steps.shareFailed": "Couldn't copy. Send them this link instead: {url}",
   "thisComputer.card.connectFailed": "Couldn't open the connection flow. Try again.",
   "thisComputer.card.hostSetupUnavailable":
     "This app hasn't enabled computer setup here. Ask its administrator how to connect your computer.",
