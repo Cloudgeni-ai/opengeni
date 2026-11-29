@@ -10,6 +10,7 @@ import {
   getSessionTurnConnectionAccountIntent,
   getSessionTurnMcpAccountBindings,
   listEnabledMcpCapabilityServers,
+  listOwnedConnectionAccounts,
   type EnabledMcpCapabilityServer,
 } from "@opengeni/db";
 import { CODEX_APPS_MCP_SERVER_ID } from "@opengeni/codex";
@@ -22,9 +23,13 @@ import {
 import { mcpAccountRouteId } from "../src/domain/mcp-account-bindings";
 import {
   freezeConnectionAccounts,
+  listOwnConnectionMetadata,
   personalWorkspaceOwnerOriginConnections,
 } from "../src/domain/personal-connection-delegations";
-import { personalWorkspaceExtensionMcpServers } from "../src/domain/personal-workspace-connectors";
+import {
+  listApiIntegrationsWithPersonalExtension,
+  personalWorkspaceExtensionMcpServers,
+} from "../src/domain/personal-workspace-connectors";
 import { resolveContinuedConnectionAccounts } from "../src/domain/session-connection-accounts";
 import { getConnectorToolPermissions } from "../src/domain/connector-tool-permissions";
 import {
@@ -1223,4 +1228,67 @@ test("the live tool-call fence finds carried connectors only where something is 
     f.custom.serverId,
     f.curated.serverId,
   ]);
+}, 60_000);
+
+test("an own account whose shared workspace was deleted is skipped, not read without a workspace", async () => {
+  if (!shared) return;
+  // Its own organization, so deleting the workspace leaves the shared fixture intact.
+  const suffix = crypto.randomUUID().slice(0, 8);
+  const [org] = await sql<{ id: string }[]>`
+    insert into managed_accounts (name) values (${`deleted origin ${suffix}`}) returning id`;
+  const accountId = org!.id;
+  const doomed = await workspace(accountId, "Deleted workspace");
+  const personal = await workspace(accountId, "Ada personal");
+  const ada = `user:ada-${suffix}`;
+  await sql`insert into organization_memberships (account_id, subject_id, status, personal_workspace_id)
+    values (${accountId}, ${ada}, 'active', ${personal})`;
+  await sql`insert into workspace_memberships (account_id, workspace_id, subject_id)
+    values (${accountId}, ${doomed}, ${ada})`;
+  const own = await connection({
+    accountId,
+    workspaceId: doomed,
+    subjectId: ada,
+    providerDomain: `mail-${suffix}.example.test`,
+  });
+  const owner = { accountId, workspaceId: personal, subjectId: ada };
+  expect(await listOwnedConnectionAccounts(client.db, owner)).toEqual([
+    { connectionId: own, originWorkspaceId: doomed },
+  ]);
+
+  await sql.begin(async (tx) => {
+    await tx`select opengeni_private.defer_workspace_cascade_foreign_keys()`;
+    await tx`delete from workspaces where id = ${doomed}`;
+  });
+  // The connection went with its workspace; its account authority stays
+  // active with no origin (ON DELETE SET NULL).
+  expect(await sql`select id from connections where id = ${own}`).toHaveLength(0);
+  expect(
+    await sql`select origin_workspace_id from organization_user_resource_authorities
+      where account_id = ${accountId} and resource_kind = 'connection' and resource_id = ${own}
+        and status = 'active'`,
+  ).toEqual([{ origin_workspace_id: null }]);
+
+  expect(await listOwnedConnectionAccounts(client.db, owner)).toEqual([]);
+  expect(await listOwnConnectionMetadata(client.db, { ...owner, reach: "anywhere" })).toEqual([]);
+  expect(
+    await personalWorkspaceOwnerOriginConnections(client.db, { ...owner, includeLapsed: true }),
+  ).toEqual([]);
+  // The Personal workspace's connector, integration and session reads all
+  // resolve the carried connectors; none fails on the deleted origin.
+  const catalog = await buildCapabilityCatalog({
+    db: client.db,
+    workspaceId: personal,
+    settings,
+    subjectId: ada,
+    accountId,
+  });
+  expect(catalog.items.some((item) => item.metadata.personalExtension !== undefined)).toBe(false);
+  expect(
+    await listApiIntegrationsWithPersonalExtension(client.db, {
+      workspaceId: personal,
+      subjectId: ada,
+      accountId,
+    }),
+  ).toEqual([]);
+  expect((await personalServers({ workspaceId: personal, subjectId: ada })).servers).toEqual([]);
 }, 60_000);
