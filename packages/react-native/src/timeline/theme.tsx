@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { Platform, type TextStyle } from "react-native";
 import { webColorsDark, webColorsLight, webLengths } from "../ui/web-tokens.gen";
+import { textFieldSelectionColors } from "./composer-state";
 
 /* ----------------------------------------------------------------------------
    Native timeline theme
@@ -100,6 +101,15 @@ export function NativeTimelineThemeProvider({
 
 export function useNativeTimelineTheme(): NativeTimelineTheme {
   return useContext(ThemeContext);
+}
+
+/**
+ * The caret and selection colors every text field spreads in, so a field's
+ * caret, handles and highlight follow the theme on each platform.
+ */
+export function useTextFieldSelectionColors(): ReturnType<typeof textFieldSelectionColors> {
+  const { colors } = useNativeTimelineTheme();
+  return useMemo(() => textFieldSelectionColors(colors, Platform.OS), [colors]);
 }
 
 /**

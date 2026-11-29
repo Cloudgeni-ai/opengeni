@@ -43,7 +43,7 @@ import {
   type QuoteAnchorQuery,
   type QuoteBox,
 } from "./text-selection";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 
 /* ----------------------------------------------------------------------------
    Timeline annotations at phone width: the quote cards in sent messages, the
@@ -680,6 +680,7 @@ export function AnnotationsSheet({
 }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   const inputs = useRef(new Map<string, NoteInput>());
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -824,6 +825,7 @@ export function AnnotationsSheet({
                 </View>
                 {editable && onUpdate ? (
                   <TextInput
+                    {...textFieldColors}
                     ref={(node) => {
                       if (node) inputs.current.set(annotation.id, node);
                       else inputs.current.delete(annotation.id);

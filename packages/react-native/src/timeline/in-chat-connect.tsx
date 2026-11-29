@@ -51,7 +51,7 @@ import {
   type NativeMachineRequestClient,
 } from "./machine-request-card";
 import { Selector } from "./selector";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 
 /* ----------------------------------------------------------------------------
    An agent's "connect your account" request, finished in the chat: the same
@@ -707,8 +707,10 @@ function PlainInput({
 }) {
   const { c } = useText();
   const focus = useInlineInputFocus(() => inputRef.current);
+  const textFieldColors = useTextFieldSelectionColors();
   return (
     <TextInput
+      {...textFieldColors}
       ref={inputRef}
       accessibilityLabel={label}
       editable={!disabled}

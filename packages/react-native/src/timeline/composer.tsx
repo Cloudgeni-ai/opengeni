@@ -34,17 +34,13 @@ import Animated, { useAnimatedKeyboard, useAnimatedStyle } from "react-native-re
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import type { NativeVoiceInput } from "../voice-input";
 import type { NativePickedFile } from "../adapters";
 import { useNativeTimelineMessages, type NativeTimelineMessages } from "./messages";
 import { useComposerImagePaste } from "./paste";
 import { composerFieldSize } from "./composer-field-size";
-import {
-  composerAlternateSend,
-  composerTrailingMode,
-  textFieldSelectionColors,
-} from "./composer-state";
+import { composerAlternateSend, composerTrailingMode } from "./composer-state";
 
 /* ----------------------------------------------------------------------------
    The session composer, designed for each platform rather than copied from
@@ -219,6 +215,7 @@ export function ComposerSurface({
 
 export function SessionComposer(props: SessionComposerProps) {
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const m = useNativeTimelineMessages();
   const c = theme.colors;
   const ios = Platform.OS === "ios";
@@ -279,6 +276,7 @@ export function SessionComposer(props: SessionComposerProps) {
   };
   const field = (inline: boolean) => (
     <TextInput
+      {...textFieldColors}
       ref={props.inputRef}
       testID={pasteInputId}
       accessibilityLabel={messages.inputLabel}
@@ -290,7 +288,6 @@ export function SessionComposer(props: SessionComposerProps) {
       placeholderTextColor={c["fg-subtle"]}
       multiline
       autoFocus={props.autoFocus}
-      {...textFieldSelectionColors(c, Platform.OS)}
       style={{
         ...fontStyle(theme),
         fontSize: fieldSize,

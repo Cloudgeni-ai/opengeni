@@ -10,7 +10,7 @@ import {
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Selector } from "./selector";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 
 /*
  * An MCP server's question in the middle of a tool call, as native fields: the
@@ -130,6 +130,7 @@ function McpQuestionField({
 }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   const label = field.title ?? name;
   const labelStyle = {
@@ -245,6 +246,7 @@ function McpQuestionField({
       {heading}
       {help}
       <TextInput
+        {...textFieldColors}
         accessibilityLabel={label}
         {...(field.description ? { accessibilityHint: field.description } : {})}
         editable={!disabled}

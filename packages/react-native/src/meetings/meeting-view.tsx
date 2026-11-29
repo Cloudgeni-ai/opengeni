@@ -44,6 +44,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheet, Button, fontStyle, Icon, useNativeTimelineTheme } from "../timeline";
+import { useTextFieldSelectionColors } from "../timeline/theme";
 import { meetingDateLabel } from "./phone-text";
 import { isCapturing, useMeetingRecorder } from "./recorder";
 
@@ -856,9 +857,11 @@ function SheetInput(props: {
   autoFocus?: boolean;
 }) {
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   return (
     <TextInput
+      {...textFieldColors}
       accessibilityLabel={props.accessibilityLabel}
       value={props.value}
       onChangeText={props.onChangeText}
