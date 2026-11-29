@@ -95239,24 +95239,66 @@ export async function getSessionTurn(
 }
 
 /**
- * The product surface a turn entered through (see `SessionTurnSurface`), or
- * null when none was recorded or the turn is not in this workspace. A label
- * for analytics and wording; never an authorization input.
+ * Surfaces through which a person's own message enters a chat: the console's
+ * (web, Slack, voice) and a host app's (embedded, its API key, a Site).
  */
-export async function getSessionTurnSurface(
+const SESSION_PERSON_ENTRY_SURFACES = [
+  "web",
+  "slack",
+  "voice",
+  "embedded",
+  "api_key",
+  "site",
+] as const satisfies readonly SessionTurnSurface[];
+
+/**
+ * The product surface a turn entered through (see `SessionTurnSurface`), and
+ * the surface of the session's latest person-entered turn up to and including
+ * it, which says where the person reads the chat. Null when the turn is not
+ * in this workspace; either surface is null when none was recorded. Labels for
+ * analytics and wording; never an authorization input.
+ */
+export async function getSessionTurnSurfaces(
   db: Database,
   workspaceId: string,
   turnId: string,
-): Promise<SessionTurnSurface | null> {
+): Promise<{
+  surface: SessionTurnSurface | null;
+  personSurface: SessionTurnSurface | null;
+} | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
-      .select({ surface: schema.sessionTurns.surface })
+      .select({
+        surface: schema.sessionTurns.surface,
+        sessionId: schema.sessionTurns.sessionId,
+        position: schema.sessionTurns.position,
+      })
       .from(schema.sessionTurns)
       .where(
         and(eq(schema.sessionTurns.workspaceId, workspaceId), eq(schema.sessionTurns.id, turnId)),
       )
       .limit(1);
-    return sessionTurnSurfaceOrNull(row?.surface);
+    if (!row) return null;
+    const surface = sessionTurnSurfaceOrNull(row.surface);
+    if (surface && (SESSION_PERSON_ENTRY_SURFACES as readonly string[]).includes(surface)) {
+      return { surface, personSurface: surface };
+    }
+    // Newest-first walk of session_turns_session_position_idx, stopping at the
+    // first person-entered turn.
+    const [person] = await scopedDb
+      .select({ surface: schema.sessionTurns.surface })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, workspaceId),
+          eq(schema.sessionTurns.sessionId, row.sessionId),
+          lte(schema.sessionTurns.position, row.position),
+          inArray(schema.sessionTurns.surface, [...SESSION_PERSON_ENTRY_SURFACES]),
+        ),
+      )
+      .orderBy(desc(schema.sessionTurns.position))
+      .limit(1);
+    return { surface, personSurface: sessionTurnSurfaceOrNull(person?.surface) };
   });
 }
 

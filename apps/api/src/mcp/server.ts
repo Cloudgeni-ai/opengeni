@@ -138,7 +138,7 @@ import {
   getSessionQueueSnapshot,
   getSessionQueueMonitoringSummary,
   getSessionTurn,
-  getSessionTurnSurface,
+  getSessionTurnSurfaces,
   getSessionTurnMcpAccountBindings,
   getOrCreatePreferenceRegistrySnapshot,
   getPreferenceRegistryFullContent,
@@ -5492,12 +5492,14 @@ function registerFleetTools(
         throw new Error("The calling turn was replaced before the setup card committed.");
       }
       // Someone reading this chat where the card shows (for example inside a
-      // host app) needs no link, and may not be able to open one.
-      const reader = setupCardReader(
-        await getSessionTurnSurface(deps.db, grant.workspaceId, claims.callerTurnId).catch(
-          () => null,
-        ),
-      );
+      // host app, also for a scheduled run there) needs no link, and may not
+      // be able to open one.
+      const surfaces = await getSessionTurnSurfaces(
+        deps.db,
+        grant.workspaceId,
+        claims.callerTurnId,
+      ).catch(() => null);
+      const reader = setupCardReader(surfaces?.surface, surfaces?.personSurface);
       return {
         eventId: appended.existingEventId ?? appended.events[0]?.id ?? null,
         reader,

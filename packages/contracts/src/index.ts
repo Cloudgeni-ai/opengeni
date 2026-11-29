@@ -5132,10 +5132,22 @@ export function userSetupBlocker(code: string | null | undefined): UserSetupBloc
  * they read it somewhere the card does not show (Slack, a worker, scheduled or
  * automation chat, an MCP client). `unknown`: no surface was recorded. Used for
  * wording only, never to decide what anyone may do.
+ *
+ * A turn no person entered (scheduled, automation, another agent) in a chat a
+ * person last wrote to from a host app (`personSurface` embedded, api_key or
+ * site) is also `here`: that person reads the result in the host app, where
+ * the card shows and the console link would not open. In a chat a person last
+ * wrote to from the console (web, Slack, voice), or that no person wrote to,
+ * such a turn stays `elsewhere`.
  */
 export type SetupCardReader = "here" | "elsewhere" | "unknown";
 
-export function setupCardReader(surface: SessionTurnSurface | null | undefined): SetupCardReader {
+export function setupCardReader(
+  surface: SessionTurnSurface | null | undefined,
+  personSurface?: SessionTurnSurface | null | undefined,
+): SetupCardReader {
+  const hostChat =
+    personSurface === "embedded" || personSurface === "api_key" || personSurface === "site";
   switch (surface) {
     case "web":
     case "embedded":
@@ -5144,14 +5156,15 @@ export function setupCardReader(surface: SessionTurnSurface | null | undefined):
     case "api_key":
       return "here";
     case "slack":
+      return "elsewhere";
     case "scheduled":
     case "automation":
     case "agent":
     case "mcp":
     case "system":
-      return "elsewhere";
+      return hostChat ? "here" : "elsewhere";
     default:
-      return "unknown";
+      return hostChat ? "here" : "unknown";
   }
 }
 

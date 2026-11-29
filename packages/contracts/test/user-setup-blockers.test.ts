@@ -85,6 +85,25 @@ describe("refusals the person can fix", () => {
     expect(setupCardReader(undefined)).toBe("unknown");
   });
 
+  test("a turn no person entered, in a chat read in a host app, gets the host's wording", () => {
+    // The person last wrote from a host app: they read the result there.
+    for (const person of ["embedded", "api_key", "site"] as const) {
+      for (const surface of ["scheduled", "automation", "agent", "mcp", "system"] as const)
+        expect(setupCardReader(surface, person)).toBe("here");
+      expect(setupCardReader(null, person)).toBe("here");
+      // A Slack thread is read in Slack, whatever came before.
+      expect(setupCardReader("slack", person)).toBe("elsewhere");
+    }
+    // The person last wrote from the console, or no person wrote: unchanged.
+    for (const person of ["web", "slack", "voice", null, undefined] as const) {
+      expect(setupCardReader("scheduled", person)).toBe("elsewhere");
+      expect(setupCardReader("automation", person)).toBe("elsewhere");
+      expect(setupCardReader(null, person)).toBe("unknown");
+    }
+    // The turn's own person-entered surface still decides for itself.
+    expect(setupCardReader("web", "embedded")).toBe("here");
+  });
+
   test("without a card, the agent offers the fix itself in the same reply", () => {
     const chrome = userSetupBlocker("attached_browser_unavailable")!;
     const text = userSetupCardUnpostedMessage(chrome, undefined, "https://extension.example.test");

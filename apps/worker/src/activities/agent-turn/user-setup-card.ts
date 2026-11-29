@@ -1,12 +1,12 @@
 import { sessionChatUrl, setupCardReader } from "@opengeni/contracts";
 import { CONNECTED_MACHINE_CAPABILITY_ID, userSetupCardPayload } from "@opengeni/core";
-import { appendTurnCapabilityCardOnce, getSessionTurnSurface } from "@opengeni/db";
+import { appendTurnCapabilityCardOnce, getSessionTurnSurfaces } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import type { UserSetupCardPoster } from "@opengeni/runtime";
 
 type AppendCardOnce = typeof appendTurnCapabilityCardOnce;
 type PublishEvents = typeof publishDurableSessionEvents;
-type TurnSurface = typeof getSessionTurnSurface;
+type TurnSurfaces = typeof getSessionTurnSurfaces;
 
 export type UserSetupCardInput = {
   db: Parameters<AppendCardOnce>[0];
@@ -22,7 +22,7 @@ export type UserSetupCardInput = {
   attemptId: string;
   append?: AppendCardOnce;
   publish?: PublishEvents;
-  turnSurface?: TurnSurface;
+  turnSurfaces?: TurnSurfaces;
 };
 
 /**
@@ -32,14 +32,15 @@ export type UserSetupCardInput = {
  * runs under the attempt fence, so a replaced turn posts nothing. Resolves
  * "unavailable" when the card can't help on this deployment, and null when it
  * was not posted. Once posted, it says where the person reads this chat (from
- * the turn's surface) and links the chat only when they may read it elsewhere:
- * someone reading it where the card shows, for example inside a host app,
- * needs no link and may not be able to open one.
+ * the turn's surface and the session's latest person-entered surface) and
+ * links the chat only when they may read it elsewhere: someone reading it
+ * where the card shows, for example inside a host app, needs no link and may
+ * not be able to open one.
  */
 export function userSetupCardPoster(input: UserSetupCardInput): UserSetupCardPoster {
   const append = input.append ?? appendTurnCapabilityCardOnce;
   const publish = input.publish ?? publishDurableSessionEvents;
-  const turnSurface = input.turnSurface ?? getSessionTurnSurface;
+  const turnSurfaces = input.turnSurfaces ?? getSessionTurnSurfaces;
   return async (blocker, toolName, options) => {
     if (
       blocker.capabilityId === CONNECTED_MACHINE_CAPABILITY_ID &&
@@ -65,9 +66,10 @@ export function userSetupCardPoster(input: UserSetupCardInput): UserSetupCardPos
     );
     await publish(input.bus, input.workspaceId, input.sessionId, appended.events);
     if (!appended.accepted) return null;
-    const reader = setupCardReader(
-      await turnSurface(input.db, input.workspaceId, input.turnId).catch(() => null),
+    const surfaces = await turnSurfaces(input.db, input.workspaceId, input.turnId).catch(
+      () => null,
     );
+    const reader = setupCardReader(surfaces?.surface, surfaces?.personSurface);
     return {
       reader,
       chatUrl:

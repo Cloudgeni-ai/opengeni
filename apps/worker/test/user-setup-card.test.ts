@@ -32,11 +32,13 @@ function poster(
     publish: (async (...args: unknown[]) => {
       published.push(args);
     }) as never,
-    turnSurface: (async () => "slack") as never,
+    turnSurfaces: (async () => ({ surface: "slack", personSurface: "slack" })) as never,
     ...overrides,
   });
   return { post, appends, published };
 }
+
+const chatUrl = `https://app.example.test/workspaces/${ids.workspaceId}/sessions/${ids.sessionId}`;
 
 describe("setup card for a refusal the person can fix", () => {
   test("the Chrome blocker is a Connected Machine card for Chrome", () => {
@@ -67,7 +69,7 @@ describe("setup card for a refusal the person can fix", () => {
     const { post, appends, published } = poster();
     expect(await post(chrome, "browser_open")).toEqual({
       reader: "elsewhere",
-      chatUrl: `https://app.example.test/workspaces/${ids.workspaceId}/sessions/${ids.sessionId}`,
+      chatUrl,
     });
     expect(appends).toEqual([
       [
@@ -133,9 +135,9 @@ describe("setup card for a refusal the person can fix", () => {
     const lookups: unknown[][] = [];
     for (const surface of ["embedded", "web", "site"]) {
       const { post } = poster({
-        turnSurface: (async (...args: unknown[]) => {
+        turnSurfaces: (async (...args: unknown[]) => {
           lookups.push(args);
-          return surface;
+          return { surface, personSurface: surface };
         }) as never,
       });
       expect(await post(chrome, "browser_open")).toEqual({ reader: "here", chatUrl: null });
@@ -143,13 +145,31 @@ describe("setup card for a refusal the person can fix", () => {
     expect(lookups[0]).toEqual(["db", ids.workspaceId, ids.turnId]);
     // An unreadable surface keeps the link, worded for either place.
     const { post } = poster({
-      turnSurface: (async () => {
+      turnSurfaces: (async () => {
         throw new Error("read failed");
       }) as never,
     });
-    expect(await post(chrome, "browser_open")).toEqual({
-      reader: "unknown",
-      chatUrl: `https://app.example.test/workspaces/${ids.workspaceId}/sessions/${ids.sessionId}`,
-    });
+    expect(await post(chrome, "browser_open")).toEqual({ reader: "unknown", chatUrl });
+    // So does a turn the lookup can't find.
+    const missing = poster({ turnSurfaces: (async () => null) as never });
+    expect(await missing.post(chrome, "browser_open")).toEqual({ reader: "unknown", chatUrl });
+  });
+
+  test("a scheduled run in a chat read in a host app gets no console link", async () => {
+    for (const surface of ["scheduled", "automation"]) {
+      const { post } = poster({
+        turnSurfaces: (async () => ({ surface, personSurface: "embedded" })) as never,
+      });
+      expect(await post(chrome, "browser_open")).toEqual({ reader: "here", chatUrl: null });
+    }
+  });
+
+  test("a scheduled run in a console chat, or one no person wrote to, keeps the link", async () => {
+    for (const personSurface of ["web", "slack", null]) {
+      const { post } = poster({
+        turnSurfaces: (async () => ({ surface: "scheduled", personSurface })) as never,
+      });
+      expect(await post(chrome, "browser_open")).toEqual({ reader: "elsewhere", chatUrl });
+    }
   });
 });
