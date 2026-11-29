@@ -230,8 +230,8 @@
       "default": "./src/timeline-model.ts"
     },
     "./time-format": {
-      "types": "./src/ui/time-format.ts",
-      "default": "./src/ui/time-format.ts"
+      "types": "./src/time-format.ts",
+      "default": "./src/time-format.ts"
     },
     "./organization-model": {
       "types": "./src/organization-model.ts",
