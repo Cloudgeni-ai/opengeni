@@ -8,7 +8,7 @@ import {
 import { flush, registerDom, renderComponent } from "../../react/test/render-hook";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "../../react/test/fake-client";
 import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
-import { useSessionEvents } from "@opengeni/react";
+import { useSessionEvents } from "@opengeni/react/session";
 import { labScenarios } from "@opengeni/react/testing";
 
 /*
