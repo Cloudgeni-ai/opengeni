@@ -19,6 +19,7 @@ import { BottomSheet } from "./sheet";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { sessionArchived } from "@opengeni/react/timeline-model";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /** True where the signals share their row (beside the queue): icon chips only. */
 export const CompactSignalsContext = createContext(false);
@@ -155,7 +156,7 @@ function Chip(props: {
         props.compact ? { paddingHorizontal: 9, gap: 4 } : null,
       ]}
     >
-      <Icon name={props.icon} size={13} color={c["fg-muted"]} />
+      <Icon scaleWithText name={props.icon} size={13} color={c["fg-muted"]} />
       {props.compact ? (
         props.count !== undefined ? (
           <Text style={signalChipText(theme)}>{props.count}</Text>
@@ -206,7 +207,7 @@ function AgentNode(props: {
             accessibilityState={{ expanded }}
             accessibilityLabel={t("counts.agents", { count })}
             onPress={() => setExpanded((value) => !value)}
-            hitSlop={{ top: 6, bottom: 6 }}
+            hitSlop={TEXT_CONTROL_SLOP}
             style={({ pressed }) => ({
               flexDirection: "row",
               alignItems: "center",
@@ -221,6 +222,7 @@ function AgentNode(props: {
             })}
           >
             <Icon
+              scaleWithText
               name={expanded ? "chevron-down" : "chevron-right"}
               size={12}
               color={c["fg-subtle"]}
@@ -404,7 +406,7 @@ export function signalChipStyle(theme: NativeTimelineTheme, pressed: boolean) {
     flexDirection: "row" as const,
     alignItems: "center" as const,
     gap: 5,
-    height: 30,
+    minHeight: 30,
     paddingHorizontal: 10,
     borderRadius: 15,
     backgroundColor: pressed ? theme.colors.hover : theme.colors["surface-2"],

@@ -5,6 +5,7 @@ import { ThinkingOrb } from "../timeline/thinking-orb";
 import { fontStyle, useNativeTimelineTheme } from "../timeline/theme";
 import type { NativeRealtimeCall } from "./native-call";
 import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
+import { LabelText } from "../timeline/label-text";
 
 export type OpenGeniNativeCallLabels = {
   connecting: string;
@@ -151,20 +152,19 @@ export function OpenGeniNativeCallView({
       </View>
       <View style={styles.center}>
         <ThinkingOrb state={orbState} size={64} displaySize={176} speed={0.7} />
-        <Text
+        <LabelText
           style={[styles.title, fontStyle(theme, 600), { color: colors.fg }]}
-          numberOfLines={2}
+          lines={2}
           accessibilityRole="header"
         >
           {title}
-        </Text>
+        </LabelText>
         {subtitle ? (
-          <Text
+          <LabelText
             style={[styles.subtitle, fontStyle(theme, 400), { color: colors["fg-muted"] }]}
-            numberOfLines={1}
           >
             {subtitle}
-          </Text>
+          </LabelText>
         ) : null}
         <Text
           style={[styles.status, fontStyle(theme, 500), { color: colors["fg-muted"] }]}

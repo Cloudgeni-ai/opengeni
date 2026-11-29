@@ -47,6 +47,7 @@ import { BottomSheet, Button, fontStyle, Icon, useNativeTimelineTheme } from "..
 import { useTextFieldSelectionColors } from "../timeline/theme";
 import { meetingDateLabel } from "./phone-text";
 import { isCapturing, useMeetingRecorder } from "./recorder";
+import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "../timeline/touch-target";
 
 export type MeetingActionId = "rename" | "visibility" | "rerun" | "delete";
 
@@ -606,6 +607,7 @@ function MetaLine({ recording }: { recording: Recording }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6 }}>
       <Icon
+        scaleWithText
         name={recording.visibility === "private" ? "lock" : "globe"}
         size={12}
         color={c["fg-subtle"]}
@@ -680,6 +682,7 @@ function TranscriptFacts(props: {
             const suggested = speaker.source === "suggested" && Boolean(speaker.personId);
             return (
               <Pressable
+                hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 32)}
                 key={speaker.label}
                 accessibilityRole="button"
                 accessibilityLabel={
@@ -703,12 +706,12 @@ function TranscriptFacts(props: {
                   backgroundColor: pressed ? c.hover : c["surface-1"],
                 })}
               >
-                <Icon name="user-round" size={13} color={c["fg-muted"]} />
+                <Icon scaleWithText name="user-round" size={13} color={c["fg-muted"]} />
                 <Text style={{ ...fontStyle(theme, 500), fontSize: 13, color: c.fg }}>{name}</Text>
                 {suggested ? (
                   <Text style={{ ...fontStyle(theme), fontSize: 12, color: c["fg-muted"] }}>?</Text>
                 ) : !named ? (
-                  <Icon name="pencil" size={11} color={c["fg-subtle"]} />
+                  <Icon scaleWithText name="pencil" size={11} color={c["fg-subtle"]} />
                 ) : null}
               </Pressable>
             );
@@ -741,6 +744,7 @@ function UnrecordedLine({
     >
       <View style={{ marginTop: 1.5 }}>
         <Icon
+          scaleWithText
           name={mark.source === "microphone" ? "mic-off" : "volume-x"}
           size={13}
           color={c["fg-muted"]}
@@ -790,7 +794,7 @@ function Turn(props: {
           }
           disabled={!turn.speakerLabel}
           onPress={() => turn.speakerLabel && props.onSpeaker(turn.speakerLabel)}
-          hitSlop={8}
+          hitSlop={TEXT_CONTROL_SLOP}
           style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
         >
           <Text style={{ ...fontStyle(theme, 600), fontSize: 14, color: c.fg }}>{name}</Text>
@@ -1200,7 +1204,7 @@ function SheetRow(props: {
         backgroundColor: pressed ? c.hover : "transparent",
       })}
     >
-      <Icon name={props.icon} size={15} color={props.strong ? c.fg : c["fg-muted"]} />
+      <Icon scaleWithText name={props.icon} size={15} color={props.strong ? c.fg : c["fg-muted"]} />
       <Text
         style={{
           ...fontStyle(theme, props.strong ? 500 : 400),
@@ -1211,7 +1215,7 @@ function SheetRow(props: {
       >
         {props.label}
       </Text>
-      {props.checked ? <Icon name="check" size={15} color={c.fg} /> : null}
+      {props.checked ? <Icon scaleWithText name="check" size={15} color={c.fg} /> : null}
     </Pressable>
   );
 }
@@ -1278,6 +1282,7 @@ function VoiceNoteCard(props: {
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
           <View style={{ paddingTop: 2 }}>
             <Icon
+              scaleWithText
               name={note.kind === "done" ? "check" : "audio-lines"}
               size={16}
               color={c["fg-muted"]}
@@ -1304,7 +1309,7 @@ function VoiceNoteCard(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={msg("native.timeline.sheet.close")}
-              hitSlop={10}
+              hitSlop={touchTargetSlop(16)}
               onPress={props.onDismiss}
             >
               <Icon name="x" size={16} color={c["fg-subtle"]} />

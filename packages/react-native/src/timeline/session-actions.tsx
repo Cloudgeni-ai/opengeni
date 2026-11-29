@@ -17,6 +17,7 @@ import { BottomSheet } from "./sheet";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { useOpenGeniText } from "@opengeni/react/messages";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    The web session header's Rename and Pin, behind one native overflow button:
@@ -206,8 +207,7 @@ export function SessionActionsButton(props: SessionActionsProps) {
         onClose={() => setMenuOpen(false)}
         accessibilityLabel={m.chatActions}
       >
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={{
             ...fontStyle(theme, 600),
             fontSize: 15,
@@ -217,7 +217,7 @@ export function SessionActionsButton(props: SessionActionsProps) {
           }}
         >
           {sessionDisplayTitle(props.session)}
-        </Text>
+        </LabelText>
         {error ? (
           <Text
             accessibilityRole="alert"
@@ -248,6 +248,7 @@ export function SessionActionsButton(props: SessionActionsProps) {
             })}
           >
             <Icon
+              scaleWithText
               name={action.icon}
               size={18}
               color={action.destructive ? c["status-failed"] : c["fg-muted"]}

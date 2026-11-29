@@ -13,12 +13,14 @@ import {
   Animated,
   PanResponder,
   Text,
+  useWindowDimensions,
   View,
   type AccessibilityActionEvent,
   type LayoutChangeEvent,
 } from "react-native";
 import { Icon } from "./icon";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    The composer's level control, native. The web control's behaviour on
@@ -389,6 +391,10 @@ function LevelStrip(props: {
 
   const charged = view.ultrafast;
   const text = { ...fontStyle(theme, 500), fontSize: theme.size.sm, lineHeight: 18 };
+  // The level reel shows one line of `text`, whose line height grows with the
+  // system text size.
+  const { fontScale } = useWindowDimensions();
+  const reelHeight = Math.ceil(18 * (fontScale > 0 ? fontScale : 1));
   const tint = (alpha: number) => withAlpha(c.charge, alpha);
 
   return (
@@ -450,13 +456,13 @@ function LevelStrip(props: {
         })}
       </View>
       {custom ? (
-        <Text numberOfLines={1} style={{ ...text, color: c["fg-muted"], maxWidth: 140 }}>
+        <LabelText style={{ ...text, color: c["fg-muted"], maxWidth: 140 }}>
           {view.customLabel}
-        </Text>
+        </LabelText>
       ) : (
         <Animated.View
           style={{
-            height: 18,
+            height: reelHeight,
             overflow: "hidden",
             width: measured ? windowWidth : undefined,
           }}
@@ -506,9 +512,9 @@ function LevelStrip(props: {
       ) : null}
       {charged ? (
         <View style={{ flexDirection: "row" }} testID="model-level-ultrafast">
-          <Icon name="zap" size={13} color={c.charge} fill={c.charge} />
+          <Icon scaleWithText name="zap" size={13} color={c.charge} fill={c.charge} />
           <View style={{ marginLeft: -6 }}>
-            <Icon name="zap" size={13} color={c.charge} fill={c.charge} />
+            <Icon scaleWithText name="zap" size={13} color={c.charge} fill={c.charge} />
           </View>
         </View>
       ) : null}

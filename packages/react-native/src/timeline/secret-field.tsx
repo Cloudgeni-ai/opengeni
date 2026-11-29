@@ -16,6 +16,7 @@ import {
 } from "./secret-field-model";
 import { useInlineInputFocus } from "./inline-input-focus";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
+import { touchTargetSlop } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The secret question's controls: optional username, a secure value field
@@ -123,7 +124,7 @@ export function SecretQuestionField({
             paddingRight: 4,
           }}
         >
-          <Icon name="sparkles" size={14} color={c.accent} />
+          <Icon scaleWithText name="sparkles" size={14} color={c.accent} />
           <Text accessibilityLiveRegion="polite" style={{ ...text, flex: 1 }}>
             {messages.generated}
           </Text>
@@ -164,7 +165,7 @@ export function SecretQuestionField({
             {mismatch && !draft.generate ? (
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
                 <View style={{ paddingTop: 1 }}>
-                  <Icon name="triangle-alert" size={12} color={c["status-waiting"]} />
+                  <Icon scaleWithText name="triangle-alert" size={12} color={c["status-waiting"]} />
                 </View>
                 <Text style={{ ...note, flex: 1, color: c["status-waiting"] }}>
                   {messages.patternWarning}
@@ -280,7 +281,7 @@ export function SecureValueInput({
         paddingLeft: 10,
       }}
     >
-      <Icon name="lock" size={14} color={c["fg-subtle"]} />
+      <Icon scaleWithText name="lock" size={14} color={c["fg-subtle"]} />
       <TextInput
         {...textFieldColors}
         ref={inputRef}
@@ -314,6 +315,7 @@ export function SecureValueInput({
         }}
       />
       <Pressable
+        hitSlop={touchTargetSlop(44, 42)}
         accessibilityRole="button"
         accessibilityLabel={revealed ? hideLabel : showLabel}
         accessibilityState={{ disabled: !editable }}

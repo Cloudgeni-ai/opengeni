@@ -48,6 +48,7 @@ mock.module("react-native-safe-area-context", () => ({
 mock.module("../src/timeline/theme", () => ({
   useNativeTimelineTheme: () => ({ colors: {}, scheme: "light" }),
   fontStyle: () => ({}),
+  useLabelLines: (lines = 1) => lines,
 }));
 mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
 mock.module("../src/timeline/thinking-orb", () => ({ ThinkingOrb: () => null }));

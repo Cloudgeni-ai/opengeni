@@ -68,6 +68,8 @@ import {
   validateHumanInputAnswers,
   type NativeHumanInputDraft,
 } from "./view-model";
+import { LabelText } from "./timeline/label-text";
+import { TEXT_CONTROL_SLOP } from "./timeline/touch-target";
 
 const NO_COMPOSER_INSETS = { bottom: 0, left: 0, right: 0 } as const;
 const NO_RESTORED_RESOURCES: readonly unknown[] = [];
@@ -472,8 +474,7 @@ function SettledTurn({
         >
           {group.outcome === "complete" ? "✓" : group.outcome === "failed" ? "!" : "–"}
         </Text>
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={[
             styles.turnSummaryText,
             {
@@ -482,7 +483,7 @@ function SettledTurn({
           ]}
         >
           {summary.content}
-        </Text>
+        </LabelText>
         {summary.duration ? (
           <Text style={[styles.turnDuration, { color: theme.colors.mutedText }]}>
             {summary.duration}
@@ -870,15 +871,14 @@ function NativeActivityDisclosure({
           {expandable ? (open ? "⌄" : "›") : "·"}
         </Text>
         <View style={[styles.activityStatusDot, { backgroundColor: foreground }]} />
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={[
             styles.activityDisclosureTitle,
             { color: presentation.tone === "failed" ? theme.colors.danger : theme.colors.text },
           ]}
         >
           {presentation.title}
-        </Text>
+        </LabelText>
         {!open && presentation.preview ? (
           <Text
             numberOfLines={1}
@@ -888,9 +888,9 @@ function NativeActivityDisclosure({
           </Text>
         ) : null}
         {presentation.status ? (
-          <Text numberOfLines={1} style={[styles.activityDisclosureStatus, { color: foreground }]}>
+          <LabelText style={[styles.activityDisclosureStatus, { color: foreground }]}>
             {presentation.status}
-          </Text>
+          </LabelText>
         ) : null}
       </Pressable>
       {open && presentation.detail ? (
@@ -980,8 +980,7 @@ function ReasoningDisclosure({
           {open ? "⌄" : "›"}
         </Text>
         <Text style={[styles.disclosureIcon, { color: theme.colors.mutedText }]}>◌</Text>
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={[
             styles.disclosureTitle,
             {
@@ -992,7 +991,7 @@ function ReasoningDisclosure({
           ]}
         >
           {title}
-        </Text>
+        </LabelText>
         {!open ? (
           <Text
             numberOfLines={1}
@@ -1057,6 +1056,7 @@ function NoticeRow({
         {item.details ? (
           <View style={styles.noticeDetails}>
             <Pressable
+              hitSlop={TEXT_CONTROL_SLOP}
               accessibilityRole="button"
               accessibilityState={{ expanded: detailsOpen }}
               onPress={() => setDetailsOpen((current) => !current)}
@@ -1075,6 +1075,7 @@ function NoticeRow({
       </View>
       {action ? (
         <Pressable
+          hitSlop={TEXT_CONTROL_SLOP}
           accessibilityRole="link"
           onPress={() => openLink(action.url)}
           style={styles.noticeLink}
@@ -1354,9 +1355,9 @@ function QueueSurface({
         <Text style={[styles.queueChevron, { color: theme.colors.mutedText }]}>
           {open ? "⌄" : "›"}
         </Text>
-        <Text numberOfLines={1} style={[styles.queueTitle, { color: theme.colors.text }]}>
+        <LabelText style={[styles.queueTitle, { color: theme.colors.text }]}>
           {controller.queue.queue.length} {labels.queueTitle}
-        </Text>
+        </LabelText>
         {!open ? (
           <Text numberOfLines={1} style={[styles.queuePreview, { color: theme.colors.mutedText }]}>
             {controller.queue.queue[0]?.prompt}
@@ -1465,12 +1466,9 @@ function HumanInputWorkspace({
         <Text style={[styles.disclosureChevron, { color: theme.colors.mutedText }]}>
           {expanded ? "⌄" : "›"}
         </Text>
-        <Text
-          numberOfLines={1}
-          style={[styles.humanInputDisclosureTitle, { color: theme.colors.text }]}
-        >
+        <LabelText style={[styles.humanInputDisclosureTitle, { color: theme.colors.text }]}>
           {labels.questionsTitle}
-        </Text>
+        </LabelText>
         {!expanded && preview ? (
           <Text
             numberOfLines={1}

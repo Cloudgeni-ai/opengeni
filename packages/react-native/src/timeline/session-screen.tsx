@@ -83,6 +83,7 @@ import {
   InteractiveAnswerProvider,
   type InteractiveAnswerStore,
 } from "@opengeni/react/interactive-answer-model";
+import { touchTargetSlop, TEXT_CONTROL_SLOP } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The web session page body at phone width: timeline (with the question card
@@ -733,7 +734,7 @@ function LoadFailure({ message, onRetry }: { message?: string | undefined; onRet
   const m = useNativeTimelineMessages();
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 24 }}>
-      <Icon name="circle-alert" size={20} color={theme.colors["status-failed"]} />
+      <Icon scaleWithText name="circle-alert" size={20} color={theme.colors["status-failed"]} />
       <Text style={{ ...fontStyle(theme, 500), fontSize: 15, color: theme.colors.fg }}>
         {m.loadFailedTitle}
       </Text>
@@ -846,7 +847,7 @@ function StuckCard({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name={approved ? "clock-3" : "circle-alert"} size={16} color={tone} />
+        <Icon scaleWithText name={approved ? "clock-3" : "circle-alert"} size={16} color={tone} />
         <Text style={{ ...fontStyle(theme, 600), fontSize: 15, color: c.fg, flexShrink: 1 }}>
           {machine
             ? t("sessionAdmission.needsDifferentMachineTitle")
@@ -1149,7 +1150,7 @@ export function AttachmentChips({
                   name: item.name,
                 })}
                 onPress={() => remove(item)}
-                hitSlop={8}
+                hitSlop={touchTargetSlop(20)}
                 style={{
                   position: "absolute",
                   top: -6,
@@ -1183,6 +1184,7 @@ export function AttachmentChips({
             }}
           >
             <Pressable
+              hitSlop={TEXT_CONTROL_SLOP}
               accessibilityRole="button"
               accessibilityLabel={
                 failed
@@ -1225,7 +1227,7 @@ export function AttachmentChips({
                 name: item.name,
               })}
               onPress={() => remove(item)}
-              hitSlop={6}
+              hitSlop={touchTargetSlop(28)}
               style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}
             >
               <Icon name="x" size={12} color={c["fg-subtle"]} />
@@ -1264,14 +1266,14 @@ function DraftConflictStrip(props: {
       </Text>
       <Pressable
         accessibilityRole="button"
-        hitSlop={10}
+        hitSlop={TEXT_CONTROL_SLOP}
         onPress={() => props.onResolve("use_remote")}
       >
         <Text style={{ ...text, textDecorationLine: "underline" }}>{messages.useOtherDraft}</Text>
       </Pressable>
       <Pressable
         accessibilityRole="button"
-        hitSlop={10}
+        hitSlop={TEXT_CONTROL_SLOP}
         onPress={() => props.onResolve("keep_mine")}
       >
         <Text
