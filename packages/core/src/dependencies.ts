@@ -76,8 +76,10 @@ export type SessionWorkflowClient = {
      * Compensate under the same per-schedule writer lock. Return the error to
      * throw only after this transaction commits; lock/commit failures bypass
      * that receipt. A failing compensation must roll back its own savepoint.
+     * Return null when the failure was settled durably and the saved write
+     * stands (for example, reconciliation queued while Temporal is unreachable).
      */
-    onFailure?: (tx: Database, error: unknown) => Promise<Error>;
+    onFailure?: (tx: Database, error: unknown) => Promise<Error | null>;
   }) => Promise<void>;
   deleteScheduledTaskSchedule: (input: { temporalScheduleId: string }) => Promise<void>;
   triggerScheduledTask: (input: {

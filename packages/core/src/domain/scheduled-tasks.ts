@@ -58,6 +58,7 @@ import {
   type KnowledgeContext,
   dbSql,
   deleteScheduledTask,
+  enqueueScheduledTaskScheduleReconciliation,
   wakeScheduledTaskEventSubscriptions,
   getEnrollment,
   getLiveEnrollmentConnection,
@@ -2492,13 +2493,76 @@ export async function restoreScheduledTask(
   });
 }
 
+/**
+ * Temporal could not be reached, or did not answer in time, while a saved task
+ * was being brought in line. The external write's outcome is unknown; a later
+ * sync from the saved row converges it either way.
+ */
+export class ScheduledTaskScheduleUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(errorMessage(cause), { cause });
+    this.name = "ScheduledTaskScheduleUnavailableError";
+  }
+}
+
+/**
+ * Why a scheduled-task write could not be brought in line with Temporal:
+ * - `scheduler_unavailable`: Temporal was unreachable and the retry could not
+ *   be queued durably either.
+ * - `scheduler_error`: Temporal (or the sync itself) answered with an error;
+ *   repeating the same write is expected to fail the same way.
+ * - `storage_error`: the writer lock or its transaction commit failed.
+ */
+export type ScheduledTaskSyncFailureReason =
+  | "scheduler_unavailable"
+  | "scheduler_error"
+  | "storage_error";
+
 export class ScheduledTaskSyncError extends Error {
   readonly persistenceRestored: boolean;
+  readonly reason: ScheduledTaskSyncFailureReason;
 
-  constructor(cause: unknown, persistenceRestored: boolean) {
+  constructor(
+    cause: unknown,
+    persistenceRestored: boolean,
+    reason: ScheduledTaskSyncFailureReason = cause instanceof ScheduledTaskScheduleUnavailableError
+      ? "scheduler_unavailable"
+      : "scheduler_error",
+  ) {
     super(errorMessage(cause), { cause });
     this.name = "ScheduledTaskSyncError";
     this.persistenceRestored = persistenceRestored;
+    this.reason = reason;
+  }
+}
+
+/**
+ * `synced`: Temporal holds the saved schedule. `pending`: Temporal was
+ * unreachable, the saved write stands, and the lifecycle pump installs it from
+ * the outbox once Temporal answers again.
+ */
+export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" };
+
+/**
+ * Keep a saved write when Temporal is only unreachable. The task row is the
+ * desired state and the outbox pump rereads it, so the write needs no undo;
+ * undoing it would turn a short scheduler outage into a lost request. Runs in
+ * the synchronizer's locked transaction; a savepoint keeps a failed enqueue
+ * from poisoning the compensation that follows it.
+ */
+async function deferUnavailableScheduleSync(
+  db: Database,
+  task: Pick<ScheduledTask, "id" | "workspaceId">,
+  error: unknown,
+): Promise<boolean> {
+  if (!(error instanceof ScheduledTaskScheduleUnavailableError)) return false;
+  try {
+    await db.transaction(async (tx) => {
+      await enqueueScheduledTaskScheduleReconciliation(tx, task.workspaceId, task.id);
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -2550,11 +2614,16 @@ export async function syncCreatedScheduledTask(input: {
   db: Database;
   workflowClient: SessionWorkflowClient;
   task: ScheduledTask;
-}): Promise<void> {
+}): Promise<ScheduledTaskSyncResult> {
+  let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
+        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+          schedule = "pending";
+          return null;
+        }
         let persistenceRestored = true;
         try {
           // The synchronizer keeps its lock through compensation and commit.
@@ -2573,8 +2642,9 @@ export async function syncCreatedScheduledTask(input: {
     if (error instanceof ScheduledTaskSyncError) throw error;
     // Lock admission or transaction commit failed. No committed restoration
     // was acknowledged; never compensate outside the synchronizer's lock.
-    throw new ScheduledTaskSyncError(error, false);
+    throw new ScheduledTaskSyncError(error, false, "storage_error");
   }
+  return { schedule };
 }
 
 async function requireUnchangedScheduledTaskForCompensation(
@@ -2600,11 +2670,16 @@ export async function syncUpdatedScheduledTask(input: {
   workflowClient: SessionWorkflowClient;
   previous: ScheduledTaskRestoreState;
   task: ScheduledTask;
-}): Promise<void> {
+}): Promise<ScheduledTaskSyncResult> {
+  let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
+        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+          schedule = "pending";
+          return null;
+        }
         let persistenceRestored = true;
         try {
           await db.transaction(async (tx) => {
@@ -2637,8 +2712,9 @@ export async function syncUpdatedScheduledTask(input: {
     });
   } catch (error) {
     if (error instanceof ScheduledTaskSyncError) throw error;
-    throw new ScheduledTaskSyncError(error, false);
+    throw new ScheduledTaskSyncError(error, false, "storage_error");
   }
+  return { schedule };
 }
 
 export function scheduledTaskTemporalScheduleId(taskId: string): string {
