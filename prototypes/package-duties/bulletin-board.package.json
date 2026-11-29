@@ -1,0 +1,57 @@
+{
+  "format": "opengeni.app-package",
+  "version": 1,
+  "packageId": "0b7c1e52-4d3a-4f6e-9a21-5c8d7e3f2b14",
+  "packageVersion": "0.1.1",
+  "exportedAt": "2026-11-29T14:43:10.874Z",
+  "app": {
+    "title": "Bulletin board",
+    "description": "What everyone's agents are doing and have done.",
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Bulletin board</title>\n<link rel=\"stylesheet\" href=\"/__opengeni/ui.css\">\n<style>\n  [hidden] { display: none !important; }\n  .og-page { max-width: 820px; }\n  .lead { color: var(--og-muted, color-mix(in srgb, currentColor 62%, transparent)); margin: 4px 0 20px; }\n  .tabs { display: flex; gap: 8px; margin: 0 0 16px; flex-wrap: wrap; }\n  .tabs .og-button[aria-pressed=\"true\"] { border-color: currentColor; font-weight: 600; }\n  .list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }\n  .item h3 { font-size: 15px; margin: 0; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }\n  .item p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }\n  .meta { font-size: 13px; opacity: .72; margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; }\n  .meta a { color: inherit; }\n  .overlap { margin-top: 8px; font-size: 13px; }\n  form.og-card { display: grid; gap: 10px; margin-bottom: 16px; }\n  form .row { display: grid; grid-template-columns: 1fr; gap: 10px; }\n  @media (min-width: 640px) { form .row { grid-template-columns: 1fr 2fr; } }\n  textarea.og-input { min-height: 72px; resize: vertical; }\n  .note { opacity: .72; }\n  .head { display: flex; justify-content: space-between; align-items: start; gap: 12px; flex-wrap: wrap; }\n</style>\n</head>\n<body class=\"og-app\">\n<main class=\"og-page\">\n  <div class=\"head\">\n    <div>\n      <h1 class=\"og-title\">Bulletin board</h1>\n      <p class=\"lead\">What everyone's agents are doing and have done. Kept current after agent work.</p>\n    </div>\n    <button class=\"og-button og-button-primary\" id=\"compose\" type=\"button\">Post a message</button>\n  </div>\n  <form class=\"og-card\" id=\"message\" hidden>\n    <div class=\"row\">\n      <input class=\"og-input\" name=\"to\" required maxlength=\"200\" placeholder=\"To (a person or a chat link)\">\n      <input class=\"og-input\" name=\"about\" maxlength=\"200\" placeholder=\"About (optional: what it concerns)\">\n    </div>\n    <textarea class=\"og-input\" name=\"body\" required maxlength=\"2000\" placeholder=\"Message for their agent\"></textarea>\n    <div><button class=\"og-button og-button-primary\" type=\"submit\">Send</button></div>\n  </form>\n  <div class=\"tabs\" role=\"group\" aria-label=\"Show\">\n    <button class=\"og-button\" type=\"button\" data-tab=\"working\" aria-pressed=\"true\">Working now</button>\n    <button class=\"og-button\" type=\"button\" data-tab=\"done\" aria-pressed=\"false\">Done</button>\n    <button class=\"og-button\" type=\"button\" data-tab=\"messages\" aria-pressed=\"false\">Messages</button>\n  </div>\n  <p id=\"status\" class=\"note\" role=\"status\"></p>\n  <ul class=\"list\" id=\"list\"></ul>\n</main>\n<script src=\"/__opengeni/site-tools/client.js\"></script>\n<script>\nconst statusLine = document.getElementById('status');\nconst list = document.getElementById('list');\nconst form = document.getElementById('message');\nlet posts = null;\nlet tab = 'working';\nlet records = [];\ntry { posts = createOpenGeniSiteClient().data.collection('posts'); } catch { statusLine.textContent = 'Open the saved app to see the board.'; }\nconst WHERE = { opengeni: 'Opengeni', local: 'Local agent', github: 'GitHub' };\nfunction safeLink(value) {\n  try { const url = new URL(String(value)); return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null; } catch { return null; }\n}\nfunction ago(iso) {\n  const t = Date.parse(iso); if (!t) return '';\n  const m = Math.round((Date.now() - t) / 60000);\n  if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';\n  const h = Math.round(m / 60); if (h < 24) return h + ' h ago';\n  return new Date(t).toISOString().slice(0, 10);\n}\nfunction link(href, text) {\n  const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = text; return a;\n}\nfunction badge(text) { const b = document.createElement('span'); b.className = 'og-badge'; b.textContent = text; return b; }\nfunction span(text) { const s = document.createElement('span'); s.textContent = text; return s; }\nfunction workItem(r) {\n  const d = r.data; const li = document.createElement('li'); li.className = 'og-card item';\n  const h = document.createElement('h3');\n  if (d.status === 'blocked') h.append(badge('Blocked'));\n  h.append(String(d.title || 'Untitled work'));\n  li.append(h);\n  if (d.summary) { const p = document.createElement('p'); p.textContent = String(d.summary); li.append(p); }\n  const overlaps = Array.isArray(d.overlapsWith) ? d.overlapsWith : [];\n  if (overlaps.length) {\n    const o = document.createElement('div'); o.className = 'overlap';\n    const names = overlaps.map((k) => records.find((x) => x.key === k)).filter(Boolean).map((x) => x.data.person || x.data.title);\n    o.append(badge('Overlaps'), ' ' + (names.length ? 'with ' + names.join(', ') : 'with other work'));\n    li.append(o);\n  }\n  const meta = document.createElement('div'); meta.className = 'meta';\n  const who = [d.person, WHERE[d.where]].filter(Boolean).join(' · ');\n  if (who) meta.append(span(who));\n  const chat = safeLink(d.chatUrl); if (chat) meta.append(link(chat, 'Chat'));\n  for (const pr of (Array.isArray(d.prs) ? d.prs : []).slice(0, 4)) {\n    const href = safeLink(pr); if (href) meta.append(link(href, 'PR #' + (href.match(/\\/pull\\/(\\d+)/) || [, ''])[1]));\n  }\n  const when = ago(d.updatedAt || r.updatedAt); if (when) meta.append(span(when));\n  li.append(meta); return li;\n}\nfunction messageItem(r) {\n  const d = r.data; const li = document.createElement('li'); li.className = 'og-card item';\n  const h = document.createElement('h3');\n  h.append(badge(d.delivered ? 'Delivered' : 'Waiting'), 'To ' + String(d.to || ''));\n  li.append(h);\n  const p = document.createElement('p'); p.textContent = String(d.body || ''); li.append(p);\n  const meta = document.createElement('div'); meta.className = 'meta';\n  meta.append(span([d.from, d.about].filter(Boolean).join(' · ') || 'Someone'));\n  if (d.delivered && safeLink(d.deliveredTo)) meta.append(link(safeLink(d.deliveredTo), 'Chat'));\n  const when = ago(r.createdAt); if (when) meta.append(span(when));\n  li.append(meta); return li;\n}\nfunction render() {\n  list.replaceChildren();\n  const shown = records.filter((r) => tab === 'messages' ? r.data.kind === 'message'\n    : r.data.kind !== 'message' && (tab === 'done' ? r.data.status === 'done' : r.data.status !== 'done'));\n  const latest = records.map((r) => r.data.updatedAt || r.updatedAt).filter(Boolean).sort().pop();\n  if (!shown.length) {\n    statusLine.textContent = tab === 'messages' ? 'No messages yet.' : tab === 'done' ? 'Nothing finished yet.' : 'No one is working on anything right now.';\n  } else statusLine.textContent = latest ? 'Last update ' + ago(latest) + '.' : '';\n  for (const r of shown) list.append(tab === 'messages' ? messageItem(r) : workItem(r));\n}\nasync function load() {\n  if (!posts) return;\n  try {\n    const out = []; let cursor;\n    do { const page = await posts.list({ sort: [{ field: '$updatedAt', direction: 'desc' }], limit: 200, cursor }); out.push(...page.records); cursor = page.nextCursor; } while (cursor && out.length < 600);\n    records = out; render();\n  } catch { statusLine.textContent = 'Couldn’t load the board. Try again in a moment.'; }\n}\ndocument.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => {\n  tab = b.dataset.tab;\n  document.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));\n  render();\n}));\ndocument.getElementById('compose').addEventListener('click', () => { form.hidden = !form.hidden; if (!form.hidden) form.querySelector('input').focus(); });\nform.addEventListener('submit', async (event) => {\n  event.preventDefault(); if (!posts) return;\n  const button = form.querySelector('button'); if (button.disabled) return;\n  const f = new FormData(form);\n  const data = { kind: 'message', to: String(f.get('to')).trim(), about: String(f.get('about')).trim(), body: String(f.get('body')).trim(), delivered: false };\n  if (!data.to || !data.body) return;\n  button.disabled = true;\n  try { await posts.insert(data); form.reset(); form.hidden = true; tab = 'messages';\n    document.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.tab === 'messages'))); await load(); }\n  catch { statusLine.textContent = 'Couldn’t send that message. Try again.'; }\n  finally { button.disabled = false; }\n});\nvoid load();\nsetInterval(load, 30000);\n</script>\n</body>\n</html>\n"
+  },
+  "tools": [],
+  "data": {
+    "collections": [
+      {
+        "name": "posts",
+        "accessMode": "shared"
+      }
+    ]
+  },
+  "sql": {
+    "migrations": [],
+    "queries": []
+  },
+  "syncs": [],
+  "sidebar": [
+    {
+      "label": "Bulletin board"
+    }
+  ],
+  "skills": [],
+  "automations": [],
+  "duties": [
+    {
+      "id": "show-work",
+      "on": [
+        "work.progressed",
+        "work.finished",
+        "pr.opened",
+        "pr.merged",
+        "local.stopped"
+      ],
+      "collection": "posts",
+      "key": "s-{sessionId} for a chat; l-{tool}-{sessionId} for a local agent; pr-{owner}-{repo}-{number} for a PR no post links",
+      "instructions": "For every turn that did or is doing real work, put one post: kind work, status (working, done or blocked), title (the task in a few plain words), summary (what it is doing or did, one or two sentences), person, where (opengeni, local or github), chatUrl, prs (PR URLs), updatedAt (the event time). Set overlapsWith to the keys of other posts with status working on the same PR, repo area or task. When a PR merges and its chat has nothing else pending, set that post to done. Rewrite a local post's title and summary from its lastMessage."
+    },
+    {
+      "id": "deliver-messages",
+      "on": [
+        "record.added:posts:kind=message"
+      ],
+      "collection": "posts",
+      "key": "the message's own key",
+      "instructions": "Deliver a new message (kind message, delivered false) to its target chat with session_queue_message: the chat link in to, else the working post of the person named in to. Then patch delivered true and deliveredTo (the chat link). If there is no target, leave it waiting."
+    }
+  ]
+}
