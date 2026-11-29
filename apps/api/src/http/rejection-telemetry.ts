@@ -47,6 +47,17 @@ const MAX_ENVELOPE_BYTES = 32 * 1024;
 const CLOSED_DETAIL_REASONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["site_gateway_signature_invalid", new Set<string>(SITE_GATEWAY_REFUSAL_REASONS)],
 ]);
+/**
+ * Envelope codes that already name the refusal precisely. A browser tab that
+ * crashed or stopped answering, or an action that outlived its deadline, is
+ * refused with that code and no `details.code`; without this its reason would
+ * read "unclassified" and alerts could not tell the cause apart.
+ */
+const SELF_DESCRIBING_CODES: ReadonlySet<string> = new Set([
+  "tab_crashed",
+  "tab_not_responding",
+  "action_timeout",
+]);
 
 export const UNCLASSIFIED_REJECTION_REASON = "unclassified";
 
@@ -176,12 +187,14 @@ export function httpRejectionFactsFromEnvelope(
     routeShaped && typeof record.code === "string" && !ERROR_CODES.has(record.code)
       ? record.code
       : null;
+  const selfDescribing = SELF_DESCRIBING_CODES.has(code) ? code : null;
   const reason =
     permissionReason(details?.permission) ??
     rejectionReasonFromMessage(message) ??
     detailCode ??
     controlCode ??
     routeCode ??
+    selfDescribing ??
     UNCLASSIFIED_REJECTION_REASON;
   return {
     code,
