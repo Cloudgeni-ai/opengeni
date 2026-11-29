@@ -294,6 +294,9 @@ export function createSessionStateActivities(
                 admissionFailure: {
                   disposition: "permanent" as const,
                   code: input.preClaimFailure.code,
+                  ...(input.preClaimFailure.errorClass
+                    ? { errorClass: input.preClaimFailure.errorClass }
+                    : {}),
                 },
               }
             : {}),
@@ -383,7 +386,10 @@ export function createSessionStateActivities(
     const recoveredClaimCode = postClaimIdentityMatches
       ? postClaimRecovery!.code
       : input.preClaimFailure?.disposition === "retryable" &&
-          input.preClaimFailure.code !== "claim_invariant"
+          input.preClaimFailure.code !== "claim_invariant" &&
+          // A contract-skew parse failure aborts the claim transaction; it is
+          // never a lost commit of a claimed attempt.
+          input.preClaimFailure.code !== "contract_skew"
         ? input.preClaimFailure.code
         : input.preClaimFailureDisposition === "retryable"
           ? "legacy_retryable_preclaim_database_failure"

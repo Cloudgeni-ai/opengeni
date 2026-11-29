@@ -89760,7 +89760,14 @@ export type FailSessionWorkBeforeAttemptClaimInput = {
   /** Already-classified admission facts from the failed worker activity. */
   admissionFailure?: {
     disposition: "retryable" | "permanent";
-    code: "db_deadlock" | "db_serialization_failure" | "db_failure" | "claim_invariant";
+    code:
+      | "db_deadlock"
+      | "db_serialization_failure"
+      | "db_failure"
+      | "claim_invariant"
+      | "contract_skew";
+    /** Class name of the underlying error, never its message. */
+    errorClass?: string;
   };
 };
 
