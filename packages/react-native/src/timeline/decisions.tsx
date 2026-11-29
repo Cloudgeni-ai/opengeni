@@ -71,7 +71,7 @@ import {
   type SecretFieldMessages,
 } from "./secret-field-model";
 import { Selector } from "./selector";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { useApprovalReviews, type ApprovalReviewLoader } from "./approval-reviews";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -616,6 +616,7 @@ function QuestionControls({
 }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   const messages = useContext(HumanInputMessagesContext);
   const m = useNativeTimelineMessages();
@@ -680,6 +681,7 @@ function QuestionControls({
         children
       ) : question.kind === "text" ? (
         <TextInput
+          {...textFieldColors}
           accessibilityLabel={question.label ?? question.prompt}
           editable={!disabled}
           multiline
@@ -797,6 +799,7 @@ function QuestionControls({
             >
               <Selector multi={multi} selected={draft.otherSelected} />
               <TextInput
+                {...textFieldColors}
                 ref={otherInput}
                 accessibilityLabel={t("native.timeline.decisions.otherAnswerForLabel", {
                   label: question.label ?? question.prompt,

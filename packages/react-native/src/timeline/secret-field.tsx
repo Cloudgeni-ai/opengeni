@@ -15,7 +15,7 @@ import {
   type SecretInputTraits,
 } from "./secret-field-model";
 import { useInlineInputFocus } from "./inline-input-focus";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 
 /* ----------------------------------------------------------------------------
    The secret question's controls: optional username, a secure value field
@@ -48,6 +48,7 @@ export function SecretQuestionField({
   disabled,
 }: SecretQuestionFieldProps) {
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   const spec = question.secret;
   const traits = secretInputTraits(spec);
@@ -97,6 +98,7 @@ export function SecretQuestionField({
         <View style={{ gap: 6 }}>
           <Text style={label}>{spec.username.prompt}</Text>
           <TextInput
+            {...textFieldColors}
             {...secretUsernameTraits}
             accessibilityLabel={spec.username.prompt}
             editable={!disabled}
@@ -259,6 +261,7 @@ export function SecureValueInput({
   hideLabel,
 }: SecureValueInputProps) {
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   // In a timeline card the conversation keeps this field above the keyboard.
   const frame = useRef<ComponentRef<typeof View>>(null);
@@ -279,6 +282,7 @@ export function SecureValueInput({
     >
       <Icon name="lock" size={14} color={c["fg-subtle"]} />
       <TextInput
+        {...textFieldColors}
         ref={inputRef}
         testID={testID}
         accessibilityLabel={accessibilityLabel}

@@ -11,6 +11,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { Icon, useTextScale, type NativeIconName } from "./icon";
+import { withAlpha } from "./colors";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ToolOutputPreview } from "@opengeni/react/session";
@@ -624,14 +625,7 @@ export function blendOver(base: string, color: string, alpha: number): string {
   return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
 }
 
-export function withAlpha(color: string, alpha: number): string {
-  const rgb = color.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
-  if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`;
-  const hex = color.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i);
-  if (hex)
-    return `rgba(${parseInt(hex[1]!, 16)}, ${parseInt(hex[2]!, 16)}, ${parseInt(hex[3]!, 16)}, ${alpha})`;
-  return color;
-}
+export { withAlpha };
 
 /** The current time, refreshed once a second while `active`. */
 export function useLiveNow(active: boolean): number {

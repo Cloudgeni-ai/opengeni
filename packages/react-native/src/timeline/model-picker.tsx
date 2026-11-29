@@ -19,7 +19,7 @@ import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { Icon, type NativeIconName } from "./icon";
 import { ModelMark } from "./session-list";
 import { BottomSheet } from "./sheet";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 
 /* ----------------------------------------------------------------------------
    The web composer's model menu as a native sheet: search, payment groups with
@@ -72,6 +72,7 @@ function GroupMark(props: {
 
 export function ModelPickerSheet(props: ModelPickerSheetProps) {
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
   const t = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts() && props.showPurchasePrompts !== false;
@@ -141,6 +142,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
         >
           <Icon name="search" size={16} color={c["fg-subtle"]} />
           <TextInput
+            {...textFieldColors}
             accessibilityLabel={messages.searchLabel}
             placeholder={messages.searchPlaceholder}
             placeholderTextColor={c["fg-subtle"]}

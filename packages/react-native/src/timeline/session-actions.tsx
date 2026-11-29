@@ -14,7 +14,7 @@ import { Alert, Pressable, Text, TextInput, View } from "react-native";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { BottomSheet } from "./sheet";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { useOpenGeniText } from "@opengeni/react/messages";
 
@@ -298,6 +298,7 @@ function RenameForm(props: {
 }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const m = useNativeTimelineMessages();
   const c = theme.colors;
   const [seed] = useState(() => sessionRenameSeed(props.session));
@@ -339,6 +340,7 @@ function RenameForm(props: {
         {t("native.timeline.sessionActions.renameChat")}
       </Text>
       <TextInput
+        {...textFieldColors}
         accessibilityLabel={m.chatTitle}
         value={draft}
         onChangeText={setDraft}
