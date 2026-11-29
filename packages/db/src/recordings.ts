@@ -4453,6 +4453,33 @@ export async function listRecordingPeople(
 }
 
 /**
+ * The people in the workspace's speaker directory whose name is exactly
+ * `name`, ignoring case, surrounding spaces and runs of spaces. At most two
+ * ids come back: enough to tell one person from namesakes.
+ */
+export async function recordingPeopleNamed(
+  db: Database,
+  input: RecordingActor & { name: string },
+): Promise<string[]> {
+  const name = input.name.replace(/\s+/gu, " ").trim();
+  if (!name) return [];
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const rows = await tx
+      .select({ id: schema.recordingPeople.id })
+      .from(schema.recordingPeople)
+      .where(
+        and(
+          eq(schema.recordingPeople.workspaceId, input.workspaceId),
+          sql`lower(btrim(regexp_replace(${schema.recordingPeople.displayName}, '\\s+', ' ', 'g'))) = lower(${name})`,
+        ),
+      )
+      .orderBy(asc(schema.recordingPeople.id))
+      .limit(2);
+    return rows.map((row) => row.id);
+  });
+}
+
+/**
  * Add a person to the workspace's speaker directory. A member or an
  * external reference that already has a person returns that person.
  */

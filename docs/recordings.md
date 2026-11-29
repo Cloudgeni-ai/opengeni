@@ -1126,7 +1126,8 @@ the meeting workspace's people directory (ignoring case and spacing) links
 that person; with no match or several, it stays a plain name. Anyone who can
 see the meeting may rename it and name its speakers; only its owner passes
 `visibility`, even the one it already has (`not_owner`). A call is all or
-nothing, and `updated` is `false` when everything was already so. `workspace`
+nothing. What is already so is not written again (who named a speaker and
+when stay as they were), and `updated` is `false` when everything was. `workspace`
 shares it with the conversation's workspace, the way the page's share menu
 there does: a meeting stored there is shared there; one stored in the owner's
 Personal workspace is shared with this team workspace; one another team

@@ -1059,6 +1059,60 @@ describe("meeting tools", () => {
         { label: "speaker_2", personId: ingrid },
       ],
     });
+    // The exact name, found among many that only contain it.
+    await shared!.admin`
+      insert into recording_people (id, account_id, workspace_id, display_name, created_by_subject_id)
+      select gen_random_uuid(), ${team.accountId}, ${team.workspaceId}, 'Per Lie ' || g, ${scope.owner}
+      from generate_series(1, 520) g`;
+    const per = crypto.randomUUID();
+    await createRecordingPerson(client.db, {
+      ...inTeam,
+      accountId: team.accountId,
+      personId: per,
+      displayName: "Per  Lie",
+    });
+    expect(
+      await call("meeting_update", {
+        meetingId,
+        speakers: [{ label: "speaker_0", name: "per lie" }],
+      }),
+    ).toMatchObject({ updated: true, speakers: [{ label: "speaker_0", personId: per }] });
+    // Named as it already is: nothing is written, so who named it and when stay.
+    const assignment = () => shared!.admin`
+      select a.assigned_by_subject_id, a.assigned_at::text as at
+      from recording_speaker_assignments a
+      join recording_transcript_versions v on v.id = a.version_id and v.is_current
+      where a.recording_id = ${meetingId} and a.speaker_label in ('speaker_0', 'speaker_1')
+      order by a.speaker_label`;
+    const assigned = await assignment();
+    const stored = await getRecording(client.db, { ...inTeam, recordingId: meetingId });
+    expect(
+      await theirs("meeting_update", {
+        meetingId,
+        title: "Crane day",
+        speakers: [
+          { label: "speaker_0", personId: per },
+          { label: "speaker_1", name: "Kari Nordmann" },
+        ],
+      }),
+    ).toEqual({
+      updated: false,
+      title: "Crane day",
+      speakers: [
+        { label: "speaker_0", name: "Per  Lie", personId: per },
+        { label: "speaker_1", name: "Kari Nordmann" },
+      ],
+      link: `meeting:${meetingId}`,
+      isError: false,
+    });
+    expect(await assignment()).toEqual(assigned);
+    expect((await getRecording(client.db, { ...inTeam, recordingId: meetingId })).updatedAt).toBe(
+      stored.updatedAt,
+    );
+    await theirs("meeting_update", {
+      meetingId,
+      speakers: [{ label: "speaker_0", personId: tomas }],
+    });
     expect(await theirs("meeting_update", { meetingId, visibility: "only_me" })).toMatchObject({
       isError: true,
       error: { code: "not_owner" },

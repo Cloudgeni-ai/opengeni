@@ -35,7 +35,6 @@ import {
   getRecordingTranscriptPage,
   listRecordingLiveSegments,
   listRecordingNotes,
-  listRecordingPeople,
   listRecordingsWithOwnElsewhere,
   listRecordingTranscriptVersions,
   meetingSummarySessionScope,
@@ -43,6 +42,7 @@ import {
   ownRecordingHome,
   ownMeetingsReaching,
   ownRecordingWorkspaces,
+  recordingPeopleNamed,
   recordingVisible,
   sharedRecordingHome,
   RecordingConflictError,
@@ -850,23 +850,44 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       try {
         // One transaction: a refused speaker leaves the name and sharing as
         // they were. Each write keeps its own checks and events.
+        // What is already so is not written again, so who changed it, when,
+        // and the events stay as they were.
+        const renaming =
+          title !== undefined && (title !== recording.title || recording.titleSource !== "person");
+        const resharing =
+          sharing !== undefined &&
+          (sharing.visibility !== recording.visibility ||
+            sharing.reachWorkspaceIds !== undefined ||
+            (sharing.sharedWorkspaceId ?? null) !== (recording.sharedWorkspaceId ?? null));
+        const naming = assignments?.filter((assignment) => {
+          const was = before.get(assignment.label);
+          return !(
+            was?.source === "confirmed" &&
+            (assignment.personId
+              ? was.personId === assignment.personId
+              : was.personId === null && was.name === assignment.name)
+          );
+        });
         const { updated, named } = await deps.db.transaction(async (tx) => {
           const saved =
-            title !== undefined || sharing
+            renaming || resharing
               ? await updateRecording(tx, {
                   ...who,
                   recordingId: recording.id,
-                  ...(title !== undefined ? { title } : {}),
-                  ...sharing,
+                  ...(renaming ? { title } : {}),
+                  ...(resharing ? sharing : {}),
                 })
               : recording;
           let speakers: RecordingSpeaker[] | undefined;
           if (assignments) {
-            const all = await updateRecordingSpeakers(tx, {
-              ...who,
-              recordingId: recording.id,
-              assignments,
-            });
+            const all =
+              naming && naming.length > 0
+                ? await updateRecordingSpeakers(tx, {
+                    ...who,
+                    recordingId: recording.id,
+                    assignments: naming,
+                  })
+                : [...before.values()];
             const labels = new Set(assignments.map((assignment) => assignment.label));
             speakers = all.filter((speaker) => labels.has(speaker.label));
           }
@@ -934,10 +955,8 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
 
   /** The one person in the meeting's people directory with this name, if exactly one. */
   async function personNamed(who: RecordingActor, name: string): Promise<string | null> {
-    const query = name.replace(/\s+/gu, " ").trim();
-    const people = await listRecordingPeople(deps.db, { ...who, query, limit: 500 });
-    const matches = people.filter((person) => sameName(person.displayName, name));
-    return matches.length === 1 ? matches[0]!.id : null;
+    const matches = await recordingPeopleNamed(deps.db, { ...who, name });
+    return matches.length === 1 ? matches[0]! : null;
   }
 
   async function details(
