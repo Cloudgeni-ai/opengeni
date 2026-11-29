@@ -36,6 +36,7 @@ import {
   type HeldSessionUsageReceipt,
   type ModelCallCaller,
   type ModelCallInput,
+  type ModelCallModel,
   type ModelCallOutput,
   type ModelCallService,
   type WorkspaceModelSelection,
@@ -170,8 +171,7 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
           id: model.id,
           label: model.label,
           providerLabel: model.providerLabel,
-          inputModalities: [...model.capabilities.inputModalities],
-          structuredOutput: model.capabilities.structuredOutput.runnable,
+          ...singleModelCallCapabilities(model),
         }));
     },
 
@@ -511,12 +511,17 @@ async function requireSingleCallSessionUsageLimit(
   }
 }
 
-function assertModelSupportsRequest(model: ConfiguredModel, request: ModelCallInput["request"]) {
+/** Refuses image parts or JSON-schema output the model's declared capabilities do not cover. */
+export function assertModelSupportsRequest(
+  model: ConfiguredModel,
+  request: ModelCallInput["request"],
+) {
+  const capabilities = singleModelCallCapabilities(model);
   const hasImage = request.messages.some(
     (message) =>
       typeof message.content !== "string" && message.content.some((part) => part.type === "image"),
   );
-  if (hasImage && !model.capabilities.inputModalities.includes("image")) {
+  if (hasImage && !capabilities.inputModalities.includes("image")) {
     throw new ModelCallError({
       status: 400,
       type: "invalid_request_error",
@@ -525,10 +530,7 @@ function assertModelSupportsRequest(model: ConfiguredModel, request: ModelCallIn
       message: `The model '${model.id}' does not accept image input.`,
     });
   }
-  if (
-    request.outputFormat?.type === "json_schema" &&
-    !model.capabilities.structuredOutput.runnable
-  ) {
+  if (request.outputFormat?.type === "json_schema" && !capabilities.structuredOutput) {
     throw new ModelCallError({
       status: 400,
       type: "invalid_request_error",
@@ -537,6 +539,19 @@ function assertModelSupportsRequest(model: ConfiguredModel, request: ModelCallIn
       message: `The model '${model.id}' does not support structured output.`,
     });
   }
+}
+
+/**
+ * What a single call may use on this model: the models list reports it and
+ * `assertModelSupportsRequest` enforces it, so the two never disagree.
+ */
+export function singleModelCallCapabilities(
+  model: ConfiguredModel,
+): Pick<ModelCallModel, "inputModalities" | "structuredOutput"> {
+  return {
+    inputModalities: [...model.capabilities.inputModalities],
+    structuredOutput: model.capabilities.structuredOutput.runnable,
+  };
 }
 
 /** A requested effort clamps to the model's nearest supported effort, or is dropped. */
