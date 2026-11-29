@@ -373,7 +373,9 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   a resume that finds no capacity waits on rather than ending the turn (D-54).
   Verification: `packages/db/test/helpers/subscription-core-conformance.ts`, `test/integration/subscription-core-codex-wait.integration.ts`, `apps/worker/test/subscription-core-codex-waits.test.ts`, `packages/db/test/subscription-core-codex-waits-postgres.test.ts`.
 - **SUB-WAIT-03** Waits survive worker loss, workflow continue-as-new and
-  replay of existing workflow histories. Verification: `test/integration/subscription-core-codex-wait.integration.ts`.
+  replay of existing workflow histories. A parked wait sleeps in a fresh, short
+  workflow run, so waking it replays only a few events however long it has
+  waited. Verification: `test/integration/subscription-core-codex-wait.integration.ts`, `test/integration/temporal-workflow.integration.ts`.
 - **SUB-WAIT-04** Pause, resume and cancel are respected while waiting.
   Verification: `test/integration/subscription-core-codex-wait.integration.ts`.
 - **SUB-WAIT-05** A wait that cannot be armed surfaces as an explicit,
