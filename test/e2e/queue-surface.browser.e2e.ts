@@ -394,7 +394,8 @@ describe("queue surface browser acceptance", () => {
         }
         const collapsedTree = await chromeAccessibilityTree(page);
         const collapsedControl = collapsedTree.find(
-          (node) => !node.ignored && node.role === "button" && node.name === "100 queued prompts",
+          (node) =>
+            !node.ignored && node.role === "button" && node.name === "100\u00a0queued prompts",
         );
         expect(collapsedControl?.description).toContain(queuePromptFingerprint(0));
         expect(exposedTreeIncludes(collapsedTree, OMITTED_QUEUE_SOURCE_MARKER)).toBe(false);
@@ -422,7 +423,7 @@ describe("queue surface browser acceptance", () => {
         const expandedTree = await chromeAccessibilityTree(page);
         const summaryNodes = queueSummaryNodes(expandedTree);
         const contentSummaries = summaryNodes.map((node) =>
-          node.name.replace(/^Queued prompt \d+ summary: /, ""),
+          node.name.replace(/^Queued prompt \d+\ssummary: /, ""),
         );
         expect(summaryNodes).toHaveLength(100);
         expect(new Set(contentSummaries).size).toBe(100);
@@ -579,7 +580,7 @@ describe("queue surface browser acceptance", () => {
     await readOnlyPage.goto(`${baseUrl}/queue.html?count=1&theme=light&readOnly=1`, {
       waitUntil: "networkidle",
     });
-    await readOnlyPage.getByRole("button", { name: /1 queued prompt Read-only/ }).click();
+    await readOnlyPage.getByRole("button", { name: /1\squeued prompt Read-only/ }).click();
     expect(await readOnlyPage.getByRole("button", { name: /^Steer queued prompt/ }).count()).toBe(
       0,
     );
@@ -632,7 +633,8 @@ describe("queue surface browser acceptance", () => {
 
       const collapsedTree = await chromeAccessibilityTree(page);
       const collapsedControl = collapsedTree.find(
-        (node) => !node.ignored && node.role === "button" && node.name === "100 queued prompts",
+        (node) =>
+          !node.ignored && node.role === "button" && node.name === "100\u00a0queued prompts",
       );
       expect(collapsedControl).toBeDefined();
       expect(collapsedControl?.description).toMatch(/^# Production migration/);
@@ -645,7 +647,7 @@ describe("queue surface browser acceptance", () => {
       const expandedTree = await chromeAccessibilityTree(page);
       const summaryNodes = queueSummaryNodes(expandedTree);
       const contentSummaries = summaryNodes.map((node) =>
-        node.name.replace(/^Queued prompt \d+ summary: /, ""),
+        node.name.replace(/^Queued prompt \d+\ssummary: /, ""),
       );
       expect(summaryNodes).toHaveLength(100);
       expect(new Set(contentSummaries).size).toBe(100);
@@ -759,7 +761,7 @@ describe("queue surface browser acceptance", () => {
         expect(isWellFormedUnicode(collapsedVisual)).toBe(true);
         const collapsedTree = await chromeAccessibilityTree(page);
         const collapsedControl = collapsedTree.find(
-          (node) => !node.ignored && node.role === "button" && node.name === "1 queued prompt",
+          (node) => !node.ignored && node.role === "button" && node.name === "1\u00a0queued prompt",
         );
         const collapsedSummary = collapsedControl?.description ?? "";
         expect(collapsedSummary).toMatch(/^Content omitted at safe boundary · ref [0-9A-F]{8}$/);
@@ -768,7 +770,7 @@ describe("queue surface browser acceptance", () => {
         await page.getByRole("button", { name: "1 queued prompt", exact: true }).click();
         const preview = page.getByTestId("queue-prompt-preview-1");
         const expandedSummary = ((await preview.getAttribute("aria-label")) ?? "").replace(
-          /^Queued prompt 1 summary: /,
+          /^Queued prompt 1\ssummary: /,
           "",
         );
         expect(expandedSummary).toBe(collapsedSummary);
@@ -776,7 +778,7 @@ describe("queue surface browser acceptance", () => {
         expect(await page.getByTestId("queue-prompt-identity-1").count()).toBe(0);
         const expandedTree = await chromeAccessibilityTree(page);
         const summaryNode = queueSummaryNodes(expandedTree)[0];
-        expect(summaryNode?.name).toBe(`Queued prompt 1 summary: ${collapsedSummary}`);
+        expect(summaryNode?.name).toBe(`Queued prompt 1\u00a0summary: ${collapsedSummary}`);
         expect(unignoredDescendants(expandedTree, summaryNode?.nodeId ?? "")).toHaveLength(0);
 
         if (fallback === "zwj") {
@@ -831,7 +833,8 @@ describe("queue surface browser acceptance", () => {
               (await page.getByTestId("queue-collapsed-preview").textContent()) ?? "";
             const collapsedTree = await chromeAccessibilityTree(page);
             const collapsedControl = collapsedTree.find(
-              (node) => !node.ignored && node.role === "button" && node.name === "1 queued prompt",
+              (node) =>
+                !node.ignored && node.role === "button" && node.name === "1\u00a0queued prompt",
             );
             const collapsedSummary = collapsedControl?.description ?? "";
             if (usedFallback) {
@@ -876,7 +879,7 @@ describe("queue surface browser acceptance", () => {
             await page.getByRole("button", { name: "1 queued prompt", exact: true }).click();
             const preview = page.getByTestId("queue-prompt-preview-1");
             const expandedSummary = ((await preview.getAttribute("aria-label")) ?? "").replace(
-              /^Queued prompt 1 summary: /,
+              /^Queued prompt 1\ssummary: /,
               "",
             );
             expect(expandedSummary).toBe(collapsedSummary);
@@ -894,7 +897,7 @@ describe("queue surface browser acceptance", () => {
             const expandedTree = await chromeAccessibilityTree(page);
             const summaryNode = queueSummaryNodes(expandedTree)[0];
             if (usedFallback) {
-              expect(summaryNode?.name).toBe(`Queued prompt 1 summary: ${collapsedSummary}`);
+              expect(summaryNode?.name).toBe(`Queued prompt 1\u00a0summary: ${collapsedSummary}`);
             } else {
               expect(summaryNode?.name).toContain("Visible identity 😀");
             }
@@ -974,7 +977,7 @@ describe("queue surface browser acceptance", () => {
         expect((await pageMetrics(page)).documentOverflow).toBeLessThanOrEqual(1);
         const collapsedTree = await chromeAccessibilityTree(page);
         const collapsedControl = collapsedTree.find(
-          (node) => !node.ignored && node.role === "button" && node.name === "1 queued prompt",
+          (node) => !node.ignored && node.role === "button" && node.name === "1\u00a0queued prompt",
         );
         expect(collapsedControl?.description).toMatch(
           /^Content omitted at safe boundary · ref [0-9A-F]{8}$/,
@@ -1406,7 +1409,7 @@ describe("queue surface browser acceptance", () => {
                 const tree = await chromeAccessibilityTree(page);
                 const control = tree.find(
                   (node) =>
-                    !node.ignored && node.role === "button" && node.name === "1 queued prompt",
+                    !node.ignored && node.role === "button" && node.name === "1\u00a0queued prompt",
                 );
                 chromeAccessibleSummary = control?.description ?? "";
                 expect(exposedNodesContaining(tree, summary)).toHaveLength(1);
@@ -1416,11 +1419,11 @@ describe("queue surface browser acceptance", () => {
                 summary = (
                   (await page.getByTestId("queue-prompt-preview-1").getAttribute("aria-label")) ??
                   ""
-                ).replace(/^Queued prompt 1 summary: /, "");
+                ).replace(/^Queued prompt 1\ssummary: /, "");
                 const tree = await chromeAccessibilityTree(page);
                 const summaryNode = queueSummaryNodes(tree)[0];
                 chromeAccessibleSummary = (summaryNode?.name ?? "").replace(
-                  /^Queued prompt 1 summary: /,
+                  /^Queued prompt 1\ssummary: /,
                   "",
                 );
                 expect(unignoredDescendants(tree, summaryNode?.nodeId ?? "")).toHaveLength(0);
@@ -1538,7 +1541,7 @@ function isWellFormedUnicode(value: string): boolean {
 function queueSummaryNodes(nodes: AccessibleTreeNode[]): AccessibleTreeNode[] {
   return nodes.filter(
     (node) =>
-      !node.ignored && node.role === "note" && /^Queued prompt \d+ summary: /.test(node.name),
+      !node.ignored && node.role === "note" && /^Queued prompt \d+\ssummary: /.test(node.name),
   );
 }
 

@@ -287,19 +287,19 @@ describe("native session view-models", () => {
       "6d",
     );
     expect(formatNativeRelativeTime(sevenDaysBack, DEFAULT_OPENGENI_NATIVE_LABELS, localNoon)).toBe(
-      "5 Aug",
+      "5\u00a0Aug",
     );
     const norwegian = createOpenGeniText({ locale: "nb", messages: { "time.month.aug": "aug." } });
     expect(
       formatNativeRelativeTime(sevenDaysBack, DEFAULT_OPENGENI_NATIVE_LABELS, localNoon, norwegian),
-    ).toBe("5 aug.");
+    ).toBe("5\u00a0aug.");
     expect(
       formatNativeRelativeTime(
         new Date(2026, 5, 12, 12).toISOString(),
         DEFAULT_OPENGENI_NATIVE_LABELS,
         now,
       ),
-    ).toBe("12 Jun");
+    ).toBe("12\u00a0Jun");
   });
 
   test("uses host labels for timeline accessibility instead of English enum names", () => {

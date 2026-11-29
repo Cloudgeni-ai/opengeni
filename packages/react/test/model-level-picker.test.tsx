@@ -204,9 +204,7 @@ describe("ComposerModelPicker", () => {
 
   test("a chat on another model shows it, and choosing snaps to a level", async () => {
     const view = await render({ model: "codex/small", effort: "medium", latencyMode: "standard" });
-    expect(view.slider()?.getAttribute("aria-valuetext")).toBe(
-      "Small · Medium, not one of the levels",
-    );
+    expect(view.slider()?.getAttribute("aria-valuetext")).toBe("Small, Medium");
     expect(view.container.textContent).toContain("Small · Medium");
     expect(view.last()).toBeUndefined();
     await view.key("ArrowRight");

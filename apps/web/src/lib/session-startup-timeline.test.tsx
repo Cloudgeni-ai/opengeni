@@ -179,7 +179,7 @@ test("startup errors update in place, stay immediately visible and retain retry 
       (r.container.querySelector(".og-genie-details") as HTMLButtonElement).click(),
     );
     expect(r.container.textContent).toContain("Automatic start retry at");
-    expect(r.container.textContent).toContain("2 dispatch attempts");
+    expect(r.container.textContent).toContain("2\u00a0dispatch attempts");
     expect(r.container.textContent).toContain("Worker temporarily unavailable");
     const claimed = { ...failedSession, activeTurnId: "turn", status: "running" as const };
     await r.rerender(

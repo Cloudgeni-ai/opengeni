@@ -145,6 +145,26 @@ export function useLabelLines(lines = 1): number | undefined {
   return fontScale >= ACCESSIBILITY_FONT_SCALE ? undefined : lines;
 }
 
+/** Which layout the text size calls for: ordinary, or accessibility (wrapping labels). */
+export type TextLayoutMode = "regular" | "accessibility";
+
+export function textLayoutMode(fontScale: number): TextLayoutMode {
+  return fontScale >= ACCESSIBILITY_FONT_SCALE ? "accessibility" : "regular";
+}
+
+/**
+ * A React key for a subtree whose layout changes shape at accessibility text
+ * sizes (a label that starts wrapping, a row that wraps, a control that moves
+ * to its own line). It stays the same while the text size moves within one
+ * mode and changes when it crosses into the other, so a live text-size change
+ * remounts that subtree with fresh native views instead of re-laying out the
+ * old ones in place, which can keep their previous size until a reload.
+ */
+export function useTextLayoutKey(): TextLayoutMode {
+  const { fontScale } = useWindowDimensions();
+  return textLayoutMode(fontScale);
+}
+
 /** Text style for a web weight, resolving host font families when supplied. */
 export function fontStyle(
   theme: NativeTimelineTheme,

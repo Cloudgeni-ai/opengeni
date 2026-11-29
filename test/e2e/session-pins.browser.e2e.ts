@@ -1033,7 +1033,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       expect(
         await page
           .getByRole("group", { name: emptyProject.name })
-          .getByRole("button", { name: /Show \d+ more|Load older|Retry/ })
+          .getByRole("button", { name: /Show \d+\smore|Load older|Retry/ })
           .count(),
       ).toBe(0);
       expect(
@@ -1248,7 +1248,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         );
       }, groupedRoots.length);
       const rootCountAnnouncement = await liveRegion.textContent();
-      expect(rootCountAnnouncement).toMatch(/^\d+ matching sessions?\.$/);
+      expect(rootCountAnnouncement).toMatch(/^\d+\smatching sessions?\.$/);
 
       // Browse grouping keeps root-only pagination and lazy child loading. The
       // child must not appear beside its manager as another top-level result.
@@ -3073,7 +3073,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // result only means the child went idle, so it never says "finished".
       const deliveredLabel = (await delivered.locator("summary").first().textContent()) ?? "";
       expect(
-        ["2 agent results received", "2 updates from "].some((label) =>
+        ["2\u00a0agent results received", "2\u00a0updates from "].some((label) =>
           deliveredLabel.startsWith(label),
         ),
       ).toBe(true);
@@ -3448,7 +3448,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await goalChip.waitFor();
       await activityButton.waitFor();
       await activityButton.click();
-      await chrome.getByRole("button", { name: /^\d+ agents?$/ }).waitFor();
+      await chrome.getByRole("button", { name: /^\d+\sagents?$/ }).waitFor();
       await activityButton.click();
       await composer.waitFor();
       expect(await desktopPage.getByTestId("session-chrome").count()).toBe(1);

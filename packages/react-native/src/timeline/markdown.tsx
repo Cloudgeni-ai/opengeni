@@ -43,6 +43,7 @@ import {
   type MarkdownSegment,
 } from "./markdown-limit";
 import { PlainTextMessage } from "./plain-text-message";
+import { PROSE_LINE_BREAK } from "./prose-text";
 import { Icon } from "./icon";
 import { isStandaloneLinkGroup, soleTextGroupOf } from "./markdown-standalone-links";
 import { DisplayMath, InlineMath } from "./markdown-math";
@@ -522,7 +523,7 @@ function webRules(
           {children}
         </View>
       ) : (
-        <Text key={node.key} selectable style={styles.textgroup}>
+        <Text key={node.key} selectable {...PROSE_LINE_BREAK} style={styles.textgroup}>
           {children}
         </Text>
       ),

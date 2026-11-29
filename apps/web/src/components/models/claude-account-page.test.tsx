@@ -168,7 +168,7 @@ test("shows how old the sign-in is and asks for a new one before Claude stops ac
     invalidateModelSettingsQueries(client);
     await pool.refresh();
   });
-  expect(text()).toContain("Signed in 3 days ago");
+  expect(text()).toContain("Signed in 3\u00a0days ago");
   expect(text()).not.toContain("Sign in to Claude again soon");
 });
 for (const [organization, poll] of [

@@ -30,7 +30,11 @@ import {
   type ViewProps,
   type ViewStyle,
 } from "react-native";
-import Animated, { useAnimatedKeyboard, useAnimatedStyle } from "react-native-reanimated";
+import Animated, {
+  KeyboardState,
+  useAnimatedKeyboard,
+  useAnimatedStyle,
+} from "react-native-reanimated";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
@@ -39,6 +43,7 @@ import {
   fontStyle,
   useLabelLines,
   useNativeTimelineTheme,
+  useTextLayoutKey,
   useTextFieldSelectionColors,
 } from "./theme";
 import type { NativeVoiceInput } from "../voice-input";
@@ -473,15 +478,23 @@ function AnimatedComposerDock({
   restingBottom,
   keyboardBottomOffset,
   liftWithKeyboard,
-  keyboardTop: _keyboardTop,
-  windowHeight: _windowHeight,
+  keyboardTop,
+  windowHeight,
   style,
   ...viewProps
 }: ComposerDockProps) {
   const keyboard = useAnimatedKeyboard();
+  // Reanimated tells a new subscriber nothing until the keyboard's next event,
+  // so a composer that mounts under a keyboard that is already up (a new chat
+  // opened while typing, a screen swapped in after the first Send) read 0 and
+  // left Send under the keyboard. React Native's own keyboard state is current
+  // from the first render: use it until Reanimated has reported.
+  const settledHeight = keyboardTop === undefined ? 0 : Math.max(0, windowHeight - keyboardTop);
   const lift = useAnimatedStyle(() => {
     if (!liftWithKeyboard) return { paddingBottom: restingBottom };
-    const overlap = keyboard.height.value - keyboardBottomOffset;
+    const height =
+      keyboard.state.value === KeyboardState.UNKNOWN ? settledHeight : keyboard.height.value;
+    const overlap = height - keyboardBottomOffset;
     return { paddingBottom: overlap > 0 ? overlap + 8 : restingBottom };
   });
   return <Animated.View {...viewProps} style={[style, lift]} />;
@@ -989,6 +1002,8 @@ export function ComposerPill({
   // and its name and detail wrap as one label instead of being cut off.
   const lines = useLabelLines();
   const wraps = lines === undefined;
+  // The pill changes shape between the two modes: fresh views, not a re-layout.
+  const layoutKey = useTextLayoutKey();
   const speedLabel = ultrafast
     ? t("native.timeline.composer.ultrafast")
     : fast
@@ -996,6 +1011,7 @@ export function ComposerPill({
       : null;
   return (
     <Pressable
+      key={layoutKey}
       accessibilityRole="button"
       accessibilityLabel={[label, detail, speedLabel].filter(Boolean).join(", ")}
       onPress={onPress}

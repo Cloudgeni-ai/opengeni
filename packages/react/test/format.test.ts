@@ -239,10 +239,10 @@ describe("formatRelativeTime", () => {
       "6d",
     );
     expect(formatRelativeTime(englishText, new Date(2026, 5, 5, 20).toISOString(), localNoon)).toBe(
-      "5 Jun",
+      "5\u00a0Jun",
     );
     expect(formatRelativeTime(englishText, new Date(2025, 10, 3, 9).toISOString(), localNoon)).toBe(
-      "3 Nov 2025",
+      "3\u00a0Nov 2025",
     );
   });
 

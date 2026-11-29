@@ -458,7 +458,7 @@ describe("SessionChrome", () => {
     const queueChip = mounted.container.querySelector<HTMLButtonElement>(
       '[data-og-session-chrome-signal="queue"]',
     );
-    expect(queueChip?.textContent).toContain("1 queued");
+    expect(queueChip?.textContent).toContain("1\u00a0queued");
     expect(queueChip?.textContent).not.toContain("realtime_delegation");
     expect(queueChip?.querySelector(".lucide-audio-lines")).not.toBeNull();
 
@@ -489,7 +489,7 @@ describe("SessionChrome", () => {
     expect(
       mounted.container.querySelector('[data-og-session-chrome-signal="steering"]'),
     ).toBeNull();
-    expect(queueChip?.textContent).toContain("1 queued");
+    expect(queueChip?.textContent).toContain("1\u00a0queued");
     const queuePanel = mounted.container.querySelector('[data-og-session-chrome-panel="queue"]');
     expect(queuePanel?.textContent).toContain("Then update the documentation");
     expect(queuePanel?.textContent).not.toContain("Focus on the authentication failure first");
@@ -539,7 +539,7 @@ describe("SessionChrome", () => {
     const chip = mounted.container.querySelector<HTMLButtonElement>(
       '[data-og-session-chrome-signal="queue"]',
     )!;
-    expect(chip.textContent).toContain("2 waiting");
+    expect(chip.textContent).toContain("2\u00a0waiting");
     expect(mounted.container.querySelector('[data-analytics-action="steer"]')).toBeNull();
     expect(words(mounted.container)).not.toMatch(/queue|steer/i);
     await act(async () => chip.click());
@@ -572,7 +572,7 @@ describe("SessionChrome", () => {
 
     expect(
       mounted.container.querySelector('[data-og-session-chrome-signal="queue"]')?.textContent,
-    ).toContain("1 queued");
+    ).toContain("1\u00a0queued");
     await act(async () => {
       mounted!.container
         .querySelector<HTMLButtonElement>('[data-og-session-chrome-signal="queue"]')
@@ -613,7 +613,7 @@ describe("SessionChrome", () => {
 
     expect(
       mounted.container.querySelector('[data-og-session-chrome-signal="queue"]')?.textContent,
-    ).toContain("1 queued");
+    ).toContain("1\u00a0queued");
     expect(mounted.container.querySelector('[data-og-session-chrome-open="false"]')).not.toBeNull();
     expect(mounted.container.querySelector('[data-og-session-chrome-panel="queue"]')).toBeNull();
     expect(
@@ -941,7 +941,7 @@ describe("SessionChrome", () => {
         '[aria-label="Edit queued prompt 1"]',
       );
       const moveDown = mounted.container.querySelector<HTMLButtonElement>(
-        '[aria-label="Move queued prompt 1 down"]',
+        '[aria-label="Move queued prompt 1\u00a0down"]',
       );
       expect(remove).not.toBeNull();
       expect(steer).not.toBeNull();
@@ -1060,7 +1060,7 @@ describe("SessionChrome", () => {
     const panel = mounted.container.querySelector('[data-og-session-chrome-panel="incoming"]')!;
     expect(panel.querySelectorAll("li")).toHaveLength(2);
     expect(panel.textContent).toContain(
-      "35 background commands are no longer running because their sandbox was shut down or lost.",
+      "35\u00a0background commands are no longer running because their sandbox was shut down or lost.",
     );
     expect(panel.textContent).not.toContain("job-3");
     const dismissAll = panel.querySelector<HTMLButtonElement>(
@@ -1742,7 +1742,7 @@ describe("SessionChrome compact actions", () => {
     await act(async () => queueChip?.click());
     expect(mounted.container.querySelector('[data-og-session-chrome-open="false"]')).not.toBeNull();
     const action = mounted.container.querySelector<HTMLButtonElement>(
-      '[aria-label="Steer 2 queued messages"]',
+      '[aria-label="Steer 2\u00a0queued messages"]',
     )!;
     expect(action.closest("button")).toBe(action);
     expect(action.getAttribute("data-analytics-action")).toBe("steer");
@@ -1832,7 +1832,7 @@ describe("SessionChrome compact actions", () => {
     expect(
       mounted.container.querySelector('[data-testid="session-chrome-queue-peek"]')?.textContent,
     ).toBe("second queued prompt");
-    expect(queueChip?.textContent).toContain("2 queued");
+    expect(queueChip?.textContent).toContain("2\u00a0queued");
   });
 
   test("open queue rows keep Steer visible outside the hover-revealed actions", async () => {
@@ -1934,10 +1934,10 @@ describe("compact activity navigation", () => {
       '[aria-label="Session activity"]',
     )!;
     expect(activity.getAttribute("aria-expanded")).toBe("false");
-    expect(activity.textContent).toContain("1 command");
-    expect(activity.textContent).not.toContain("1 commands");
+    expect(activity.textContent).toContain("1\u00a0command");
+    expect(activity.textContent).not.toContain("1\u00a0commands");
     const description = document.getElementById(activity.getAttribute("aria-describedby")!);
-    expect(description?.textContent).toBe("1 command");
+    expect(description?.textContent).toBe("1\u00a0command");
     const dot = activity.querySelector(".animate-og-pulse");
     expect(dot?.classList.contains("bg-og-fg-muted")).toBe(true);
     expect(dot?.classList.contains("motion-reduce:animate-none")).toBe(true);
@@ -1962,7 +1962,7 @@ describe("compact activity navigation", () => {
     const activity = mounted.container.querySelector<HTMLButtonElement>(
       '[aria-label="Session activity"]',
     )!;
-    expect(activity.textContent).toContain("2 commands");
+    expect(activity.textContent).toContain("2\u00a0commands");
     await mounted.rerender(render(0));
     expect(activity.textContent).not.toContain("command");
     expect(activity.querySelector(".animate-og-pulse")).toBeNull();
@@ -1985,7 +1985,7 @@ describe("compact activity navigation", () => {
     expect(activity.getAttribute("aria-expanded")).toBe("true");
     expect(mounted.container.textContent).toContain("Command body");
     const tab = Array.from(mounted.container.querySelectorAll("button")).find(
-      (button) => button !== activity && button.textContent?.includes("1 command"),
+      (button) => button !== activity && button.textContent?.includes("1\u00a0command"),
     )!;
     await act(async () => tab.click());
     expect(tab.getAttribute("aria-expanded")).toBe("true");
@@ -2170,13 +2170,13 @@ describe("SessionChrome compact queue annotations", () => {
     const first = queueRow(mounted.container, firstId);
     const second = queueRow(mounted.container, secondId);
     expect(first.textContent).toContain("1");
-    expect(first.textContent).toContain("1 annotation");
-    expect(second.textContent).toContain("2 annotations");
+    expect(first.textContent).toContain("1\u00a0annotation");
+    expect(second.textContent).toContain("2\u00a0annotations");
     const review = first.querySelector<HTMLButtonElement>(
-      'button[aria-label="Review 1 annotation"]',
+      'button[aria-label="Review 1\u00a0annotation"]',
     )!;
     expect(review).not.toBeNull();
-    expect(second.querySelector('button[aria-label="Review 2 annotations"]')).not.toBeNull();
+    expect(second.querySelector('button[aria-label="Review 2\u00a0annotations"]')).not.toBeNull();
 
     await act(async () => {
       review.focus();
@@ -2236,7 +2236,7 @@ describe("SessionChrome compact queue annotations", () => {
 
     const row = queueRow(mounted.container, turnId);
     expect(row.textContent).toContain("Fix the flaky test");
-    expect(row.querySelector('button[aria-label="Review 1 annotation"]')).not.toBeNull();
+    expect(row.querySelector('button[aria-label="Review 1\u00a0annotation"]')).not.toBeNull();
     for (const action of ["Steer", "Edit", "Remove"]) {
       expect(row.querySelector(`[aria-label="${action} queued prompt 1"]`)).not.toBeNull();
     }
@@ -2283,9 +2283,9 @@ describe("SessionChrome compact queue annotations", () => {
     });
 
     const row = mounted.container.querySelector("[data-optimistic-queue-message]")!;
-    expect(row.textContent).toContain("1 annotation");
+    expect(row.textContent).toContain("1\u00a0annotation");
     expect(row.textContent).toContain(status);
-    expect(row.querySelector('button[aria-label="Review 1 annotation"]')).not.toBeNull();
+    expect(row.querySelector('button[aria-label="Review 1\u00a0annotation"]')).not.toBeNull();
     if (state === "failed") {
       const retry = Array.from(row.querySelectorAll("button")).find(
         (button) => button.textContent === "Retry",
@@ -2570,7 +2570,7 @@ describe("Steer on a just-sent queued message", () => {
     mounted = await renderComponent(render(sent(), [], steered));
     expect(
       mounted.container.querySelector('[data-og-session-chrome-signal="queue"]')?.textContent,
-    ).toContain("1 queued");
+    ).toContain("1\u00a0queued");
     expect(steerButton().disabled).toBe(false);
     await act(async () => steerButton().click());
     // Taken at once: the chip shows it is working, but nothing is sent yet.

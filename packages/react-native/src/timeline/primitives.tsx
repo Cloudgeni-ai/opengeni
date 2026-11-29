@@ -16,6 +16,7 @@ import {
   fontStyle,
   useLabelLines,
   useNativeTimelineTheme,
+  useTextLayoutKey,
   type NativeTimelineTheme,
 } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
@@ -58,6 +59,8 @@ export function iconToneColor(theme: NativeTimelineTheme, tone: IconTone): strin
 
 /** Web `pointer-coarse:min-h-11`: every disclosure row is a 44pt touch target. */
 export const ROW_MIN_HEIGHT = 44;
+/** A work row title's line height at the default text size (it grows with the text). */
+const TITLE_LINE_HEIGHT = 20;
 
 export function Chip({ chip }: { chip: DisclosureChip }) {
   const theme = useNativeTimelineTheme();
@@ -113,17 +116,26 @@ export function ShimmerText({
   style,
   active = true,
   numberOfLines,
+  wrap = true,
 }: {
   children: ReactNode;
   style?: TextStyle | TextStyle[];
   active?: boolean;
   numberOfLines?: number;
+  /**
+   * Wrap whole at accessibility text sizes (the default). Off for a line that
+   * lives in a one-line frame, such as the rolling activity ticker, which
+   * keeps its line count and truncates instead of being clipped.
+   */
+  wrap?: boolean;
 }) {
   const theme = useNativeTimelineTheme();
   const value = useSharedValue(0);
   // A shimmering line is a title (Thinking, a work row): it wraps whole at
   // accessibility text sizes like any label.
-  const lines = useLabelLines(numberOfLines);
+  const labelLines = useLabelLines(numberOfLines);
+  const lines = wrap ? labelLines : numberOfLines;
+  const layoutKey = useTextLayoutKey();
   useEffect(() => {
     if (!active) return;
     value.value = withRepeat(
@@ -140,13 +152,18 @@ export function ShimmerText({
   }));
   if (!active) {
     return (
-      <Text style={style} numberOfLines={numberOfLines === undefined ? undefined : lines}>
+      <Text
+        key={layoutKey}
+        style={style}
+        numberOfLines={numberOfLines === undefined ? undefined : lines}
+      >
         {children}
       </Text>
     );
   }
   return (
     <Animated.Text
+      key={layoutKey}
       style={[style, animated]}
       numberOfLines={numberOfLines === undefined ? undefined : lines}
     >
@@ -235,6 +252,7 @@ export function ActivityDisclosure({
   const releaseFollow = useReleaseFollow();
   const tint = iconToneColor(theme, iconTone);
   const scaled = useTextScale();
+  const wrapping = useTextLayoutKey() === "accessibility";
   const iconNode =
     typeof icon === "string" ? (
       <Icon name={icon as NativeIconName} size={14} scaleWithText color={tint} />
@@ -245,13 +263,13 @@ export function ActivityDisclosure({
     ? {
         ...fontStyle(theme, 400, "mono"),
         fontSize: theme.size.sm,
-        lineHeight: 20,
+        lineHeight: TITLE_LINE_HEIGHT,
         color: theme.colors["fg-muted"],
       }
     : {
         ...fontStyle(theme, 500),
         fontSize: theme.size.base,
-        lineHeight: 20,
+        lineHeight: TITLE_LINE_HEIGHT,
         color: theme.colors["fg-muted"],
       };
   const previewStyle: TextStyle = {
@@ -296,7 +314,7 @@ export function ActivityDisclosure({
         {iconNode}
         <View style={{ flexShrink: 0, maxWidth: preview == null ? "100%" : "75%" }}>
           {typeof title === "string" ? (
-            <ShimmerText style={reelTitle} active={Boolean(running)} numberOfLines={1}>
+            <ShimmerText style={reelTitle} active={Boolean(running)} numberOfLines={1} wrap={false}>
               {title}
             </ShimmerText>
           ) : (
@@ -319,11 +337,26 @@ export function ActivityDisclosure({
   }
 
   const hasBody = expandable && !staticRow && children != null;
+  // At accessibility sizes the title wraps; the chevron and icon then sit on
+  // its first line (each in a box one title line tall) instead of centring on
+  // the whole block, which put them beside the second line.
+  const align = wrapping ? "flex-start" : "center";
+  const firstLine = { height: scaled(TITLE_LINE_HEIGHT), justifyContent: "center" } as const;
+  const trailing =
+    media != null && !open ? (
+      <View testID="activity-row-media" style={wrapping ? null : { paddingLeft: 8, flexShrink: 0 }}>
+        {media}
+      </View>
+    ) : chip && !open ? (
+      <View testID="activity-row-chip" style={wrapping ? null : { paddingLeft: 8 }}>
+        <Chip chip={chip} />
+      </View>
+    ) : null;
   const row = (
     <View
       style={{
         flexDirection: "row",
-        alignItems: "center",
+        alignItems: align,
         gap: 8,
         minHeight: ROW_MIN_HEIGHT,
         paddingHorizontal: 6,
@@ -332,26 +365,40 @@ export function ActivityDisclosure({
       }}
     >
       {hasBody ? (
-        <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
+        <View
+          testID="activity-row-chevron"
+          style={[firstLine, { transform: [{ rotate: open ? "90deg" : "0deg" }] }]}
+        >
           <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
         </View>
       ) : (
-        <View style={{ width: scaled(14) }} />
+        <View style={[firstLine, { width: scaled(14) }]} />
       )}
-      {iconNode}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-        <View style={{ flexShrink: 1, minWidth: 0 }}>{titleNode}</View>
-        {previewNode && !open && media == null ? (
-          <View style={{ flex: 1, minWidth: 0 }}>{previewNode}</View>
-        ) : null}
+      <View testID="activity-row-icon" style={firstLine}>
+        {iconNode}
       </View>
-      {media != null && !open ? (
-        <View style={{ paddingLeft: 8, flexShrink: 0 }}>{media}</View>
-      ) : chip && !open ? (
-        <View style={{ paddingLeft: 8 }}>
-          <Chip chip={chip} />
+      {/* At accessibility sizes the title takes the whole column: the preview
+          and the chip or media stack under it instead of taking width beside
+          it, which left the title one letter per line next to a wide chip. */}
+      <View
+        testID="activity-row-title-column"
+        style={
+          wrapping
+            ? { flexDirection: "column", alignItems: "flex-start", gap: 4, flex: 1, minWidth: 0 }
+            : { flexDirection: "row", alignItems: align, gap: 8, flex: 1, minWidth: 0 }
+        }
+      >
+        <View style={wrapping ? { maxWidth: "100%" } : { flexShrink: 1, minWidth: 0 }}>
+          {titleNode}
         </View>
-      ) : null}
+        {previewNode && !open && media == null ? (
+          <View style={wrapping ? { maxWidth: "100%" } : { flex: 1, minWidth: 0 }}>
+            {previewNode}
+          </View>
+        ) : null}
+        {wrapping ? trailing : null}
+      </View>
+      {wrapping ? null : trailing}
     </View>
   );
   if (!hasBody) return row;

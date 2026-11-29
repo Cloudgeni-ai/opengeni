@@ -251,7 +251,7 @@ describe("browser e2e", () => {
       await submitSessionPrompt(page, composer, "E2E HOLD EARLIEST STEER", {
         waitForResponse: false,
       });
-      await queueChip.getByText(/^1 queued(?: prompt)?$/).waitFor();
+      await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       await queueChip.click();
       const earliestSteerResponse = page.waitForResponse(
         (candidateResponse) =>
@@ -268,10 +268,10 @@ describe("browser e2e", () => {
       );
 
       await submitSessionPrompt(page, composer, "E2E QUEUED FIRST");
-      await queueChip.getByText(/^1 queued(?: prompt)?$/).waitFor();
+      await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       expect(await timeline.getByText("E2E QUEUED FIRST", { exact: true }).count()).toBe(0);
       await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND");
-      await queueChip.getByText(/^2 queued(?: prompts)?$/).waitFor();
+      await queueChip.getByText(/^2\squeued(?: prompts)?$/).waitFor();
       if ((await queueChip.getAttribute("aria-expanded")) !== "true") await queueChip.click();
       const queue = page.getByRole("list", { name: "Queued prompts" });
       const rows = queue.getByRole("listitem");
@@ -286,9 +286,9 @@ describe("browser e2e", () => {
 
       await page.getByRole("button", { name: "Edit queued prompt 2" }).click();
       await waitFor(async () => (await composer.inputValue()) === "E2E HOLD QUEUED SECOND");
-      await queueChip.getByText(/^1 queued(?: prompt)?$/).waitFor();
+      await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND EDITED");
-      await queueChip.getByText(/^2 queued(?: prompts)?$/).waitFor();
+      await queueChip.getByText(/^2\squeued(?: prompts)?$/).waitFor();
       await waitForQueuePrompts(page, apiPort, coordinates, [
         "E2E QUEUED FIRST",
         "E2E HOLD QUEUED SECOND EDITED",
@@ -299,7 +299,7 @@ describe("browser e2e", () => {
       expect(await page.getByRole("textbox", { name: "Message the agent" }).inputValue()).toBe("");
       await page
         .getByTestId("session-chrome-queue")
-        .getByText(/^2 queued(?: prompts)?$/)
+        .getByText(/^2\squeued(?: prompts)?$/)
         .waitFor();
       await waitForQueuePrompts(page, apiPort, coordinates, [
         "E2E QUEUED FIRST",
@@ -310,7 +310,7 @@ describe("browser e2e", () => {
         await reloadedQueueChip.click();
       }
       await page.getByRole("button", { name: "Remove queued prompt 1" }).click();
-      await reloadedQueueChip.getByText(/^1 queued(?: prompt)?$/).waitFor();
+      await reloadedQueueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       await waitForQueuePrompts(page, apiPort, coordinates, ["E2E HOLD QUEUED SECOND EDITED"]);
       expect(await page.getByTestId("session-timeline").getByText("E2E QUEUED FIRST").count()).toBe(
         0,
@@ -418,7 +418,7 @@ describe("browser e2e", () => {
       });
       await page
         .getByTestId("session-chrome-queue")
-        .getByText(/^1 queued(?: prompt)?$/)
+        .getByText(/^1\squeued(?: prompt)?$/)
         .waitFor({ timeout: 20_000 });
       await waitFor(() => submitCommitStatus !== null, {
         timeoutMs: 20_000,
@@ -446,7 +446,7 @@ describe("browser e2e", () => {
       await secondPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
       await secondPage
         .getByTestId("session-chrome-queue")
-        .getByText(/^1 queued(?: prompt)?$/)
+        .getByText(/^1\squeued(?: prompt)?$/)
         .waitFor();
       const completedBeforeResume = await page
         .getByTestId("session-timeline")

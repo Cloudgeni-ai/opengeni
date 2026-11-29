@@ -85,7 +85,7 @@ describe("session-list-model", () => {
     expect(relativeTimeLabel(englishText, threeEveningsAgo, localNoon)).toBe("3d");
     // Seven calendar days back is the date, never weeks.
     const weekAgo = new Date(2026, 8, 26, 9, 0).toISOString();
-    expect(relativeTimeLabel(englishText, weekAgo, localNoon)).toBe("26 Sep");
+    expect(relativeTimeLabel(englishText, weekAgo, localNoon)).toBe("26\u00a0Sep");
     expect(relativeTimeLabel(englishText, "not a date", now)).toBe("");
   });
 

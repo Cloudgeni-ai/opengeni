@@ -56,7 +56,7 @@ test("shows weekly utilization and one weighted total bar without an account bre
   expect(container.querySelectorAll("li")).toHaveLength(0);
   expect(container.textContent).toContain("Available now");
   expect(container.textContent).toContain("66% left");
-  expect(container.textContent).toContain("Read 3 min ago");
+  expect(container.textContent).toContain("Read 3\u00a0min ago");
   expect(container.textContent).not.toContain("Bar sizes");
   expect(container.textContent).not.toMatch(/\$|dollars|cost|tokens/i);
   expect(container.querySelectorAll("button")).toHaveLength(0);
@@ -322,7 +322,7 @@ test("an unreported account is named as left out of a total the others still giv
   expect(container.textContent).toContain(
     "Leaves out Team Pro 2, which hasn't reported its limit yet.",
   );
-  expect(container.textContent).toContain("Read 3 min ago.");
+  expect(container.textContent).toContain("Read 3\u00a0min ago.");
   // The same inset as list rows, so the bar lines up with their dividers.
   expect(container.querySelector("section")!.className).toContain("px-3");
 });

@@ -47,7 +47,7 @@ test("a computer's browser gets the app one step at a time, each with one button
   const text = () => r.container.textContent ?? "";
   // Why first, in the person's terms, then step 1 with only the download.
   expect(text()).toContain("From Acme in the browser, agents can't reach the files and programs");
-  expect(text()).toContain("Step 1 of 3");
+  expect(text()).toContain("Step 1\u00a0of 3");
   expect(text()).not.toContain("Open this chat in the app");
   expect(text()).not.toContain("Back");
   const download = link(r.container, "Download Acme for Windows");
@@ -55,14 +55,14 @@ test("a computer's browser gets the app one step at a time, each with one button
   await act(async () => download.click());
 
   // Step 2 says where the file is and what Windows asks, with one button on.
-  expect(text()).toContain("Step 2 of 3");
+  expect(text()).toContain("Step 2\u00a0of 3");
   expect(text()).toContain("Downloads folder");
   expect(text()).toContain("“Windows protected your PC”, choose “More info” and then “Run anyway”");
   expect(r.container.querySelector('a[href="/desktop/download/windows"]')).toBeNull();
   await act(async () => button(r.container, "It's installed").click());
 
   // Step 3 opens this chat in the app, and says what to answer there.
-  expect(text()).toContain("Step 3 of 3");
+  expect(text()).toContain("Step 3\u00a0of 3");
   expect(link(r.container, "Open this chat in the app").getAttribute("href")).toBe(
     "acme://open/chat",
   );
@@ -71,9 +71,9 @@ test("a computer's browser gets the app one step at a time, each with one button
 
   // Each step goes back one.
   await act(async () => button(r.container, "Back").click());
-  expect(text()).toContain("Step 2 of 3");
+  expect(text()).toContain("Step 2\u00a0of 3");
   await act(async () => button(r.container, "Back").click());
-  expect(text()).toContain("Step 1 of 3");
+  expect(text()).toContain("Step 1\u00a0of 3");
   await r.unmount();
 });
 
@@ -98,10 +98,10 @@ test("the step survives a reload of the same card", async () => {
   await first.unmount();
 
   const again = await renderComponent(card("request-1"));
-  expect(again.container.textContent).toContain("Step 3 of 3");
+  expect(again.container.textContent).toContain("Step 3\u00a0of 3");
   await again.unmount();
   const other = await renderComponent(card("request-2"));
-  expect(other.container.textContent).toContain("Step 1 of 3");
+  expect(other.container.textContent).toContain("Step 1\u00a0of 3");
   await other.unmount();
 });
 

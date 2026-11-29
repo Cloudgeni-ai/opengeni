@@ -355,7 +355,7 @@ for (const mode of [
       );
       if (mode === "pending") {
         const queueButton = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
-          (button) => button.textContent?.includes("1 queued"),
+          (button) => button.textContent?.includes("1\u00a0queued"),
         );
         if (queueButton?.getAttribute("aria-expanded") === "true")
           await actRun(() => queueButton.click());
@@ -675,9 +675,9 @@ test("complete conversation loads queue and provides queue actions beside compos
     const surface = view.container.querySelector("[data-og-conversation]");
     expect(surface?.classList.contains("bg-og-bg")).toBe(true);
     expect(surface?.classList.contains("text-og-fg")).toBe(true);
-    expect(view.container.textContent).toContain("2 queued");
+    expect(view.container.textContent).toContain("2\u00a0queued");
     const button = [...view.container.querySelectorAll("button")].find((node) =>
-      node.textContent?.includes("2 queued"),
+      node.textContent?.includes("2\u00a0queued"),
     );
     expect(button).toBeDefined();
     if (button!.getAttribute("aria-expanded") !== "true") {

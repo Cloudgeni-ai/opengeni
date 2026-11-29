@@ -190,7 +190,7 @@ describe("event trigger validation", () => {
     );
     expect(issues.triggers[mcp.key]?.eventTypes).toContain("listens to one event");
     expect(issues.triggers[many.key]?.eventTypes).toBe(
-      `Pick at most ${EVENT_TRIGGER_TYPES_MAX} events.`,
+      `Pick at most ${EVENT_TRIGGER_TYPES_MAX}\u00a0events.`,
     );
   });
 
@@ -251,7 +251,7 @@ describe("event trigger words", () => {
     expect(eventTypesLabel(t, ["pull_request.*", "issues.opened"])).toBe(
       "Every pull_request event or issues.opened",
     );
-    expect(eventTypesLabel(t, ["a", "b", "c"])).toBe("a and 2 more");
+    expect(eventTypesLabel(t, ["a", "b", "c"])).toBe("a and 2\u00a0more");
   });
 
   test("conditions read as one only-when clause", () => {
@@ -263,7 +263,7 @@ describe("event trigger words", () => {
       "only when data.assignee is not set",
     );
     expect(eventConditionsLabel(t, savedEvents.triggers[0]!.conditions)).toBe(
-      "only when 4 conditions hold",
+      "only when 4\u00a0conditions hold",
     );
   });
 
@@ -277,7 +277,7 @@ describe("event trigger words", () => {
     });
     expect(eventTriggersShortLabel(t, [], sources)).toBeNull();
     expect(eventTriggersShortLabel(t, [savedEvents.triggers[0]!, hidden], sources)).toBe(
-      "pull_request.opened or pull_request.reopened from Acme GitHub · 1 more",
+      "pull_request.opened or pull_request.reopened from Acme GitHub · 1\u00a0more",
     );
   });
 
@@ -556,8 +556,8 @@ describe("event sources", () => {
 
   test("deliveries, sizes and actors read in plain words", () => {
     expect(deliveryEventsLabel(t, { eventIds: [] })).toBe("No events");
-    expect(deliveryEventsLabel(t, { eventIds: ["a"] })).toBe("1 event");
-    expect(deliveryEventsLabel(t, { eventIds: ["a", "b"] })).toBe("2 events");
+    expect(deliveryEventsLabel(t, { eventIds: ["a"] })).toBe("1\u00a0event");
+    expect(deliveryEventsLabel(t, { eventIds: ["a", "b"] })).toBe("2\u00a0events");
     expect(deliveryTitle(t, { eventIds: [], eventTypes: [] })).toBe("No events");
     expect(deliveryTitle(t, { eventIds: ["a"], eventTypes: ["push"] })).toBe("push");
     expect(
@@ -571,13 +571,13 @@ describe("event sources", () => {
         eventIds: ["a", "b", "c"],
         eventTypes: ["push", "check_run.completed", "release.published"],
       }),
-    ).toBe("push and 2 more");
+    ).toBe("push and 2\u00a0more");
     // A server that does not name the types still gets a count.
-    expect(deliveryTitle(t, { eventIds: ["a", "b"] })).toBe("2 events");
-    expect(byteSizeLabel(t, 512)).toBe("512 B");
-    expect(byteSizeLabel(t, 1536)).toBe("1.5 KB");
-    expect(byteSizeLabel(t, 20 * 1024)).toBe("20 KB");
-    expect(byteSizeLabel(t, 3 * 1024 * 1024)).toBe("3.0 MB");
+    expect(deliveryTitle(t, { eventIds: ["a", "b"] })).toBe("2\u00a0events");
+    expect(byteSizeLabel(t, 512)).toBe("512\u00a0B");
+    expect(byteSizeLabel(t, 1536)).toBe("1.5\u00a0KB");
+    expect(byteSizeLabel(t, 20 * 1024)).toBe("20\u00a0KB");
+    expect(byteSizeLabel(t, 3 * 1024 * 1024)).toBe("3.0\u00a0MB");
     expect(eventActorLabel(t, { kind: "opengeni", name: null })).toBe("Opengeni");
     expect(eventActorLabel(t, { kind: "opengeni", name: "Reviewer" })).toBe("Reviewer (Opengeni)");
     expect(eventActorLabel(t, { kind: "bot", name: "dependabot" })).toBe("dependabot (bot)");

@@ -196,13 +196,13 @@ async function renderedPromptSummary(
     summaryElement = mounted.container.querySelector('[data-testid="queue-collapsed-preview"]');
     accessibleSummary =
       mounted.container
-        .querySelector('button[aria-label="1 queued prompt"]')
+        .querySelector('button[aria-label="1\u00a0queued prompt"]')
         ?.getAttribute("aria-description") ?? "";
   } else {
     await click(mounted.container.querySelector('button[aria-expanded="false"]'));
     summaryElement = mounted.container.querySelector('[data-testid="queue-prompt-preview-1"]');
     accessibleSummary = (summaryElement?.getAttribute("aria-label") ?? "").replace(
-      /^Queued prompt 1 summary: /,
+      /^Queued prompt 1\u00a0summary: /,
       "",
     );
   }
@@ -362,7 +362,7 @@ describe("QueueSurface", () => {
     });
     mounted = await renderLoadedQueueSurface(<QueueSurface queue={state} composer={composer()} />);
 
-    expect(mounted.container.textContent).toContain("2 queued prompts");
+    expect(mounted.container.textContent).toContain("2\u00a0queued prompts");
     expect(mounted.container.querySelector('[aria-label="Queued prompts"]')).toBeNull();
     await click(mounted.container.querySelector('button[aria-expanded="false"]'));
     expect(mounted.container.querySelectorAll("[data-queue-turn-id]")).toHaveLength(2);
@@ -486,7 +486,7 @@ describe("QueueSurface", () => {
       />,
     );
     await flush();
-    expect(mounted.container.textContent).toContain("1 incoming update");
+    expect(mounted.container.textContent).toContain("1\u00a0incoming update");
     const toggle = mounted.container.querySelector<HTMLButtonElement>("button[aria-expanded]");
     await click(toggle);
     expect(mounted.container.querySelector("section")).not.toBeNull();
@@ -519,7 +519,7 @@ describe("QueueSurface", () => {
     );
     expect(first?.querySelector("section")).toBeNull();
     expect(second?.querySelector("section")).not.toBeNull();
-    expect(second?.textContent).toContain("1 update will join this prompt");
+    expect(second?.textContent).toContain("1\u00a0update will join this prompt");
   });
 
   test("renders the same authoritative queue without mutation affordances for read-only consumers", async () => {
@@ -567,9 +567,9 @@ describe("QueueSurface", () => {
 
     expect(
       mounted.container.querySelector('[data-testid="queue-collapsed-preview"]')?.textContent,
-    ).toBe("1 timeline annotation");
+    ).toBe("1\u00a0timeline annotation");
     await click(mounted.container.querySelector('button[aria-expanded="false"]'));
-    expect(mounted.container.textContent).toContain("1 annotation");
+    expect(mounted.container.textContent).toContain("1\u00a0annotation");
     expect(
       mounted.container.querySelector('button[aria-label="Show full content for queued prompt 1"]'),
     ).toBeNull();
@@ -728,7 +728,7 @@ describe("QueueSurface", () => {
     expect(collapsed?.getAttribute("aria-hidden")).toBe("true");
     expect(collapsedToggle?.getAttribute("aria-description")).toBe(collapsed?.textContent);
     expect(collapsedToggle?.getAttribute("aria-describedby")).toBeNull();
-    expect(collapsedToggle?.getAttribute("aria-label")).toBe("1 queued prompt");
+    expect(collapsedToggle?.getAttribute("aria-label")).toBe("1\u00a0queued prompt");
     expect(collapsed?.textContent).toContain(" … ");
     expect(collapsed?.textContent).toContain("Exact trailing line.");
     expect(Array.from(collapsed?.textContent ?? "").length).toBeLessThanOrEqual(180);
@@ -745,7 +745,7 @@ describe("QueueSurface", () => {
     expect(preview?.getAttribute("role")).toBe("note");
     expect(preview?.getAttribute("dir")).toBe("auto");
     const namedSummary = (preview?.getAttribute("aria-label") ?? "").replace(
-      /^Queued prompt 1 summary: /,
+      /^Queued prompt 1\u00a0summary: /,
       "",
     );
     expect(namedSummary).toContain(" … ");
@@ -753,7 +753,9 @@ describe("QueueSurface", () => {
     expect(visibleIdentity?.textContent).toBe("act trailing line.");
     expect(preview?.querySelector('[aria-hidden="true"]')?.textContent).toBe(preview?.textContent);
     expect(preview?.textContent).not.toBe(prompt);
-    expect(preview?.getAttribute("aria-label")).toBe(`Queued prompt 1 summary: ${namedSummary}`);
+    expect(preview?.getAttribute("aria-label")).toBe(
+      `Queued prompt 1\u00a0summary: ${namedSummary}`,
+    );
     expect(mounted.container.querySelector('[data-testid="queue-prompt-full-1"]')).toBeNull();
 
     const disclosure = mounted.container.querySelector(
@@ -773,11 +775,13 @@ describe("QueueSurface", () => {
     expect(full?.classList.contains("overflow-auto")).toBe(true);
     expect(full?.classList.contains("whitespace-pre-wrap")).toBe(true);
     expect(full?.classList.contains("break-all")).toBe(true);
-    expect(mounted.container.textContent).toContain("Full content for queued prompt 1 shown.");
+    expect(mounted.container.textContent).toContain("Full content for queued prompt 1\u00a0shown.");
 
     await click(disclosure);
     expect(mounted.container.querySelector('[data-testid="queue-prompt-full-1"]')).toBeNull();
-    expect(mounted.container.textContent).toContain("Full content for queued prompt 1 hidden.");
+    expect(mounted.container.textContent).toContain(
+      "Full content for queued prompt 1\u00a0hidden.",
+    );
   });
 
   test("backs off whole graphemes at both preview cuts and both strict bounds", async () => {
@@ -819,12 +823,14 @@ describe("QueueSurface", () => {
     await click(mounted.container.querySelector('button[aria-expanded="false"]'));
     const preview = mounted.container.querySelector('[data-testid="queue-prompt-preview-1"]');
     const namedSummary = (preview?.getAttribute("aria-label") ?? "").replace(
-      /^Queued prompt 1 summary: /,
+      /^Queued prompt 1\u00a0summary: /,
       "",
     );
     expect(namedSummary).toContain("�");
     expect(isWellFormedUnicode(namedSummary)).toBe(true);
-    expect(preview?.getAttribute("aria-label")).toBe(`Queued prompt 1 summary: ${namedSummary}`);
+    expect(preview?.getAttribute("aria-label")).toBe(
+      `Queued prompt 1\u00a0summary: ${namedSummary}`,
+    );
 
     await click(
       mounted.container.querySelector('button[aria-label="Show full content for queued prompt 1"]'),
@@ -929,7 +935,7 @@ describe("QueueSurface", () => {
     await click(mounted.container.querySelector('button[aria-expanded="false"]'));
     const preview = mounted.container.querySelector('[data-testid="queue-prompt-preview-1"]');
     const namedSummary = (preview?.getAttribute("aria-label") ?? "").replace(
-      /^Queued prompt 1 summary: /,
+      /^Queued prompt 1\u00a0summary: /,
       "",
     );
     expect(namedSummary).toMatch(/^Content omitted at safe boundary · ref [0-9A-F]{8}$/);
@@ -992,7 +998,7 @@ describe("QueueSurface", () => {
       />,
     );
     const collapsedToggle = mounted.container.querySelector(
-      'button[aria-label="6 queued prompts"]',
+      'button[aria-label="6\u00a0queued prompts"]',
     );
     const collapsedVisual = mounted.container.querySelector(
       '[data-testid="queue-collapsed-preview"]',
@@ -1013,7 +1019,9 @@ describe("QueueSurface", () => {
         `[data-testid="queue-prompt-preview-${ordinal}"]`,
       );
       expect(preview?.getAttribute("aria-label")).toMatch(
-        new RegExp(`^Queued prompt ${ordinal} summary: Content omitted at safe boundary · ref `),
+        new RegExp(
+          `^Queued prompt ${ordinal}\u00a0summary: Content omitted at safe boundary · ref `,
+        ),
       );
       expect(preview?.textContent).toMatch(/^Omitted · [0-9A-F]{8}$/);
       expect(
@@ -1067,9 +1075,9 @@ describe("QueueSurface", () => {
       '[data-testid^="queue-prompt-preview-"]',
     )) {
       const label = preview.getAttribute("aria-label") ?? "";
-      expect(label).toContain(" summary: ");
+      expect(label).toContain("\u00a0summary: ");
       expect(label.length).toBeLessThan(410);
-      const summary = label.replace(/^Queued prompt \d+ summary: /, "");
+      const summary = label.replace(/^Queued prompt \d+\u00a0summary: /, "");
       expect(Array.from(summary).length).toBeLessThanOrEqual(360);
       expect(summary).toContain("😀 … ");
       expect(summary.endsWith(`${String(index + 1).padStart(3, "0")} 😀`)).toBe(true);
@@ -1155,7 +1163,7 @@ describe("QueueSurface", () => {
     expect(status?.getAttribute("role")).toBe("status");
     expect(status?.textContent).toContain("Stopping previous attempt…");
     expect(status?.textContent).toContain("Queued work is saved and starts automatically.");
-    expect(mounted.container.textContent).toContain("2 queued prompts");
+    expect(mounted.container.textContent).toContain("2\u00a0queued prompts");
   });
 
   test("explains that Pause keeps queued work inert while physical cancellation settles", async () => {
