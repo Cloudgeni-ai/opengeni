@@ -45,6 +45,7 @@ export {
   listExhaustedScheduledTasks,
   retireExhaustedScheduledTask,
   listScheduledTaskScheduleReconciliations,
+  enqueueScheduledTaskScheduleReconciliation,
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
