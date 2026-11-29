@@ -43,7 +43,7 @@ test("with little room above the keyboard it takes at most half of it", () => {
   ).toBe(16 + 6 * 22);
 });
 
-test("an empty field is pinned to one line", () => {
+test("an empty field is pinned to one line for a one-line placeholder", () => {
   expect(composerFieldSize({ ...stacked, hasText: false, windowHeight: 844 }).height).toBe(40);
   expect(
     composerFieldSize({ line: 22, padding: 14, minHeight: 36, hasText: false, windowHeight: 844 })
@@ -52,4 +52,22 @@ test("an empty field is pinned to one line", () => {
   expect(
     composerFieldSize({ ...stacked, line: 44, hasText: false, windowHeight: 844 }).height,
   ).toBe(60);
+});
+
+test("an empty field shows a placeholder that wraps at a large text size, up to its maximum", () => {
+  // AX5 on an iPhone SE: the placeholder wraps to three lines and all three show.
+  const line = Math.ceil(22 * 3.12);
+  expect(
+    composerFieldSize({ ...stacked, line, hasText: false, placeholderLines: 3, windowHeight: 667 })
+      .height,
+  ).toBe(16 + 3 * line);
+  // Never taller than the field could grow with text.
+  const capped = composerFieldSize({
+    ...stacked,
+    line,
+    hasText: false,
+    placeholderLines: 9,
+    windowHeight: 667,
+  });
+  expect(capped.height).toBe(capped.maxHeight);
 });
