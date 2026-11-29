@@ -61,6 +61,7 @@ const testFiles =
         "./test/e2e/timeline-scroll.browser.e2e.ts",
         "./test/e2e/timeline-exchange-fold.browser.e2e.ts",
         "./test/e2e/timeline-tip-follow.browser.e2e.ts",
+        "./test/e2e/approval-room.browser.e2e.ts",
         "./test/e2e/usage-allowances.browser.e2e.ts",
         "./test/e2e/user-message-disclosure.browser.e2e.ts",
         "./test/e2e/workspace-switcher-trigger.browser.e2e.ts",

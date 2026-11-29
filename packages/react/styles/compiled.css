@@ -1407,6 +1407,9 @@
 :where(.og-root).mr-auto,:where(.og-root) .mr-auto {
     margin-right: auto;
   }
+:where(.og-root).-mb-2,:where(.og-root) .-mb-2 {
+    margin-bottom: calc(var(--spacing) * -2);
+  }
 :where(.og-root).mb-0,:where(.og-root) .mb-0 {
     margin-bottom: calc(var(--spacing) * 0);
   }

@@ -826,8 +826,11 @@ function ConversationView({
           <>
             <div
               // Above the timeline's floating navigation, which may never paint
-              // over a decision card.
-              className="relative z-20 min-h-0 max-h-[40%] shrink-0 overflow-y-auto empty:hidden"
+              // over a decision card. As tall as its content, up to all the
+              // room above the composer: the timeline gives way first, then an
+              // approval card's facts scroll between its title and buttons.
+              // Anything else that cannot give up height scrolls here.
+              className="relative z-20 flex min-h-0 flex-col overflow-y-auto empty:hidden"
               data-og-conversation-inputs=""
             >
               {approvals.length > 0 && !terminal ? (
@@ -854,7 +857,7 @@ function ConversationView({
                 />
               ) : null}
               <ProviderRecoveryNotice
-                className="mx-auto max-w-3xl px-1"
+                className="mx-auto w-full max-w-3xl px-1"
                 recovery={providerRecovery}
               />
               {/* Links in agent questions resolve like links in its replies. */}

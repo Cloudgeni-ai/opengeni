@@ -8,6 +8,8 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 import {
+  createContext,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -107,6 +109,18 @@ function StatusIcon({ status, busy }: { status: ToolReviewStatus; busy?: boolean
   return <CircleSlashIcon aria-hidden="true" className={className} />;
 }
 
+const ReviewFit = createContext(false);
+
+/**
+ * Inside it, a review card fits the height its container gives it. The card is
+ * as tall as its review, and when that would not fit, only the review's facts
+ * scroll: the title and the buttons stay in view. Without a bounded container
+ * (the timeline) nothing changes.
+ */
+export function FitReviewsToRoom({ children }: { children: ReactNode }) {
+  return <ReviewFit.Provider value>{children}</ReviewFit.Provider>;
+}
+
 /** Card chrome shared by the review, its loading state and its load failure. */
 export function ToolReviewFrame({
   tone,
@@ -133,12 +147,14 @@ export function ToolReviewFrame({
   bare?: boolean | undefined;
 } & Omit<HTMLAttributes<HTMLElement>, "title">) {
   const waiting = tone === "waiting";
+  const fit = useContext(ReviewFit) && !bare;
   return (
     <article
       aria-labelledby={titleId}
       {...rest}
       className={cn(
         "min-w-0 text-og-fg",
+        fit && "flex min-h-0 flex-col",
         !bare &&
           (waiting
             ? decisionCardClass
@@ -149,6 +165,7 @@ export function ToolReviewFrame({
       <header
         className={cn(
           "flex min-w-0 items-start gap-3",
+          fit && "shrink-0",
           bare ? "pb-1" : cn(decisionCardPad, "pt-4", !children && !footer && "pb-4"),
         )}
       >
@@ -192,13 +209,24 @@ export function ToolReviewFrame({
       </header>
       {children ? (
         <div
-          className={cn("min-w-0", bare ? "pt-2" : cn(decisionCardPad, "pt-3", !footer && "pb-4"))}
+          className={cn(
+            "min-w-0",
+            fit && "min-h-0 overflow-y-auto overscroll-contain",
+            bare ? "pt-2" : cn(decisionCardPad, "pt-3", !footer && "pb-4"),
+          )}
+          data-og-review-body=""
         >
           {children}
         </div>
       ) : null}
       {footer ? (
-        <footer className={cn("min-w-0", bare ? "pt-3" : cn(decisionCardPad, "pb-4 pt-4"))}>
+        <footer
+          className={cn(
+            "min-w-0",
+            fit && "shrink-0",
+            bare ? "pt-3" : cn(decisionCardPad, "pb-4 pt-4"),
+          )}
+        >
           {footer}
         </footer>
       ) : null}
