@@ -451,6 +451,12 @@ deployment's own OpenAI/Azure credentials. The endpoint is part of each model's
 definition version, so an accepted turn never silently moves to another
 resource.
 
+**Embeddings models.** An OpenAI embedding model or Azure embeddings deployment
+is added the same way with `kind: "embedding"` on the custom model. It is
+checked with an embeddings request instead of a Responses call, serves only
+[`POST /v1/workspaces/:id/embeddings`](embeddings.md), and is never offered to
+agents, chat completions or model pickers.
+
 **Microsoft Entra ID sign-in (Azure OpenAI only).** Azure resources that turn
 key authentication off (`disableLocalAuth`) accept only Entra ID bearer tokens,
 so the Azure connection has an `authMethod`:

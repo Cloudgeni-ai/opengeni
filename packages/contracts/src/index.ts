@@ -4024,8 +4024,21 @@ export const WorkspaceOpperCustomModelsResponse = /* @__PURE__ */ defineSchema((
 );
 export type WorkspaceOpperCustomModelsResponse = z.infer<typeof WorkspaceOpperCustomModelsResponse>;
 
-export const CreateOrganizationProviderCustomModelRequest =
-  CreateWorkspaceGatewayCustomModelRequest;
+/** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
+export const OrganizationCustomModelKind = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["chat", "embedding"]),
+);
+export type OrganizationCustomModelKind = z.infer<typeof OrganizationCustomModelKind>;
+export const CreateOrganizationProviderCustomModelRequest = /* @__PURE__ */ defineSchema(() =>
+  CreateWorkspaceGatewayCustomModelRequest.extend({
+    /**
+     * Defaults to `chat`. `embedding` (OpenAI and Azure OpenAI only) adds an
+     * embeddings model or deployment that serves the embeddings endpoint and
+     * is never offered to agents or chat completions.
+     */
+    kind: OrganizationCustomModelKind.optional(),
+  }),
+);
 export type CreateOrganizationProviderCustomModelRequest = z.infer<
   typeof CreateOrganizationProviderCustomModelRequest
 >;
@@ -4076,6 +4089,8 @@ export type ConnectedModelListPrice = z.infer<typeof ConnectedModelListPrice>;
 
 export const OrganizationProviderCustomModel = /* @__PURE__ */ defineSchema(() =>
   WorkspaceGatewayCustomModel.extend({
+    /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
+    kind: OrganizationCustomModelKind.optional(),
     /**
      * OpenAI, Azure OpenAI and OpenAI-compatible models only (their providers
      * report no cost): the price the model was given, or null.

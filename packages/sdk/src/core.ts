@@ -1,6 +1,8 @@
 export type {
   ModelDecisionRequest,
   ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
   DecisionQuestion,
   DecisionResult,
   DecisionUsage,

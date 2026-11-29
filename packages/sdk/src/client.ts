@@ -8,6 +8,8 @@ import type {
   DecisionQuestion,
   ModelDecisionRequest,
   ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
 } from "@opengeni/contracts";
 import type { AppServerRun, AppServerStatus } from "@opengeni/contracts";
 import type {
@@ -1735,6 +1737,26 @@ export class OpenGeniClient {
     return this.requestJson(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/decisions`,
+      request,
+      {},
+      options,
+    );
+  }
+
+  /**
+   * OpenAI-compatible embeddings on an organization OpenAI or Azure OpenAI
+   * embedding model (for example `organization-azure-openai/<deployment>`).
+   * The answer is the provider's, unchanged: `data[i].embedding` is a float
+   * array, or a base64 string with `encoding_format: "base64"`.
+   */
+  async embed(
+    workspaceId: string,
+    request: ModelEmbeddingRequest,
+    options?: OpenGeniRequestOptions,
+  ): Promise<ModelEmbeddingResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/embeddings`,
       request,
       {},
       options,

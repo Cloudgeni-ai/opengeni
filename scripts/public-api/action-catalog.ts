@@ -40,6 +40,11 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     pattern: /^\/v1\/workspaces\/:workspaceId\/decisions$/,
     reason: "stateless product inference API; agents use the internal configured decision model",
   },
+  {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/embeddings$/,
+    reason:
+      "stateless product inference API for a product's own embeddings; not an action a person takes",
+  },
   { pattern: /^\/v1\/auth\//, reason: "Opengeni sign-in itself" },
   {
     pattern: /^\/v1\/site-auth\//,

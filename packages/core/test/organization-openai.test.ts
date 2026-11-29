@@ -207,4 +207,44 @@ describe("organization OpenAI model check", () => {
     ).rejects.toMatchObject({ status: 422, message: "Enter the exact OpenAI model ID." });
     expect(calls).toBe(0);
   });
+
+  test("an embedding model is checked with a one-word embeddings request", async () => {
+    const requests: Array<{ url: string; init: RequestInit }> = [];
+    const respond = (body: unknown) =>
+      (async (requested: string, request: RequestInit) => {
+        requests.push({ url: requested, init: request });
+        return Response.json(body);
+      }) as typeof fetch;
+    await expect(
+      verifyOrganizationDirectModel(
+        {
+          provider: "azure_openai",
+          model: "emb-large",
+          endpoint: "https://contoso.openai.azure.com",
+        },
+        "azure-org-key",
+        respond({
+          object: "list",
+          data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2] }],
+          model: "text-embedding-3-large",
+        }),
+        "embedding",
+      ),
+    ).resolves.toEqual({ reportedModel: "text-embedding-3-large" });
+    expect(requests[0]!.url).toBe("https://contoso.openai.azure.com/openai/v1/embeddings");
+    expect(new Headers(requests[0]!.init.headers).get("api-key")).toBe("azure-org-key");
+    expect(JSON.parse(requests[0]!.init.body as string)).toEqual({
+      model: "emb-large",
+      input: "OK",
+    });
+    // A chat answer is not an embeddings answer.
+    await expect(
+      verifyOrganizationDirectModel(
+        { provider: "openai", model: "gpt-6-sol" },
+        "openai-org-key",
+        respond({ status: "completed" }),
+        "embedding",
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+  });
 });

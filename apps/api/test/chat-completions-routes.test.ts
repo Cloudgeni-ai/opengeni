@@ -43,6 +43,9 @@ function fakeService(behavior: Behavior = async () => OUTPUT) {
       calls.push(input);
       return await behavior(input);
     },
+    embed: async () => {
+      throw new Error("embeddings are not used here");
+    },
   };
   return { service, calls };
 }
