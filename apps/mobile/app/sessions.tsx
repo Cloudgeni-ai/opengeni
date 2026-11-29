@@ -247,7 +247,7 @@ function Sessions() {
             backgroundColor: c["surface-1"],
           }}
         >
-          <Icon name="search" size={14} color={c["fg-subtle"]} />
+          <Icon scaleWithText name="search" size={14} color={c["fg-subtle"]} />
           <TextInput
             accessibilityLabel="Search chats in all workspaces"
             value={query}
@@ -468,11 +468,11 @@ function RailRow(props: { icon: "zap"; label: string; onPress: () => void }) {
         backgroundColor: pressed ? c.hover : "transparent",
       })}
     >
-      <Icon name={props.icon} size={16} color={c["fg-muted"]} />
+      <Icon scaleWithText name={props.icon} size={16} color={c["fg-muted"]} />
       <Text style={{ ...fontStyle(theme, 500), flex: 1, fontSize: 15, color: c.fg }}>
         {props.label}
       </Text>
-      <Icon name="chevron-right" size={14} color={c["fg-subtle"]} />
+      <Icon scaleWithText name="chevron-right" size={14} color={c["fg-subtle"]} />
     </Pressable>
   );
 }
@@ -508,7 +508,7 @@ function SectionHeader(props: {
           client={props.client}
         />
       ) : (
-        <Icon name={props.icon} size={13} color={c["fg-subtle"]} />
+        <Icon scaleWithText name={props.icon} size={13} color={c["fg-subtle"]} />
       )}
       <Text
         accessibilityRole="header"

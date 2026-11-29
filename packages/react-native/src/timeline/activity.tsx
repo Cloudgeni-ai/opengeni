@@ -258,7 +258,7 @@ function ToolBodyView({ body }: { body: ToolBody }) {
           {keyedResults(body.results).map(({ key, result }) => (
             <View key={key} style={{ flexDirection: "row", gap: 10 }}>
               <View style={{ marginTop: scaled(3) }}>
-                <Icon name="globe" size={scaled(14)} color={theme.colors["fg-subtle"]} />
+                <Icon name="globe" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text
@@ -694,7 +694,8 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
       <View style={{ marginTop: scaled(3) }}>
         <Icon
           name="bot"
-          size={scaled(14)}
+          size={14}
+          scaleWithText
           color={failed ? theme.colors["status-failed"] : theme.colors.accent}
         />
       </View>
@@ -744,7 +745,7 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
       ) : cancelled ? (
         <Chip chip={{ tone: "interrupted", text: "interrupted" }} />
       ) : deepLink ? (
-        <Icon name="chevron-right" size={scaled(14)} color={theme.colors["fg-subtle"]} />
+        <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
       ) : null}
     </View>
   );
@@ -777,7 +778,12 @@ function ActivityNoteRow({ item }: { item: AgentMessageItem }) {
     >
       <View style={{ width: scaled(14) }} />
       <View style={{ marginTop: scaled(4) }}>
-        <Icon name="message-square-text" size={scaled(14)} color={theme.colors["fg-subtle"]} />
+        <Icon
+          name="message-square-text"
+          size={14}
+          scaleWithText
+          color={theme.colors["fg-subtle"]}
+        />
       </View>
       <View
         testID={annotationSourceTestId(item.annotationSource?.eventId)}

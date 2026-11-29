@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { Platform, type TextStyle } from "react-native";
+import { Platform, useWindowDimensions, type TextStyle } from "react-native";
 import { webColorsDark, webColorsLight, webLengths } from "../ui/web-tokens.gen";
 import { textFieldSelectionColors } from "./composer-state";
 
@@ -126,6 +126,24 @@ export const BAR_MAX_FONT_SCALE = 1.2;
  * times), so a heading never pushes the content under it off the screen.
  */
 export const HEADING_MAX_FONT_SCALE = 2;
+
+/**
+ * The text-size multiplier where accessibility sizes begin: iOS's largest
+ * ordinary size is about 1.35 and its first accessibility size about 1.8;
+ * Android's largest is 2.
+ */
+export const ACCESSIBILITY_FONT_SCALE = 1.5;
+
+/**
+ * The line limit for a meaningful one-line label (a title, a name, a model,
+ * a chip): `lines` at ordinary text sizes, and none at accessibility sizes,
+ * where the label wraps instead of being cut off mid-word. Excerpts (a
+ * message preview, a command, a path) keep their limit.
+ */
+export function useLabelLines(lines = 1): number | undefined {
+  const { fontScale } = useWindowDimensions();
+  return fontScale >= ACCESSIBILITY_FONT_SCALE ? undefined : lines;
+}
 
 /** Text style for a web weight, resolving host font families when supplied. */
 export function fontStyle(

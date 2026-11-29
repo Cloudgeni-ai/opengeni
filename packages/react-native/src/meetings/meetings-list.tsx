@@ -51,6 +51,7 @@ import {
   useMeetingRecorder,
   type MeetingRecorder,
 } from "./recorder";
+import { LabelText } from "../timeline/label-text";
 
 export type MeetingsListProps = {
   /** The SDK client. The `OpenGeniProvider`'s client otherwise. */
@@ -343,8 +344,8 @@ function MeetingRow(props: {
       })}
     >
       <View style={{ flex: 1, gap: 3 }}>
-        <Text
-          numberOfLines={2}
+        <LabelText
+          lines={2}
           style={{
             ...fontStyle(theme, 500),
             fontSize: 15,
@@ -353,13 +354,13 @@ function MeetingRow(props: {
           }}
         >
           {meetingTitle(recording, msg)}
-        </Text>
+        </LabelText>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           {recording.visibility === "private" ? (
-            <Icon name="lock" size={11} color={c["fg-subtle"]} />
+            <Icon scaleWithText name="lock" size={11} color={c["fg-subtle"]} />
           ) : null}
-          <Text
-            numberOfLines={2}
+          <LabelText
+            lines={2}
             style={{
               ...fontStyle(theme),
               fontSize: 13,
@@ -368,7 +369,7 @@ function MeetingRow(props: {
             }}
           >
             {facts.join(" · ")}
-          </Text>
+          </LabelText>
         </View>
       </View>
       {props.live ? (
@@ -380,7 +381,7 @@ function MeetingRow(props: {
           spinning={status.tone === "progress"}
         />
       ) : null}
-      <Icon name="chevron-right" size={14} color={c["fg-subtle"]} />
+      <Icon scaleWithText name="chevron-right" size={14} color={c["fg-subtle"]} />
     </Pressable>
   );
 }

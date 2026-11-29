@@ -42,6 +42,7 @@ export {
   useNativeInbox,
   type NativeInboxClient,
 } from "./inbox-state";
+import { LabelText } from "./label-text";
 
 const KIND_ICON: Record<InboxEntry["kind"], NativeIconName> = {
   question: "message-circle-question",
@@ -110,12 +111,11 @@ function NotificationContent({ item }: { item: InboxEntry }) {
   return (
     <>
       {item.subtitle ? (
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 20, color: c["fg-subtle"] }}
         >
           {item.subtitle}
-        </Text>
+        </LabelText>
       ) : null}
       {blocks.length > 0 ? (
         <View style={{ gap: 6, marginTop: 2 }}>
@@ -155,8 +155,7 @@ function NotificationContent({ item }: { item: InboxEntry }) {
         <View style={{ marginTop: 8, gap: 2 }}>
           {item.facts.map((fact) => (
             <View key={fact.label} style={{ flexDirection: "row", gap: 16 }}>
-              <Text
-                numberOfLines={1}
+              <LabelText
                 style={{
                   ...fontStyle(theme),
                   width: labelWidth,
@@ -166,9 +165,8 @@ function NotificationContent({ item }: { item: InboxEntry }) {
                 }}
               >
                 {fact.label}
-              </Text>
-              <Text
-                numberOfLines={1}
+              </LabelText>
+              <LabelText
                 style={{
                   ...fontStyle(theme),
                   flex: 1,
@@ -179,7 +177,7 @@ function NotificationContent({ item }: { item: InboxEntry }) {
                 }}
               >
                 {fact.value}
-              </Text>
+              </LabelText>
             </View>
           ))}
         </View>
@@ -838,12 +836,12 @@ export function NativeInboxList({
               ) : null}
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text
-                numberOfLines={2}
+              <LabelText
+                lines={2}
                 style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}
               >
                 {item.title}
-              </Text>
+              </LabelText>
               {item.kind === "notification" ? (
                 <NotificationContent item={item} />
               ) : item.kind === "reply" && item.body ? (
@@ -860,8 +858,7 @@ export function NativeInboxList({
                 </Text>
               ) : null}
               <View style={{ flexDirection: "row", marginTop: 2 }}>
-                <Text
-                  numberOfLines={1}
+                <LabelText
                   style={{
                     ...fontStyle(theme),
                     flexShrink: 1,
@@ -871,9 +868,8 @@ export function NativeInboxList({
                   }}
                 >
                   {meta(item)}
-                </Text>
-                <Text
-                  numberOfLines={1}
+                </LabelText>
+                <LabelText
                   style={{
                     ...fontStyle(theme),
                     fontSize: 12,
@@ -882,7 +878,7 @@ export function NativeInboxList({
                   }}
                 >
                   {` · ${when(t, item)}`}
-                </Text>
+                </LabelText>
               </View>
               {rowActions ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>

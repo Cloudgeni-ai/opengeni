@@ -21,14 +21,18 @@ export {
   TermBlock,
   withAlpha,
 } from "./primitives";
-export { Icon } from "./icon";
+export { Icon, useTextScale } from "./icon";
 export type { NativeIconName } from "./icon";
+export { MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP, touchTargetSlop } from "./touch-target";
+export { LabelText } from "./label-text";
 export {
+  ACCESSIBILITY_FONT_SCALE,
   BAR_MAX_FONT_SCALE,
   createNativeTimelineTheme,
   fontStyle,
   HEADING_MAX_FONT_SCALE,
   NativeTimelineThemeProvider,
+  useLabelLines,
   useNativeTimelineTheme,
 } from "./theme";
 export type {

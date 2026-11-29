@@ -20,6 +20,8 @@ import { Icon, type NativeIconName } from "./icon";
 import { ModelMark } from "./session-list";
 import { BottomSheet } from "./sheet";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
+import { LabelText } from "./label-text";
+import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The web composer's model menu as a native sheet: search, payment groups with
@@ -66,8 +68,8 @@ function GroupMark(props: {
   if (props.icon === null) return null;
   if (props.icon !== undefined) return <>{props.icon}</>;
   const model = GROUP_MARK_MODEL[props.billingClass];
-  if (model) return <ModelMark model={model} size={14} color={props.color} />;
-  return <Icon name={GROUP_ICON[props.billingClass]} size={14} color={props.color} />;
+  if (model) return <ModelMark model={model} size={14} color={props.color} scaleWithText />;
+  return <Icon scaleWithText name={GROUP_ICON[props.billingClass]} size={14} color={props.color} />;
 }
 
 export function ModelPickerSheet(props: ModelPickerSheetProps) {
@@ -140,7 +142,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
             backgroundColor: c["surface-2"],
           }}
         >
-          <Icon name="search" size={16} color={c["fg-subtle"]} />
+          <Icon scaleWithText name="search" size={16} color={c["fg-subtle"]} />
           <TextInput
             {...textFieldColors}
             accessibilityLabel={messages.searchLabel}
@@ -279,16 +281,14 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
                       })}
                     >
                       {props.collapseScopes === false ? null : (
-                        <ModelMark model={row.id} size={18} color={c["fg-muted"]} />
+                        <ModelMark model={row.id} size={18} color={c["fg-muted"]} scaleWithText />
                       )}
                       <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text numberOfLines={1} style={label}>
-                          {row.label}
-                        </Text>
+                        <LabelText style={label}>{row.label}</LabelText>
                         {hint ? (
-                          <Text numberOfLines={2} style={muted}>
+                          <LabelText lines={2} style={muted}>
                             {hint}
-                          </Text>
+                          </LabelText>
                         ) : null}
                       </View>
                       {row.catalog.cost === "free" ? (
@@ -306,7 +306,9 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
                           {messages.free}
                         </Text>
                       ) : null}
-                      {row.id === props.model ? <Icon name="check" size={18} color={c.fg} /> : null}
+                      {row.id === props.model ? (
+                        <Icon scaleWithText name="check" size={18} color={c.fg} />
+                      ) : null}
                     </Pressable>
                   );
                 })}
@@ -362,6 +364,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
                   )}
                   {thinking.showFast ? (
                     <Pressable
+                      hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 36)}
                       accessibilityRole="switch"
                       accessibilityLabel={`${messages.fast}, ${messages.fastRateHint}`}
                       accessibilityState={{
@@ -386,6 +389,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
                       })}
                     >
                       <Icon
+                        scaleWithText
                         name="zap"
                         size={14}
                         color={c["fg-muted"]}
@@ -489,6 +493,7 @@ function SegmentedChoice<T extends string>(props: {
         const color = checked ? c.fg : c["fg-muted"];
         return (
           <Pressable
+            hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 36)}
             key={option.id}
             accessibilityRole="radio"
             accessibilityLabel={option.accessibilityLabel}
@@ -519,11 +524,17 @@ function SegmentedChoice<T extends string>(props: {
             }}
           >
             {option.icon ? (
-              <Icon name={option.icon} size={13} color={color} fill={checked ? color : undefined} />
+              <Icon
+                scaleWithText
+                name={option.icon}
+                size={13}
+                color={color}
+                fill={checked ? color : undefined}
+              />
             ) : null}
-            <Text numberOfLines={1} style={{ ...fontStyle(theme), fontSize: 13, color }}>
+            <LabelText style={{ ...fontStyle(theme), fontSize: 13, color }}>
               {option.label}
-            </Text>
+            </LabelText>
           </Pressable>
         );
       })}

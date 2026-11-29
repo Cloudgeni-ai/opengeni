@@ -81,6 +81,7 @@ import {
   McpQuestionFields,
   type McpQuestionDraft,
 } from "./mcp-question";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    Decision surfaces: the web HumanInputForm (one question at a time, choice
@@ -1230,13 +1231,11 @@ export function ApprovalStrip({
                             borderColor: c.border,
                           }}
                         >
-                          <Text numberOfLines={1} style={{ ...body, color: c.fg }}>
-                            {sample.title}
-                          </Text>
+                          <LabelText style={{ ...body, color: c.fg }}>{sample.title}</LabelText>
                           {sample.subtitle ? (
-                            <Text numberOfLines={1} style={{ ...small, color: c["fg-muted"] }}>
+                            <LabelText style={{ ...small, color: c["fg-muted"] }}>
                               {sample.subtitle}
-                            </Text>
+                            </LabelText>
                           ) : null}
                         </View>
                       ))}

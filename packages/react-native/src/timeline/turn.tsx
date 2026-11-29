@@ -299,7 +299,7 @@ export function TurnSummary({
       })}
     >
       <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-        <Icon name="chevron-right" size={scaled(14)} color={theme.colors["fg-subtle"]} />
+        <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
       </View>
       {/* The host's own mark leads the live row; decorative, the words say it. */}
       {renderLiveMark && liveMarkState ? (
@@ -322,9 +322,14 @@ export function TurnSummary({
           }}
         >
           {outcome === "failed" ? (
-            <Icon name="triangle-alert" size={scaled(12)} color={theme.colors["status-failed"]} />
+            <Icon
+              name="triangle-alert"
+              size={12}
+              scaleWithText
+              color={theme.colors["status-failed"]}
+            />
           ) : outcome === "cancelled" ? (
-            <Icon name="circle-slash" size={scaled(12)} color={theme.colors["fg-subtle"]} />
+            <Icon name="circle-slash" size={12} scaleWithText color={theme.colors["fg-subtle"]} />
           ) : (
             <PulseDot color={theme.colors["fg-subtle"]} />
           )}
@@ -365,7 +370,7 @@ export function TurnSummary({
         />
       ) : null}
       {status && status.kind !== "worked" && (contextCompactionCount ?? 0) > 0 ? (
-        <Icon name="shrink" size={scaled(14)} color={theme.colors["fg-muted"]} />
+        <Icon name="shrink" size={14} scaleWithText color={theme.colors["fg-muted"]} />
       ) : null}
     </Pressable>
   );

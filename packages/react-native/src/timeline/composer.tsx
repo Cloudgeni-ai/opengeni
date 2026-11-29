@@ -34,7 +34,13 @@ import Animated, { useAnimatedKeyboard, useAnimatedStyle } from "react-native-re
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
-import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
+import {
+  ACCESSIBILITY_FONT_SCALE,
+  fontStyle,
+  useLabelLines,
+  useNativeTimelineTheme,
+  useTextFieldSelectionColors,
+} from "./theme";
 import type { NativeVoiceInput } from "../voice-input";
 import type { NativePickedFile } from "../adapters";
 import { useNativeTimelineMessages, type NativeTimelineMessages } from "./messages";
@@ -381,7 +387,7 @@ export function SessionComposer(props: SessionComposerProps) {
               paddingTop: 10,
             }}
           >
-            <Icon name="circle-alert" size={14} color={c["status-failed"]} />
+            <Icon scaleWithText name="circle-alert" size={14} color={c["status-failed"]} />
             <Text
               style={{
                 ...fontStyle(theme),
@@ -393,7 +399,7 @@ export function SessionComposer(props: SessionComposerProps) {
             >
               {voice.error}
             </Text>
-            <Icon name="x" size={14} color={c["fg-subtle"]} />
+            <Icon scaleWithText name="x" size={14} color={c["fg-subtle"]} />
           </Pressable>
         ) : null}
         {capturing && voice ? (
@@ -419,6 +425,17 @@ export function SessionComposer(props: SessionComposerProps) {
         ) : (
           <>
             {field(false)}
+            {props.options && fontScale >= ACCESSIBILITY_FONT_SCALE ? (
+              // At accessibility text sizes the options (the model pill) get
+              // their own line above the toolbar, so the model's whole name
+              // shows instead of a few letters beside the buttons.
+              <View
+                testID="composer-options-line"
+                style={{ flexDirection: "row", paddingHorizontal: 6, minWidth: 0 }}
+              >
+                {props.options}
+              </View>
+            ) : null}
             <View
               style={{
                 flexDirection: "row",
@@ -432,7 +449,7 @@ export function SessionComposer(props: SessionComposerProps) {
             >
               {leading ? <ToolbarRow>{leading}</ToolbarRow> : null}
               <View style={{ flex: 1, flexDirection: "row", alignItems: "center", minWidth: 0 }}>
-                {props.options}
+                {fontScale >= ACCESSIBILITY_FONT_SCALE ? null : props.options}
               </View>
               <AlternateSendAction {...props} messages={messages} />
               <TrailingAction {...props} messages={messages} />
@@ -647,7 +664,7 @@ function SavedRecordingStrip({ voice }: { voice: NativeVoiceInput }) {
   return (
     <View style={{ gap: 6, paddingHorizontal: 16, paddingTop: 10 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-        <Icon name="audio-lines" size={14} color={c["status-waiting"]} />
+        <Icon scaleWithText name="audio-lines" size={14} color={c["status-waiting"]} />
         <Text
           accessibilityLiveRegion="polite"
           style={{ ...fontStyle(theme), flex: 1, fontSize: 13, lineHeight: 18, color: c.fg }}
@@ -968,6 +985,10 @@ export function ComposerPill({
 }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  // At accessibility text sizes the pill has its own line (SessionComposer)
+  // and its name and detail wrap as one label instead of being cut off.
+  const lines = useLabelLines();
+  const wraps = lines === undefined;
   const speedLabel = ultrafast
     ? t("native.timeline.composer.ultrafast")
     : fast
@@ -984,7 +1005,7 @@ export function ComposerPill({
         alignItems: "center",
         gap: 4,
         flexShrink: 1,
-        maxWidth: 260,
+        maxWidth: wraps ? undefined : 260,
         minHeight: 44,
         paddingHorizontal: 8,
         borderRadius: 999,
@@ -993,7 +1014,7 @@ export function ComposerPill({
     >
       {leading}
       <Text
-        numberOfLines={1}
+        numberOfLines={lines}
         style={{
           ...fontStyle(theme, 500),
           fontSize: theme.size.sm,
@@ -1002,8 +1023,11 @@ export function ComposerPill({
         }}
       >
         {label}
+        {wraps && detail ? (
+          <Text style={{ color: theme.colors["fg-muted"] }}>{` ${detail}`}</Text>
+        ) : null}
       </Text>
-      {detail ? (
+      {detail && !wraps ? (
         <Text
           numberOfLines={1}
           style={{
@@ -1017,12 +1041,12 @@ export function ComposerPill({
         </Text>
       ) : null}
       {fast || ultrafast ? (
-        <Icon name="zap" size={13} color={theme.colors.fg} fill={theme.colors.fg} />
+        <Icon scaleWithText name="zap" size={13} color={theme.colors.fg} fill={theme.colors.fg} />
       ) : null}
       {ultrafast ? (
-        <Icon name="zap" size={13} color={theme.colors.fg} fill={theme.colors.fg} />
+        <Icon scaleWithText name="zap" size={13} color={theme.colors.fg} fill={theme.colors.fg} />
       ) : null}
-      <Icon name="chevron-down" size={12} color={theme.colors["fg-muted"]} />
+      <Icon scaleWithText name="chevron-down" size={12} color={theme.colors["fg-muted"]} />
     </Pressable>
   );
 }

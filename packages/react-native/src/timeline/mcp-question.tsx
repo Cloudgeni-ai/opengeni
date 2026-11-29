@@ -11,6 +11,7 @@ import { useOpenGeniText } from "@opengeni/react/messages";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Selector } from "./selector";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
+import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
 
 /*
  * An MCP server's question in the middle of a tool call, as native fields: the
@@ -165,6 +166,7 @@ function McpQuestionField({
     return (
       <View style={{ gap: 2 }}>
         <Pressable
+          hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 36)}
           accessibilityRole="checkbox"
           accessibilityLabel={label}
           accessibilityState={{ checked: value === true, disabled }}
@@ -195,6 +197,7 @@ function McpQuestionField({
           const checked = selected.includes(choice.value);
           return (
             <Pressable
+              hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 36)}
               key={choice.value}
               accessibilityRole={multi ? "checkbox" : "radio"}
               accessibilityLabel={choice.label}

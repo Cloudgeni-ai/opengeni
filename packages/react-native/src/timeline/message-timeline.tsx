@@ -131,6 +131,8 @@ import {
   type InlineInputFocus,
   type InlineInputNode,
 } from "./inline-input-focus";
+import { LabelText } from "./label-text";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /** Room kept above a focused card field, so its label and card stay in view. */
 const INLINE_INPUT_CONTEXT_PX = 96;
@@ -920,12 +922,12 @@ type GroupContext = {
 function WaitDetail({ text }: { text: string }) {
   const theme = useNativeTimelineTheme();
   return (
-    <Text
-      numberOfLines={2}
+    <LabelText
+      lines={2}
       style={{ ...fontStyle(theme), fontSize: theme.size.sm, color: theme.colors["fg-subtle"] }}
     >
       {text}
-    </Text>
+    </LabelText>
   );
 }
 
@@ -1220,9 +1222,14 @@ function AutomationRunRow({
         paddingHorizontal: 12,
       }}
     >
-      <Icon name={event ? "zap" : "calendar-clock"} size={14} color={theme.colors["fg-subtle"]} />
-      <Text
-        numberOfLines={2}
+      <Icon
+        scaleWithText
+        name={event ? "zap" : "calendar-clock"}
+        size={14}
+        color={theme.colors["fg-subtle"]}
+      />
+      <LabelText
+        lines={2}
         style={{
           ...fontStyle(theme),
           flexShrink: 1,
@@ -1232,7 +1239,7 @@ function AutomationRunRow({
         }}
       >
         {line}
-      </Text>
+      </LabelText>
     </View>
   );
 }
@@ -1260,6 +1267,7 @@ function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }
   if (item.recordedOutcome || item.retriedAttempt) {
     return (
       <Pressable
+        hitSlop={TEXT_CONTROL_SLOP}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen((value) => !value)}
@@ -1267,7 +1275,7 @@ function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-            <Icon name="chevron-right" size={14} color={c["fg-muted"]} />
+            <Icon scaleWithText name="chevron-right" size={14} color={c["fg-muted"]} />
           </View>
           {item.retriedAttempt ? (
             <View
@@ -1332,9 +1340,9 @@ function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }
         }}
       >
         {answered ? (
-          <Icon name="check" size={16} color={accent} />
+          <Icon scaleWithText name="check" size={16} color={accent} />
         ) : (
-          <Icon name="triangle-alert" size={16} color={accent} />
+          <Icon scaleWithText name="triangle-alert" size={16} color={accent} />
         )}
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
@@ -1347,11 +1355,11 @@ function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }
               accessibilityRole="button"
               accessibilityState={{ expanded: detailsOpen }}
               onPress={() => setDetailsOpen((value) => !value)}
-              hitSlop={8}
+              hitSlop={TEXT_CONTROL_SLOP}
               style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
             >
               <View style={{ transform: [{ rotate: detailsOpen ? "90deg" : "0deg" }] }}>
-                <Icon name="chevron-right" size={12} color={accent} />
+                <Icon scaleWithText name="chevron-right" size={12} color={accent} />
               </View>
               <Text style={{ ...fontStyle(theme, 500), fontSize: theme.size.sm, color: accent }}>
                 {item.details.label}
@@ -1410,8 +1418,7 @@ function SeparatorRow({ text, dot }: { text: string; dot?: string | undefined })
           style={{ width: 4, height: 4, borderRadius: 2, marginRight: -6, backgroundColor: dot }}
         />
       ) : null}
-      <Text
-        numberOfLines={1}
+      <LabelText
         style={{
           ...fontStyle(theme),
           maxWidth: "70%",
@@ -1420,7 +1427,7 @@ function SeparatorRow({ text, dot }: { text: string; dot?: string | undefined })
         }}
       >
         {text}
-      </Text>
+      </LabelText>
       <View style={{ height: 1, flex: 1, backgroundColor: theme.colors.border }} />
     </View>
   );
@@ -1529,7 +1536,7 @@ function CollapsibleUserText({ children }: { children: ReactNode }) {
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}
-          hitSlop={8}
+          hitSlop={TEXT_CONTROL_SLOP}
           onPress={() => setExpanded((value) => !value)}
           style={{ alignSelf: "flex-start", paddingTop: 6 }}
         >
@@ -1558,7 +1565,7 @@ function OlderHistoryRow({ loading, onPress }: { loading: boolean; onPress: () =
       {loading ? (
         <ActivityIndicator color={theme.colors["fg-muted"]} accessibilityLabel={m.loadingEarlier} />
       ) : (
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={onPress}>
+        <Pressable accessibilityRole="button" hitSlop={TEXT_CONTROL_SLOP} onPress={onPress}>
           <Text
             style={{
               ...fontStyle(theme, 500),
@@ -1590,7 +1597,7 @@ function UserMessageVoiceMarker({
       testID="user-message-voice"
       style={{ flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 6 }}
     >
-      <Icon name="audio-lines" size={14} color={theme.colors["fg-muted"]} />
+      <Icon scaleWithText name="audio-lines" size={14} color={theme.colors["fg-muted"]} />
       <Text
         style={{
           ...fontStyle(theme, 500),
@@ -1631,11 +1638,11 @@ function UserMessageVoiceContext({ context }: { context: string }) {
           releaseFollow();
           setOpen((value) => !value);
         }}
-        hitSlop={8}
+        hitSlop={TEXT_CONTROL_SLOP}
         style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
       >
         <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-          <Icon name="chevron-right" size={12} color={c["fg-muted"]} />
+          <Icon scaleWithText name="chevron-right" size={12} color={c["fg-muted"]} />
         </View>
         <Text style={{ ...fontStyle(theme), fontSize: theme.size.xs, color: c["fg-muted"] }}>
           {t("messageTimeline.voiceContextSent")}
@@ -1739,7 +1746,12 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           <View
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
           >
-            <Icon name="triangle-alert" size={14} color={theme.colors["status-failed"]} />
+            <Icon
+              scaleWithText
+              name="triangle-alert"
+              size={14}
+              color={theme.colors["status-failed"]}
+            />
             <Text
               style={{
                 ...fontStyle(theme),
@@ -1750,7 +1762,11 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
               {item.delivery?.error || m.messageNotSent}
             </Text>
             {item.delivery?.onRetry ? (
-              <Pressable onPress={item.delivery.onRetry} accessibilityRole="button">
+              <Pressable
+                hitSlop={TEXT_CONTROL_SLOP}
+                onPress={item.delivery.onRetry}
+                accessibilityRole="button"
+              >
                 <Text
                   style={{
                     ...fontStyle(theme, 500),
@@ -2048,7 +2064,7 @@ function HumanInputRow({
               key={line.questionId}
               style={{ marginTop: 4, flexDirection: "row", alignItems: "center", gap: 6 }}
             >
-              <Icon name="key-round" size={14} color={theme.colors["fg-muted"]} />
+              <Icon scaleWithText name="key-round" size={14} color={theme.colors["fg-muted"]} />
               <Text
                 style={{
                   ...fontStyle(theme),

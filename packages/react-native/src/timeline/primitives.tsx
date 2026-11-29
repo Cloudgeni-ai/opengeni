@@ -12,10 +12,17 @@ import Animated, {
 } from "react-native-reanimated";
 import { Icon, useTextScale, type NativeIconName } from "./icon";
 import { withAlpha } from "./colors";
-import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
+import {
+  fontStyle,
+  useLabelLines,
+  useNativeTimelineTheme,
+  type NativeTimelineTheme,
+} from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ToolOutputPreview } from "@opengeni/react/session";
 import { useNativeToolRowsHere } from "./tool-rows";
+import { LabelText } from "./label-text";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /**
  * A reader opening or closing a disclosure owns the scroll position: the
@@ -114,6 +121,9 @@ export function ShimmerText({
 }) {
   const theme = useNativeTimelineTheme();
   const value = useSharedValue(0);
+  // A shimmering line is a title (Thinking, a work row): it wraps whole at
+  // accessibility text sizes like any label.
+  const lines = useLabelLines(numberOfLines);
   useEffect(() => {
     if (!active) return;
     value.value = withRepeat(
@@ -130,13 +140,16 @@ export function ShimmerText({
   }));
   if (!active) {
     return (
-      <Text style={style} numberOfLines={numberOfLines}>
+      <Text style={style} numberOfLines={numberOfLines === undefined ? undefined : lines}>
         {children}
       </Text>
     );
   }
   return (
-    <Animated.Text style={[style, animated]} numberOfLines={numberOfLines}>
+    <Animated.Text
+      style={[style, animated]}
+      numberOfLines={numberOfLines === undefined ? undefined : lines}
+    >
       {children}
     </Animated.Text>
   );
@@ -224,7 +237,7 @@ export function ActivityDisclosure({
   const scaled = useTextScale();
   const iconNode =
     typeof icon === "string" ? (
-      <Icon name={icon as NativeIconName} size={scaled(14)} color={tint} />
+      <Icon name={icon as NativeIconName} size={14} scaleWithText color={tint} />
     ) : (
       icon
     );
@@ -320,7 +333,7 @@ export function ActivityDisclosure({
     >
       {hasBody ? (
         <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-          <Icon name="chevron-right" size={scaled(14)} color={theme.colors["fg-subtle"]} />
+          <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
         </View>
       ) : (
         <View style={{ width: scaled(14) }} />
@@ -375,7 +388,11 @@ export function ActivityDisclosure({
                     : t("timeline.shared.outputPreviewOnly")}
                 </BodyNote>
                 {loadOutput ? (
-                  <Pressable accessibilityRole="button" onPress={loadOutput} hitSlop={8}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={loadOutput}
+                    hitSlop={TEXT_CONTROL_SLOP}
+                  >
                     <Text
                       style={{
                         ...fontStyle(theme, 500),
@@ -406,8 +423,7 @@ export function RunningPreview({ text, compact }: { text: string; compact?: bool
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
       {compact ? null : <PulseDot color={theme.colors["status-running"]} />}
-      <Text
-        numberOfLines={1}
+      <LabelText
         style={{
           ...fontStyle(theme),
           fontSize: compact ? 13 : theme.size.sm,
@@ -417,7 +433,7 @@ export function RunningPreview({ text, compact }: { text: string; compact?: bool
         }}
       >
         {text}
-      </Text>
+      </LabelText>
     </View>
   );
 }
@@ -508,7 +524,11 @@ export function TermBlock({
         </ScrollView>
       )}
       {big && !full ? (
-        <Pressable onPress={() => setFull(true)} accessibilityRole="button">
+        <Pressable
+          hitSlop={TEXT_CONTROL_SLOP}
+          onPress={() => setFull(true)}
+          accessibilityRole="button"
+        >
           <Text
             style={{
               ...fontStyle(theme),

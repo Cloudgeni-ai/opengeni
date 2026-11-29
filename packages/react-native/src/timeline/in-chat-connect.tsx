@@ -52,6 +52,7 @@ import {
 } from "./machine-request-card";
 import { Selector } from "./selector";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    An agent's "connect your account" request, finished in the chat: the same
@@ -299,12 +300,12 @@ function NativeConnectLoadFailed({ item, onRetry }: { item: AuthNeededItem; onRe
     <DecisionCard settled style={{ padding: 16, gap: 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
         <Mark name={name} />
-        <Text
-          numberOfLines={2}
+        <LabelText
+          lines={2}
           style={{ ...fontStyle(theme, 600), fontSize: theme.size.md, color: c.fg, flex: 1 }}
         >
           {name}
-        </Text>
+        </LabelText>
       </View>
       <Line icon="circle-alert" role="status">
         {t("native.timeline.inChatConnect.couldNotLoad")}
@@ -413,7 +414,7 @@ function Line({
   return (
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
       <View style={{ paddingTop: tone === "small" ? 1 : 3 }}>
-        <Icon name={icon} size={13} color={color ?? text.c["fg-subtle"]} />
+        <Icon scaleWithText name={icon} size={13} color={color ?? text.c["fg-subtle"]} />
       </View>
       {line}
     </View>
@@ -459,9 +460,9 @@ function CapabilityFrame({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <Mark name={name} />
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text
+            <LabelText
               accessibilityRole="header"
-              numberOfLines={2}
+              lines={2}
               style={{
                 ...fontStyle(theme, 600),
                 fontSize: theme.size.md,
@@ -470,14 +471,10 @@ function CapabilityFrame({
               }}
             >
               {name}
-            </Text>
-            {subtitle ? (
-              <Text numberOfLines={1} style={text.small}>
-                {subtitle}
-              </Text>
-            ) : null}
+            </LabelText>
+            {subtitle ? <LabelText style={text.small}>{subtitle}</LabelText> : null}
           </View>
-          {complete ? <Icon name="check" size={18} color={c["status-idle"]} /> : null}
+          {complete ? <Icon scaleWithText name="check" size={18} color={c["status-idle"]} /> : null}
         </View>
         {complete ? (
           <Line tone="body" role="status">
@@ -1165,7 +1162,7 @@ function WaitingForSignIn({
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name="loader-circle" size={14} color={c["status-running"]} />
+        <Icon scaleWithText name="loader-circle" size={14} color={c["status-running"]} />
         <View style={{ flex: 1 }}>
           <Line tone="body" role="status">
             {text}
