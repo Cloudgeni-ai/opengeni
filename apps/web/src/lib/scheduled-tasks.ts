@@ -676,18 +676,6 @@ export function nextScheduledRunAt(
   return null;
 }
 
-export function nextScheduledRunLabel(
-  schedule: ScheduledTaskScheduleSpec,
-  now: Date = new Date(),
-): string | null {
-  const next = nextScheduledRunAt(schedule, now);
-  if (!next) return null;
-  const minutes = Math.max(1, Math.ceil((next.getTime() - now.getTime()) / 60_000));
-  if (minutes < 60) return `Next in ${minutes}m`;
-  if (minutes < 24 * 60) return `Next in ${Math.round(minutes / 60)}h`;
-  return `Next in ${Math.round(minutes / (24 * 60))}d`;
-}
-
 export type LastRunSummary = {
   run: ScheduledTaskRun;
   /** Honest one-line status for the task list row. */

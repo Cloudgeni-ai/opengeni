@@ -7,6 +7,7 @@ import {
   parseNotificationText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
+import { formatRelativeTime } from "@opengeni/react/time-format";
 import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -367,19 +368,6 @@ function SwipeRow(props: {
   );
 }
 
-function relative(t: OpenGeniText, iso: string): string {
-  const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-  if (seconds < 60) return t("native.timeline.inbox.justNow");
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return t("native.timeline.inbox.minutesMinAgo", { minutes });
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return days === 1
-    ? t("native.timeline.inbox.yesterday")
-    : t("native.timeline.inbox.daysDaysAgo", { days });
-}
-
 function tomorrowMorning(): Date {
   const date = new Date();
   date.setDate(date.getDate() + 1);
@@ -390,7 +378,11 @@ function tomorrowMorning(): Date {
 /** How long ago, or until when a snoozed item stays hidden. */
 function when(t: OpenGeniText, item: InboxEntry): string {
   if (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= Date.now()) {
-    return relative(t, item.updatedAt);
+    const updatedAt = Date.parse(item.updatedAt);
+    if (Number.isNaN(updatedAt)) return "";
+    // An item stamped a little ahead of this clock was just now.
+    const now = Date.now();
+    return formatRelativeTime(Math.min(updatedAt, now), { now, text: t });
   }
   const until = new Date(item.snoozedUntil);
   const time = until.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });

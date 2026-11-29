@@ -1,6 +1,7 @@
 import { formatErrorMessage, OpenGeniApiError } from "@opengeni/sdk";
 import { parseProviderRecovery, providerRecoveryExhaustedText } from "./provider-recovery";
 import { type OpenGeniText } from "../messages/runtime";
+import { formatDate, relativeTimeSpan } from "../ui/time-format";
 
 const clockTimeFormatters = new Map<string, Intl.DateTimeFormat>();
 function clockTimeFormatter(locale: string | undefined): Intl.DateTimeFormat {
@@ -27,32 +28,31 @@ export function formatClockTime(t: OpenGeniText, iso: string): string {
   return clockTimeFormatter(t.locale).format(then);
 }
 
-/** Compact relative time: "now", "42s", "7m", "3h", "2d", then a date. */
+/**
+ * Compact relative time for dense rows, on the same rule as the long form
+ * (`ui/time-format`): "now" under a minute, "7m", "3h", calendar days "2d" up
+ * to 6 days, then the date ("14 Aug", "3 Jan 2027"). Times a little ahead of
+ * this clock read "now".
+ */
 export function formatRelativeTime(t: OpenGeniText, iso: string, now: Date = new Date()): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) {
     return "";
   }
-  const seconds = Math.max(0, Math.floor((now.getTime() - then) / 1000));
-  if (seconds < 10) {
-    return t("lib.format.now");
+  // A past-time stamp: a clock a little behind the server reads "now".
+  const span = relativeTimeSpan(then.getTime() > now.getTime() ? now : then, { now });
+  switch (span.unit) {
+    case "now":
+      return t("lib.format.now");
+    case "minute":
+      return t("lib.format.minutes", { count: span.count });
+    case "hour":
+      return t("lib.format.hours", { count: span.count });
+    case "day":
+      return t("lib.format.days", { count: span.count });
+    case "date":
+      return formatDate(then, { now, text: t });
   }
-  if (seconds < 60) {
-    return t("lib.format.seconds", { count: seconds });
-  }
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    return t("lib.format.minutes", { count: minutes });
-  }
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    return t("lib.format.hours", { count: hours });
-  }
-  const days = Math.floor(hours / 24);
-  if (days < 14) {
-    return t("lib.format.days", { count: days });
-  }
-  return new Date(iso).toLocaleDateString(t.locale);
 }
 
 /** Human-readable byte size: "512 B", "8.0 KB", "1.4 MB", "3 GB". */

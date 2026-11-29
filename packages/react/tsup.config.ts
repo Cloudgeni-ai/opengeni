@@ -48,6 +48,7 @@ export default defineConfig({
     "src/model-picker-model.ts",
     "src/model-mark-paths.ts",
     "src/timeline-model.ts",
+    "src/time-format.ts",
     "src/organization-model.ts",
     "src/session-agents-model.ts",
     "src/session-realtime.ts",

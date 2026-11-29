@@ -242,7 +242,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.includes("/src/app/"))).toBe(false);
     // One reuse window for reads mounting moments apart (a constant, no imports).
     expect(reactSources.some((id) => id.endsWith("/src/lib/mount-read-reuse.ts"))).toBe(true);
-    expect(reactSources.length).toBe(70);
+    // The one relative-time rule the compact timeline stamps share (pure, no React).
+    expect(reactSources.some((id) => id.endsWith("/src/ui/time-format.ts"))).toBe(true);
+    expect(reactSources.length).toBe(71);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);
