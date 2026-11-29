@@ -32,6 +32,7 @@ function poster(
     publish: (async (...args: unknown[]) => {
       published.push(args);
     }) as never,
+    turnSurface: (async () => "slack") as never,
     ...overrides,
   });
   return { post, appends, published };
@@ -65,6 +66,7 @@ describe("setup card for a refusal the person can fix", () => {
   test("appends the card once for the calling turn attempt, publishes it and links the chat", async () => {
     const { post, appends, published } = poster();
     expect(await post(chrome, "browser_open")).toEqual({
+      reader: "elsewhere",
       chatUrl: `https://app.example.test/workspaces/${ids.workspaceId}/sessions/${ids.sessionId}`,
     });
     expect(appends).toEqual([
@@ -119,8 +121,35 @@ describe("setup card for a refusal the person can fix", () => {
       { webBaseUrl: null },
       { events: [], accepted: true, existingEventId: "x" },
     );
-    expect(await shown.post(chrome, "browser_open")).toEqual({ chatUrl: null });
+    expect(await shown.post(chrome, "browser_open")).toEqual({
+      reader: "elsewhere",
+      chatUrl: null,
+    });
     const replaced = poster({}, { events: [], accepted: false, existingEventId: null });
     expect(await replaced.post(chrome, "browser_open")).toBeNull();
+  });
+
+  test("someone reading the chat where the card shows, such as in a host app, gets no link", async () => {
+    const lookups: unknown[][] = [];
+    for (const surface of ["embedded", "web", "site"]) {
+      const { post } = poster({
+        turnSurface: (async (...args: unknown[]) => {
+          lookups.push(args);
+          return surface;
+        }) as never,
+      });
+      expect(await post(chrome, "browser_open")).toEqual({ reader: "here", chatUrl: null });
+    }
+    expect(lookups[0]).toEqual(["db", ids.workspaceId, ids.turnId]);
+    // An unreadable surface keeps the link, worded for either place.
+    const { post } = poster({
+      turnSurface: (async () => {
+        throw new Error("read failed");
+      }) as never,
+    });
+    expect(await post(chrome, "browser_open")).toEqual({
+      reader: "unknown",
+      chatUrl: `https://app.example.test/workspaces/${ids.workspaceId}/sessions/${ids.sessionId}`,
+    });
   });
 });

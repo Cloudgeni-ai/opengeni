@@ -26,7 +26,7 @@ import { registerAgentCallTools } from "./agent-call-tools";
 import { registerNotificationTools } from "./notification-tools";
 import { listEventSources as listSessionLinkEventSources } from "@opengeni/db";
 import { getAppServerManifest } from "@opengeni/db";
-import { appServerObjectKey } from "@opengeni/contracts";
+import { appServerObjectKey, setupCardReader } from "@opengeni/contracts";
 import { sessionLinkGitHubWakeTarget } from "../integrations/session-link-status";
 import {
   registerSessionCoordinationTools,
@@ -138,6 +138,7 @@ import {
   getSessionQueueSnapshot,
   getSessionQueueMonitoringSummary,
   getSessionTurn,
+  getSessionTurnSurface,
   getSessionTurnMcpAccountBindings,
   getOrCreatePreferenceRegistrySnapshot,
   getPreferenceRegistryFullContent,
@@ -5490,13 +5491,24 @@ function registerFleetTools(
       if (!appended.accepted) {
         throw new Error("The calling turn was replaced before the setup card committed.");
       }
+      // Someone reading this chat where the card shows (for example inside a
+      // host app) needs no link, and may not be able to open one.
+      const reader = setupCardReader(
+        await getSessionTurnSurface(deps.db, grant.workspaceId, claims.callerTurnId).catch(
+          () => null,
+        ),
+      );
       return {
         eventId: appended.existingEventId ?? appended.events[0]?.id ?? null,
-        chatUrl: sessionChatUrl(
-          deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
-          grant.workspaceId,
-          sessionId,
-        ),
+        reader,
+        chatUrl:
+          reader === "here"
+            ? null
+            : sessionChatUrl(
+                deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
+                grant.workspaceId,
+                sessionId,
+              ),
       };
     };
 

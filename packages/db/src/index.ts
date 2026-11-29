@@ -95238,6 +95238,28 @@ export async function getSessionTurn(
   });
 }
 
+/**
+ * The product surface a turn entered through (see `SessionTurnSurface`), or
+ * null when none was recorded or the turn is not in this workspace. A label
+ * for analytics and wording; never an authorization input.
+ */
+export async function getSessionTurnSurface(
+  db: Database,
+  workspaceId: string,
+  turnId: string,
+): Promise<SessionTurnSurface | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({ surface: schema.sessionTurns.surface })
+      .from(schema.sessionTurns)
+      .where(
+        and(eq(schema.sessionTurns.workspaceId, workspaceId), eq(schema.sessionTurns.id, turnId)),
+      )
+      .limit(1);
+    return sessionTurnSurfaceOrNull(row?.surface);
+  });
+}
+
 /** How many of a session's newest finished turns the message-zone lookup reads. */
 const LATEST_MESSAGE_TIME_ZONE_TURN_WINDOW = 64;
 

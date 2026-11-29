@@ -17,7 +17,7 @@ describe("setup card on a refusal the person can fix", () => {
     const result = await withUserSetupCard(permissionRequired, async (blocker) => {
       posts += 1;
       blockerCode = blocker.code;
-      return { eventId: "event-1", chatUrl };
+      return { eventId: "event-1", reader: "elsewhere" as const, chatUrl };
     });
     expect(blockerCode).toBe("personal_machine_permission_required");
     expect(posts).toBe(1);
@@ -27,26 +27,41 @@ describe("setup card on a refusal the person can fix", () => {
       card: "shown",
       cardEventId: "event-1",
       chatUrl,
-      reason: userSetupCardShownMessage(
-        userSetupBlocker("personal_machine_permission_required")!,
+      reason: userSetupCardShownMessage(userSetupBlocker("personal_machine_permission_required")!, {
+        reader: "elsewhere",
         chatUrl,
-      ),
+      }),
     });
-    // Truthful about where the card is: it is in the Opengeni chat, and a
-    // person reading elsewhere (Slack, a worker or scheduled chat) gets the link.
-    expect(result.reason).toContain("now posted in this chat in Opengeni");
+    // Truthful about where the card is: it is in this chat, and a person
+    // reading elsewhere (Slack, a worker or scheduled chat) gets the link.
+    expect(result.reason).toContain("now posted in this chat");
     expect(result.reason).toContain(`give them this link to it: ${chatUrl}`);
     expect(result.reason).toContain("Do not wait for it and do not retry");
   });
 
-  test("without a web address it points the person to the chat in Opengeni", async () => {
+  test("without a web address it points the person to the chat", async () => {
     const result = await withUserSetupCard(permissionRequired, async () => ({
       eventId: "event-1",
+      reader: "unknown" as const,
       chatUrl: null,
     }));
     expect(result.card).toBe("shown");
     expect("chatUrl" in result).toBe(false);
-    expect(result.reason).toContain("tell them to open this chat in Opengeni to use it");
+    expect(result.reason).toContain("tell them to open this chat to use it");
+    expect(result.reason).not.toContain("Opengeni");
+  });
+
+  test("a person reading the chat where the card shows gets neither a link nor a product name", async () => {
+    const result = await withUserSetupCard(permissionRequired, async () => ({
+      eventId: "event-1",
+      reader: "here" as const,
+      chatUrl: null,
+    }));
+    expect(result.card).toBe("shown");
+    expect("chatUrl" in result).toBe(false);
+    expect(result.reason).toContain("tell them in one short, plain sentence to use it");
+    expect(result.reason).not.toContain("Opengeni");
+    expect(result.reason).not.toContain("http");
   });
 
   test("never shows it for someone who is not the owner, or for other failures", async () => {
@@ -59,7 +74,7 @@ describe("setup card on a refusal the person can fix", () => {
       let posts = 0;
       const result = await withUserSetupCard(refused, async () => {
         posts += 1;
-        return { eventId: "event-1", chatUrl: null };
+        return { eventId: "event-1", reader: "here" as const, chatUrl: null };
       });
       expect(posts).toBe(0);
       expect(result).toEqual(refused);
