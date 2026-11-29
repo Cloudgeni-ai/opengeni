@@ -43,6 +43,7 @@ import {
   ownMeetingsReaching,
   ownRecordingWorkspaces,
   recordingPeopleNamed,
+  recordingTitleSourceIsChosen,
   recordingVisible,
   sharedRecordingHome,
   RecordingConflictError,
@@ -393,7 +394,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           return {
             id: recording.id,
             title: recording.title,
-            named: recording.titleSource !== "default",
+            named: recordingTitleSourceIsChosen(recording.titleSource),
             startedAt: recording.startedAt,
             duration: formatMeetingTimestamp(recording.durationMilliseconds),
             status: meetingStatus(recording),
@@ -980,7 +981,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     return {
       id: recording.id,
       title: recording.title,
-      named: recording.titleSource !== "default",
+      named: recordingTitleSourceIsChosen(recording.titleSource),
       startedAt: recording.startedAt,
       duration: formatMeetingTimestamp(recording.durationMilliseconds),
       status: meetingStatus(recording),

@@ -254,6 +254,15 @@ export function recordingTitleSourceOutranks(
 }
 
 /**
+ * Whether a person or a calendar event named the meeting. The default title,
+ * an app's and the conversation's are guesses that a better name replaces, and
+ * so is a title whose source isn't known.
+ */
+export function recordingTitleSourceIsChosen(source: RecordingTitleSource | undefined): boolean {
+  return source !== undefined && TITLE_SOURCE_RANK[source] >= TITLE_SOURCE_RANK.calendar;
+}
+
+/**
  * A `to_tsquery('simple', …)` source that finds every word of `text` as a word
  * prefix, so search finds "onboarding" while someone is still typing "onboard".
  * Words are split as the simple parser splits them. Null when `text` has no

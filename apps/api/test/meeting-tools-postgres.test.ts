@@ -550,7 +550,7 @@ describe("meeting tools", () => {
     expect((await titleOf(long)).title.length).toBeLessThanOrEqual(300);
   });
 
-  test("search and read say whether a meeting has a name of its own, recorded or imported", async () => {
+  test("search and read say whether a person or a calendar event named a meeting, recorded or imported", async () => {
     if (!client) return;
     const scope = await fixture();
     const tools = toolsFor(scope.grantFor(scope.owner));
@@ -572,6 +572,33 @@ describe("meeting tools", () => {
       titleSource: "default",
     });
     const budget = await scope.meeting({ title: "Budget", visibility: "workspace" });
+    // An app's title and the conversation's are guesses, as the default is.
+    const created = async (title: string, titleSource: "app" | "calendar") => {
+      const recordingId = crypto.randomUUID();
+      await createRecording(client!.db, {
+        ...scope.actor,
+        accountId: scope.accountId,
+        recordingId,
+        title,
+        titleSource,
+        visibility: "workspace",
+        tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+      });
+      return recordingId;
+    };
+    const fromApp = await created("Call with +47 400 00 000", "app");
+    const fromCalendar = await created("Site walk", "calendar");
+    const talk = await scope.meeting({ visibility: "workspace" });
+    await tools("meeting_notes_save", {
+      meetingId: talk,
+      notes: "- Pour the deck on Friday.",
+      expectedRevision: 0,
+      title: "Preparing the deck pour",
+    });
+    expect(await getRecording(client.db, { ...scope.actor, recordingId: talk })).toMatchObject({
+      title: "Preparing the deck pour",
+      titleSource: "conversation",
+    });
 
     const found = await tools("meetings_search", {});
     const namedIn = (id: string) =>
@@ -581,17 +608,29 @@ describe("meeting tools", () => {
       title: "Recording 2026-11-29 09:15 UTC",
       named: false,
     });
+    expect(namedIn(fromApp)).toMatchObject({ title: "Call with +47 400 00 000", named: false });
+    expect(namedIn(talk)).toMatchObject({ title: "Preparing the deck pour", named: false });
     expect(namedIn(budget)).toMatchObject({ title: "Budget", named: true });
+    expect(namedIn(fromCalendar)).toMatchObject({ title: "Site walk", named: true });
     // It comes right after the title.
     expect(Object.keys(namedIn(budget)).slice(0, 3)).toEqual(["id", "title", "named"]);
-    const read = (await tools("meeting_read", { meetingId: imported })).meeting;
+    const read = (await tools("meeting_read", { meetingId: talk })).meeting;
     expect(read).toMatchObject({ named: false });
     expect(Object.keys(read).slice(0, 3)).toEqual(["id", "title", "named"]);
+    for (const [meetingId, named] of [
+      [imported, false],
+      [fromApp, false],
+      [budget, true],
+      [fromCalendar, true],
+    ] as const) {
+      expect((await tools("meeting_read", { meetingId })).meeting.named).toBe(named);
+    }
 
-    expect(
-      await tools("meeting_update", { meetingId: imported, title: "Crane day" }),
-    ).toMatchObject({ updated: true, title: "Crane day" });
-    expect((await tools("meeting_read", { meetingId: imported })).meeting).toMatchObject({
+    expect(await tools("meeting_update", { meetingId: talk, title: "Crane day" })).toMatchObject({
+      updated: true,
+      title: "Crane day",
+    });
+    expect((await tools("meeting_read", { meetingId: talk })).meeting).toMatchObject({
       title: "Crane day",
       named: true,
     });
@@ -599,7 +638,7 @@ describe("meeting tools", () => {
       (await tools("meetings_search", { query: "Crane" })).meetings.map(
         (meeting: { id: string; named: boolean }) => [meeting.id, meeting.named],
       ),
-    ).toEqual([[imported, true]]);
+    ).toEqual([[talk, true]]);
   });
 
   test("the person's own Only me meetings from their other workspaces of the organization, never another organization's", async () => {
