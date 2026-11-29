@@ -91,6 +91,16 @@ export function createDecisionCallService(deps: {
           code: "unavailable",
           message: "The deployment's decision model is not configured.",
         });
+      const assets = input.request.assets;
+      const hasAssets = assets !== undefined && Object.keys(assets).length > 0;
+      if (hasAssets && configured.model.acceptsImages !== true)
+        throw new ModelCallError({
+          status: 400,
+          type: "invalid_request_error",
+          code: "unsupported_parameter",
+          param: "assets",
+          message: "The deployment's decision model does not accept images.",
+        });
       const record = (usage: DecisionUsage) => {
         const model = `${usage.provider}/${usage.model}`;
         const receipt = {
@@ -133,6 +143,7 @@ export function createDecisionCallService(deps: {
         const result = await withInferenceResidency(settings, () =>
           configured.model.decide(input.request.input, input.request.questions, {
             ...(input.signal ? { signal: input.signal } : {}),
+            ...(hasAssets ? { assets } : {}),
             onUsage: record,
           }),
         );

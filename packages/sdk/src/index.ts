@@ -32,6 +32,8 @@ export type {
   DecisionPredicateQuestion,
   DecisionChoiceQuestion,
   DecisionScoreQuestion,
+  DecisionAssets,
+  DecisionImageAsset,
 } from "@opengeni/contracts";
 export type {
   BillingAlertSettings,
