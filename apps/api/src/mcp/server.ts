@@ -4588,19 +4588,29 @@ function registerWorkspaceArtifactTools(
     });
   };
   // The published page's HTML, for its script warnings: inline HTML as sent,
-  // an upload read back from storage. Null when it is too heavy to read or
-  // can't be read; the publish never waits on or fails for this.
+  // an upload read back from storage. Null when it is too heavy to read,
+  // can't be read or takes over a second; the publish never fails for this.
   const publishedHtml = async (
     prepared: { contentKey: string; sizeBytes: number },
     html: string | undefined,
   ): Promise<string | null> => {
     if (html !== undefined) return html;
     if (prepared.sizeBytes > SITE_PAGE_HEAVY_BYTES || !deps.objectStorage) return null;
+    const storage = deps.objectStorage;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const object = await deps.objectStorage.getObjectBytes(prepared.contentKey);
-      return object ? new TextDecoder().decode(object.bytes) : null;
+      return await Promise.race([
+        storage
+          .getObjectBytes(prepared.contentKey)
+          .then((object) => (object ? new TextDecoder().decode(object.bytes) : null)),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 1000);
+        }),
+      ]);
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   };
   const provenance = (
@@ -4872,6 +4882,7 @@ function registerWorkspaceArtifactTools(
         ),
       );
       if (braked) return braked;
+      const viewer = await siteViewerForGrant(deps.db, grant);
       const prepared = await prepare(html, source, requestedTools, uploadId);
       return json(
         withSitePageScriptWarnings(
@@ -4879,7 +4890,7 @@ function registerWorkspaceArtifactTools(
             await siteMutation(
               await publishWorkspaceArtifactVersion(deps.db, {
                 artifactId,
-                viewer: await siteViewerForGrant(deps.db, grant),
+                viewer,
                 expectedCurrentVersionId,
                 ...(title !== undefined ? { title } : {}),
                 ...(description !== undefined ? { description } : {}),

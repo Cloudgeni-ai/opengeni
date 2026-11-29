@@ -16,8 +16,12 @@ export type SitePageScriptWarning = {
   suggestion: string;
 };
 
-/** Pages with more inline script than this are not checked. */
+/** Pages larger than this are not checked. */
 export const SITE_PAGE_SCRIPT_CHECK_MAX_CHARS = 2 * 1024 * 1024;
+/** Only the first this many inline scripts are checked. */
+export const SITE_PAGE_SCRIPT_CHECK_MAX_SCRIPTS = 50;
+/** The check stops starting new compiles after this long. */
+export const SITE_PAGE_SCRIPT_CHECK_BUDGET_MS = 250;
 
 /**
  * Globals a browser page can't redeclare with `const`, `let` or `class` at
@@ -34,18 +38,50 @@ export const SITE_PAGE_RESERVED_GLOBALS = [
   "Infinity",
 ] as const;
 
-const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
-const COMMENT = /<!--[\s\S]*?-->/g;
-
 type InlineScript = { index: number; code: string; module: boolean };
 
+const TAG_END = /[\s/>]/;
+
+/** True when `lower` has the tag `<name` at `at`, followed by a tag boundary. */
+function tagAt(lower: string, at: number, name: string): boolean {
+  return lower.startsWith(name, at + 1) && TAG_END.test(lower.charAt(at + 1 + name.length));
+}
+
+/**
+ * The page's script elements, found with one linear scan: HTML comments and
+ * `<template>` contents are skipped (their scripts never run), and a
+ * script's text runs to its `</script`, as in the browser.
+ */
 function inlineScripts(html: string): InlineScript[] {
+  const lower = html.toLowerCase();
   const out: InlineScript[] = [];
   let index = 0;
-  for (const match of html.replace(COMMENT, "").matchAll(SCRIPT)) {
-    const attrs = match[1] ?? "";
-    const code = match[2] ?? "";
+  let at = lower.indexOf("<");
+  while (at !== -1 && out.length < SITE_PAGE_SCRIPT_CHECK_MAX_SCRIPTS) {
+    if (lower.startsWith("<!--", at)) {
+      const end = lower.indexOf("-->", at + 4);
+      if (end === -1) break;
+      at = lower.indexOf("<", end + 3);
+      continue;
+    }
+    if (tagAt(lower, at, "template")) {
+      const end = lower.indexOf("</template", at + 9);
+      if (end === -1) break;
+      at = lower.indexOf("<", end + 10);
+      continue;
+    }
+    if (!tagAt(lower, at, "script")) {
+      at = lower.indexOf("<", at + 1);
+      continue;
+    }
+    const open = lower.indexOf(">", at + 7);
+    if (open === -1) break;
+    const close = lower.indexOf("</script", open + 1);
+    if (close === -1) break;
+    const attrs = html.slice(at + 7, open);
+    const code = html.slice(open + 1, close);
     index += 1;
+    at = lower.indexOf("<", close + 8);
     if (/\bsrc\s*=/i.test(attrs)) continue;
     const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1]?.toLowerCase();
     const module = type === "module";
@@ -76,12 +112,14 @@ function warning(message: string): SitePageScriptWarning {
 
 /** The warnings for a page's inline scripts (empty when they all compile). */
 export function sitePageScriptWarnings(html: string): SitePageScriptWarning[] {
+  if (html.length > SITE_PAGE_SCRIPT_CHECK_MAX_CHARS) return [];
   const scripts = inlineScripts(html);
-  if (scripts.reduce((sum, s) => sum + s.code.length, 0) > SITE_PAGE_SCRIPT_CHECK_MAX_CHARS)
-    return [];
+  const deadline = performance.now() + SITE_PAGE_SCRIPT_CHECK_BUDGET_MS;
+  const inBudget = () => performance.now() < deadline;
   const warnings: SitePageScriptWarning[] = [];
   const classic: InlineScript[] = [];
   for (const script of scripts) {
+    if (!inBudget()) return warnings;
     const where = `Inline script ${script.index} on the page`;
     // A module is checked like a script for syntax only; its names are its own.
     const error = compileError(script.module ? `(async () => {\n${script.code}\n})` : script.code);
@@ -91,10 +129,12 @@ export function sitePageScriptWarnings(html: string): SitePageScriptWarning[] {
     }
     if (script.module) continue;
     // Appending `var <name>` turns a top-level lexical declaration of that
-    // name into a compile error, without running anything.
-    const clashes = SITE_PAGE_RESERVED_GLOBALS.filter((name) =>
-      compileError(`${script.code}\n;var ${name};`),
-    );
+    // name into a compile error, without running anything. One compile finds
+    // whether any clash; only then is each name checked.
+    const allNames = SITE_PAGE_RESERVED_GLOBALS.map((name) => `var ${name};`).join("");
+    const clashes = compileError(`${script.code}\n;${allNames}`)
+      ? SITE_PAGE_RESERVED_GLOBALS.filter((name) => compileError(`${script.code}\n;var ${name};`))
+      : [];
     if (clashes.length) {
       warnings.push(
         warning(
@@ -106,23 +146,34 @@ export function sitePageScriptWarnings(html: string): SitePageScriptWarning[] {
     classic.push(script);
   }
   // Classic scripts share one global scope: a later script that declares a
-  // name again fails as a whole.
-  for (let i = 1; i < classic.length; i++) {
-    const error = compileError(
-      classic
-        .slice(0, i + 1)
-        .map((s) => s.code)
-        .join("\n;\n"),
-    );
-    if (error && /declare|already/i.test(error)) {
-      warnings.push(
-        warning(
-          `Inline script ${classic[i]!.index} on the page declares a name an earlier script already declared, so none of it runs: ${error}`,
-        ),
-      );
-      break;
-    }
+  // name again fails as a whole. One compile of all of them finds whether one
+  // does; a binary search over prefixes then finds the first such script.
+  const joined = (count: number) =>
+    classic
+      .slice(0, count)
+      .map((s) => s.code)
+      .join("\n;\n");
+  const redeclared = (error: string | null) => error !== null && /declare|already/i.test(error);
+  if (classic.length < 2 || !inBudget()) return warnings;
+  const allError = compileError(joined(classic.length));
+  if (allError === null || !redeclared(allError)) return warnings;
+  let ok = 1;
+  let bad = classic.length;
+  let error = allError;
+  while (bad - ok > 1 && inBudget()) {
+    const mid = (ok + bad) >> 1;
+    const midError = compileError(joined(mid));
+    if (midError !== null && redeclared(midError)) {
+      bad = mid;
+      error = midError;
+    } else ok = mid;
   }
+  const where = bad - ok > 1 ? "A later inline script" : `Inline script ${classic[bad - 1]!.index}`;
+  warnings.push(
+    warning(
+      `${where} on the page declares a name an earlier script already declared, so none of it runs: ${error}`,
+    ),
+  );
   return warnings;
 }
 

@@ -77,4 +77,38 @@ describe("App page script warnings", () => {
       "script_error",
     ]);
   });
+
+  test("scripts in templates and comment markers inside scripts don't confuse it", () => {
+    expect(
+      sitePageScriptWarnings(
+        page(
+          `<template><script>const row = 1;</script></template>`,
+          `<script>const row = 2; const open = "<!--";</script>`,
+          `<script>const close = "-->"; const total = row + 1;</script>`,
+        ),
+      ),
+    ).toEqual([]);
+    const later = sitePageScriptWarnings(
+      page(
+        ...Array.from({ length: 9 }, (_, i) => `<script>const v${i} = ${i};</script>`),
+        `<script>let v3 = 0;</script>`,
+      ),
+    );
+    expect(later).toHaveLength(1);
+    expect(later[0]?.message).toContain("Inline script 11");
+  });
+
+  test("pathological pages stay fast", () => {
+    const cases = [
+      page(...Array.from({ length: 2000 }, (_, i) => `<script>const s${i} = ${i};</script>`)),
+      "<script>".repeat(20000),
+      "<!--".repeat(20000),
+      page(`<script>${"x = 1;\n".repeat(300_000)}</script>`),
+    ];
+    for (const html of cases) {
+      const started = performance.now();
+      sitePageScriptWarnings(html);
+      expect(performance.now() - started).toBeLessThan(1500);
+    }
+  });
 });
