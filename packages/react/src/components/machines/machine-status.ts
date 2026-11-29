@@ -8,6 +8,7 @@
 // ----------------------------------------------------------------------------
 import type { MachineView } from "../../types/machines";
 import { type OpenGeniText } from "../../messages/runtime";
+import { formatRelativeTime, inSentence, relativeTimeSpan } from "../../ui/time-format";
 
 type Runtime = NonNullable<MachineView["runtime"]>;
 type Authority = MachineView["connectionAuthority"];
@@ -16,6 +17,25 @@ type Authority = MachineView["connectionAuthority"];
 export type StatusTone = "ok" | "progress" | "waiting" | "attention" | "failed" | "muted";
 
 export type AgentUpdateAction = "update" | "retry" | "resend";
+
+/**
+ * How recent a machine's report is: `live` under a minute, and `when` the
+ * relative time for inside a sentence ("just now", "3 min ago", "yesterday",
+ * "14 Aug"). A report stamped a little ahead of this clock is live.
+ */
+export function reportAge(
+  t: OpenGeniText,
+  iso: string,
+  now: number,
+): { live: boolean; when: string } | null {
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return null;
+  const moment = Math.min(at, now);
+  return {
+    live: relativeTimeSpan(moment, { now }).unit === "now",
+    when: inSentence(formatRelativeTime(moment, { now, text: t }), t),
+  };
+}
 
 export type AgentRuntimeStatus = {
   /** "Agent v0.1.54" */

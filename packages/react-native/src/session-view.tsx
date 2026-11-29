@@ -1098,7 +1098,8 @@ function SessionStatusRow({
   const status = sessionStatusItemDisplayStatus(item);
   const label = nativeSessionStatusLabel(status, labels).toLocaleLowerCase();
   const dotColor = sessionStatusColor(status, theme);
-  const relativeTime = formatNativeRelativeTime(item.occurredAt, labels);
+  const t = useOpenGeniText();
+  const relativeTime = formatNativeRelativeTime(item.occurredAt, labels, new Date(), t);
 
   return (
     <View

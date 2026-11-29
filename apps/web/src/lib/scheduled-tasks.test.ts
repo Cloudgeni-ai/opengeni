@@ -8,7 +8,6 @@ import {
   groupScheduledTasksForList,
   newScheduledTaskFormState,
   nextScheduledRunAt,
-  nextScheduledRunLabel,
   notableLastRunSummary,
   recurringSessionTaskFormState,
   scheduleFromFormState,
@@ -504,9 +503,6 @@ describe("scheduleLabel", () => {
     expect(
       nextScheduledRunAt({ type: "interval", everySeconds: 6 * 60 * 60 }, now)?.toISOString(),
     ).toBe("2026-08-20T12:00:00.000Z");
-    expect(nextScheduledRunLabel({ type: "interval", everySeconds: 6 * 60 * 60 }, now)).toBe(
-      "Next in 2h",
-    );
     expect(
       nextScheduledRunAt(
         {

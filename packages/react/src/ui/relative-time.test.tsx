@@ -14,6 +14,7 @@ import {
   formatRelativeTime,
   formatShortTime,
   inSentence,
+  relativeTimeSpan,
   timeZoneLabel,
 } from "./relative-time";
 
@@ -38,23 +39,67 @@ describe("formatRelativeTime", () => {
     expect(formatRelativeTime(before(2 * HOUR + 10 * MINUTE), OSLO)).toBe("2 hours ago");
   });
 
-  test("counts calendar days in the viewer's zone after the first day", () => {
+  test("whole minutes up to 59, whole hours up to 23, never rounded up", () => {
+    expect(formatRelativeTime(before(59 * MINUTE + 59_999), OSLO)).toBe("59 min ago");
+    expect(formatRelativeTime(before(HOUR + 59 * MINUTE), OSLO)).toBe("1 hour ago");
+    expect(formatRelativeTime(before(23 * HOUR + 59 * MINUTE), OSLO)).toBe("23 hours ago");
+  });
+
+  test("counts calendar days in the viewer's zone up to 6, then shows the date", () => {
     // Fri 25 Sep, 08:00 Oslo is more than 24 hours ago and on the previous day.
     expect(formatRelativeTime("2026-09-25T06:00:00Z", OSLO)).toBe("Yesterday");
     expect(formatRelativeTime("2026-09-23T09:12:00Z", OSLO)).toBe("3 days ago");
-    expect(formatRelativeTime("2026-09-18T08:15:00Z", OSLO)).toBe("8 days ago");
-    expect(formatRelativeTime("2026-09-12T11:05:00Z", OSLO)).toBe("2 weeks ago");
-    expect(formatRelativeTime("2026-09-02T12:40:00Z", OSLO)).toBe("3 weeks ago");
-    expect(formatRelativeTime("2026-08-26T07:45:00Z", OSLO)).toBe("1 month ago");
-    expect(formatRelativeTime(before(400 * DAY), OSLO)).toBe("1 year ago");
+    // Sun 20 Sep, 00:05 Oslo: six calendar days back, still counted.
+    expect(formatRelativeTime("2026-09-19T22:05:00Z", OSLO)).toBe("6 days ago");
+    // Sat 19 Sep, 23:55 Oslo is seven calendar days back, so it is a date.
+    expect(formatRelativeTime("2026-09-19T21:55:00Z", OSLO)).toBe("19 Sep");
+    expect(formatRelativeTime("2026-09-18T08:15:00Z", OSLO)).toBe("18 Sep");
+    // Thirteen and fifty-nine days back read as their dates, never "1 week" or "1 month".
+    expect(formatRelativeTime(before(13 * DAY), OSLO)).toBe("13 Sep");
+    expect(formatRelativeTime(before(59 * DAY), OSLO)).toBe("29 Jul");
+  });
+
+  test("another year adds the year", () => {
+    expect(formatRelativeTime("2025-12-30T10:00:00Z", OSLO)).toBe("30 Dec 2025");
+    expect(formatRelativeTime(before(400 * DAY), OSLO)).toBe("22 Aug 2025");
+    expect(formatRelativeTime("2027-01-03T10:00:00Z", OSLO)).toBe("3 Jan 2027");
+  });
+
+  test("yesterday follows the viewer's midnight, not 24 hours", () => {
+    // 23:50 Oslo on Fri 25 Sep, seen at 00:10 on Sat 26 Sep: 20 minutes ago.
+    const lateEvening = "2026-09-25T21:50:00Z";
+    const pastMidnight = { now: new Date("2026-09-25T22:10:00Z"), timeZone: "Europe/Oslo" };
+    expect(formatRelativeTime(lateEvening, pastMidnight)).toBe("20 min ago");
+    // The same evening seen a day and 5 minutes later, at 23:55 Oslo on Sat 26 Sep: yesterday.
+    const nextNight = { now: new Date("2026-09-26T21:55:00Z"), timeZone: "Europe/Oslo" };
+    expect(formatRelativeTime(lateEvening, nextNight)).toBe("Yesterday");
+    // 23:00 Oslo on Thu 24 Sep, seen at 00:30 on Sat 26 Sep (25.5 hours): two calendar days.
+    const lateThursday = "2026-09-24T21:00:00Z";
+    const earlySaturday = { now: new Date("2026-09-25T22:30:00Z"), timeZone: "Europe/Oslo" };
+    expect(formatRelativeTime(lateThursday, earlySaturday)).toBe("2 days ago");
+    // In UTC the same two moments are on consecutive days.
+    expect(formatRelativeTime(lateThursday, { now: earlySaturday.now, utc: true })).toBe(
+      "Yesterday",
+    );
   });
 
   test("reads future times forward", () => {
     expect(formatRelativeTime(new Date(NOW.getTime() + 14 * MINUTE), OSLO)).toBe("In 14 min");
     expect(formatRelativeTime(new Date(NOW.getTime() + 3 * HOUR), OSLO)).toBe("In 3 hours");
+    expect(formatRelativeTime(new Date(NOW.getTime() + 20_000), OSLO)).toBe("Just now");
+    expect(formatRelativeTime(new Date(NOW.getTime() + 59 * MINUTE + 59_999), OSLO)).toBe(
+      "In 59 min",
+    );
+    expect(formatRelativeTime(new Date(NOW.getTime() + 23 * HOUR + 59 * MINUTE), OSLO)).toBe(
+      "In 23 hours",
+    );
     // Sun 27 Sep, 23:00 Oslo: more than a day away, on the next calendar day.
     expect(formatRelativeTime("2026-09-27T21:00:00Z", OSLO)).toBe("Tomorrow");
     expect(formatRelativeTime(new Date(NOW.getTime() + 5 * DAY), OSLO)).toBe("In 5 days");
+    expect(formatRelativeTime(new Date(NOW.getTime() + 6 * DAY), OSLO)).toBe("In 6 days");
+    // A week ahead and beyond show the date.
+    expect(formatRelativeTime(new Date(NOW.getTime() + 7 * DAY), OSLO)).toBe("3 Oct");
+    expect(formatRelativeTime(new Date(NOW.getTime() + 45 * DAY), OSLO)).toBe("10 Nov");
   });
 
   test("the calendar day follows the time zone, not UTC", () => {
@@ -63,6 +108,26 @@ describe("formatRelativeTime", () => {
     const now = new Date("2026-09-26T10:00:00Z");
     expect(formatRelativeTime(late, { now, timeZone: "Asia/Tokyo" })).toBe("Yesterday");
     expect(formatRelativeTime(late, { now, timeZone: "America/New_York" })).toBe("2 days ago");
+  });
+
+  test("the span names the one unit every relative label uses", () => {
+    expect(relativeTimeSpan(before(59_999), OSLO)).toEqual({ unit: "now" });
+    expect(relativeTimeSpan(before(59 * MINUTE), OSLO)).toEqual({
+      unit: "minute",
+      count: 59,
+      future: false,
+    });
+    expect(relativeTimeSpan(new Date(NOW.getTime() + 23 * HOUR), OSLO)).toEqual({
+      unit: "hour",
+      count: 23,
+      future: true,
+    });
+    expect(relativeTimeSpan("2026-09-19T22:05:00Z", OSLO)).toEqual({
+      unit: "day",
+      count: 6,
+      future: false,
+    });
+    expect(relativeTimeSpan("2026-09-19T21:55:00Z", OSLO)).toEqual({ unit: "date" });
   });
 });
 

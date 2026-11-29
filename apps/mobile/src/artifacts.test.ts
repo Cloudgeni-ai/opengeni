@@ -137,7 +137,7 @@ test("each card says when it was last edited", () => {
   const now = new Date("2026-11-17T08:00:00.000Z");
   expect(editedLabel(t, "2026-11-17T07:59:50.000Z", now)).toBe("Edited just now");
   expect(editedLabel(t, "2026-11-17T06:00:00.000Z", now)).toBe("Edited 2h ago");
-  expect(editedLabel(t, "2026-11-03T06:00:00.000Z", now)).toMatch(/^Edited Nov 3/u);
+  expect(editedLabel(t, "2026-11-03T06:00:00.000Z", now)).toBe("Edited 3 Nov");
 });
 
 test("the empty list speaks to the filter and search", () => {
