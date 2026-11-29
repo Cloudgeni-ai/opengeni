@@ -57,7 +57,7 @@ test("a computer's browser gets the app one step at a time, each with one button
   // Step 2 says where the file is and what Windows asks, with one button on.
   expect(text()).toContain("Step 2 of 3");
   expect(text()).toContain("Downloads folder");
-  expect(text()).toContain("If Windows asks");
+  expect(text()).toContain("“Windows protected your PC”, choose “More info” and then “Run anyway”");
   expect(r.container.querySelector('a[href="/desktop/download/windows"]')).toBeNull();
   await act(async () => button(r.container, "It's installed").click());
 
@@ -84,7 +84,7 @@ test("a Mac says to drag the app into Applications and what the Mac asks", async
   expect(r.container.textContent).toContain("on this Mac");
   expect(r.container.textContent).toContain("drag Acme into Applications");
   await act(async () => button(r.container, "It's installed").click());
-  expect(r.container.textContent).toContain("see the screen and use your files");
+  expect(r.container.textContent).toContain("see the screen and use the mouse and keyboard");
   await r.unmount();
 });
 
