@@ -46,7 +46,6 @@ import {
   ScrollView,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
   type TextStyle,
   type ViewStyle,
@@ -887,26 +886,57 @@ export interface ApprovalStripProps {
  * something shows that question and its form instead.
  */
 /**
- * The scrolling part of an approval card. When the review is taller than its
- * window, the scroll bar shows once (and stays on Android), so a person can see
- * there is more to read before approving.
+ * The scrolling part of an approval card. It is as tall as the review and
+ * gives up height only when the card would not fit the room it is given (the
+ * space between the chat header and the composer, keyboard included); then it
+ * scrolls, and the scroll bar shows once (and stays on Android), so a person
+ * can see there is more to read before approving.
  */
-function ReviewBody({ maxHeight, children }: { maxHeight: number; children: ReactNode }) {
+function ReviewBody({ children }: { children: ReactNode }) {
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const flashed = useRef(false);
+  const size = useRef({ frame: 0, content: 0 });
+  const flashWhenClipped = () => {
+    const { frame, content } = size.current;
+    if (flashed.current || frame === 0 || content <= frame + 1) return;
+    flashed.current = true;
+    scroll.current?.flashScrollIndicators();
+  };
   return (
     <ScrollView
       ref={scroll}
-      style={{ maxHeight, flexGrow: 0 }}
+      style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
       contentContainerStyle={{ gap: 12 }}
       nestedScrollEnabled
       persistentScrollbar
+      onLayout={(event) => {
+        size.current.frame = event.nativeEvent.layout.height;
+        flashWhenClipped();
+      }}
       onContentSizeChange={(_width, contentHeight) => {
-        if (flashed.current || contentHeight <= maxHeight) return;
-        flashed.current = true;
-        scroll.current?.flashScrollIndicators();
+        size.current.content = contentHeight;
+        flashWhenClipped();
       }}
     >
+      {children}
+    </ScrollView>
+  );
+}
+
+/** What fills to the room it is given, and shrinks below its content to fit it. */
+const SHRINK: ViewStyle = { flexShrink: 1, minHeight: 0 };
+
+/**
+ * The strip's frame: as tall as its cards, and no taller than the room its
+ * container leaves. One card sits in it directly, so its review can give up
+ * height between the pinned title and buttons; several scroll as a list.
+ */
+function StripFrame({ single, children }: { single: boolean; children: ReactNode }) {
+  const style: ViewStyle = { ...SHRINK, flexGrow: 0 };
+  return single ? (
+    <View style={style}>{children}</View>
+  ) : (
+    <ScrollView style={style} contentContainerStyle={{ gap: 12 }} nestedScrollEnabled>
       {children}
     </ScrollView>
   );
@@ -922,7 +952,6 @@ export function ApprovalStrip({
   const messages = { ...defaultApprovalStripMessages(t), ...overrides };
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
-  const { height } = useWindowDimensions();
   const reviews = useApprovalReviews(approvals, loadReview);
   const [pending, setPending] = useState<Record<string, "approve" | "reject">>({});
   const [settled, setSettled] = useState<Record<string, "approve" | "reject">>({});
@@ -977,15 +1006,12 @@ export function ApprovalStrip({
     fontSize: theme.size.base,
     lineHeight: 20,
   };
-  const bodyMaxHeight = Math.max(120, Math.round(height * 0.5 - 200));
+  // The composer bounds the strip by the space under the chat header,
+  // keyboard included (see `SessionComposer`), rather than a share of the
+  // window: a card is as tall as its review until it would not fit.
+  const single = approvals.length === 1;
   return (
-    <ScrollView
-      // The cards float above the composer and take at most about 60% of the
-      // screen; several pending approvals scroll as a list within that.
-      style={{ maxHeight: Math.max(320, Math.round(height * 0.6)) }}
-      contentContainerStyle={{ gap: 12 }}
-      nestedScrollEnabled
-    >
+    <StripFrame single={single}>
       {approvals.map((approval) => {
         const question = approval.elicitation ? JSON.stringify(approval.elicitation) : null;
         const key = question ? `${approval.id}:${question}` : approval.id;
@@ -1056,8 +1082,12 @@ export function ApprovalStrip({
           );
         };
         return (
-          <DecisionCard key={approval.id} accessibilityLabel={review.title}>
-            <View style={{ padding: 16, gap: 12 }}>
+          <DecisionCard
+            key={approval.id}
+            accessibilityLabel={review.title}
+            style={single ? SHRINK : undefined}
+          >
+            <View style={{ padding: 16, gap: 12, ...(single ? SHRINK : null) }}>
               <View
                 style={{
                   flexDirection: "row",
@@ -1091,7 +1121,7 @@ export function ApprovalStrip({
               </View>
               {/* The title and the buttons stay pinned; a long review scrolls
                   between them so the buttons are never pushed off screen. */}
-              <ReviewBody maxHeight={bodyMaxHeight}>
+              <ReviewBody>
                 {answering ? (
                   <>
                     <McpQuestionFields
@@ -1352,6 +1382,6 @@ export function ApprovalStrip({
           </DecisionCard>
         );
       })}
-    </ScrollView>
+    </StripFrame>
   );
 }

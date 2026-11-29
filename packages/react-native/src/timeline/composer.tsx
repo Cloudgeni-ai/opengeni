@@ -85,7 +85,12 @@ export interface SessionComposerProps {
   options?: ReactNode;
   /** Rendered inside the surface above the field (attachment chips, annotations). */
   header?: ReactNode;
-  /** Rendered above the surface (queue, approvals, status dock). */
+  /**
+   * Rendered above the surface (queue, approvals, status dock). It is as tall
+   * as its content up to the room the composer leaves: a floating composer is
+   * never taller than its container (the screen under the chat header, minus
+   * the keyboard), and a child styled `flexShrink: 1` gives up height first.
+   */
   above?: ReactNode;
   bottomInset?: number | undefined;
   /** Distance from the composer's container bottom to the window bottom (tab bars). */
@@ -317,11 +322,17 @@ export function SessionComposer(props: SessionComposerProps) {
           gap: 8,
           backgroundColor: seeThrough ? "transparent" : c.bg,
         },
-        floating ? { position: "absolute", left: 0, right: 0, bottom: 0 } : null,
+        // Never taller than the room under the chat header: the keyboard's
+        // padding comes out of it, and `above` gives up height to fit.
+        floating ? { position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "100%" } : null,
       ]}
     >
       {seeThrough ? <ScrollEdgeFade color={c.bg} /> : null}
-      {props.above ? <View pointerEvents="box-none">{props.above}</View> : null}
+      {props.above ? (
+        <View pointerEvents="box-none" style={{ flexShrink: 1, minHeight: 0 }}>
+          {props.above}
+        </View>
+      ) : null}
       <ComposerSurface radius={compact ? 22 : 24}>
         {props.header}
         {props.below}
