@@ -53,7 +53,8 @@ function tagAt(lower: string, at: number, name: string): boolean {
  * script's text runs to its `</script`, as in the browser.
  */
 function inlineScripts(html: string): InlineScript[] {
-  const lower = html.toLowerCase();
+  // ASCII-only lowercasing keeps every offset the same as in `html`.
+  const lower = html.replace(/[A-Z]+/g, (s) => s.toLowerCase());
   const out: InlineScript[] = [];
   let index = 0;
   let at = lower.indexOf("<");
@@ -128,6 +129,7 @@ export function sitePageScriptWarnings(html: string): SitePageScriptWarning[] {
       continue;
     }
     if (script.module) continue;
+    if (!inBudget()) return warnings;
     // Appending `var <name>` turns a top-level lexical declaration of that
     // name into a compile error, without running anything. One compile finds
     // whether any clash; only then is each name checked.

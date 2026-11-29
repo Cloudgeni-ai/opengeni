@@ -79,6 +79,10 @@ describe("App page script warnings", () => {
   });
 
   test("scripts in templates and comment markers inside scripts don't confuse it", () => {
+    // Text whose lowercase is longer ("İ") must not shift where scripts start.
+    expect(
+      sitePageScriptWarnings(page(`<p>İstanbul İzmir</p><script>const city = "x";</script>`)),
+    ).toEqual([]);
     expect(
       sitePageScriptWarnings(
         page(

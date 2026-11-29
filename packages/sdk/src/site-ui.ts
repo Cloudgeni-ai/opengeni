@@ -124,7 +124,7 @@ export const SITE_UI_CSS = [
   // fields of an app's own (their width stays the app's, so a grid of small
   // buttons still fits), and links in a row.
   // Last, so it wins over the rules above.
-  `@media (pointer:coarse){.og-button,.og-input,{min-width:var(--og-touch)}.og-button,.og-input,:where(.og-app) :where(button,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden])){min-height:var(--og-touch)}.og-row>a[href]{display:inline-flex;align-items:center;min-height:var(--og-touch)}.og-table th:has(>.og-sort){padding-block:0}.og-table .og-sort{display:inline-flex;align-items:center;min-height:var(--og-touch);min-width:var(--og-touch)}.og-table .og-num>.og-sort{justify-content:flex-end}.og-details>summary{padding-block:12px}}`,
+  `@media (pointer:coarse){.og-button,.og-input{min-width:var(--og-touch)}.og-button,.og-input,:where(.og-app) :where(button,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden])){min-height:var(--og-touch)}.og-row>a[href]{display:inline-flex;align-items:center;min-height:var(--og-touch)}.og-table th:has(>.og-sort){padding-block:0}.og-table .og-sort{display:inline-flex;align-items:center;min-height:var(--og-touch);min-width:var(--og-touch)}.og-table .og-num>.og-sort{justify-content:flex-end}.og-details>summary{padding-block:12px}}`,
 ].join("\n");
 
 const STYLESHEET_TAG =
