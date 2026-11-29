@@ -21,7 +21,7 @@ import { toast } from "sonner";
 import type { SidebarAppsPlacement } from "@opengeni/sdk";
 import { AppPages } from "@opengeni/react/app/routes/app-page";
 import { PromotionReviewBanner } from "@/components/rail/promotion-review-banner";
-import { workspaceSectionForPath } from "@/components/rail/workspace-nav-data";
+import { workspaceSectionCrumb } from "@/components/rail/section-crumb";
 import { DesktopUpdateButton } from "@opengeni/react/app/components/desktop/app-update";
 import { DesktopThisComputerOffer } from "@opengeni/react/app/components/desktop/this-computer";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
@@ -113,12 +113,8 @@ function useWebShellSlots(): SessionShellSlots {
           <OpenInAppBanner />
         </>
       ),
-      windowBarSection: (pathname: string) => {
-        const section = workspaceSectionForPath(pathname, workspaceId);
-        return section
-          ? { label: section.label, onClick: () => void navigate({ to: section.path }) }
-          : null;
-      },
+      windowBarSection: (pathname: string) =>
+        workspaceSectionCrumb(pathname, workspaceId, (options) => void navigate(options)),
       sessionsShowApps,
       appsPlacement,
       onAppsPlacementChange,

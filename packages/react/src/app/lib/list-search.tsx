@@ -15,69 +15,28 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useLocation, useNavigate, type NavigationSearch } from "./navigation";
+import {
+  forgetListSearches,
+  listEntry as entry,
+  peekListEntry,
+  rememberListPath,
+  takeReturn,
+  trimPath,
+} from "./list-search-memory";
+
+export {
+  forgetListSearches,
+  listReturnSearch,
+  listReturnSearchAt,
+  listSearchKey,
+  returnToList,
+} from "./list-search-memory";
 
 export type ListSearchValues<Name extends string> = Readonly<Record<Name, string>>;
 
-type Remembered = { values: Record<string, string>; scroll: Map<string, number> };
-
-// Presentation state only, per tab, newest last. Keys name the workspace, so
-// one workspace's search never shows in another's list; another person
-// signing in forgets them all (app-state).
-const remembered = new Map<string, Remembered>();
-// Lists an in-app back link is returning to, with when it asked. A return
-// that never lands (the page didn't open) lapses, so a later fresh open of
-// that list stays unfiltered.
-const returning = new Map<string, number>();
-const RETURN_WINDOW_MS = 5_000;
-const MAX_LISTS = 40;
 const MAX_SCROLL_POSITIONS = 10;
 /** The longest value a list reads from its address. */
 const MAX_VALUE_LENGTH = 500;
-
-function entry(key: string): Remembered {
-  let found = remembered.get(key);
-  if (found) {
-    remembered.delete(key);
-  } else {
-    found = { values: {}, scroll: new Map() };
-  }
-  remembered.set(key, found);
-  if (remembered.size > MAX_LISTS) remembered.delete(remembered.keys().next().value!);
-  return found;
-}
-
-/** A list's key: what it lists, in which workspace or organization. */
-export function listSearchKey(list: string, scope: string): string {
-  return `${list}:${scope}`;
-}
-
-/** The search a list last showed in this tab, only its non-empty values. */
-export function listReturnSearch(key: string): Record<string, string> {
-  return { ...remembered.get(key)?.values };
-}
-
-/** Call before an in-app back link navigates: the list shows its last search again. */
-export function returnToList(key: string): void {
-  if (Object.keys(listReturnSearch(key)).length > 0) returning.set(key, Date.now());
-}
-
-/** Takes a pending return to this list, if it was asked for just now. */
-function takeReturn(key: string, consume: boolean): boolean {
-  const at = returning.get(key);
-  if (at === undefined) return false;
-  if (Date.now() - at > RETURN_WINDOW_MS) {
-    returning.delete(key);
-    return false;
-  }
-  if (consume) returning.delete(key);
-  return true;
-}
-
-/** Forget every remembered list (tests, sign-out). */
-export function forgetListSearches(): void {
-  remembered.clear();
-  returning.clear();
-}
 
 /**
  * Forgets every remembered list when another person signs in to this tab.
@@ -128,7 +87,7 @@ function savedValues<Name extends string>(
   key: string,
   names: readonly Name[],
 ): Record<Name, string> | null {
-  const saved = remembered.get(key)?.values;
+  const saved = peekListEntry(key)?.values;
   return saved ? readValues(saved, names) : null;
 }
 
@@ -136,10 +95,8 @@ function signature(values: Record<string, string>): string {
   return JSON.stringify(Object.entries(compact(values)).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-/** `/a/list/` and `/a/list` are the same page. */
 function samePage(a: string, b: string): boolean {
-  const trim = (path: string) => path.replace(/\/+$/u, "") || "/";
-  return trim(a) === trim(b);
+  return trimPath(a) === trimPath(b);
 }
 
 /**
@@ -242,7 +199,9 @@ export function useListSearch<Name extends string>(
 
   const valuesSignature = signature(values);
   useEffect(() => {
-    if (active) rememberValues(key, namesRef.current, valuesRef.current);
+    if (!active) return;
+    rememberValues(key, namesRef.current, valuesRef.current);
+    rememberListPath(listPath.current.pathname, key);
   }, [active, key, valuesSignature]);
 
   const set = useCallback(
@@ -282,7 +241,7 @@ export function useListScrollPosition(
     const position = `${searchSignature}`;
     if (restored.current !== position) {
       restored.current = position;
-      const top = remembered.get(key)?.scroll.get(position);
+      const top = peekListEntry(key)?.scroll.get(position);
       // An unfiltered list opens at its top; a search comes back where it was.
       if (top !== undefined && position !== "[]") scroller.scrollTop = top;
     }

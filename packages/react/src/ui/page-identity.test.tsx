@@ -69,6 +69,16 @@ describe("windowBarTrail", () => {
     ).toEqual(["Knowledge"]);
     expect(windowBar.windowBarTrail("Agents", { label: "Agents" }, null)).toEqual([]);
   });
+
+  test("a section named like the page's list goes where the page's back link does", () => {
+    const section = { label: "Knowledge", href: "/state", onClick: () => {} };
+    const list = { label: "Knowledge", href: "/state?q=deploy", onClick: () => {} };
+    const [crumb, ...rest] = windowBar.windowBarTrail("Meeting preparation", section, list);
+    expect(rest).toEqual([]);
+    expect(crumb?.label).toBe("Knowledge");
+    expect(crumb?.href).toBe("/state?q=deploy");
+    expect(crumb?.onClick).toBe(list.onClick);
+  });
 });
 
 describe("page identity in the window bar", () => {

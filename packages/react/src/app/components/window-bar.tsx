@@ -294,7 +294,12 @@ function WindowBarCrumbLink({ crumb }: { crumb: WindowBarCrumb }) {
   return <span className={cn(className, "hover:text-fg-muted")}>{crumb.label}</span>;
 }
 
-/** The trail before a title: the section, then the page's list, skipping repeats. */
+/**
+ * The trail before a title: the section, then the page's list, skipping
+ * repeats. When the page's list is named like its section ("Knowledge" for an
+ * entry), the section's crumb goes where the page's own back link does, so it
+ * returns to the list as it was left.
+ */
 export function windowBarTrail(
   title: string | null | undefined,
   section: WindowBarCrumb | null | undefined,
@@ -303,7 +308,14 @@ export function windowBarTrail(
   const trail: WindowBarCrumb[] = [];
   const same = (a: string, b: string | null | undefined) =>
     a.trim().toLowerCase() === (b ?? "").trim().toLowerCase();
-  if (section && !same(section.label, title)) trail.push(section);
+  const first =
+    section &&
+    parent &&
+    same(section.label, parent.label) &&
+    (parent.onClick !== undefined || parent.href !== undefined)
+      ? { ...section, href: parent.href, onClick: parent.onClick }
+      : section;
+  if (first && !same(first.label, title)) trail.push(first);
   if (
     parent &&
     !same(parent.label, title) &&

@@ -32,6 +32,7 @@ import {
 } from "../components/artifacts/artifact-page-chrome";
 import { artifactKinds, type ArtifactKind } from "../lib/artifact-catalog";
 import { invalidateArtifactCatalog, useArtifactCatalog } from "../lib/use-artifact-catalog";
+import { listSearchKey, useListSearch } from "../lib/list-search";
 import { useArtifactCatalogMutationInvalidation } from "../lib/use-artifact-catalog-mutation-invalidation";
 import { Button } from "../../ui/button";
 import { ContentPage } from "../../ui/content-layout";
@@ -68,6 +69,8 @@ import {
 } from "../lib/artifact-library-navigation";
 import type { ArtifactCatalogFilters } from "../lib/artifact-catalog";
 import type { ArtifactReturnSearch, SiteDetailTab } from "../lib/routes";
+
+const ARTIFACTS_LIST_PARAMS = ["q", "kind", "sort", "status"] as const;
 
 // The Site view opens the same publish form through this route's code,
 // loaded when needed, so the form stays with the Site's Settings tab.
@@ -179,6 +182,9 @@ function ArtifactListRoute({
   const navigate = useNavigate();
   const search = useSearch({ strict: false });
   const filters = artifactLibraryFilters(search);
+  // The list's address is already its search; remembering it lets an
+  // artifact opened another way (the sidebar, a chat) go back to it.
+  useListSearch(listSearchKey("artifacts", workspaceId), ARTIFACTS_LIST_PARAMS);
   const setFilters = (next: ArtifactCatalogFilters) => {
     void navigate({
       to: "/workspaces/$workspaceId/artifacts",

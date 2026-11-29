@@ -20,7 +20,12 @@ import {
   artifactLibraryFilters,
   artifactLibrarySearch,
 } from "../../lib/artifact-library-navigation";
-import type { ArtifactReturnSearch } from "../../lib/routes";
+import { listReturnSearchAt } from "../../lib/list-search-memory";
+import { artifactReturnSearch, type ArtifactReturnSearch } from "../../lib/routes";
+
+function hasLibraryQuery(search: Pick<ArtifactReturnSearch, "q" | "kind" | "sort" | "status">) {
+  return Boolean(search.q || search.kind || search.sort || search.status);
+}
 
 // Resolved at render, not in a module-level table: these icons can live in a
 // chunk that loads after this one, and a table built while this module loads
@@ -117,7 +122,14 @@ export function useArtifactsBackLink(
 ): DetailBackLink {
   const navigate = useNavigate();
   const current: ArtifactReturnSearch = useSearch({ strict: false });
-  const filters = artifactLibraryFilters(from ?? current);
+  const given = from ?? current;
+  // Opened some other way (the sidebar, a chat): back to the list as it was
+  // last left in this tab.
+  const filters = artifactLibraryFilters(
+    hasLibraryQuery(given)
+      ? given
+      : artifactReturnSearch(listReturnSearchAt(`/workspaces/${workspaceId}/artifacts`)),
+  );
   // Apps have their own page; the rest of the artifacts are on Artifacts.
   const apps = filters.kind === "site";
   const { kind: _kind, ...appsSearch } = artifactLibrarySearch(filters, fromSession);

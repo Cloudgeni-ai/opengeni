@@ -8,8 +8,13 @@ GlobalRegistrator.register({ url: "https://app.example.test" });
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { mountListRoutes } = await import("./list-search-test-router");
-const { listReturnSearch, returnToList, useForgetListSearchesOnSubjectChange, useListSearch } =
-  await import("@opengeni/react/app/lib/list-search");
+const {
+  listReturnSearch,
+  listReturnSearchAt,
+  returnToList,
+  useForgetListSearchesOnSubjectChange,
+  useListSearch,
+} = await import("@opengeni/react/app/lib/list-search");
 const { createRoot } = await import("react-dom/client");
 
 afterAll(() => {
@@ -104,6 +109,20 @@ test("an access recheck keeps remembered searches; another person signing in for
     expect(listReturnSearch("things:ws")).toEqual({});
   } finally {
     await act(async () => root.unmount());
+    await view.unmount();
+  }
+});
+
+test("a way back that knows only the list's page finds its last search", async () => {
+  const view = await mountListRoutes(routes, "/things");
+  try {
+    expect(listReturnSearchAt("/things")).toEqual({});
+    await view.type("invoice");
+    await view.leave();
+    expect(listReturnSearchAt("/things")).toEqual({ q: "invoice" });
+    expect(listReturnSearchAt("/things/")).toEqual({ q: "invoice" });
+    expect(listReturnSearchAt("/elsewhere")).toEqual({});
+  } finally {
     await view.unmount();
   }
 });
