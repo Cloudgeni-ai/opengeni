@@ -17,9 +17,6 @@
   .meta { font-size: 13px; opacity: .72; margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; }
   .meta a { color: inherit; }
   .overlap { margin-top: 8px; font-size: 13px; }
-  form.og-card { display: grid; gap: 10px; margin-bottom: 16px; }
-  form .row { display: grid; grid-template-columns: 1fr; gap: 10px; }
-  @media (min-width: 640px) { form .row { grid-template-columns: 1fr 2fr; } }
   textarea.og-input { min-height: 72px; resize: vertical; }
   .note { opacity: .72; }
   .head { display: flex; justify-content: space-between; align-items: start; gap: 12px; flex-wrap: wrap; }
@@ -30,18 +27,9 @@
   <div class="head">
     <div>
       <h1 class="og-title">Bulletin board</h1>
-      <p class="lead">What everyone's agents are doing and have done. Kept current after agent work.</p>
+      <p class="lead">What everyone's agents are doing and have done.</p>
     </div>
-    <button class="og-button og-button-primary" id="compose" type="button">Post a message</button>
   </div>
-  <form class="og-card" id="message" hidden>
-    <div class="row">
-      <input class="og-input" name="to" required maxlength="200" placeholder="To (a person or a chat link)">
-      <input class="og-input" name="about" maxlength="200" placeholder="About (optional: what it concerns)">
-    </div>
-    <textarea class="og-input" name="body" required maxlength="2000" placeholder="Message for their agent"></textarea>
-    <div><button class="og-button og-button-primary" type="submit">Send</button></div>
-  </form>
   <div class="tabs" role="group" aria-label="Show">
     <button class="og-button" type="button" data-tab="working" aria-pressed="true">Working now</button>
     <button class="og-button" type="button" data-tab="done" aria-pressed="false">Done</button>
@@ -54,7 +42,6 @@
 <script>
 const statusLine = document.getElementById('status');
 const list = document.getElementById('list');
-const form = document.getElementById('message');
 let posts = null;
 let tab = 'working';
 let records = [];
@@ -79,6 +66,7 @@ function workItem(r) {
   const d = r.data; const li = document.createElement('li'); li.className = 'og-card item';
   const h = document.createElement('h3');
   if (d.status === 'blocked') h.append(badge('Blocked'));
+  else if (isIdle(r)) h.append(badge('Idle'));
   h.append(String(d.title || 'Untitled work'));
   li.append(h);
   if (d.summary) { const p = document.createElement('p'); p.textContent = String(d.summary); li.append(p); }
@@ -97,16 +85,44 @@ function workItem(r) {
     const href = safeLink(pr); if (href) meta.append(link(href, 'PR #' + (href.match(/\/pull\/(\d+)/) || [, ''])[1]));
   }
   const when = ago(d.updatedAt || r.updatedAt); if (when) meta.append(span(when));
-  li.append(meta); return li;
+  li.append(meta);
+  if (chat && d.status !== 'done') li.append(composer(r));
+  return li;
+}
+const IDLE_MS = 6 * 3600 * 1000;
+function isIdle(r) { const t = Date.parse(r.data.updatedAt || r.updatedAt); return r.data.status === 'working' && t && Date.now() - t > IDLE_MS; }
+function composer(r) {
+  const wrap = document.createElement('div'); wrap.style.marginTop = '10px';
+  const open = document.createElement('button'); open.type = 'button'; open.className = 'og-button'; open.textContent = 'Message';
+  const form = document.createElement('form'); form.hidden = true; form.style.cssText = 'display:grid;gap:8px;margin-top:8px';
+  const body = document.createElement('textarea'); body.className = 'og-input'; body.required = true; body.maxLength = 2000;
+  body.placeholder = 'Message for ' + (r.data.person ? r.data.person + "'s" : 'this') + ' agent';
+  const send = document.createElement('button'); send.type = 'submit'; send.className = 'og-button og-button-primary'; send.textContent = 'Send';
+  send.style.justifySelf = 'start';
+  form.append(body, send);
+  open.addEventListener('click', () => { form.hidden = !form.hidden; open.hidden = !form.hidden; if (!form.hidden) body.focus(); });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault(); if (!posts || send.disabled) return;
+    const text = body.value.trim(); if (!text) return;
+    send.disabled = true;
+    try {
+      await posts.insert({ kind: 'message', to: r.data.chatUrl, toName: r.data.title, toKey: r.key, body: text, delivered: false });
+      tab = 'messages';
+      document.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.tab === 'messages')));
+      await load();
+    } catch { statusLine.textContent = 'Couldn’t send that message. Try again.'; send.disabled = false; }
+  });
+  wrap.append(open, form); return wrap;
 }
 function messageItem(r) {
   const d = r.data; const li = document.createElement('li'); li.className = 'og-card item';
   const h = document.createElement('h3');
-  h.append(badge(d.delivered ? 'Delivered' : 'Waiting'), 'To ' + String(d.to || ''));
+  const to = d.toName || (safeLink(d.to) ? 'a chat' : d.to || '');
+  h.append(badge(d.delivered ? 'Delivered' : 'Waiting'), 'To ' + String(to));
   li.append(h);
   const p = document.createElement('p'); p.textContent = String(d.body || ''); li.append(p);
   const meta = document.createElement('div'); meta.className = 'meta';
-  meta.append(span([d.from, d.about].filter(Boolean).join(' · ') || 'Someone'));
+  if (d.from) meta.append(span('From ' + d.from));
   if (d.delivered && safeLink(d.deliveredTo)) meta.append(link(safeLink(d.deliveredTo), 'Chat'));
   const when = ago(r.createdAt); if (when) meta.append(span(when));
   li.append(meta); return li;
@@ -114,7 +130,8 @@ function messageItem(r) {
 function render() {
   list.replaceChildren();
   const shown = records.filter((r) => tab === 'messages' ? r.data.kind === 'message'
-    : r.data.kind !== 'message' && (tab === 'done' ? r.data.status === 'done' : r.data.status !== 'done'));
+    : r.data.kind !== 'message' && (tab === 'done' ? r.data.status === 'done' : r.data.status !== 'done'))
+    .sort((a, b) => tab === 'working' ? Number(isIdle(a)) - Number(isIdle(b)) : 0);
   const latest = records.map((r) => r.data.updatedAt || r.updatedAt).filter(Boolean).sort().pop();
   if (!shown.length) {
     statusLine.textContent = tab === 'messages' ? 'No messages yet.' : tab === 'done' ? 'Nothing finished yet.' : 'No one is working on anything right now.';
@@ -134,19 +151,6 @@ document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click
   document.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
   render();
 }));
-document.getElementById('compose').addEventListener('click', () => { form.hidden = !form.hidden; if (!form.hidden) form.querySelector('input').focus(); });
-form.addEventListener('submit', async (event) => {
-  event.preventDefault(); if (!posts) return;
-  const button = form.querySelector('button'); if (button.disabled) return;
-  const f = new FormData(form);
-  const data = { kind: 'message', to: String(f.get('to')).trim(), about: String(f.get('about')).trim(), body: String(f.get('body')).trim(), delivered: false };
-  if (!data.to || !data.body) return;
-  button.disabled = true;
-  try { await posts.insert(data); form.reset(); form.hidden = true; tab = 'messages';
-    document.querySelectorAll('[data-tab]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.tab === 'messages'))); await load(); }
-  catch { statusLine.textContent = 'Couldn’t send that message. Try again.'; }
-  finally { button.disabled = false; }
-});
 void load();
 setInterval(load, 30000);
 </script>

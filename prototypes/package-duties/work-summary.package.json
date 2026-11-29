@@ -2,7 +2,7 @@
   "format": "opengeni.app-package",
   "version": 1,
   "packageId": "6f1d4c2a-8b3e-8d71-9a05-3c2e7b4f1a90",
-  "packageVersion": "1.1.0-prototype",
+  "packageVersion": "1.1.0",
   "exportedAt": "2026-11-25T00:00:00.000Z",
   "app": {
     "title": "Work summary",
@@ -38,7 +38,7 @@
         "pr.merged"
       ],
       "collection": "entries",
-      "key": "s-{sessionId} for a chat; pr-{owner}-{repo}-{number} for a PR no chat entry links",
+      "key": "s-{rootSessionId} for a chat (a worker's chat rolls up to the chat that started it); pr-{owner}-{repo}-{number} for a PR no chat entry links",
       "instructions": "When a chat finished real work (changed, fixed, shipped, published or decided something), put one entry: title (a few plain words), summary (one or two sentences on what changed and why), kind (shipped, fixed, decided or other), link (the PR, document or chat URL), by (the person the chat works for), date (the event's day, YYYY-MM-DD). Skip questions, research and work still in progress. When a PR merges, update the entry that links it (kind shipped); if none does, put one with the pr key."
     }
   ]
