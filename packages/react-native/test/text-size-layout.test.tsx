@@ -157,6 +157,7 @@ const { TurnSummary, StickyWorkHeaderProvider } = await import("../src/timeline/
 const { LabelText } = await import("../src/timeline/label-text");
 const { textLayoutMode } = await import("../src/timeline/theme");
 const { OpenGeniMessagesProvider } = await import("@opengeni/react/messages");
+const { ActivityDisclosure } = await import("../src/timeline/primitives");
 
 const AX5 = 3.1;
 
@@ -323,6 +324,65 @@ test("the layout key is stable within a text-size mode and changes across it", a
     fontScale = 3.5;
     await view.rerender(label());
     expect(textMounts).toBe(2);
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+function rowAt(scale: number, compact = false) {
+  fontScale = scale;
+  return renderComponent(
+    <ActivityDisclosure
+      icon="search"
+      title="Looked up tools for connecting an account"
+      preview="capability_authorization_request"
+      compact={compact}
+    >
+      <p>Details</p>
+    </ActivityDisclosure>,
+  );
+}
+
+test("a wrapped work row keeps its chevron and icon on the title's first line", async () => {
+  const view = await rowAt(AX5);
+  try {
+    const chevron = view.container.querySelector('[data-testid="activity-row-chevron"]')!;
+    const row = JSON.parse(chevron.parentElement!.getAttribute("data-style")!);
+    // Top-aligned, with each glyph centred in a box one (scaled) title line tall.
+    expect(row.alignItems).toBe("flex-start");
+    expect(styleOf(view.container, "activity-row-chevron").height).toBe(Math.round(20 * AX5));
+    expect(styleOf(view.container, "activity-row-icon").height).toBe(Math.round(20 * AX5));
+    const title = [...view.container.querySelectorAll("span[data-lines]")].find(
+      (span) => span.textContent === "Looked up tools for connecting an account",
+    );
+    expect(title?.getAttribute("data-lines")).toBe("none");
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+test("at the default size the work row stays centred on one line", async () => {
+  const view = await rowAt(1);
+  try {
+    const chevron = view.container.querySelector('[data-testid="activity-row-chevron"]')!;
+    expect(JSON.parse(chevron.parentElement!.getAttribute("data-style")!).alignItems).toBe(
+      "center",
+    );
+    expect(styleOf(view.container, "activity-row-icon").height).toBe(20);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the rolling ticker keeps one line at the largest sizes instead of wrapping into its frame", async () => {
+  const view = await rowAt(AX5, true);
+  try {
+    const title = [...view.container.querySelectorAll("span[data-lines]")].find(
+      (span) => span.textContent === "Looked up tools for connecting an account",
+    );
+    expect(title?.getAttribute("data-lines")).toBe("1");
   } finally {
     await view.unmount();
     fontScale = 1;

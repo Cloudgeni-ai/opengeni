@@ -13,6 +13,9 @@ Fix the remaining layout problems at the largest accessibility text sizes in the
   one sentence instead of shrinking the failure to dots, and the open group's header scrolls
   away instead of staying pinned over the conversation. The live-mark and rolling-activity
   boxes grow with the text, so their glyphs are no longer clipped.
+- Work rows: when a row's title wraps at accessibility sizes, its chevron and icon sit on the
+  title's first line instead of centring beside the second, and the rolling activity ticker
+  keeps its one line (truncated) instead of wrapping into its one-line frame.
 - A number keeps the unit or word after it on its line: message interpolation turns the space
   right after a numeric value into a no-break space, so "40 s" or "3 files" never wraps between
   the number and its unit, in English and in host translations. Tests that match such text
