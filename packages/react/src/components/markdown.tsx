@@ -133,8 +133,9 @@ export type MarkdownProps = {
    */
   resolveLink?: OpenGeniLinkResolver | undefined;
   /**
-   * Draw the host's own links (its scheme, in-app paths, web URLs) instead of
-   * the default link. Asked before any `renderLink` on an
+   * Draw the host's own links (its scheme, in-app paths, web URLs), and
+   * optionally Opengeni object links (with `target` and `resolution` set),
+   * instead of the default link. Asked before any `renderLink` on an
    * {@link OpenGeniLinkProvider} above this body. A link that is the only
    * content of its paragraph or list item arrives with `standalone: true`, and
    * that paragraph renders as a block so the host may return block content.
@@ -383,25 +384,31 @@ const markdownComponents: Components = {
     const target = resolved.target;
     if (target) {
       // Explicit per-kind props keep their historical precedence.
-      if (
+      const fileHref =
         target.kind === "file" &&
         parsed?.kind === "file" &&
         parsed.workspaceId === null &&
         artifactHref
-      ) {
-        const destination = defaultUrlTransform(artifactHref(target.fileId));
-        if (destination) {
-          return (
-            <a className={linkClass} href={destination} target="_blank" rel="noreferrer noopener">
-              {children}
-            </a>
-          );
-        }
-      }
+          ? artifactHref(target.fileId)
+          : "";
       const resolution =
-        target.kind === "sandbox-file" && onSandboxFile
-          ? { open: () => onSandboxFile(target.path, target.line ?? undefined) }
-          : chainLinkResolvers(resolveLink, inherited)?.(target);
+        fileHref && defaultUrlTransform(fileHref)
+          ? { href: fileHref }
+          : target.kind === "sandbox-file" && onSandboxFile
+            ? { open: () => onSandboxFile(target.path, target.line ?? undefined) }
+            : chainLinkResolvers(resolveLink, inherited)?.(target);
+      // The host may draw the object itself (a chip or card), knowing what it
+      // names and how it would open; undefined keeps the drawing below.
+      if (href && renderLink) {
+        const drawn = renderLink({
+          href,
+          children,
+          standalone: standaloneMarker !== undefined,
+          target,
+          resolution: resolution ?? null,
+        });
+        if (drawn !== undefined) return <>{drawn}</>;
+      }
       const destination = resolution?.href ? defaultUrlTransform(resolution.href) : "";
       const navigate = resolution?.href ? resolution.open : undefined;
       if (destination && navigate) {

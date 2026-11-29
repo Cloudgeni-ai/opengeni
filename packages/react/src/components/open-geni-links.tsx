@@ -32,8 +32,10 @@ export type OpenGeniLinkResolver = (
 const OpenGeniLinkContext = createContext<OpenGeniLinkResolver | null>(null);
 
 /**
- * One ordinary link in an agent's Markdown that the host may draw itself:
- * its own scheme (`myapp:order/42`), an in-app path, or a web URL.
+ * One link in an agent's Markdown that the host may draw itself: its own
+ * scheme (`myapp:order/42`), an in-app path, a web URL, or an Opengeni object
+ * link (`artifact:`, `sandbox:`, `session:`, `meeting:`), which also carries
+ * its `target` and `resolution`.
  */
 export type OpenGeniHostLink = {
   /** The destination exactly as the agent wrote it. It is not sanitized: check it before use. */
@@ -45,13 +47,28 @@ export type OpenGeniHostLink = {
    * can draw it as a block (a card or preview) instead of inline text.
    */
   standalone: boolean;
+  /**
+   * What an Opengeni object link names, such as
+   * `{ kind: "meeting", recordingId, workspaceId }`. Absent for the host's own
+   * links.
+   */
+  target?: OpenGeniLinkTarget | undefined;
+  /**
+   * How the link resolvers would open an object link (`null` when none
+   * handles it, so by default it shows as unavailable). Absent for the host's
+   * own links.
+   */
+  resolution?: OpenGeniLinkResolution | null | undefined;
 };
 
 /**
- * Draw a host-owned link in agent Markdown. Return `undefined` to keep the
- * default rendering (web links open in a new tab; other schemes are shown as
- * unavailable). Opengeni object links (`artifact:`, `sandbox:`, `session:`, `meeting:`)
- * never reach it; use {@link OpenGeniLinkResolver} for those.
+ * Draw a link in agent Markdown. Return `undefined` to keep the default
+ * rendering: web links open in a new tab, other schemes show as unavailable,
+ * and Opengeni object links open as their {@link OpenGeniLinkResolver}
+ * resolution says. Object links arrive with `target` set, after the
+ * resolvers ran, so a host can draw them its own way (a chip for a meeting)
+ * while a renderer that only knows its own links checks `target` and returns
+ * `undefined` for them.
  */
 export type OpenGeniLinkRenderer = (link: OpenGeniHostLink) => ReactNode | undefined;
 
