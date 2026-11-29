@@ -59,6 +59,17 @@ export class BackupRunner {
   private async resticOutput(args: string[]): Promise<string> {
     return run([await this.restic(args)], { collect: true });
   }
+  /**
+   * Steps that need restic's exclusive lock. A finished restic process can
+   * leave its own lock behind when deleting it fails (a slow object store
+   * drops the request), and that stale lock refuses every exclusive step
+   * until it is removed. `unlock` removes only stale locks, so live ones
+   * from a concurrent reader still win.
+   */
+  private async exclusive(args: string[]): Promise<string> {
+    await this.resticOutput(["unlock"]);
+    return this.resticOutput(args);
+  }
 
   /** Create the repository once. Runs never create one implicitly. */
   async init(): Promise<void> {
@@ -91,7 +102,7 @@ export class BackupRunner {
   }
   private async forget(snapshots: string[]): Promise<void> {
     for (let i = 0; i < snapshots.length; i += 100)
-      await this.resticOutput(["forget", ...snapshots.slice(i, i + 100)]);
+      await this.exclusive(["forget", ...snapshots.slice(i, i + 100)]);
   }
 
   /** Stream one file into the repository while `consumers`/`checks` parse the same bytes. */
@@ -223,7 +234,7 @@ export class BackupRunner {
       const expected = expectedFiles(this.config);
       if (result.files.map((f) => f.name).join() !== expected.join())
         throw Error("The run did not store the expected files");
-      await this.resticOutput([
+      await this.exclusive([
         "tag",
         "--add",
         COMPLETE_TAG,
@@ -253,7 +264,7 @@ export class BackupRunner {
     if (obsolete.length > 0) {
       await this.forget(obsolete.flatMap((entry) => entry.files.map((file) => file.snapshot)));
       // Repacking rewrites live data; tolerate some unused space instead.
-      await this.resticOutput(["prune", "--max-unused", "20%"]);
+      await this.exclusive(["prune", "--max-unused", "20%"]);
     }
     result.forgottenRuns = obsolete.length;
     console.log(JSON.stringify(result));
