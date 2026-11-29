@@ -42,7 +42,12 @@ import {
   Client as TemporalClient,
   WorkflowExecutionAlreadyStartedError,
 } from "@temporalio/client";
-import { NativeConnection, Worker, type WorkflowBundleOption } from "@temporalio/worker";
+import {
+  NativeConnection,
+  Worker,
+  type WorkerInterceptors,
+  type WorkflowBundleOption,
+} from "@temporalio/worker";
 import { existsSync } from "node:fs";
 import { prepareObjectStorageProvider } from "@opengeni/storage";
 import { fileURLToPath } from "node:url";
@@ -123,6 +128,7 @@ import {
   type TurnWorkerMemoryPressureGuard,
 } from "./memory-pressure-guard";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
+import { createActivityMemoryTelemetry } from "./activity-memory-telemetry";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
   SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
@@ -355,6 +361,12 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         options.role === "turn"
           ? createTurnWorkerConcurrencyPlan(settings, { observability })
           : null;
+      // Names the activity behind a memory spike: each activity's peak process
+      // memory growth, logged by name past a threshold. One sampler for every
+      // worker in this process.
+      const interceptors: WorkerInterceptors = {
+        activity: [createActivityMemoryTelemetry({ observability }).interceptor],
+      };
       const workflowDefinition =
         options.role === "control"
           ? options.workflowBundle
@@ -365,6 +377,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         connection,
         namespace: settings.temporalNamespace,
         activities,
+        interceptors,
         // Cancellation is delivered through an activity heartbeat. Keep the SDK
         // throttle aligned with runAgentTurn's local heartbeat cadence so the
         // four-second control contract still has time for physical writer drain
