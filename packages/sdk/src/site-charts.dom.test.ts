@@ -140,6 +140,51 @@ describe("chart helpers in a DOM", () => {
     expect(el.querySelector(".og-empty")!.textContent).toBe("Nothing yet");
   });
 
+  test("kpis: big money reads compact in every card and a trend draws a sparkline", () => {
+    const el = mount();
+    og.kpis(el, [
+      { label: "Won", value: 494525, format: "money", trend: [1, 3, null, 2, 5] },
+      { label: "Weighted", value: 69303, format: "money" },
+      { label: "Per deal", value: 6303, format: "money", trend: [4] },
+      { label: "Exact", value: 69303, format: { type: "money", compact: false } },
+    ]);
+    const values = [...el.querySelectorAll(".og-kpi-value")].map((v) => v.textContent);
+    expect(values).toEqual(["$494.5K", "$69.3K", "$6,303", "$69,303"]);
+    const sparks = el.querySelectorAll(".og-kpi-spark");
+    expect(sparks).toHaveLength(1);
+    expect(sparks[0]!.getAttribute("aria-hidden")).toBe("true");
+    expect(sparks[0]!.querySelector("path")!.getAttribute("d")!.match(/M/g)).toHaveLength(2);
+  });
+
+  test("line: hourly points label each day on the x axis once", () => {
+    const el = mount();
+    const data = Array.from({ length: 72 }, (_, i) => ({
+      t: new Date(Date.UTC(2026, 10, 22, i)).toISOString(),
+      v: i % 5,
+    }));
+    og.line(el, { data, x: "t", y: "v" });
+    const labels = [...el.querySelectorAll("svg > text")]
+      .map((t) => t.textContent!)
+      .filter((t) => /[A-Za-z]/.test(t));
+    expect(labels.length).toBeGreaterThan(1);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  test("table: a long table opens at 10 rows unless limit says otherwise", () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ name: `r${i}`, v: i }));
+    const columns = [{ key: "name" }, { key: "v" }];
+    const short = mount();
+    og.table(short, { rows, columns });
+    expect(short.querySelectorAll("tbody tr")).toHaveLength(10);
+    expect(short.querySelector(".og-more")!.textContent).toBe("Show all 40");
+    const all = mount();
+    og.table(all, { rows, columns, limit: false });
+    expect(all.querySelectorAll("tbody tr")).toHaveLength(40);
+    const few = mount();
+    og.table(few, { rows: rows.slice(0, 15), columns });
+    expect(few.querySelectorAll("tbody tr")).toHaveLength(15);
+  });
+
   test("formats: date-only strings are local dates and rounded-to-zero deltas are flat", () => {
     const tz = process.env.TZ;
     process.env.TZ = "America/New_York";

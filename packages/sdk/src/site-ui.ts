@@ -82,6 +82,9 @@ export const SITE_UI_CSS = [
   `.og-kpi-delta{font-size:0.8125rem;line-height:1.4;font-weight:600;font-variant-numeric:tabular-nums}`,
   `.og-kpi-delta-value{white-space:nowrap}.og-kpi-delta-label{font-weight:400;color:var(--og-fg-muted)}`,
   `.og-kpi-note{color:var(--og-fg-subtle);font-size:0.75rem;line-height:1.4}`,
+  `.og-kpi-spark{display:block;width:100%;height:28px;overflow:visible}.og-kpi-spark path{fill:none;stroke:var(--og-series-1);stroke-width:1.5px;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}`,
+  // The page's answer in one line, under the title: body text, not a banner.
+  `.og-lede{margin:0;max-width:42rem;font-size:1rem;line-height:1.5;color:var(--og-fg)}`,
   `.og-good{color:var(--og-success)}.og-bad{color:var(--og-danger)}.og-warn{color:var(--og-warning)}.og-flat{color:var(--og-fg-muted)}.og-strong{font-weight:600;color:var(--og-fg)}`,
   `.og-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}`,
   `.og-empty{padding:24px 16px;text-align:center;color:var(--og-fg-muted);border:1px dashed var(--og-border);border-radius:var(--og-radius-card)}`,

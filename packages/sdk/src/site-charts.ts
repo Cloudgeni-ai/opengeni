@@ -234,7 +234,34 @@ export const SITE_CHARTS_JS = String.raw`(function () {
   }
 
   // ---- KPI cards ----------------------------------------------------------
-  // items: [{label, value, format, delta, deltaUnit, better, deltaLabel, note}]
+  // items: [{label, value, format, delta, deltaUnit, better, deltaLabel, note, trend}]
+  // A big money figure reads compact ("$69.3K"), so a row of KPIs never mixes
+  // "$69,303" with "$494.5K".
+  function kpiValue(it) {
+    if (it.value == null) return DASH;
+    if (typeof it.value === "string") return it.value;
+    var f = it.format, name = typeof f === "string" ? f : f && typeof f === "object" ? f.type : null;
+    if (name === "money" && Math.abs(it.value) >= 10000 && !(f && f.compact === false))
+      return fmt.money(it.value, Object.assign({}, typeof f === "object" ? f : {}, { compact: true }));
+    return format(f)(it.value);
+  }
+  // trend: numbers, oldest first. A small line right under the value, in the
+  // same place on every card, shows the history behind the number.
+  function spark(trend) {
+    var vs = (trend || []).map(function (v) { return isNum(v) ? v : null; });
+    var nums = vs.filter(function (v) { return v != null; });
+    if (nums.length < 2) return null;
+    var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums), span = hi - lo || 1;
+    var d = "", up = false;
+    vs.forEach(function (v, i) {
+      if (v == null) { up = false; return; }
+      d += (up ? "L" : "M") + ((i / (vs.length - 1)) * 100).toFixed(2) + "," + (26 - ((v - lo) / span) * 24).toFixed(2);
+      up = true;
+    });
+    var svg = s("svg", { class: "og-kpi-spark", viewBox: "0 0 100 28", preserveAspectRatio: "none", "aria-hidden": "true", focusable: "false" });
+    s("path", { d: d }, svg);
+    return svg;
+  }
   function kpis(el, items) {
     var node = host(el);
     node.classList.add("og-kpis");
@@ -242,8 +269,9 @@ export const SITE_CHARTS_JS = String.raw`(function () {
     items.forEach(function (it) {
       var card = h("div", "og-kpi" + (it.highlight ? " og-kpi-highlight" : ""));
       card.appendChild(h("div", "og-kpi-label", it.label));
-      var value = it.value == null ? DASH : typeof it.value === "string" ? it.value : format(it.format)(it.value);
-      card.appendChild(h("div", "og-kpi-value", value));
+      card.appendChild(h("div", "og-kpi-value", kpiValue(it)));
+      var sp = spark(it.trend);
+      if (sp) card.appendChild(sp);
       if (it.delta != null) {
         var d = typeof it.delta === "object" ? it.delta : fmt.delta(it.delta, { unit: it.deltaUnit, better: it.better, digits: it.deltaDigits });
         // The change ("▲ +0.1 pp") never splits; the label wraps after it as a whole.
@@ -392,9 +420,13 @@ export const SITE_CHARTS_JS = String.raw`(function () {
       return { txt: txt, x: x, anchor: anchor, a: start, b: start + tw, p: i === 0 || /\d{4}/.test(txt) ? 0 : 1, i: i };
     });
     var placed = [];
+    var seen = {};
     cand.slice().sort(function (m, n) { return m.p - n.p || m.i - n.i; }).forEach(function (c) {
+      // Hourly points share a day label: show each label once.
+      if (seen[c.txt]) return;
       if (placed.some(function (q) { return c.a < q.b + 8 && c.b > q.a - 8; })) return;
       placed.push(c);
+      seen[c.txt] = true;
       var el = s("text", { x: c.x, y: fr.H - fr.pad.b + 16, "text-anchor": c.anchor }, fr.svg);
       el.textContent = c.txt;
     });
@@ -602,7 +634,10 @@ export const SITE_CHARTS_JS = String.raw`(function () {
           return state.dir === "asc" ? r : -r;
         });
       }
-      var limit = o.limit && !state.all ? o.limit : list.length;
+      // A long table opens at its first 10 rows behind Show all, unless the
+      // app sets limit (false shows every row).
+      var lim = o.limit === undefined && rows.length > 15 ? 10 : o.limit;
+      var limit = lim && !state.all ? lim : list.length;
       var wrap = h("div", "og-table-wrap");
       var t = h("table", "og-table");
       if (o.title) t.setAttribute("aria-label", o.title);

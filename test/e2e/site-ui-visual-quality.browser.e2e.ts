@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { resolveSiteUiStylesheet } from "@opengeni/sdk/site-ui";
-import { siteVisualDefects } from "@opengeni/sdk/site-ui-qa";
+import { siteDashboardFindings, siteVisualDefects } from "@opengeni/sdk/site-ui-qa";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 
 // Agent-style apps drawn with the Opengeni look (packages/sdk/test/site-ui-gallery),
@@ -18,6 +18,9 @@ const fixtures = readdirSync(galleryDir)
   .sort();
 const screenshotDir = process.env.OPENGENI_SITE_UI_GALLERY_DIR;
 if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
+// Dashboards built the way the sites Skill teaches; the other fixtures are
+// layout stress tests (long titles, eight KPIs, a tracker).
+const exemplars = ["answer-first.html", "sales.html"];
 
 const views = [
   { name: "desktop", viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false },
@@ -60,7 +63,52 @@ describe("Site UI visual quality", () => {
 
   test("the gallery has fixtures", () => {
     expect(fixtures.length).toBeGreaterThanOrEqual(5);
+    for (const name of exemplars) expect(fixtures).toContain(name);
   });
+
+  for (const fixture of exemplars)
+    test(`${fixture} reads at a glance`, async () => {
+      const page = await contexts.get("desktop-light")!.newPage();
+      try {
+        await render(page, readFileSync(join(galleryDir, fixture), "utf8"));
+        expect(await page.evaluate(siteDashboardFindings)).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    }, 30_000);
+
+  test("the dashboard checks find text-heavy and crowded dashboards", async () => {
+    const page = await contexts.get("desktop-light")!.newPage();
+    try {
+      await render(
+        page,
+        `<!doctype html><link rel="stylesheet" href="/__opengeni/ui.css">
+        <script src="/__opengeni/charts.js"></script>
+        <body class="og-app"><main class="og-page og-stack">
+          <h1 class="og-title">Signups</h1>
+          <p>Signups grew steadily this quarter, and more of the new users activated in their first week than before, while paid conversion stayed flat at about three percent across every cohort we looked at.</p>
+          <div id="kpis"></div>
+          <h2 class="og-heading">Organic search drives steady growth; paid search spiked</h2>
+          <div id="line"></div><div id="table"></div>
+        </main>
+        <script>
+          og.kpis("#kpis", Array.from({ length: 7 }, (_, i) => ({ label: "K" + i, value: i })));
+          og.line("#line", { data: [{ x: 1 }, { x: 2 }].map((r) => ({ ...r, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 })), x: "x", series: ["a", "b", "c", "d", "e", "f"].map((key) => ({ key })) });
+          og.table("#table", { rows: Array.from({ length: 20 }, (_, i) => ({ n: i })), columns: [{ key: "n" }], limit: false });
+        </script></body>`,
+      );
+      const rules = new Set((await page.evaluate(siteDashboardFindings)).map((d) => d.rule));
+      expect([...rules].sort()).toEqual([
+        "crowded-line",
+        "long-table",
+        "prose-heavy",
+        "sentence-heading",
+        "too-many-kpis",
+      ]);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
 
   for (const fixture of fixtures)
     for (const view of views)

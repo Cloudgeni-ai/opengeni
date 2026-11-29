@@ -42766,6 +42766,8 @@
       "lintSiteStyles": "value",
       "SITE_UI_FONT_SCALE_REM": "value",
       "SITE_UI_SPACE_SCALE_PX": "value",
+      "SiteDashboardFinding": "type",
+      "siteDashboardFindings": "value",
       "SiteStyleFinding": "type",
       "SiteVisualCheckOptions": "type",
       "SiteVisualDefect": "type",

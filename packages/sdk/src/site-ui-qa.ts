@@ -9,6 +9,9 @@
  *   WCAG AA contrast, touch targets under 44px on a touch screen, cards
  *   in one grid row with different heights, margins that make a stack's or
  *   card's spacing uneven, and KPI cards stretched across the page.
+ * - `siteDashboardFindings` also runs in the page and lists what makes a
+ *   dashboard slow to read: prose in the first screen, headings written as
+ *   sentences, too many KPIs, crowded line charts and long tables.
  * - `lintSiteStyles` reads an app's HTML or CSS and lists font sizes and
  *   spacing off the kit's scale.
  *
@@ -367,6 +370,96 @@ export function siteVisualDefects(options: SiteVisualCheckOptions = {}): SiteVis
   for (const kpi of document.querySelectorAll(".og-kpi"))
     if (visible(kpi) && kpi.getBoundingClientRect().width > 360)
       add("stretched-kpi", kpi, Math.round(kpi.getBoundingClientRect().width) + "px wide");
+  return out;
+}
+
+/** One information-design problem found in a rendered dashboard. */
+export type SiteDashboardFinding = {
+  rule: "prose-heavy" | "sentence-heading" | "too-many-kpis" | "crowded-line" | "long-table";
+  /** A short path to the element, or `body` for the page as a whole. */
+  where: string;
+  /** The text involved (shortened) or the measured value. */
+  detail: string;
+};
+
+/**
+ * Lists what makes a rendered dashboard hard to read at a glance: paragraphs
+ * of prose in the first screen, headings written as sentences, more than six
+ * KPIs in a row, line charts with more than five unhighlighted series, and
+ * tables showing more than 15 rows at once. Self-contained, like
+ * `siteVisualDefects`, so it can be passed to a browser's evaluate.
+ */
+export function siteDashboardFindings(): SiteDashboardFinding[] {
+  const out: SiteDashboardFinding[] = [];
+  const where = (el: Element) => {
+    const parts: string[] = [];
+    for (
+      let e: Element | null = el;
+      e && e !== document.body && parts.length < 3;
+      e = e.parentElement
+    ) {
+      const cls = [...e.classList].find((c) => c.startsWith("og-"));
+      parts.unshift(
+        e.id ? `#${e.id}` : cls ? `${e.tagName.toLowerCase()}.${cls}` : e.tagName.toLowerCase(),
+      );
+    }
+    return parts.join(" > ");
+  };
+  const shown = (el: Element) => {
+    if (el.closest("[hidden],details:not([open]) > :not(summary)")) return false;
+    const st = getComputedStyle(el);
+    return st.display !== "none" && st.visibility !== "hidden" && el.getClientRects().length > 0;
+  };
+  const words = (t: string) => t.split(/\s+/).filter((w) => /[A-Za-z]{2}/.test(w));
+  const data =
+    "svg,table,button,select,input,textarea,nav,[role=tab],[role=tablist],.og-kpi,.og-chart,.og-bars,.og-legend,.og-badge,summary,code,pre";
+  const headings = "h1,h2,h3,h4,.og-title,.og-heading,caption";
+  // Prose in the first screen: blocks of six or more words, outside headings
+  // and data.
+  let prose = 0;
+  let sample = "";
+  for (const el of document.querySelectorAll("p,li,blockquote,div,section,dd")) {
+    if (!shown(el) || el.closest(data) || el.matches(headings) || el.closest(headings)) continue;
+    let text = "";
+    for (const n of el.childNodes)
+      if (
+        n.nodeType === 3 ||
+        (n.nodeType === 1 &&
+          getComputedStyle(n as Element).display.startsWith("inline") &&
+          !(n as Element).matches(data))
+      )
+        text += n.textContent;
+    const ws = words(text);
+    if (ws.length < 6 || el.getBoundingClientRect().top + scrollY >= innerHeight) continue;
+    prose += ws.length;
+    sample ||= text.trim().replace(/\s+/g, " ").slice(0, 60);
+  }
+  if (prose > 30)
+    out.push({
+      rule: "prose-heavy",
+      where: "body",
+      detail: `${prose} words of prose in the first screen: "${sample}…"`,
+    });
+  for (const el of document.querySelectorAll(headings)) {
+    if (!shown(el)) continue;
+    const t = (el.textContent || "").trim().replace(/\s+/g, " ");
+    if (t.split(" ").length > 8 || /[;.!]$|; /.test(t))
+      out.push({ rule: "sentence-heading", where: where(el), detail: t.slice(0, 80) });
+  }
+  for (const row of document.querySelectorAll(".og-kpis")) {
+    const n = [...row.children].filter(shown).length;
+    if (n > 6) out.push({ rule: "too-many-kpis", where: where(row), detail: `${n} KPIs` });
+  }
+  for (const svg of document.querySelectorAll("svg")) {
+    const lines = svg.querySelectorAll("path.og-line");
+    if (shown(svg) && lines.length > 5 && !svg.querySelector(".og-line-hl"))
+      out.push({ rule: "crowded-line", where: where(svg), detail: `${lines.length} lines` });
+  }
+  for (const table of document.querySelectorAll("table")) {
+    const rows = [...table.querySelectorAll("tbody tr")].filter(shown).length;
+    if (shown(table) && rows > 15)
+      out.push({ rule: "long-table", where: where(table), detail: `${rows} rows shown` });
+  }
   return out;
 }
 

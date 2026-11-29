@@ -548,7 +548,7 @@ nothing on its own; it defines:
   `og-table` and `og-link`.
 - Dashboard tokens and classes: `--og-series-1` to `--og-series-6` and
   `--og-series-muted` (chart colours per theme); `og-grid`, `og-kpis`,
-  `og-kpi` (`-label`, `-value`, `-delta`, `-delta-value`, `-delta-label`, `-note`), `og-num`, `og-good`,
+  `og-kpi` (`-label`, `-value`, `-spark`, `-delta`, `-delta-value`, `-delta-label`, `-note`), `og-lede` (a one-line answer under the title), `og-num`, `og-good`,
   `og-bad`, `og-warn`, `og-flat`, `og-strong`, `og-empty`, `og-details`,
   `og-table-wrap`, `og-hide-narrow`, and a selected look for an `og-button`
   with `aria-pressed="true"` or `aria-selected="true"`.
@@ -559,8 +559,12 @@ nothing on its own; it defines:
 `siteVisualDefects()` runs in the rendered page (for example through
 Playwright's `page.evaluate`) and lists sideways scrolling, cut-off,
 overlapping or tiny text, low contrast, small touch targets and uneven cards
-or spacing; `lintSiteStyles(source)` lists font sizes and spacing off the
-scale in HTML or CSS.
+or spacing; `siteDashboardFindings()`, also run in the page, lists what
+makes a dashboard slow to read: prose in the first screen, headings written
+as sentences, more than six KPIs in a row, line charts with more than five
+unhighlighted series and tables showing more than 15 rows;
+`lintSiteStyles(source)` lists font sizes and spacing off the scale in HTML
+or CSS.
 
 The stylesheet is a kit, not a design. The Skill's `references/design.md` is
 the design guidance an agent reads, in the same `skill_read` as `SKILL.md`,
@@ -575,7 +579,11 @@ an installed design Skill, still come first.
 `<script src="/__opengeni/charts.js"></script>` defines `window.og`: number
 and date formats (`og.fmt`), KPI cards (`og.kpis`), horizontal bars
 (`og.bars`), line and scatter charts (`og.line`, `og.scatter`) and a sortable
-table (`og.table`). They draw with the classes above, size themselves to their
+table (`og.table`). A KPI with `trend` draws a sparkline under its value,
+and a money KPI of 10,000 or more reads compact (`$69.3K`) unless its format
+sets `compact: false`. A line chart labels each x-axis value once (hourly
+points under day labels), and a table of more than 15 rows opens at 10 behind
+Show all unless it sets `limit` (`false` shows every row). They draw with the classes above, size themselves to their
 container, follow the theme and show an empty state for empty data. The path
 is reserved and served like the stylesheet; inside Opengeni
 `resolveSiteUiStylesheet` replaces the tag with the script inline
