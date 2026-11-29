@@ -141,10 +141,26 @@ test("computer offers use the embedding product's app flow", async () => {
     />,
   );
   await waitFor(
-    () => Boolean(view.container.querySelector('a[href="acme://connect?destination=current"]')),
+    () => Boolean(view.container.querySelector('a[href="https://example.com/download"]')),
     "The product's computer flow did not render",
   );
   expect(view.container.textContent).toContain("Download Acme");
+  // One step at a time: the app link shows once the download and install steps are done.
+  expect(view.container.querySelector('a[href="acme://connect?destination=current"]')).toBeNull();
+  const download = view.container.querySelector<HTMLAnchorElement>(
+    'a[href="https://example.com/download"]',
+  )!;
+  download.addEventListener("click", (event) => event.preventDefault());
+  await actRun(() => download.click());
+  const installed = [...view.container.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent === "It's installed",
+  );
+  expect(installed).toBeDefined();
+  await actRun(() => installed!.click());
+  await waitFor(
+    () => Boolean(view.container.querySelector('a[href="acme://connect?destination=current"]')),
+    "The product's open-app step did not render",
+  );
   expect(view.container.textContent).not.toContain("curl");
   expect(view.container.querySelector('a[href*="app.opengeni.ai"]')).toBeNull();
   await view.unmount();
