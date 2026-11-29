@@ -76,8 +76,8 @@ test("the list shows each automation with its newest run, and an unreadable run 
 test("a row says what the automation last did", () => {
   expect(lastRunWords(t, null, now)).toBe("Hasn't run yet");
   expect(lastRunWords(t, undefined, now)).toBe("");
-  expect(lastRunWords(t, run("r", { status: "failed" }), now)).toBe("Failed · 2 hours ago");
-  expect(lastRunWords(t, run("r"), now)).toBe("Started · 2 hours ago");
+  expect(lastRunWords(t, run("r", { status: "failed" }), now)).toBe("Failed · 2\u00a0hours ago");
+  expect(lastRunWords(t, run("r"), now)).toBe("Started · 2\u00a0hours ago");
   // An agent run ends once its chat has the message; only a queued one is still on its way.
   expect(runIsLive(run("r"))).toBe(false);
   expect(runIsLive(run("r", { status: "queued" }))).toBe(true);

@@ -1116,7 +1116,7 @@ for (const width of [1280, 390]) {
         },
       ];
       await page.reload();
-      await page.getByRole("button", { name: /1 queued prompt/ }).waitFor();
+      await page.getByRole("button", { name: /1\squeued prompt/ }).waitFor();
       await page.getByRole("list", { name: "Queued prompts" }).waitFor();
       assert.equal(await startup.count(), 1, "a queued follow-up must not add another startup");
       await capture("genuine-queue");
@@ -1410,7 +1410,7 @@ for (const width of [1280, 390]) {
     const row = page.locator(`[data-queue-turn-id="${queuedId}"]`);
     const collapseQueue = async () => {
       if (await page.locator('[data-og-session-chrome-panel="queue"]').count())
-        await page.getByRole("button", { name: /1 queued prompt/ }).click();
+        await page.getByRole("button", { name: /1\squeued prompt/ }).click();
     };
     const assertNotFocused = async () => {
       assert.equal(
@@ -1423,7 +1423,7 @@ for (const width of [1280, 390]) {
     };
     try {
       await page.goto(`${base}/workspaces/${workspaceId}/sessions/${sessionId}`);
-      await page.getByRole("button", { name: /1 queued prompt/ }).waitFor();
+      await page.getByRole("button", { name: /1\squeued prompt/ }).waitFor();
       await collapseQueue();
       await latest.waitFor();
       assert.equal(
