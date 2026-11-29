@@ -51,6 +51,11 @@ import {
  * while keeping continueAsNew rare enough that it is not a per-turn cost.
  */
 const TURNS_PER_RUN_BACKSTOP = 2_000;
+/**
+ * Backstop for runs that recorded no CAPACITY_WAIT_FRESH_RUN_PATCH marker:
+ * those keep checking in place and continue as new only after this many
+ * checks. Patched runs never reach it (each sleep starts in a fresh run).
+ */
 const CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP = 512;
 const HUMAN_INPUT_EXPIRY_STALE_RETRY_MS = 1_000;
 
@@ -79,6 +84,28 @@ const ROTATION_IDLE_FLOOR_MS = 60_000; // 60s
  * never delayed. Its patch is deprecated: every open run takes the jitter.
  */
 export const CAPACITY_WAKE_JITTER_PATCH = "session-capacity-wake-jitter-v1";
+/**
+ * A parked capacity waiter sleeps in a fresh, short workflow run. Before it
+ * arms the timer for its next check, a run that has already dispatched a turn
+ * or completed a capacity check continues as new; the fresh run reads the
+ * durable waiter and arms the same timer.
+ *
+ * Why: a waiter can stay parked for days and every check adds history to its
+ * run. Many waiters of one pool wake together (the shared reset deadline and
+ * one capacity change wake every waiter), far more than the control worker's
+ * sticky cache holds, so each wake replays the waiter's whole run before it
+ * can apply one timer or signal. Hundreds of waiters with long runs then
+ * occupy the single workflow thread for minutes and every other workflow task
+ * on the queue waits. In a fresh run each wake replays only the few events
+ * since the run started.
+ *
+ * Nothing is lost at the boundary: the attempt is already closed and the
+ * waiter, its wake revision and every interruption are durable in PostgreSQL
+ * (the same ownerless-attempt boundary the checks backstop uses). A wake that
+ * is already pending is still reconciled in place first. Histories recorded
+ * without the marker keep sleeping in place.
+ */
+export const CAPACITY_WAIT_FRESH_RUN_PATCH = "session-capacity-wait-fresh-run-v1";
 /**
  * A scheduled run's approval timeout sleeps on a durable Temporal timer
  * (deprecated patch: every open run arms it).
@@ -513,7 +540,8 @@ export type SessionWorkflowInput = {
   // — continueAsNewSuggested is the real-world trigger.
   maxTurnsPerRun?: number;
   // Test-only override for the durable capacity-wait continue-as-new
-  // backstop. Production uses CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP.
+  // backstop of unpatched runs. Production uses
+  // CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP; patched runs sleep in a fresh run.
   maxCapacityChecksPerRun?: number;
   // Test-only ceiling for capacity-wake jitter (0 disables it) so real-server
   // workflow tests stay fast. Production omits it and uses the bounds above.
@@ -649,6 +677,12 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       } else if (capacityWakeups !== seenCapacityWakeups) {
         cause = "signal";
       } else if (timerMs > 0) {
+        if (
+          (turnsThisRun > 0 || capacityChecksThisRun > 0) &&
+          patched(CAPACITY_WAIT_FRESH_RUN_PATCH)
+        ) {
+          await continueAsNewFromCapacityWait();
+        }
         await condition(
           () =>
             interruptionWakeups !== seenInterruptionWakeups ||
@@ -722,31 +756,35 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       const capacityCheckBackstop =
         input.maxCapacityChecksPerRun ?? CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP;
       if (workflowInfo().continueAsNewSuggested || capacityChecksThisRun >= capacityCheckBackstop) {
-        // The waiter and exact nonterminal turn are durable in Postgres, and
-        // the old attempt is already closed. A fresh workflow run reads the
-        // waiter before goal continuation, reconstructs its timer, and turns
-        // any unobserved wake revision into an immediate evaluation. This is
-        // an ownerless-attempt boundary, not a settled-turn boundary.
-        // A quiescence proof is the one signal that is not merely a replaceable
-        // wake hint. It may have arrived while the reconciliation activity was
-        // running, so commit it before crossing this nested continue-as-new
-        // boundary.
-        await persistPendingQuiescenceProofs();
-        await continueAsNew<typeof sessionWorkflow>({
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          ...(input.maxTurnsPerRun !== undefined ? { maxTurnsPerRun: input.maxTurnsPerRun } : {}),
-          ...(input.maxCapacityChecksPerRun !== undefined
-            ? { maxCapacityChecksPerRun: input.maxCapacityChecksPerRun }
-            : {}),
-          ...(input.capacityWakeJitterMaxMs !== undefined
-            ? { capacityWakeJitterMaxMs: input.capacityWakeJitterMaxMs }
-            : {}),
-        });
+        await continueAsNewFromCapacityWait();
       }
       current = result;
     }
+  }
+
+  async function continueAsNewFromCapacityWait(): Promise<never> {
+    // The waiter and exact nonterminal turn are durable in Postgres, and
+    // the old attempt is already closed. A fresh workflow run reads the
+    // waiter before goal continuation, reconstructs its timer, and turns
+    // any unobserved wake revision into an immediate evaluation. This is
+    // an ownerless-attempt boundary, not a settled-turn boundary.
+    // A quiescence proof is the one signal that is not merely a replaceable
+    // wake hint. It may have arrived while the reconciliation activity was
+    // running, so commit it before crossing this nested continue-as-new
+    // boundary.
+    await persistPendingQuiescenceProofs();
+    return await continueAsNew<typeof sessionWorkflow>({
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      ...(input.maxTurnsPerRun !== undefined ? { maxTurnsPerRun: input.maxTurnsPerRun } : {}),
+      ...(input.maxCapacityChecksPerRun !== undefined
+        ? { maxCapacityChecksPerRun: input.maxCapacityChecksPerRun }
+        : {}),
+      ...(input.capacityWakeJitterMaxMs !== undefined
+        ? { capacityWakeJitterMaxMs: input.capacityWakeJitterMaxMs }
+        : {}),
+    });
   }
 
   while (true) {
