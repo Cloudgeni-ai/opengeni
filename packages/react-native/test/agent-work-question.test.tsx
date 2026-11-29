@@ -1,8 +1,14 @@
 import { expect, mock, test } from "bun:test";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
-import type { SessionEvent } from "@opengeni/sdk";
-import { registerDom, renderComponent } from "../../react/test/render-hook";
+import {
+  SESSION_EVENT_CONTENT_STEP_TYPES,
+  type SessionEvent,
+  type SessionEventListOptions,
+} from "@opengeni/sdk";
+import { flush, registerDom, renderComponent } from "../../react/test/render-hook";
+import { fakeClient, SESSION_ID, WORKSPACE_ID } from "../../react/test/fake-client";
 import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
+import { useSessionEvents } from "@opengeni/react/session";
 import { labScenarios } from "@opengeni/react/testing";
 
 /*
@@ -11,7 +17,8 @@ import { labScenarios } from "@opengeni/react/testing";
  * An automation run is one plain line and its answer: never its instructions,
  * nothing for a run with nothing to say, and no work row for a reader who
  * never sees the agent's work. A message spoken in a voice call carries the
- * same voice marker as on web. Host components are DOM stand-ins.
+ * same voice marker as on web. A turn read back from history keeps its work
+ * row before its steps are read. Host components are DOM stand-ins.
  */
 type Recorded = { props: Record<string, unknown>; clears: number };
 const inputs = new Map<string, Recorded>();
@@ -35,6 +42,8 @@ type ScrollProps = {
 let scrollProps: ScrollProps;
 let promptLayout: ((event: Layout) => void) | undefined;
 const scrollOffsets: number[] = [];
+/** The system text size a test reads with. */
+let fontScale = 1;
 
 function host(tag: string) {
   return function Host(props: {
@@ -163,14 +172,15 @@ mock.module("react-native", () => {
       isReduceMotionEnabled: async () => false,
       addEventListener: () => ({ remove: () => {} }),
     },
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
   };
 });
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
     // Only the drawing surface is a DOM stand-in, so a test can find the orb.
-    default: (props: { testID?: string }) => createElement("svg", { "data-testid": props.testID }),
+    default: (props: { testID?: string; width?: number }) =>
+      createElement("svg", { "data-testid": props.testID, width: props.width }),
     Circle: nothing,
     Defs: nothing,
     Line: nothing,
@@ -432,6 +442,192 @@ test("useful output does not hide a failed preparation row", async () => {
   } finally {
     await view.unmount();
   }
+});
+
+/**
+ * A turn as a session stores it: startup phases, a progress note, a hosted web
+ * search (written again after the answer, as the SDK does), the answer, and
+ * model bookkeeping between them.
+ */
+function searchedTurn(): SessionEvent[] {
+  sequence = 0;
+  const search = (status: string) => ({
+    id: "ws_1",
+    name: "web_search_call",
+    arguments: null,
+    raw: {
+      id: "ws_1",
+      name: "web_search_call",
+      type: "hosted_tool_call",
+      status,
+      providerData: { id: "ws_1", type: "web_search_call", action: { type: "search", query: "q" } },
+    },
+  });
+  return [
+    event("user.message", { text: "Find the opening hours." }, null),
+    event("turn.queued", { source: "user" }),
+    event("turn.started", {}),
+    event("turn.startup.phase.completed", { phase: "credential_mint", durationMs: 1 }),
+    event("turn.startup.phase.started", { phase: "tools" }),
+    event("turn.startup.phase.completed", { phase: "tools", durationMs: 100 }),
+    event("agent.model.request", { phase: "started", requestId: "r1" }),
+    event("agent.model.request", { phase: "first_byte", requestId: "r1" }),
+    event("agent.reasoning.delta", { text: "Checking the site." }),
+    event("agent.message.completed", { messageId: "m0", phase: "commentary", text: "Looking." }),
+    event("agent.model.usage", { inputTokens: 1 }),
+    event("agent.toolCall.created", search("in_progress")),
+    event("agent.toolCall.created", search("completed")),
+    event("agent.message.completed", {
+      messageId: "m1",
+      phase: "final_answer",
+      text: "Open nine to five.",
+    }),
+    event("agent.model.usage", { inputTokens: 1 }),
+    event("agent.toolCall.created", search("completed")),
+    event("turn.completed", {}),
+  ];
+}
+
+/**
+ * A server's conversation read: steps stay out (they load per turn when the
+ * reader opens it), and a turn's model requests up to its first response stay in.
+ */
+function conversationRead(store: readonly SessionEvent[], options: SessionEventListOptions = {}) {
+  const content = new Set<string>(SESSION_EVENT_CONTENT_STEP_TYPES);
+  let responded = false;
+  const kept = new Set<string>();
+  for (const each of store) {
+    if (each.type !== "agent.model.request" || responded) continue;
+    kept.add(each.id);
+    responded = (each.payload as { phase?: string }).phase === "first_byte";
+  }
+  const include = options.includeTypes ? new Set<string>(options.includeTypes) : null;
+  const exclude = new Set<string>(options.excludeTypes ?? []);
+  const filtered =
+    options.presentedToolCalls === "include" && exclude.has("agent.toolCall.created");
+  const events = store.filter(
+    (each) =>
+      each.sequence > (options.after ?? 0) &&
+      each.sequence < (options.before ?? Number.MAX_SAFE_INTEGER) &&
+      (!include || include.has(each.type)) &&
+      (!exclude.has(each.type) || (filtered && !content.has(each.type) && kept.has(each.id))),
+  );
+  return { events, hasMore: false, conversationFilter: filtered ? 2 : null };
+}
+
+test("a turn read back from history keeps its work row before its steps are read", async () => {
+  const store = searchedTurn();
+  const facets = {
+    replace: [
+      {
+        id: "searched",
+        summarize: ({ toolCalls }: { toolCalls: readonly unknown[] }) =>
+          toolCalls.length > 0 ? { content: "Searched the web" } : null,
+      },
+    ],
+  };
+  const live = await renderComponent(<MessageTimeline events={store} facets={facets} />);
+  try {
+    expect(live.container.textContent).toContain("Worked for 15s · Searched the web");
+  } finally {
+    await live.unmount();
+  }
+
+  const client = fakeClient({
+    getSession: async () => ({ lastSequence: store.at(-1)!.sequence, activeTurnId: null }) as never,
+    listEvents: async (_workspaceId, _sessionId, options) =>
+      conversationRead(store, options).events,
+    // Paged reads, as current clients make them (an optional client method).
+    ...{
+      listEventPage: async (
+        _workspaceId: string,
+        _sessionId: string,
+        options: SessionEventListOptions = {},
+      ) => conversationRead(store, options),
+    },
+    streamEvents: (_workspaceId, _sessionId, options = {}) =>
+      (async function* () {
+        options.onOpen?.();
+        // History only: nothing arrives live.
+        yield* [];
+        await new Promise<void>((resolve) =>
+          options.signal?.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      })(),
+  });
+  function Reloaded() {
+    const feed = useSessionEvents(SESSION_ID, { client, workspaceId: WORKSPACE_ID });
+    return (
+      <MessageTimeline
+        items={feed.timeline}
+        events={feed.events}
+        facets={facets}
+        agentSignals={{ goal: false, commands: false }}
+      />
+    );
+  }
+  const reloaded = await renderComponent(<Reloaded />);
+  try {
+    await flush(20);
+    await flush(20);
+    const collapsed = reloaded.container.textContent ?? "";
+    expect(collapsed).toContain("Open nine to five.");
+    // The steps are not read yet, so only what the window knows: the span.
+    expect(collapsed).toContain("Worked for 15s");
+    expect(collapsed).not.toContain("Searched the web");
+
+    // Opening the row reads its steps, and the summary is whole again.
+    await pressLabelled(reloaded.container, /Worked for/);
+    await flush(20);
+    await flush(20);
+    expect(reloaded.container.textContent).toContain("Worked for 15s · Searched the web");
+    expect(reloaded.container.querySelector('[aria-label="Searched the web"]')).not.toBeNull();
+  } finally {
+    await reloaded.unmount();
+  }
+});
+
+test("an open work group draws its web search row when the host's renderer declines it", async () => {
+  // A host renderer draws its own tools and returns null for the rest, which
+  // keep the shared row (plain details here, as a host may ask for).
+  const view = await renderComponent(
+    <MessageTimeline events={searchedTurn()} renderTool={() => null} toolDetails="plain" />,
+  );
+  try {
+    await pressLabelled(view.container, /Worked for/);
+    const row = view.container.querySelector('[aria-label="Searched the web"]');
+    expect(row).not.toBeNull();
+    expect(row!.textContent).toContain("Searched the web");
+    expect(view.container.textContent).toContain("Looking.");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a work group's chevrons and icons grow with the system text size", async () => {
+  const widths = async (scale: number) => {
+    fontScale = scale;
+    const view = await renderComponent(<MessageTimeline events={searchedTurn()} />);
+    try {
+      const header = [...view.container.querySelectorAll("button")].find((button) =>
+        /Worked for/.test(button.textContent ?? ""),
+      )!;
+      const headerChevron = Number(header.querySelector("svg")?.getAttribute("width"));
+      await pressLabelled(view.container, /Worked for/);
+      const search = view.container.querySelector('[aria-label="Searched the web"]')!;
+      // The row's chevron, then its tool icon.
+      const rowIcons = [...search.querySelectorAll("svg")].map((svg) =>
+        Number(svg.getAttribute("width")),
+      );
+      return { headerChevron, rowIcons };
+    } finally {
+      await view.unmount();
+      fontScale = 1;
+    }
+  };
+  expect(await widths(1)).toEqual({ headerChevron: 14, rowIcons: [14, 14] });
+  // The largest accessibility text size is about 3.1 times the default.
+  expect(await widths(3.1)).toEqual({ headerChevron: 43, rowIcons: [43, 43] });
 });
 
 test("layout and programmatic momentum keep the answer start; a reader's scroll releases it", async () => {

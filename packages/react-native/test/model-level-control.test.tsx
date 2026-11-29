@@ -59,6 +59,7 @@ mock.module("react-native", () => ({
     select: (options: Record<string, unknown>) => options.ios ?? options.default,
   },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
 }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;

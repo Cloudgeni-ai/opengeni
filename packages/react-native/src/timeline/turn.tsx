@@ -26,7 +26,7 @@ import { Platform, Pressable, Text, View, type TextStyle } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutUp } from "react-native-reanimated";
 import { ActivityRow } from "./activity";
 import { ThinkingOrb } from "./thinking-orb";
-import { Icon } from "./icon";
+import { Icon, useTextScale } from "./icon";
 import { PulseDot, ShimmerText, ROW_MIN_HEIGHT, useLiveNow, useReleaseFollow } from "./primitives";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
@@ -140,6 +140,7 @@ export function TurnSummary({
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const t = useOpenGeniText();
+  const scaled = useTextScale();
   const foldMemory = useContext(FoldMemoryContext);
   const registerSticky = useContext(StickyWorkHeaderContext);
   const releaseFollow = useReleaseFollow();
@@ -298,7 +299,7 @@ export function TurnSummary({
       })}
     >
       <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-        <Icon name="chevron-right" size={14} color={theme.colors["fg-subtle"]} />
+        <Icon name="chevron-right" size={scaled(14)} color={theme.colors["fg-subtle"]} />
       </View>
       {/* The host's own mark leads the live row; decorative, the words say it. */}
       {renderLiveMark && liveMarkState ? (
@@ -314,16 +315,16 @@ export function TurnSummary({
       {showMarker ? (
         <View
           style={{
-            width: bare ? 14 : 20,
-            height: bare ? 14 : 20,
+            width: scaled(bare ? 14 : 20),
+            height: scaled(bare ? 14 : 20),
             alignItems: "center",
             justifyContent: "center",
           }}
         >
           {outcome === "failed" ? (
-            <Icon name="triangle-alert" size={12} color={theme.colors["status-failed"]} />
+            <Icon name="triangle-alert" size={scaled(12)} color={theme.colors["status-failed"]} />
           ) : outcome === "cancelled" ? (
-            <Icon name="circle-slash" size={12} color={theme.colors["fg-subtle"]} />
+            <Icon name="circle-slash" size={scaled(12)} color={theme.colors["fg-subtle"]} />
           ) : (
             <PulseDot color={theme.colors["fg-subtle"]} />
           )}
@@ -364,7 +365,7 @@ export function TurnSummary({
         />
       ) : null}
       {status && status.kind !== "worked" && (contextCompactionCount ?? 0) > 0 ? (
-        <Icon name="shrink" size={14} color={theme.colors["fg-muted"]} />
+        <Icon name="shrink" size={scaled(14)} color={theme.colors["fg-muted"]} />
       ) : null}
     </Pressable>
   );
