@@ -246,8 +246,13 @@ export const SITE_CHARTS_JS = String.raw`(function () {
       card.appendChild(h("div", "og-kpi-value", value));
       if (it.delta != null) {
         var d = typeof it.delta === "object" ? it.delta : fmt.delta(it.delta, { unit: it.deltaUnit, better: it.better, digits: it.deltaDigits });
-        var line = h("div", "og-kpi-delta og-" + d.tone, d.text);
-        if (it.deltaLabel) line.appendChild(h("span", "og-kpi-delta-label", " " + it.deltaLabel));
+        // The change ("▲ +0.1 pp") never splits; the label wraps after it as a whole.
+        var line = h("div", "og-kpi-delta og-" + d.tone);
+        line.appendChild(h("span", "og-kpi-delta-value", d.text));
+        if (it.deltaLabel) {
+          line.appendChild(document.createTextNode(" "));
+          line.appendChild(h("span", "og-kpi-delta-label", it.deltaLabel));
+        }
         card.appendChild(line);
       }
       if (it.note) card.appendChild(h("div", "og-kpi-note", it.note));
@@ -430,8 +435,6 @@ export const SITE_CHARTS_JS = String.raw`(function () {
       xTicks(fr, idx, function (t) { return xfmt(xv[t.i]); });
       refs.forEach(function (rf) {
         s("line", { x1: fr.pad.l, x2: w - fr.pad.r, y1: fr.Y(rf.value), y2: fr.Y(rf.value), class: "og-ref" }, fr.svg);
-        var t = s("text", { x: w - fr.pad.r, y: fr.Y(rf.value) - 4, "text-anchor": "end", class: "og-ref-label" }, fr.svg);
-        t.textContent = rf.label || yf(rf.value);
       });
       var order = series.map(function (x, i) { return i; }).sort(function (a, b) { return series[a].hl - series[b].hl; });
       order.forEach(function (si) {
@@ -451,6 +454,11 @@ export const SITE_CHARTS_JS = String.raw`(function () {
         }
         s("path", { d: d, class: "og-line" + (x.hl ? " og-line-hl" : "") + (x.dash ? " og-line-dash" : ""), style: "stroke:" + x.color }, fr.svg);
         lone.forEach(function (p) { s("circle", { cx: p[0], cy: p[1], r: 3.5, class: "og-dot", style: "fill:" + x.color }, fr.svg); });
+      });
+      // Reference labels go over the lines, on a halo, so a line never crosses their text.
+      refs.forEach(function (rf) {
+        var t = s("text", { x: w - fr.pad.r, y: fr.Y(rf.value) - 4, "text-anchor": "end", class: "og-ref-label" }, fr.svg);
+        t.textContent = rf.label || yf(rf.value);
       });
       var guide = s("line", { y1: fr.pad.t, y2: fr.H - fr.pad.b, class: "og-guide", visibility: "hidden" }, fr.svg);
       var hit = s("rect", { x: fr.pad.l, y: 0, width: Math.max(0, w - fr.pad.l - fr.pad.r), height: fr.H, fill: "transparent" }, fr.svg);

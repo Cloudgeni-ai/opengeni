@@ -46,6 +46,7 @@ const testFiles =
         "./test/e2e/embedded-artifact-viewer.browser.e2e.ts",
         "./test/e2e/embedded-interaction-viewer.browser.e2e.ts",
         "./test/e2e/session-header.browser.e2e.ts",
+        "./test/e2e/site-ui-visual-quality.browser.e2e.ts",
         "./test/e2e/session-loading-startup.browser.e2e.ts",
         "./test/e2e/session-pins.browser.e2e.ts",
         "./test/e2e/project-profile.browser.e2e.ts",
