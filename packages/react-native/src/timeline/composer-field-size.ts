@@ -11,9 +11,10 @@ export const COMPOSER_FIELD_MIN_LINES = 4;
  * when they would take more than a quarter of the screen, but at least
  * {@link COMPOSER_FIELD_MIN_LINES}. The field never takes more than half the
  * room above the keyboard, so with large text on a landscape phone or a
- * split-screen iPad it may scroll sooner. An empty field is pinned to one line, so a
- * long placeholder can't make it taller and a cleared field (after Send)
- * shrinks back.
+ * split-screen iPad it may scroll sooner. An empty field is pinned to the
+ * lines its placeholder takes (one at ordinary text sizes), so a cleared field
+ * (after Send) shrinks back, and at accessibility text sizes the whole prompt
+ * shows instead of its first line.
  *
  * The field never sets its own height from `onContentSizeChange`: on the new
  * architecture iOS reports a content size only when the field's layout
@@ -28,6 +29,8 @@ export function composerFieldSize(input: {
   /** The smallest height the field's layout allows. */
   minHeight: number;
   hasText: boolean;
+  /** Lines the placeholder wraps to at this width and text size; 1 when unknown. */
+  placeholderLines?: number;
   windowHeight: number;
   /** How much of the window the keyboard covers; 0 when it's down. */
   keyboardHeight?: number;
@@ -42,5 +45,7 @@ export function composerFieldSize(input: {
   const lines = Math.max(1, Math.min(COMPOSER_FIELD_LINES, preferred, fits));
   const maxHeight = padding + lines * line;
   const oneLine = Math.max(minHeight, padding + line);
-  return hasText ? { minHeight: oneLine, maxHeight } : { height: oneLine, minHeight, maxHeight };
+  if (hasText) return { minHeight: oneLine, maxHeight };
+  const prompt = Math.min(lines, Math.max(1, Math.floor(input.placeholderLines ?? 1)));
+  return { height: Math.max(minHeight, padding + prompt * line), minHeight, maxHeight };
 }

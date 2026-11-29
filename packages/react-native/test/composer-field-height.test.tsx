@@ -13,6 +13,11 @@ import { registerDom, renderComponent } from "../../react/test/render-hook";
  */
 type FieldStyle = { height?: number; minHeight?: number; maxHeight?: number };
 const fieldStyles: FieldStyle[] = [];
+type LayoutStyle = { width?: number; height?: number; margin?: number; gap?: number };
+const viewStyles: LayoutStyle[] = [];
+const buttons: { label?: string; hitSlop?: number; style: LayoutStyle }[] = [];
+const textLayouts: ((event: { nativeEvent: { lines: unknown[] } }) => void)[] = [];
+let fontScale = 1;
 let platform: "ios" | "android" = "ios";
 let keyboardMetrics: { height: number; screenY: number } | undefined;
 let animatedHeight = 0;
@@ -39,7 +44,7 @@ function findPadding(style?: PaddingStyle): number | undefined {
   );
 }
 function HostView(props: {
-  style?: PaddingStyle;
+  style?: PaddingStyle & LayoutStyle;
   children?: ReactNode;
   ref?: Ref<{
     measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) => void;
@@ -48,11 +53,18 @@ function HostView(props: {
   useImperativeHandle(props.ref, () => ({
     measureInWindow: (callback) => callback(0, dockBottom - 60, 390, 60),
   }));
+  if (props.style && !Array.isArray(props.style)) viewStyles.push(props.style);
   return createElement("div", { "data-padding-bottom": findPadding(props.style) }, props.children);
 }
 mock.module("react-native", () => ({
   View: HostView,
-  Text: host("span"),
+  Text: (props: {
+    children?: ReactNode;
+    onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void;
+  }) => {
+    if (props.onTextLayout) textLayouts.push(props.onTextLayout);
+    return createElement("span", null, props.children);
+  },
   ScrollView: host("div"),
   Modal: host("div"),
   KeyboardAvoidingView: host("div"),
@@ -71,12 +83,24 @@ mock.module("react-native", () => ({
   Linking: { openURL: async () => {} },
   Share: { share: async () => ({}) },
   ActivityIndicator: () => null,
-  Pressable: (props: { children?: ReactNode | ((state: { pressed: boolean }) => ReactNode) }) =>
-    createElement(
+  Pressable: (props: {
+    accessibilityLabel?: string;
+    hitSlop?: number;
+    style?: LayoutStyle | ((state: { pressed: boolean }) => LayoutStyle);
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+  }) => {
+    const style = typeof props.style === "function" ? props.style({ pressed: false }) : props.style;
+    buttons.push({
+      ...(props.accessibilityLabel ? { label: props.accessibilityLabel } : {}),
+      ...(props.hitSlop !== undefined ? { hitSlop: props.hitSlop } : {}),
+      style: style ?? {},
+    });
+    return createElement(
       "button",
       null,
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
-    ),
+    );
+  },
   TextInput: (props: { style: FieldStyle }) => {
     fieldStyles.push(props.style);
     return createElement("textarea");
@@ -95,7 +119,7 @@ mock.module("react-native", () => ({
   NativeModules: {},
   StatusBar: { currentHeight: 24 },
   TurboModuleRegistry: { get: () => ({ getConstants: () => ({ isEdgeToEdge: edgeToEdge }) }) },
-  useWindowDimensions: () => ({ width: 390, height: windowHeight, fontScale: 1 }),
+  useWindowDimensions: () => ({ width: 390, height: windowHeight, fontScale }),
   Platform: {
     get OS() {
       return platform;
@@ -168,7 +192,7 @@ test("on iOS the field sizes itself once it has text, up to six lines", async ()
   const typed = await fieldStyle("Can you check why\nthe Slack thread\nForgot\nFlg");
   expect(typed.height).toBeUndefined();
   expect(typed.maxHeight).toBe(16 + 6 * 22);
-  // Empty, it stays one line, however long the placeholder.
+  // Empty, with a placeholder that fits on one line, it stays one line.
   expect((await fieldStyle("")).height).toBe(40);
 });
 
@@ -176,6 +200,80 @@ test("Android never gets a fixed height", async () => {
   platform = "android";
   expect((await fieldStyle("")).height).toBeUndefined();
   expect((await fieldStyle("a\nb\nc")).height).toBeUndefined();
+});
+
+test("on iOS an empty field shows its whole placeholder at the largest text size", async () => {
+  platform = "ios";
+  fontScale = 3.12;
+  fieldStyles.length = 0;
+  textLayouts.length = 0;
+  const rendered = await renderComponent(
+    createElement(SessionComposer, {
+      value: "",
+      onChangeText: () => {},
+      onSend: () => {},
+      canSend: false,
+      options: createElement("span", null, "Opus 5.5"),
+    }),
+  );
+  try {
+    const line = Math.ceil(22 * fontScale);
+    expect(fieldStyles.at(-1)!.height).toBe(16 + line);
+    // The placeholder wraps to three lines at this width: the field takes all three.
+    expect(textLayouts.length).toBeGreaterThan(0);
+    await act(async () => textLayouts.at(-1)!({ nativeEvent: { lines: [{}, {}, {}] } }));
+    expect(fieldStyles.at(-1)!.height).toBe(16 + 3 * line);
+  } finally {
+    await rendered.unmount();
+    fontScale = 1;
+  }
+  // At the default size the one-line placeholder keeps the field one line tall.
+  expect((await fieldStyle("")).height).toBe(40);
+});
+
+test("the composer's toolbar buttons each have a whole 44 pt touch target", async () => {
+  platform = "ios";
+  for (const options of [undefined, createElement("span", null, "Opus 5.5")]) {
+    buttons.length = 0;
+    viewStyles.length = 0;
+    const rendered = await renderComponent(
+      createElement(SessionComposer, {
+        value: "",
+        onChangeText: () => {},
+        onSend: () => {},
+        canSend: false,
+        onAttach: () => {},
+        voice: {
+          available: true,
+          status: "idle",
+          start: () => {},
+        } as never,
+        ...(options ? { options } : {}),
+      }),
+    );
+    try {
+      const toolbar = buttons.filter(
+        (button) => button.label === "Attach files" || button.label === "Dictate",
+      );
+      expect(toolbar.map((button) => button.label)).toEqual(["Attach files", "Dictate"]);
+      for (const { style, hitSlop } of toolbar) {
+        expect(hitSlop).toBeUndefined();
+        expect(style.width).toBeGreaterThanOrEqual(44);
+        expect(style.height).toBeGreaterThanOrEqual(44);
+        // It takes only the visible 36 pt circle's room in the row.
+        expect(style.width! + 2 * style.margin!).toBe(36);
+        // Neighbours sit far enough apart that the two targets don't overlap.
+        const row = viewStyles.find(
+          (view) => view.gap !== undefined && view.gap >= -2 * style.margin!,
+        );
+        expect(row).toBeDefined();
+      }
+      // The visible circle is unchanged.
+      expect(viewStyles.filter((view) => view.width === 36 && view.height === 36)).toHaveLength(2);
+    } finally {
+      await rendered.unmount();
+    }
+  }
 });
 
 function dock(offset = 0) {

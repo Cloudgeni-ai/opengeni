@@ -224,6 +224,8 @@ export function SessionComposer(props: SessionComposerProps) {
   const { fontScale, height: windowHeight } = useWindowDimensions();
   const line = Math.ceil(22 * fontScale);
   const keyboard = useKeyboardMetrics();
+  // Lines the placeholder wraps to (iOS pins an empty field to them).
+  const [placeholderLines, setPlaceholderLines] = useState(1);
   const floating = props.floating ?? false;
   // Only Liquid Glass lets the conversation scroll beneath the composer, and
   // then under a scroll-edge fade like the system bars: the glass picks up the
@@ -269,39 +271,70 @@ export function SessionComposer(props: SessionComposerProps) {
       padding: inline ? 14 : 16,
       minHeight: inline ? 36 : 40,
       hasText: Boolean(props.value),
+      placeholderLines,
       windowHeight,
       keyboardHeight: keyboard?.height ?? 0,
     });
     return { minHeight, maxHeight, ...(ios && height !== undefined ? { height } : {}) };
   };
+  const placeholder =
+    props.placeholder ?? (props.paused ? messages.pausedPlaceholder : m.followUpPlaceholder);
+  const fieldText = { ...fontStyle(theme), fontSize: fieldSize, lineHeight: 22 };
   const field = (inline: boolean) => (
-    <TextInput
-      {...textFieldColors}
-      ref={props.inputRef}
-      testID={pasteInputId}
-      accessibilityLabel={messages.inputLabel}
-      value={props.value}
-      onChangeText={props.onChangeText}
-      placeholder={
-        props.placeholder ?? (props.paused ? messages.pausedPlaceholder : m.followUpPlaceholder)
-      }
-      placeholderTextColor={c["fg-subtle"]}
-      multiline
-      autoFocus={props.autoFocus}
-      style={{
-        ...fontStyle(theme),
-        fontSize: fieldSize,
-        lineHeight: 22,
-        color: c.fg,
-        ...(inline
-          ? { paddingTop: 7, paddingBottom: 7, paddingHorizontal: 6 }
-          : { paddingTop: 14, paddingBottom: 2, paddingHorizontal: 16 }),
-        // The field grows with its text up to several lines, then scrolls.
-        // On iOS an empty field is pinned to one line; Android sizes it itself.
-        ...fieldBounds(inline),
-        textAlignVertical: inline ? "center" : "top",
-      }}
-    />
+    <View>
+      <TextInput
+        {...textFieldColors}
+        ref={props.inputRef}
+        testID={pasteInputId}
+        accessibilityLabel={messages.inputLabel}
+        value={props.value}
+        onChangeText={props.onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={c["fg-subtle"]}
+        multiline
+        autoFocus={props.autoFocus}
+        style={{
+          ...fieldText,
+          color: c.fg,
+          ...(inline
+            ? { paddingTop: 7, paddingBottom: 7, paddingHorizontal: 6 }
+            : { paddingTop: 14, paddingBottom: 2, paddingHorizontal: 16 }),
+          // The field grows with its text up to several lines, then scrolls.
+          // On iOS an empty field is pinned to its placeholder's lines; Android
+          // sizes it itself.
+          ...fieldBounds(inline),
+          textAlignVertical: inline ? "center" : "top",
+        }}
+      />
+      {ios && !props.value && placeholder ? (
+        // An invisible copy of the placeholder at the field's width and text
+        // size: iOS can't size a field to its placeholder, so this counts the
+        // lines it wraps to (more than one at accessibility text sizes).
+        <View
+          aria-hidden
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            paddingHorizontal: inline ? 6 : 16,
+            opacity: 0,
+          }}
+        >
+          <Text
+            onTextLayout={(event) =>
+              setPlaceholderLines(Math.max(1, event.nativeEvent.lines.length))
+            }
+            style={fieldText}
+          >
+            {placeholder}
+          </Text>
+        </View>
+      ) : null}
+    </View>
   );
   return (
     <Dock
@@ -376,7 +409,7 @@ export function SessionComposer(props: SessionComposerProps) {
               gap: 2,
             }}
           >
-            {leading}
+            {leading ? <ToolbarRow>{leading}</ToolbarRow> : null}
             <View style={{ flex: 1, minWidth: 0 }}>{field(true)}</View>
             <View style={{ paddingBottom: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
               <AlternateSendAction {...props} messages={messages} />
@@ -397,7 +430,7 @@ export function SessionComposer(props: SessionComposerProps) {
                 gap: 2,
               }}
             >
-              {leading}
+              {leading ? <ToolbarRow>{leading}</ToolbarRow> : null}
               <View style={{ flex: 1, flexDirection: "row", alignItems: "center", minWidth: 0 }}>
                 {props.options}
               </View>
@@ -521,7 +554,39 @@ function ScrollEdgeFade({ color }: { color: string }) {
   );
 }
 
-/** A quiet round toolbar button (the web composer's leading actions). */
+/** Apple's smallest touch target, in points. */
+const TOOLBAR_TOUCH_TARGET = 44;
+/** The visible circle of a {@link ToolbarButton} (shown while pressed). */
+const TOOLBAR_CIRCLE = 36;
+/** How far a toolbar button's touch target reaches past its circle on each side. */
+const TOOLBAR_REACH = (TOOLBAR_TOUCH_TARGET - TOOLBAR_CIRCLE) / 2;
+
+/**
+ * The composer's leading toolbar buttons. Each button takes only its circle's
+ * room in the row, so they sit far enough apart (and clear of the field) for
+ * every 44 pt target to be whole rather than shared with a neighbour.
+ */
+function ToolbarRow({ children }: { children: ReactNode }) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 2 * TOOLBAR_REACH,
+        marginRight: TOOLBAR_REACH - 2,
+      }}
+    >
+      {children}
+    </View>
+  );
+}
+
+/**
+ * A quiet round toolbar button (the web composer's leading actions). The
+ * pressable itself is a 44 pt square, the touch target and accessibility frame,
+ * around the 36 pt circle people see; negative margins give it the circle's
+ * room in the row.
+ */
 export function ToolbarButton({
   icon,
   accessibilityLabel,
@@ -537,17 +602,28 @@ export function ToolbarButton({
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       onPress={onPress}
-      hitSlop={4}
-      style={({ pressed }) => ({
-        width: 36,
-        height: 36,
-        borderRadius: 18,
+      style={{
+        width: TOOLBAR_TOUCH_TARGET,
+        height: TOOLBAR_TOUCH_TARGET,
+        margin: -TOOLBAR_REACH,
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: pressed ? theme.colors.hover : "transparent",
-      })}
+      }}
     >
-      <Icon name={icon} size={20} color={theme.colors["fg-muted"]} />
+      {({ pressed }) => (
+        <View
+          style={{
+            width: TOOLBAR_CIRCLE,
+            height: TOOLBAR_CIRCLE,
+            borderRadius: TOOLBAR_CIRCLE / 2,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: pressed ? theme.colors.hover : "transparent",
+          }}
+        >
+          <Icon name={icon} size={20} color={theme.colors["fg-muted"]} />
+        </View>
+      )}
     </Pressable>
   );
 }
