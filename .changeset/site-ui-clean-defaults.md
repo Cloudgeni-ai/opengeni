@@ -1,5 +1,5 @@
 ---
-"@opengeni/sdk": patch
+"@opengeni/sdk": minor
 "@opengeni/runtime": patch
 ---
 

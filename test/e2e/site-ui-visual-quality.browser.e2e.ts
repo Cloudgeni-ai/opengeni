@@ -101,12 +101,12 @@ describe("Site UI visual quality", () => {
           <div style="position:relative;height:20px"><span>First label</span><span style="position:absolute;left:4px;top:2px">Second label</span></div>
           <div style="width:900px">Too wide for a phone</div>
           <div style="white-space:nowrap">A line of text that runs on past the right edge of a phone screen</div>
-          <button style="height:24px;padding:0 4px">Go</button>
+          <span role="button" tabindex="0" style="display:inline-block;padding:2px 4px">Go</span>
           <div style="display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:8px">
             <div style="border:1px solid #ccc">Short</div><div style="border:1px solid #ccc">Tall<br>card<br>here</div>
           </div>
           <div style="display:grid;gap:8px"><p style="margin:16px 0">Spaced by a margin</p><p style="margin:0">Next</p></div>
-          <div class="og-kpi" style="width:340px"><div class="og-kpi-label">Wide</div></div>
+          <div class="og-kpi" style="width:380px"><div class="og-kpi-label">Wide</div></div>
         </main></body>`,
       );
       const rules = new Set((await page.evaluate(siteVisualDefects, {})).map((d) => d.rule));

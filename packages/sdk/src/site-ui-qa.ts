@@ -365,7 +365,7 @@ export function siteVisualDefects(options: SiteVisualCheckOptions = {}): SiteVis
   }
   // A few KPI cards should stay card-sized, not stretch across the page.
   for (const kpi of document.querySelectorAll(".og-kpi"))
-    if (visible(kpi) && kpi.getBoundingClientRect().width > 320)
+    if (visible(kpi) && kpi.getBoundingClientRect().width > 360)
       add("stretched-kpi", kpi, Math.round(kpi.getBoundingClientRect().width) + "px wide");
   return out;
 }
@@ -410,7 +410,7 @@ export function lintSiteStyles(source: string): SiteStyleFinding[] {
   for (const block of css) {
     const text = block.replace(/\/\*[\s\S]*?\*\//g, "");
     for (const m of text.matchAll(
-      /(?:^|[;{\s])(font-size|font|padding(?:-[a-z]+)?|margin(?:-[a-z]+)?|gap|row-gap|column-gap)\s*:\s*([^;}]+)/gi,
+      /(?:^|[;{\s])(font-size|font|padding(?:-[a-z]+)*|margin(?:-[a-z]+)*|gap|row-gap|column-gap)\s*:\s*([^;}]+)/gi,
     )) {
       const prop = m[1]!.toLowerCase();
       const value = m[2]!.trim().replace(/\s*!important$/, "");

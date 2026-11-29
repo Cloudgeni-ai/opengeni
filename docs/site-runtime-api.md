@@ -535,7 +535,10 @@ nothing on its own; it defines:
   `--og-primary-ink`, `--og-primary-edge`, `--og-danger`, `--og-success`,
   `--og-warning`, `--og-focus`, `--og-font-sans`, `--og-font-mono`,
   `--og-radius` and `--og-radius-card`. `data-og-theme="light"` or `"dark"`
-  on `<html>` pins a theme.
+  on `<html>` pins a theme. Text sizes `--og-text-xs` (12px), `-sm`, `-md`,
+  `-lg`, `-xl` and `--og-text-2xl` (28px); `--og-touch` (44px, the touch
+  target the kit gives buttons, selects and inputs in an `og-app` on a touch
+  screen); `--og-backdrop` (the colour behind the current content).
 - Classes: `og-app` (on `<body>`: canvas, text and font), `og-page` and
   `og-page-wide` (960 and 1136px columns), `og-title`, `og-heading`,
   `og-muted`, `og-subtle`, `og-mono`, `og-stack`, `og-row`, `og-card`,
@@ -545,13 +548,19 @@ nothing on its own; it defines:
   `og-table` and `og-link`.
 - Dashboard tokens and classes: `--og-series-1` to `--og-series-6` and
   `--og-series-muted` (chart colours per theme); `og-grid`, `og-kpis`,
-  `og-kpi` (`-label`, `-value`, `-delta`, `-note`), `og-num`, `og-good`,
+  `og-kpi` (`-label`, `-value`, `-delta`, `-delta-value`, `-delta-label`, `-note`), `og-num`, `og-good`,
   `og-bad`, `og-warn`, `og-flat`, `og-strong`, `og-empty`, `og-details`,
   `og-table-wrap`, `og-hide-narrow`, and a selected look for an `og-button`
   with `aria-pressed="true"` or `aria-selected="true"`.
 
 `@opengeni/sdk/site-ui` exports the stylesheet (`SITE_UI_CSS`), its path and
 `resolveSiteUiStylesheet(html)` for hosts that embed Sites themselves.
+`@opengeni/sdk/site-ui-qa` checks an app against the look:
+`siteVisualDefects()` runs in the rendered page (for example through
+Playwright's `page.evaluate`) and lists sideways scrolling, cut-off,
+overlapping or tiny text, low contrast, small touch targets and uneven cards
+or spacing; `lintSiteStyles(source)` lists font sizes and spacing off the
+scale in HTML or CSS.
 
 The stylesheet is a kit, not a design. The Skill's `references/design.md` is
 the design guidance an agent reads, in the same `skill_read` as `SKILL.md`,

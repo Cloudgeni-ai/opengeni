@@ -40,7 +40,7 @@ export const SITE_UI_CSS = [
   `:root{${LIGHT};${SCALE};--og-font-sans:"Inter Variable",Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--og-font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;--og-radius:10px;--og-radius-card:14px}`,
   `@media (prefers-color-scheme:dark){:root:not([data-og-theme=light]){${DARK}}}`,
   `:root[data-og-theme=dark]{${DARK}}`,
-  `.og-app{margin:0;min-height:100vh;box-sizing:border-box;background:var(--og-canvas);color:var(--og-fg);font:400 0.875rem/1.43 var(--og-font-sans);-webkit-font-smoothing:antialiased}`,
+  `.og-app{margin:0;min-height:100vh;box-sizing:border-box;background:var(--og-canvas);color:var(--og-fg);font:400 0.875rem/1.43 var(--og-font-sans);-webkit-font-smoothing:antialiased;--og-backdrop:var(--og-canvas)}`,
   `.og-app *,.og-app *::before,.og-app *::after{box-sizing:border-box}`,
   `.og-page{max-width:960px;margin:0 auto;padding:24px 24px 48px}.og-page-wide{max-width:1136px}`,
   `.og-title{margin:0 0 4px;font-size:1.25rem;line-height:1.4;font-weight:600;letter-spacing:-.5px}`,
@@ -75,7 +75,7 @@ export const SITE_UI_CSS = [
   // Grid cells in one row share a height, so cards side by side end level.
   `.og-grid{display:grid;gap:16px;align-items:start;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr))}.og-grid>.og-card{align-self:stretch}.og-grid>*,.og-stack>*{min-width:0}`,
   // KPI cards keep a card's width when there are only a few of them.
-  `.og-kpis{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,10rem),1fr))}`,
+  `.og-kpis{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(min(100%,9rem),1fr))}.og-kpis:has(>:nth-child(3)){grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))}`,
   `.og-kpi{display:grid;gap:4px;align-content:start;min-width:0;background:var(--og-surface);border:1px solid var(--og-border);border-radius:var(--og-radius-card);padding:16px}.og-kpi-highlight{border-color:var(--og-border-strong)}`,
   `.og-kpi-label{color:var(--og-fg-muted);font-size:0.8125rem;line-height:1.4;font-weight:500}`,
   `.og-kpi-value{font-size:1.75rem;line-height:1.2;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}`,
@@ -120,7 +120,7 @@ export const SITE_UI_CSS = [
   // Touch screens: 44px targets for the kit's controls and an app's own
   // buttons and fields (which centre their text), and links in a row.
   // Last, so it wins over the rules above.
-  `@media (pointer:coarse){.og-button,.og-input,:where(.og-app) :where(button,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden])){min-height:var(--og-touch)}.og-row>a[href]{display:inline-flex;align-items:center;min-height:var(--og-touch)}.og-table th:has(>.og-sort){padding-block:0}.og-table .og-sort{display:inline-flex;align-items:center;min-height:var(--og-touch);min-width:var(--og-touch)}.og-table .og-num>.og-sort{justify-content:flex-end}.og-details>summary{padding-block:12px}}`,
+  `@media (pointer:coarse){.og-button,.og-input,:where(.og-app) :where(button,select,input:not([type=checkbox],[type=radio],[type=range],[type=hidden])){min-height:var(--og-touch);min-width:var(--og-touch)}.og-row>a[href]{display:inline-flex;align-items:center;min-height:var(--og-touch)}.og-table th:has(>.og-sort){padding-block:0}.og-table .og-sort{display:inline-flex;align-items:center;min-height:var(--og-touch);min-width:var(--og-touch)}.og-table .og-num>.og-sort{justify-content:flex-end}.og-details>summary{padding-block:12px}}`,
 ].join("\n");
 
 const STYLESHEET_TAG =
