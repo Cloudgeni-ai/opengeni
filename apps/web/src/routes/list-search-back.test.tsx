@@ -167,6 +167,11 @@ const { EnableRoute } = await import("./enable");
 const { CapabilitiesRoute } = await import("./capabilities");
 const { enableHref, parseEnableSearch } = await import("@/components/enable/enable-subject");
 const { useNavigate, useLocation } = await import("@opengeni/react/app/lib/navigation");
+const { WindowBarPageTitle } = await import("@opengeni/react/app/components/window-bar");
+const { useWindowBarTitle } = await import("@opengeni/react/ui/window-bar-title");
+const { workspaceSectionCrumb } = await import("@/components/rail/section-crumb");
+const { useArtifactsBackLink } =
+  await import("@opengeni/react/app/components/artifacts/artifact-page-chrome");
 
 afterAll(() => {
   mock.restore();
@@ -189,6 +194,33 @@ function Apps() {
 function Enable() {
   const location = useLocation();
   return <EnableRoute workspaceId={workspaceId} search={parseEnableSearch(location.search)} />;
+}
+// An opened app as the macOS app shows it: its name in the window bar, after
+// the section crumb the shell draws ("Apps › Issue tracker").
+function OpenedAppTitle() {
+  useWindowBarTitle("Issue tracker", false, { copyable: true });
+  return <p>Inside the app</p>;
+}
+function OpenedAppInWindowBar() {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  return (
+    <WindowBarPageTitle
+      enabled
+      section={workspaceSectionCrumb(pathname, workspaceId, (options) => void navigate(options))}
+    >
+      <OpenedAppTitle />
+    </WindowBarPageTitle>
+  );
+}
+// An app's page opened from a chat: its address names only its kind.
+function AppFromChat() {
+  const back = useArtifactsBackLink(workspaceId, undefined, { kind: "site" });
+  return (
+    <a href={back.href} onClick={back.onClick}>
+      {back.label}
+    </a>
+  );
 }
 function Capabilities() {
   const { section } = useLocation().search;
@@ -228,6 +260,64 @@ test("Apps: browser Back from an opened app shows the same search and results", 
     await view.back();
     expect(view.searchbox()?.value).toBe("issue");
     expect(view.text()).toContain("Issue tracker");
+    expect(view.text()).not.toContain("Launch checklist");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Apps: the window bar's Apps crumb from an opened app returns to the search", async () => {
+  const view = await mountListRoutes(
+    [
+      { path: "/workspaces/$workspaceId/apps", render: () => <Apps /> },
+      { path: "/workspaces/$workspaceId/apps/$appId/$", render: () => <OpenedAppInWindowBar /> },
+    ],
+    appsUrl,
+  );
+  try {
+    await view.type("issue");
+    expect(view.text()).not.toContain("Launch checklist");
+    // Open the app from the results, as a person clicks it.
+    const row = [...view.container.querySelectorAll<HTMLAnchorElement>("a[href]")].find((each) =>
+      each.getAttribute("href")?.endsWith(`/apps/${apps[1]!.id}`),
+    );
+    if (!row) throw new Error("Missing the app's row");
+    await act(async () => row.click());
+    await settle(5);
+    expect(view.text()).toContain("Inside the app");
+    // The bar's trail, not the browser's Back.
+    await act(async () => button(view.container, /^\s*Apps\s*$/).click());
+    await settle(5);
+    expect(view.router.state.location.pathname).toBe(appsUrl);
+    expect(view.search().get("q")).toBe("issue");
+    expect(view.searchbox()?.value).toBe("issue");
+    expect(view.text()).toContain("Issue tracker");
+    expect(view.text()).not.toContain("Launch checklist");
+
+    // The sidebar's Apps entry still opens the list fresh.
+    await view.leave(appsUrl);
+    expect(view.searchbox()?.value).toBe("");
+    expect(view.text()).toContain("Launch checklist");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("Apps: an app opened from a chat goes back to the Apps search left in this tab", async () => {
+  const view = await mountListRoutes(
+    [
+      { path: "/workspaces/$workspaceId/apps", render: () => <Apps /> },
+      { path: "/workspaces/$workspaceId/apps/$appId", render: () => <AppFromChat /> },
+    ],
+    appsUrl,
+  );
+  try {
+    await view.type("issue");
+    await view.leave(`/workspaces/${workspaceId}/apps/${apps[1]!.id}`);
+    await act(async () => button(view.container, /^\s*Apps\s*$/).click());
+    await settle(5);
+    expect(view.router.state.location.pathname).toBe(appsUrl);
+    expect(view.search().get("q")).toBe("issue");
     expect(view.text()).not.toContain("Launch checklist");
   } finally {
     await view.unmount();

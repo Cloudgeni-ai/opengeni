@@ -1225,6 +1225,32 @@ test("in the macOS app the publish form names the window bar, and the app takes 
   expect(header()?.closest("[data-window-bar-controls]")).not.toBeNull();
 });
 
+test("in the macOS app, opened from Apps, the bar's crumb is the one way back", async () => {
+  conversations = [];
+  permissions = ["sessions:create"];
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <windowBar.WindowBarPageTitle enabled>
+        <module.SiteViewRoute
+          workspaceId={workspaceId}
+          siteId={siteId}
+          artifactsReturn={{ browse: true, kind: "site", q: "usage" }}
+        />
+      </windowBar.WindowBarPageTitle>,
+    );
+  });
+  await settle();
+  const crumbs = [
+    ...container.querySelectorAll("[data-window-bar-title] nav[aria-label='Location'] a"),
+  ];
+  expect(crumbs.map((crumb) => crumb.textContent)).toEqual(["Apps"]);
+  // The toolbar drops its own back link while the bar shows it.
+  expect(document.querySelector("a[aria-label='Back to Apps']")).toBeNull();
+});
+
 test("a published app's settings open the same form; its back link returns to the app", async () => {
   conversations = [];
   permissions = ["sessions:create", "artifacts:publish"];

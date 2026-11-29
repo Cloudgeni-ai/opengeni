@@ -20,7 +20,25 @@ import {
   artifactLibraryFilters,
   artifactLibrarySearch,
 } from "../../lib/artifact-library-navigation";
-import type { ArtifactReturnSearch } from "../../lib/routes";
+import { listReturnSearchAt } from "../../lib/list-search-memory";
+import { artifactReturnSearch, type ArtifactReturnSearch } from "../../lib/routes";
+
+type LibraryQuery = Pick<ArtifactReturnSearch, "q" | "kind" | "sort" | "status">;
+
+/**
+ * The list to go back to: the one the page was opened from, or, opened some
+ * other way (the sidebar, a chat), the list as it was last left in this tab.
+ * An app's page always names its kind, so only a search counts as "from".
+ */
+function libraryQuery(workspaceId: string, given: LibraryQuery): LibraryQuery {
+  if (given.q || given.sort || given.status) return given;
+  const workspace = `/workspaces/${workspaceId}`;
+  if (given.kind === "site") {
+    return { ...artifactReturnSearch(listReturnSearchAt(`${workspace}/apps`)), kind: "site" };
+  }
+  if (given.kind) return given;
+  return artifactReturnSearch(listReturnSearchAt(`${workspace}/artifacts`));
+}
 
 // Resolved at render, not in a module-level table: these icons can live in a
 // chunk that loads after this one, and a table built while this module loads
@@ -117,7 +135,8 @@ export function useArtifactsBackLink(
 ): DetailBackLink {
   const navigate = useNavigate();
   const current: ArtifactReturnSearch = useSearch({ strict: false });
-  const filters = artifactLibraryFilters(from ?? current);
+  const given = from ?? current;
+  const filters = artifactLibraryFilters(libraryQuery(workspaceId, given));
   // Apps have their own page; the rest of the artifacts are on Artifacts.
   const apps = filters.kind === "site";
   const { kind: _kind, ...appsSearch } = artifactLibrarySearch(filters, fromSession);
