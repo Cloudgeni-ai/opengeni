@@ -536,6 +536,9 @@ const SettingsSchema = z.object({
   // runtime can arm (2^31 - 1 ms); a longer one would fire after 1 ms.
   databasePoolIdleTimeoutSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
   databasePoolMaxLifetimeSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
+  // Worker main pool connections kept open between turns (pinged before the
+  // idle timeout). Unset → 4 for the turn worker, 0 for the control worker.
+  workerDatabaseWarmConnections: z.coerce.number().int().nonnegative().max(100).optional(),
   // Step I (§7.8 runtime half). Dedicated Postgres schema for the EMBEDDED
   // topology. Default "" → standalone: no search_path scoping, server default
   // (`public`). When set (e.g. "opengeni"), the db handle + the managed-auth
@@ -6506,6 +6509,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     databasePreparedStatements: optional("OPENGENI_DATABASE_PREPARED_STATEMENTS"),
     databasePoolIdleTimeoutSeconds: optional("OPENGENI_DATABASE_POOL_IDLE_TIMEOUT_SECONDS"),
     databasePoolMaxLifetimeSeconds: optional("OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS"),
+    workerDatabaseWarmConnections: optional("OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS"),
     dbSchema: optional("OPENGENI_DB_SCHEMA"),
     rlsStrategy: optional("OPENGENI_RLS_STRATEGY"),
     runtimeDatabaseRole: optional("OPENGENI_RUNTIME_DATABASE_ROLE"),

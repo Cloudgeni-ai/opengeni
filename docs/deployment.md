@@ -3483,6 +3483,20 @@ pool keeps its own fixed settings.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
+- `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` (default 4 on the turn worker,
+  0 on the control worker) keeps at least that many worker connections open
+  between turns by pinging idle ones before the idle timeout. It is a floor,
+  not extra connections: connections in use count toward it, so each worker
+  pool holds max(its peak concurrent use, the floor), never more than the pool
+  maximum of 10. With an idle timeout of 0 or 1 second there is nothing to
+  ping ahead of, so only the first ping runs. A new backend plans every
+  statement against a cold catalog cache, which made a session read about ten
+  times slower (61 ms instead of 5 ms locally) and turns usually arrive less
+  often than the idle timeout. The lifetime still recycles these connections.
+  `opengeni_database_pool_connections_opened_total`,
+  `opengeni_database_pool_connection_open_seconds` and
+  `opengeni_database_pool_transaction_admission_seconds` show how often the
+  worker opens connections and how long a transaction waits to start.
 - If backends still do not fit, add memory, reduce pool sizes or replicas, or
   set `OPENGENI_DATABASE_PREPARED_STATEMENTS=false`. Most of the growth after
   the first pass is generic plans, which the server's default
