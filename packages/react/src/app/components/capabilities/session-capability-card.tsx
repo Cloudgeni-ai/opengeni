@@ -198,6 +198,22 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
   if (capability && context.workspaceMcpCatalogReady === false)
     return <CheckingCapabilityCard name={capability.name} connection={capability.kind === "mcp"} />;
   const resolved = context.workspaceCapabilityCatalog.find((entry) => entry.id === capability?.id);
+  // The chat's catalog couldn't load: a connection's state isn't known, so
+  // it says so and retries, never Connect for an account that may work.
+  if (
+    capability?.kind === "mcp" &&
+    !resolved &&
+    context.workspaceMcpCatalogLoadedSuccessfully === false
+  )
+    return (
+      <CheckingCapabilityCard
+        name={capability.name}
+        connection
+        onRetry={async () => {
+          await context.refreshWorkspaceMcpServers(props.workspaceId).catch(() => undefined);
+        }}
+      />
+    );
   const grant = context.accessContext?.workspaceGrants.find(
     (entry) => entry.workspaceId === props.workspaceId,
   );
@@ -277,8 +293,20 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
 
 const ignore = () => undefined;
 
-/** A card whose state isn't known yet: its name and a quiet line, no action. */
-function CheckingCapabilityCard({ name, connection }: { name: string; connection: boolean }) {
+/**
+ * A card whose state isn't known yet: its name and a quiet line, no action.
+ * With `onRetry`, the check couldn't run: it says so and offers only Retry.
+ */
+function CheckingCapabilityCard({
+  name,
+  connection,
+  onRetry,
+}: {
+  name: string;
+  connection: boolean;
+  onRetry?: (() => Promise<void>) | undefined;
+}) {
+  const [busy, setBusy] = useState(false);
   return (
     <SessionCapabilityFrame
       name={name}
@@ -286,18 +314,30 @@ function CheckingCapabilityCard({ name, connection }: { name: string; connection
       logo={null}
       typeLabel=""
       description={
-        connection
-          ? t("sessionMcpCapabilityCard.checkingConnection")
-          : t("sessionCapabilityFrame.checking")
+        onRetry
+          ? t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails")
+          : connection
+            ? t("sessionMcpCapabilityCard.checkingConnection")
+            : t("sessionCapabilityFrame.checking")
       }
       skill={false}
       expanded={false}
       complete={false}
-      actionLabel=""
+      actionLabel={onRetry ? t("sessionMcpCapabilityCard.retry") : ""}
       note=""
-      onOpen={ignore}
+      opensDialog={false}
+      busy={busy}
+      onOpen={
+        onRetry
+          ? () => {
+              setBusy(true);
+              void onRetry().finally(() => setBusy(false));
+            }
+          : ignore
+      }
       onClose={ignore}
-      pending
+      pending={!onRetry}
+      problem={Boolean(onRetry)}
     />
   );
 }

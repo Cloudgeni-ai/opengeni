@@ -43,6 +43,7 @@ export function registrableHostDomain(hostname: string): string | null {
  */
 export const SHARED_HOSTING_DOMAINS: ReadonlySet<string> = new Set([
   "amazonaws.com",
+  "app.github.dev",
   "appspot.com",
   "awsapprunner.com",
   "azure-api.net",
@@ -53,6 +54,7 @@ export const SHARED_HOSTING_DOMAINS: ReadonlySet<string> = new Set([
   "cloudfunctions.net",
   "core.windows.net",
   "deno.dev",
+  "devtunnels.ms",
   "firebaseapp.com",
   "fly.dev",
   "github.io",

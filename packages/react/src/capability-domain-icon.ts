@@ -109,13 +109,6 @@ export function serviceIconSite(host: string): string | null {
 }
 
 /**
- * Whether a catalog row's provider domain was reviewed (built in, configured
- * by the operator, or an imported registry row). Any other row's domain is
- * only what its author claims, so it never picks a brand's mark.
- */
-export const reviewedCatalogSource = isReviewedCatalogSource;
-
-/**
  * The service's site icon for a catalog row: the first of its addresses that
  * names a public site. A reviewed row is known by its provider domain first;
  * any other row only by its server's real address, so a hand-added server
@@ -129,7 +122,9 @@ export function capabilityDomainIcon(item: {
   endpointUrl?: string | null | undefined;
 }): string | null {
   const server = [item.mcpUrl, item.endpointUrl];
-  const candidates = reviewedCatalogSource(item.source) ? [item.providerDomain, ...server] : server;
+  const candidates = isReviewedCatalogSource(item.source)
+    ? [item.providerDomain, ...server]
+    : server;
   for (const value of candidates) {
     const host = hostOf(value);
     const site = host ? serviceIconSite(host) : null;

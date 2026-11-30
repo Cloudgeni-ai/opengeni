@@ -22,9 +22,11 @@ catalog, which is nominative use.
 - Do not add, edit, or delete files here by hand. Run
   `bun run catalog:vendor-logos`, which refetches from the current snapshot plus
   the curated overlay, validates, and rewrites both the assets and the manifest.
-- Only curated and identity rows are vendored. In the product UI the rest of
-  the long tail shows its upstream logo, else the service's own site icon
-  (loaded through the image proxy, never vendored), else a monogram.
+- Only curated and identity rows are vendored. In chat cards and the composer
+  the rest of the long tail shows its upstream logo, else the service's own
+  site icon (loaded through the image proxy, never vendored), else a monogram.
+  The Capabilities list shows community registry rows only by a stored asset,
+  else the monogram.
 - A generated letter placeholder (an SVG of shapes and at most three text
   characters, which integrations.sh serves for domains it has no mark for) is
   never vendored or imported; the product's own monogram is used instead.
