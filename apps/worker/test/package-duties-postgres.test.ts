@@ -8,6 +8,7 @@ import {
   listInstalledAppDuties,
   listSessionEvents,
   getSessionTurn,
+  sessionTurnPackageDutyFacts,
 } from "@opengeni/db";
 import { tool } from "@openai/agents";
 import { z } from "zod";
@@ -120,7 +121,7 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
           tool({
             name: "opengeni__goal_complete",
             description: "Complete the goal.",
-            parameters: z.object({ evidence: z.string() }),
+            parameters: z.object({ evidence: z.string(), reply: z.string().nullable() }),
             execute: async () => "Goal completed.",
           }),
           tool({
@@ -177,6 +178,19 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
     };
   }
 
+  const dutyFacts = (actual: {
+    workspaceId: string;
+    session: { id: string };
+    result: { turnId: string };
+  }) =>
+    sessionTurnPackageDutyFacts(client.db, {
+      workspaceId: actual.workspaceId,
+      sessionId: actual.session.id,
+      turnId: actual.result.turnId,
+      startMarker: PACKAGE_DUTY_START_MARKER,
+      finishMarker: PACKAGE_DUTY_FINISH_MARKER,
+    });
+
   const write = (appId: string) =>
     functionCall("opengeni__app_data_write", {
       siteId: appId,
@@ -191,7 +205,7 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
       { output: [functionCall("apply_patch", { patch: "*** Update File: b.ts\n" })] },
       { outputText: "Fixed the bug in a.ts and b.ts." },
       { output: [write("app")] },
-      { outputText: "Recorded." },
+      { outputText: "" },
     ]);
     expect(actual.model.calls).toBe(7);
     expect(actual.turn?.status).toBe("completed");
@@ -200,6 +214,7 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
     expect(inputs[1]).not.toContain(PACKAGE_DUTY_START_MARKER);
     expect(inputs[2]).toContain(PACKAGE_DUTY_START_MARKER);
     expect(inputs[2]).toContain(`key s-${actual.session.id}`);
+    expect(inputs[2]).toContain('app \\"Bulletin board\\"');
     // Exactly once per turn.
     expect(inputs[4]!.split(PACKAGE_DUTY_START_MARKER).length - 1).toBe(1);
     // The finish note comes only after the final answer, as one runtime message.
@@ -213,13 +228,28 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
     ]);
     expect(actual.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
     expect(actual.writes).toHaveLength(2);
+    // The answer is the last visible message: the record step adds no text.
+    expect(
+      actual.events.filter((e) => e.type === "agent.message.completed").map((e) => e.payload.text),
+    ).toEqual(["Fixed the bug in a.ts and b.ts."]);
+    // A replacement attempt would see both notes given and recover the answer.
+    expect(await dutyFacts(actual)).toEqual({
+      startDelivered: true,
+      finishDelivered: true,
+      changed: true,
+      answerBeforeFinish: { text: "Fixed the bug in a.ts and b.ts.", unpublished: false },
+    });
   }, 90_000);
 
-  test("a turn of an active goal claims nothing new; the finish note follows goal_complete", async () => {
+  test("a goal set without goal_set is claimed on its first change; the finish follows goal_complete", async () => {
     const actual = await run(
       [
         { output: [functionCall("apply_patch", { patch: "*** Update File: a.ts\n" })] },
-        { output: [functionCall("opengeni__goal_complete", { evidence: "Tests pass." })] },
+        {
+          output: [
+            functionCall("opengeni__goal_complete", { evidence: "Tests pass.", reply: null }),
+          ],
+        },
         { output: [write("app")] },
         { outputText: "Fixed the bug." },
       ],
@@ -227,7 +257,7 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
     );
     expect(actual.model.calls).toBe(4);
     const inputs = actual.model.requests.map((request) => JSON.stringify(request.input));
-    expect(inputs[1]).not.toContain(PACKAGE_DUTY_START_MARKER);
+    expect(inputs[1]).toContain(PACKAGE_DUTY_START_MARKER);
     expect(inputs[2]).toContain(PACKAGE_DUTY_FINISH_MARKER);
     expect(inputs[2]).toContain("Then give your final answer.");
     // No second, Stop-hook style finish message.
@@ -235,6 +265,19 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
     expect(actual.events.filter((e) => e.type === "turn.completed").map((e) => e.payload)).toEqual([
       { output: "Fixed the bug." },
     ]);
+  }, 60_000);
+
+  test("new work after the finish note makes the newest answer the turn's output", async () => {
+    const actual = await run([
+      { output: [functionCall("apply_patch", { patch: "*** Update File: a.ts\n" })] },
+      { outputText: "Fixed a.ts." },
+      { output: [functionCall("apply_patch", { patch: "*** Update File: b.ts\n" })] },
+      { outputText: "Fixed a.ts and also b.ts." },
+    ]);
+    expect(actual.model.calls).toBe(4);
+    expect(
+      actual.events.filter((e) => e.type === "turn.completed").map((e) => e.payload.output),
+    ).toEqual(["Fixed a.ts and also b.ts."]);
   }, 60_000);
 
   test("a question-only turn gets no note and no extra step", async () => {
@@ -245,6 +288,12 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
     expect(actual.model.calls).toBe(2);
     expect(actual.historyText).not.toContain(PACKAGE_DUTY_START_MARKER);
     expect(actual.historyText).not.toContain(PACKAGE_DUTY_FINISH_MARKER);
+    expect(await dutyFacts(actual)).toEqual({
+      startDelivered: false,
+      finishDelivered: false,
+      changed: false,
+      answerBeforeFinish: null,
+    });
   }, 60_000);
 
   test("with the workspace switch off (or unset) nothing is injected", async () => {
@@ -283,6 +332,14 @@ describe("package duties in the working agent's turn (PostgreSQL)", () => {
     await shared.admin`update workspace_artifacts set visibility = 'workspace_shared',
       owner_subject_id = null, status = 'archived' where id = ${actual.appId}`;
     expect(await listInstalledAppDuties(client.db, actual.workspaceId, viewer)).toHaveLength(0);
+    // A malformed stored duty is dropped, never thrown on in a turn.
+    await shared.admin`update workspace_artifacts set status = 'active' where id = ${actual.appId}`;
+    await shared.admin`update app_package_installs set duties = ${shared.admin.json([
+      { id: "bad", collection: "posts", key: "k", finish: 7 },
+      DUTIES[0],
+    ] as never)} where artifact_id = ${actual.appId}`;
+    const [app] = await listInstalledAppDuties(client.db, actual.workspaceId, viewer);
+    expect(app?.duties.map((duty) => duty.id)).toEqual(["show-work"]);
   }, 60_000);
 });
 

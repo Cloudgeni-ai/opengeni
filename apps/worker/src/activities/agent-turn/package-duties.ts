@@ -3,6 +3,7 @@ import {
   getSessionGoal,
   getWorkspace,
   listInstalledAppDuties,
+  sessionPackageDutyStartSince,
   sessionTurnPackageDutyFacts,
   type Database,
 } from "@opengeni/db";
@@ -17,7 +18,8 @@ import {
  * has injection off, the turn is maintenance, the chat is a worker of another
  * chat (its root chat keeps the record), or no installed app declares a duty.
  * Durable facts from earlier attempts of the same turn carry over, so a
- * replacement attempt neither repeats the start note nor forgets the work.
+ * replacement attempt neither repeats the start note nor forgets the work
+ * (nor the answer it gave before its finish step).
  */
 export async function preparePackageDutyDelivery(input: {
   db: Database;
@@ -49,6 +51,17 @@ export async function preparePackageDutyDelivery(input: {
       finishMarker: PACKAGE_DUTY_FINISH_MARKER,
     }),
   ]);
+  // A goal that was already running claimed its work when it began (the
+  // start note followed goal_set). A goal set any other way (by a person, the
+  // API, a chat start) has no claim yet: its first change gets the note.
+  const goalClaimed =
+    goal?.status === "active" &&
+    (await sessionPackageDutyStartSince(input.db, {
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      since: goal.createdAt,
+      startMarker: PACKAGE_DUTY_START_MARKER,
+    }));
   const delivery = new PackageDutyDelivery({
     apps,
     context: {
@@ -57,9 +70,10 @@ export async function preparePackageDutyDelivery(input: {
       chatUrl: sessionChatUrl(input.webBaseUrl, input.workspaceId, input.rootSessionId),
       today: (input.now ?? new Date()).toISOString().slice(0, 10),
     },
-    goalActiveAtTurnStart: goal?.status === "active",
+    goalActiveAtTurnStart: goalClaimed,
     startDelivered: facts.startDelivered,
     finishDelivered: facts.finishDelivered,
+    recoveredAnswer: facts.answerBeforeFinish,
     ...(input.onDelivered ? { onDelivered: input.onDelivered } : {}),
   });
   if (facts.changed) delivery.noteWork();

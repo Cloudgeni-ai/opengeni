@@ -10,6 +10,7 @@ import {
   initializeSessionStartAtomically,
   listSessionEvents,
   materializeGoalContinuation,
+  sessionTurnPackageDutyFacts,
   setSessionGoalStatusWithEvent,
 } from "@opengeni/db";
 import { tool } from "@openai/agents";
@@ -57,7 +58,10 @@ describe("goal_complete reply ends the turn (production worker, PostgreSQL)", ()
     await shared?.release();
   }, 60_000);
 
-  async function run(steps: ConstructorParameters<typeof ScriptedModel>[0]) {
+  async function run(
+    steps: ConstructorParameters<typeof ScriptedModel>[0],
+    options: { packageDuties?: boolean } = {},
+  ) {
     const suffix = crypto.randomUUID();
     const access = await bootstrapWorkspace(client.db, {
       accountExternalSource: "goal-complete-reply",
@@ -70,6 +74,20 @@ describe("goal_complete reply ends the turn (production worker, PostgreSQL)", ()
     });
     const grant = access.workspaceGrants[0]!;
     const workspaceId = grant.workspaceId!;
+    const writes: unknown[] = [];
+    if (options.packageDuties) {
+      await shared.admin`update workspaces set settings = settings || ${shared.admin.json({
+        packageDuties: "injection",
+      })} where id = ${workspaceId}`;
+      const appId = crypto.randomUUID();
+      await shared.admin`insert into workspace_artifacts
+        (id, account_id, workspace_id, slug, title, created_by_subject_id)
+        values (${appId}, ${grant.accountId}, ${workspaceId}, ${`board-${suffix}`}, 'Board', ${grant.subjectId})`;
+      await shared.admin`insert into app_package_installs (account_id, workspace_id, artifact_id, duties)
+        values (${grant.accountId}, ${workspaceId}, ${appId}, ${shared.admin.json([
+          { id: "log", collection: "posts", key: "s-{rootSessionId}", finish: "title, summary" },
+        ] as never)})`;
+    }
     const session = await createSession(client.db, {
       accountId: grant.accountId,
       workspaceId,
@@ -172,6 +190,21 @@ describe("goal_complete reply ends the turn (production worker, PostgreSQL)", ()
               return "Verified result.";
             },
           }),
+          tool({
+            name: "apply_patch",
+            description: "Edit files.",
+            parameters: z.object({ patch: z.string() }),
+            execute: async () => "Done.",
+          }),
+          tool({
+            name: "opengeni__app_data_write",
+            description: "Write app records.",
+            parameters: z.object({ siteId: z.string(), operations: z.array(z.any()) }),
+            execute: async (written) => {
+              writes.push(written);
+              return '{"results":[{"ok":true}]}';
+            },
+          }),
         );
         return agent;
       },
@@ -204,6 +237,7 @@ describe("goal_complete reply ends the turn (production worker, PostgreSQL)", ()
       model,
       toolCalls,
       completions,
+      writes,
       grant,
       session,
       turn: await getSessionTurn(client.db, workspaceId, result.turnId),
@@ -243,6 +277,51 @@ describe("goal_complete reply ends the turn (production worker, PostgreSQL)", ()
         actual.result.turnId,
       ),
     ).toBe(false);
+  }, 60_000);
+
+  test("with a package duty due, the reply is kept and shown once while the model records", async () => {
+    const actual = await run(
+      [
+        { output: [functionCall("apply_patch", { patch: "*** Update File: parser.ts\n" })] },
+        { output: [functionCall("opengeni__goal_complete", { evidence, reply }, "complete")] },
+        {
+          output: [
+            functionCall("opengeni__app_data_write", {
+              siteId: "board",
+              operations: [{ op: "put", collection: "posts", key: "k", data: {} }],
+            }),
+          ],
+        },
+        { outputText: "" },
+      ],
+      { packageDuties: true },
+    );
+    expect(actual.model.calls).toBe(4);
+    expect(actual.writes).toHaveLength(1);
+    expect(actual.goal?.status).toBe("completed");
+    const inputs = actual.model.requests.map((request) => JSON.stringify(request.input));
+    expect(inputs[2]).toContain("[Package duty: finish]");
+    expect(inputs[2]).toContain("your answer is already given");
+    expect(inputs[2]).not.toContain("Your reply was not delivered");
+    const messages = actual.events.filter((event) => event.type === "agent.message.completed");
+    expect(messages.map((event) => (event.payload as { text?: string }).text)).toEqual([reply]);
+    expect(
+      actual.events.filter((event) => event.type === "turn.completed").map((e) => e.payload),
+    ).toEqual([{ output: reply }]);
+    // Durably: the note after the completion's result is the finish, and a
+    // replacement attempt would recover the held reply to publish.
+    expect(
+      await sessionTurnPackageDutyFacts(client.db, {
+        workspaceId: actual.grant.workspaceId!,
+        sessionId: actual.session.id,
+        turnId: actual.result.turnId,
+        startMarker: "[Package duty: start]",
+        finishMarker: "[Package duty: finish]",
+      }),
+    ).toMatchObject({
+      finishDelivered: true,
+      answerBeforeFinish: { text: reply, unpublished: true },
+    });
   }, 60_000);
 
   test("a completion batched with another call is refused until the model has seen it", async () => {

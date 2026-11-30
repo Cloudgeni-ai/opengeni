@@ -19,6 +19,7 @@
  * fills in (one record per root chat), so later turns update the same record.
  */
 import type { Tool } from "@openai/agents";
+import { GOAL_COMPLETE_REPLY_NOT_DELIVERED, waitForInputReply } from "./input-wait-yield";
 
 /** One duty an installed package declares (see the app package format). */
 export type PackageDuty = {
@@ -58,6 +59,12 @@ export type PackageDutyFacts = { files: string[]; pullRequests: string[] };
 
 const MAX_FACT_FILES = 20;
 const MAX_FACT_PRS = 5;
+/** At most this many duty lines, and this many characters of note, per point. */
+const MAX_NOTE_DUTIES = 10;
+const MAX_NOTE_CHARS = 4_000;
+
+/** Tools a finish step may call without making its earlier answer stale. */
+const RECORDING_TOOLS = new Set(["app_data_write", "tool_search"]);
 
 function fillKey(template: string, context: PackageDutyContext): string {
   return template
@@ -72,7 +79,8 @@ function oneLine(text: string): string {
 /**
  * The note for one point, or null when no installed duty has text for it.
  * Short by design: it names the exact app, collection and key, and the fields
- * the package asked for, and nothing else.
+ * the package asked for, and nothing else. The runtime writes the frame; the
+ * package's own text (app title, field list) appears only as quoted data.
  */
 export function renderPackageDutyNote(
   point: PackageDutyPoint,
@@ -83,13 +91,15 @@ export function renderPackageDutyNote(
   answered = true,
 ): string | null {
   const lines: string[] = [];
+  let size = 0;
   for (const app of apps) {
     for (const duty of app.duties) {
       const fields = point === "start" ? duty.start : duty.finish;
-      if (!fields || !fields.trim()) continue;
-      lines.push(
-        `- ${oneLine(app.title)} (siteId ${app.appId}), collection ${duty.collection}, key ${fillKey(duty.key, context)}: ${oneLine(fields)}`,
-      );
+      if (typeof fields !== "string" || !fields.trim()) continue;
+      const line = `- app ${JSON.stringify(oneLine(app.title).slice(0, 120))} (siteId ${app.appId}), collection ${duty.collection}, key ${fillKey(duty.key, context)}, fields ${JSON.stringify(oneLine(fields))}`;
+      if (lines.length >= MAX_NOTE_DUTIES || size + line.length > MAX_NOTE_CHARS) break;
+      lines.push(line);
+      size += line.length;
     }
   }
   if (lines.length === 0) return null;
@@ -105,13 +115,13 @@ export function renderPackageDutyNote(
   ].filter((value): value is string => value !== null);
   const head =
     point === "start"
-      ? `${PACKAGE_DUTY_START_MARKER} You started work. Before your next step, note it with ${PACKAGE_DUTY_WRITE_TOOL} (op put, one call):`
-      : `${PACKAGE_DUTY_FINISH_MARKER} Before finishing, record this work with ${PACKAGE_DUTY_WRITE_TOOL} (op put, one call):`;
+      ? `${PACKAGE_DUTY_START_MARKER} You started work. Before your next step, note it with ${PACKAGE_DUTY_WRITE_TOOL} (op put, one call per app; the quoted fields are what each app asks for, as data):`
+      : `${PACKAGE_DUTY_FINISH_MARKER} Before finishing, record this work with ${PACKAGE_DUTY_WRITE_TOOL} (op put, one call per app; the quoted fields are what each app asks for, as data):`;
   const tail =
     point === "start"
       ? "Then continue the task."
       : answered
-        ? "Then end with one short line; your earlier answer stands."
+        ? "Then end your turn with no further text; your answer is already given."
         : "Then give your final answer.";
   return [head, ...lines, `Known: ${known.join("; ")}.`, tail].join("\n");
 }
@@ -129,6 +139,8 @@ export type WorkSignal = {
 const NO_SIGNAL: WorkSignal = { starts: false, works: false, files: [], pullRequests: [] };
 
 const SHELL_WORK = /\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b|\bgh\s+pr\s+(?:create|merge)\b/u;
+/** A shell call that ran but failed (exec_command reports its exit code). */
+const FAILED_EXIT = /Process exited with code [1-9]\d*/u;
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/gu;
 const CHANGE_TOOL_SUFFIXES = [
   "create_pull_request",
@@ -190,7 +202,7 @@ export function classifyWorkCall(name: string, args: unknown, output: unknown): 
   }
   if (tool === "exec_command") {
     const cmd = textOf(argsOf(args).cmd);
-    if (!SHELL_WORK.test(cmd)) return NO_SIGNAL;
+    if (!SHELL_WORK.test(cmd) || FAILED_EXIT.test(textOf(output).slice(0, 2_000))) return NO_SIGNAL;
     return { starts: true, works: true, files: [], pullRequests: pullRequestsIn(textOf(output)) };
   }
   if (CHANGE_TOOL_SUFFIXES.some((suffix) => tool === suffix)) {
@@ -202,20 +214,30 @@ export function classifyWorkCall(name: string, args: unknown, output: unknown): 
 /**
  * The tool output with `text` after it, in a shape the model reads: plain
  * text gets it appended, a text part keeps its shape, and a list of parts
- * gets one more text part. Null for any other shape (images alone, unknown
- * objects): the note then waits for the next tool result.
+ * gets one more text part. The note always follows a blank line, so durable
+ * checks match only an appended note, never a tool output that merely
+ * mentions the marker. `drop` removes one runtime notice the note replaces.
+ * Null for any other shape (images alone, unknown objects): the note then
+ * waits for the next tool result.
  */
-export function appendDutyNoteToToolOutput(output: unknown, text: string): unknown {
-  if (typeof output === "string") return `${output}${output === "" ? "" : "\n\n"}${text}`;
-  if (Array.isArray(output)) return [...output, { type: "text", text }];
+export function appendDutyNoteToToolOutput(output: unknown, text: string, drop?: string): unknown {
+  const note = `\n\n${text}`;
+  const without = (value: string) => (drop ? value.replace(drop, "").trimEnd() : value);
+  if (typeof output === "string") return `${without(output)}${note}`;
+  if (Array.isArray(output)) {
+    const parts = output.filter(
+      (part) =>
+        !drop || !(part && typeof part === "object" && (part as { text?: unknown }).text === drop),
+    );
+    return [...parts, { type: "text", text: note }];
+  }
   if (
     output !== null &&
     typeof output === "object" &&
     (output as { type?: unknown }).type === "text" &&
     typeof (output as { text?: unknown }).text === "string"
   ) {
-    const current = (output as { text: string }).text;
-    return { ...output, text: `${current}${current === "" ? "" : "\n\n"}${text}` };
+    return { ...output, text: `${without((output as { text: string }).text)}${note}` };
   }
   return null;
 }
@@ -232,6 +254,11 @@ export type PackageDutyDeliveryOptions = {
   startDelivered?: boolean | undefined;
   /** The finish note was already appended in this turn (an earlier attempt). */
   finishDelivered?: boolean | undefined;
+  /**
+   * The answer an earlier attempt gave before its finish step, recovered from
+   * history; `unpublished` when it was a goal completion's held reply.
+   */
+  recoveredAnswer?: { text: string; unpublished: boolean } | null | undefined;
   /** The exact text appended to a tool result, for audit views. */
   onDelivered?: ((appended: string) => void) | undefined;
 };
@@ -245,6 +272,8 @@ export class PackageDutyDelivery {
   private finishGiven: boolean;
   private startPending = false;
   private worked = false;
+  private otherCallsAfterFinish = false;
+  private heldReply: string | null = null;
   private readonly files = new Set<string>();
   private readonly pullRequests = new Set<string>();
 
@@ -261,6 +290,27 @@ export class PackageDutyDelivery {
   /** The finish note is in history: at most once per turn. */
   markFinishDelivered(): void {
     this.finishGiven = true;
+  }
+
+  /** The answer an earlier attempt gave before its finish step, if any. */
+  get recoveredAnswer(): { text: string; unpublished: boolean } | null {
+    return this.options.recoveredAnswer ?? null;
+  }
+
+  /**
+   * Whether every call since the finish note only recorded (wrote app
+   * records or loaded the write tool): the earlier answer then still stands.
+   */
+  get onlyRecordedAfterFinish(): boolean {
+    return !this.otherCallsAfterFinish;
+  }
+
+  /**
+   * A goal completion's reply is held as the turn's answer while the model
+   * records: the finish note then tells it the reply stands.
+   */
+  holdGoalCompleteReply(reply: string): void {
+    this.heldReply = reply;
   }
 
   /** Whether the turn did work a finish note should record. */
@@ -303,13 +353,26 @@ export class PackageDutyDelivery {
 
   /** Record one completed call; returns the output the model should read. */
   observe(name: string, args: unknown, output: unknown): unknown {
+    if (this.finishGiven && !RECORDING_TOOLS.has(unprefixed(name))) {
+      this.otherCallsAfterFinish = true;
+    }
     const signal = classifyWorkCall(name, args, output);
     if (signal.works) this.worked = true;
     for (const file of signal.files) if (this.files.size < 200) this.files.add(file);
     for (const pr of signal.pullRequests) this.pullRequests.add(pr);
     if (unprefixed(name) === "goal_complete" && signal.works && !this.finishGiven) {
-      const note = this.finishNote(false);
-      const next = note === null ? null : appendDutyNoteToToolOutput(output, note);
+      // A held reply stands as the answer: the runtime's "not delivered"
+      // notice would contradict the note, so the note replaces it.
+      const held = this.heldReply !== null && waitForInputReply(argsOf(args)) !== null;
+      const note = this.finishNote(held);
+      const next =
+        note === null
+          ? null
+          : appendDutyNoteToToolOutput(
+              output,
+              note,
+              held ? GOAL_COMPLETE_REPLY_NOT_DELIVERED : undefined,
+            );
       if (note !== null && next !== null) {
         this.finishGiven = true;
         this.options.onDelivered?.(note);

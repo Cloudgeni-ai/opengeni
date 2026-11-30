@@ -296,23 +296,34 @@ workspace setting `packageDuties: "injection"` (`"off"` or absent delivers
 nothing). With it on, in a top-level chat whose owner can see the app:
 
 - start: right after the first call that starts work (a new goal, or the
-  first change in a turn without an active goal: a patch, a commit or push, a
-  pull request), the start note follows that call's result, so the model
-  reads it before its next step and earlier history (the prompt-cache
-  prefix) is unchanged;
+  first change: a patch, a successful commit or push, a pull request), the
+  start note follows that call's result, so the model reads it before its
+  next step and earlier history (the prompt-cache prefix) is unchanged. A
+  goal that already got its start note is not claimed again; a goal set by a
+  person or the API is claimed on its first change;
 - finish: when a turn that did real work (a change or a completed goal) is
   about to end with a final answer and no goal is still running, the runtime
   appends one message with the finish note and the facts it saw (changed
   files, pull request links, chat link, date) and lets the model take one more
-  step, like a coding agent's Stop hook. The turn's output stays the answer it
-  gave before that step. A `goal_complete` keeps the turn open instead and the
-  note follows its result.
+  step, like a coding agent's Stop hook. The model records and ends with no
+  further text, so the answer stays the turn's output and last message. A
+  `goal_complete` keeps the turn open instead and the note follows its
+  result; its `reply` is kept and shown as the answer.
 
 Questions, status turns, maintenance turns and worker chats get nothing; each
 point fires at most once per turn, also across attempt retries. The agent
 writes with `app_data_write` put by key under its own permissions. See
 `packages/runtime/src/package-duties.ts` and
 `apps/worker/src/activities/agent-turn/package-duties.ts`.
+
+The runtime writes each note's frame; the package's title and field text
+appear in it only as quoted data, at most 10 duties and about 4,000
+characters per note. Known limits: edits made only through the shell (for
+example `sed -i`) count as work once committed; a tool resumed after an
+approval is not observed; a turn that did work but ends in a wait or a
+question gets no finish note (the next working turn records it); if a Steer
+arrives during the finish step, the turn ends as superseded; `app_export`
+does not include duties yet.
 
 ## Updates and going back
 

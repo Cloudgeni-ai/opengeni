@@ -3333,11 +3333,6 @@ export function organizationModelCompactionThreshold(
 }
 
 /**
- * What an ordinary Send does while the agent is working. `queue` runs the
- * message after the current turn; `steer` has the agent read it at its next
- * model step, after the current step's tool calls finish.
- */
-/**
  * Package duties (experiment): "off" (absent) delivers none; "injection" has
  * the working agent keep installed apps current inside its own turn (see
  * packages/runtime/src/package-duties.ts).
@@ -3356,6 +3351,11 @@ export function resolveWorkspacePackageDutiesMode(settings: unknown): WorkspaceP
   return value === "injection" ? "injection" : "off";
 }
 
+/**
+ * What an ordinary Send does while the agent is working. `queue` runs the
+ * message after the current turn; `steer` has the agent read it at its next
+ * model step, after the current step's tool calls finish.
+ */
 export const WorkspaceBusySend = /* @__PURE__ */ defineSchema(() => z.enum(["queue", "steer"]));
 export type WorkspaceBusySend = z.infer<typeof WorkspaceBusySend>;
 

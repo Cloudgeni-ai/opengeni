@@ -28,6 +28,30 @@ export type AppPackageInstallDuty = {
   finish?: string | undefined;
 };
 
+/** A stored duty in the declared shape, or null: one bad row never breaks a turn. */
+function storedDuty(value: unknown): AppPackageInstallDuty | null {
+  if (!value || typeof value !== "object") return null;
+  const duty = value as Record<string, unknown>;
+  const text = (field: unknown) =>
+    field === undefined || (typeof field === "string" && field.length <= 2_000);
+  if (typeof duty.id !== "string" || typeof duty.collection !== "string") return null;
+  if (
+    typeof duty.key !== "string" ||
+    !/^(?:[A-Za-z0-9._:-]|\{rootSessionId\}|\{sessionId\})+$/u.test(duty.key)
+  ) {
+    return null;
+  }
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(duty.collection)) return null;
+  if (!text(duty.start) || !text(duty.finish)) return null;
+  return {
+    id: duty.id,
+    collection: duty.collection,
+    key: duty.key,
+    ...(duty.start === undefined ? {} : { start: duty.start as string }),
+    ...(duty.finish === undefined ? {} : { finish: duty.finish as string }),
+  };
+}
+
 export type AppPackageInstall = {
   packageVersion: string | null;
   /** The app version the package published or matched; null when unknown. */
@@ -389,7 +413,9 @@ export async function listInstalledAppDuties(
     return rows.map((row) => ({
       appId: row.artifact_id,
       title: row.title,
-      duties: Array.isArray(row.duties) ? (row.duties as AppPackageInstallDuty[]) : [],
+      duties: Array.isArray(row.duties)
+        ? row.duties.map(storedDuty).filter((duty) => duty !== null)
+        : [],
     }));
   });
 }

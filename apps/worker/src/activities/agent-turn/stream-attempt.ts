@@ -950,6 +950,9 @@ export async function runTurnStreamAttempt(
   // The answer a turn gave before its package-duty finish step: the turn's
   // output stays this answer, whatever short line follows the record.
   let packageDutyAnswer: string | null = null;
+  // A goal completion's reply held as that answer: never shown yet, so the
+  // settlement publishes it.
+  let packageDutyAnswerUnpublished = false;
   // A Steer reaches every ordinary turn within moments and cuts nothing off.
   // The Steer watch notices it: a model request still generating ends early
   // with what had completed, and long tool waits return their live handles.
@@ -1566,7 +1569,15 @@ export async function runTurnStreamAttempt(
           if (typeof decision === "string") goalCompleteReplyRefusals += 1;
           // A package duty still due keeps the turn open: its finish note
           // follows the completion's result and the model records first.
-          if (decision === null && eventing.packageDuties?.finishDueOnGoalComplete()) {
+          // The reply stays the turn's answer and is shown when the turn ends.
+          if (
+            decision === null &&
+            request.reply &&
+            eventing.packageDuties?.finishDueOnGoalComplete()
+          ) {
+            eventing.packageDuties.holdGoalCompleteReply(request.reply);
+            packageDutyAnswer = request.reply;
+            packageDutyAnswerUnpublished = true;
             return { endTurn: false } as const;
           }
           return decision;
@@ -3002,10 +3013,22 @@ export async function runTurnStreamAttempt(
         ? await sessionTurnFinalReplyFacts(db, input.workspaceId, input.sessionId, activeTurnId)
         : { toolsExecuted: false, completedGoal: false };
     let emptyFinalReply = false;
+    // After a package-duty finish step the earlier answer still stands, but
+    // only when that step did nothing except record: new work or a held
+    // reply whose completion failed makes the newest output the answer.
+    const dutyDelivery = eventing.packageDuties;
+    const pinnedAnswer =
+      dutyDelivery?.finishDelivered && dutyDelivery.onlyRecordedAfterFinish
+        ? (packageDutyAnswer ?? dutyDelivery.recoveredAnswer?.text ?? null)
+        : null;
+    const pinnedAnswerUnpublished =
+      pinnedAnswer !== null &&
+      (packageDutyAnswer !== null
+        ? packageDutyAnswerUnpublished
+        : dutyDelivery?.recoveredAnswer?.unpublished === true);
     if (
       needsFinalReply({
-        // After a package-duty finish step the earlier answer still stands.
-        output: packageDutyAnswer ?? finalOutput,
+        output: pinnedAnswer ?? finalOutput,
         inputWaitYielded:
           inputWaitYielded || eventing.preparedTools?.inputWaitYield?.requested === true,
         interrupted: false, // interruption settlement returned above
@@ -3057,8 +3080,11 @@ export async function runTurnStreamAttempt(
     if (
       completionReply === null &&
       packageDutyAnswer === null &&
+      // Cheap gates first: the goal is read only when a finish could be due.
+      dutyDelivery?.didWork &&
+      !dutyDelivery.finishDelivered &&
       needsPackageDutyFinish({
-        delivery: eventing.packageDuties,
+        delivery: dutyDelivery,
         finalOutput,
         inputWaitYielded:
           inputWaitYielded || eventing.preparedTools?.inputWaitYield?.requested === true,
@@ -3138,9 +3164,17 @@ export async function runTurnStreamAttempt(
     if (
       !(await eventing.settle!({
         events: [
+          ...(pinnedAnswerUnpublished
+            ? [
+                {
+                  type: "agent.message.completed" as const,
+                  payload: goalCompleteReplyMessage(pinnedAnswer!, input.attemptId),
+                },
+              ]
+            : []),
           ...(inputWaitYielded ||
           finalOutputAlreadyCompleted ||
-          (packageDutyAnswer !== null && finalOutput.trim().length === 0)
+          (pinnedAnswer !== null && finalOutput.trim().length === 0)
             ? []
             : [
                 {
@@ -3159,7 +3193,7 @@ export async function runTurnStreamAttempt(
             payload: {
               // The turn's answer is the one it gave before a package-duty
               // finish step, not the short line after the record.
-              output: packageDutyAnswer ?? finalOutput,
+              output: pinnedAnswer ?? finalOutput,
               ...(reply === null ? {} : { reply }),
               ...(emptyFinalReply ? { emptyFinalReply: true } : {}),
             },
