@@ -6,68 +6,9 @@
  * only for an integration the query names.
  */
 
-// Common two-label public suffixes. Without a full public-suffix list this
-// keeps hosts such as api.example.co.uk on example.co.uk rather than co.uk.
-const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
-  "ac.uk",
-  "co.uk",
-  "gov.uk",
-  "org.uk",
-  "com.au",
-  "net.au",
-  "org.au",
-  "co.nz",
-  "co.jp",
-  "co.kr",
-  "co.in",
-  "co.za",
-  "com.br",
-  "com.cn",
-  "com.mx",
-  "com.sg",
-  "com.tr",
-]);
+import { registrableHostDomain, sharedHostingDomain } from "@opengeni/contracts/service-domains";
 
-/** The registrable domain of a host name (api.example.co.uk -> example.co.uk), or null. */
-export function registrableHostDomain(hostname: string): string | null {
-  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
-  if (!host || host.includes(":") || /^\d+(\.\d+){3}$/.test(host)) return null;
-  const labels = host.split(".").filter(Boolean);
-  if (labels.length <= 2) return labels.join(".") || null;
-  const lastTwo = labels.slice(-2).join(".");
-  return TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo) ? labels.slice(-3).join(".") : lastTwo;
-}
-
-/**
- * Registrable domains that host many unrelated vendors' servers, so their
- * word ("vercel", "googleapis") says nothing about which vendor it is.
- */
-const SHARED_HOSTING_DOMAINS = new Set([
-  "amazonaws.com",
-  "appspot.com",
-  "awsapprunner.com",
-  "azurewebsites.net",
-  "cloudfunctions.net",
-  "deno.dev",
-  "firebaseapp.com",
-  "fly.dev",
-  "github.io",
-  "glitch.me",
-  "googleapis.com",
-  "herokuapp.com",
-  "netlify.app",
-  "ngrok.app",
-  "ngrok.io",
-  "onrender.com",
-  "pages.dev",
-  "railway.app",
-  "replit.app",
-  "run.app",
-  "supabase.co",
-  "vercel.app",
-  "web.app",
-  "workers.dev",
-]);
+export { registrableHostDomain };
 
 /** Lower-case letter-and-digit words of a text, NFKC-normalized. */
 export function integrationNameWords(text: string): string[] {
@@ -86,7 +27,12 @@ export function integrationNameWords(text: string): string[] {
  */
 export function integrationVendorWord(providerDomain: string | null | undefined): string | null {
   const registrable = providerDomain ? registrableHostDomain(providerDomain) : null;
-  if (!registrable || SHARED_HOSTING_DOMAINS.has(registrable) || PLATFORM_DOMAINS.has(registrable))
+  if (
+    !registrable ||
+    sharedHostingDomain(providerDomain!) ||
+    sharedHostingDomain(registrable) ||
+    PLATFORM_DOMAINS.has(registrable)
+  )
     return null;
   const words = integrationNameWords(registrable.split(".")[0] ?? "");
   return words.length === 1 && words[0]!.length >= 4 ? words[0]! : null;

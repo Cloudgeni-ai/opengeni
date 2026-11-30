@@ -487,6 +487,22 @@ export function peekSharedQuery<T>(
   );
 }
 
+/**
+ * The retained snapshot for a key, for a first paint: only where the host
+ * retains reads across mounts (so a re-keyed tree for another person never
+ * sees it), and only while it is current: never invalidated or failed.
+ */
+export function peekRetainedSharedQuery<T>(
+  scope: object,
+  parts: SharedQueryKey,
+): SharedQuerySnapshot<T> | null {
+  const state = scopes.get(scope);
+  const entry = state?.entries.get(serialize(parts));
+  if (!state || !entry || state.retainers === 0) return null;
+  if (entry.invalidated || entry.snapshot.error) return null;
+  return entry.snapshot as SharedQuerySnapshot<T>;
+}
+
 export type FetchSharedQueryOptions = {
   /** Data younger than this is returned without a request. Default 10s. */
   staleTimeMs?: number | undefined;

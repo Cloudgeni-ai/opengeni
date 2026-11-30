@@ -4853,11 +4853,11 @@ export const englishMessages = {
     "Reconnect this connected tool to use its tools in this conversation.",
   "sessionAuthRecommendation.reviewPermissionToUseYour":
     "Review permission to use your personal account in this conversation.",
+  "sessionCapabilityFrame.checking": "Checking…",
   "sessionCapabilityFrame.closeConnectionSetup": "Close connection setup",
-  "sessionCapabilityFrame.connectedAvailableInThisConversation":
-    "Connected · Available in this conversation",
+  "sessionCapabilityFrame.connected": "Connected",
   "sessionCapabilityFrame.guidanceOnlyNoAccountAccess": "Guidance only · no account access",
-  "sessionCapabilityFrame.installedWorkspace": "Installed · Workspace",
+  "sessionCapabilityFrame.installed": "Installed",
   "sessionCapabilityFrame.nameSetup": "{name} setup",
   "sessionCapabilityFrame.youChooseWhatToAuthorize": "You choose what to authorize",
   "sessionCapabilityPolicy.chatAccessChangedClickAdd":
@@ -5140,6 +5140,7 @@ export const englishMessages = {
   "sessionListModel.previous7Days": "Previous 7 days",
   "sessionListModel.today": "Today",
   "sessionListModel.yesterday": "Yesterday",
+  "sessionMcpCapabilityCard.checkingConnection": "Checking connection…",
   "sessionMcpCapabilityCard.connectADifferentAccount": "Connect a different account",
   "sessionMcpCapabilityCard.connectAnAccountForEveryone": "Connect an account for everyone instead",
   "sessionMcpCapabilityCard.connected": "Connected",
@@ -5202,10 +5203,9 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.onlyMe": "Only me",
   "sessionMcpCapabilityCard.preparingYourConnection": "Preparing your connection…",
   "sessionMcpCapabilityCard.retry": "Retry",
-  "sessionMcpCapabilityCard.reviewAccessBeforeSigningIn":
-    "Review access before signing in. You'll return to this conversation after authorization.",
-  "sessionMcpCapabilityCard.reviewAccessBeforeSigningIn2":
-    "Review access before signing in. You'll return here after authorization.",
+  "sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn":
+    "You'll return to this conversation after signing in.",
+  "sessionMcpCapabilityCard.returnHereAfterSigningIn": "You'll return here after signing in.",
   "sessionMcpCapabilityCard.signInDidNotFinish":
     "Sign-in did not finish. You can try connecting again.",
   "sessionMcpCapabilityCard.signInWasCancelledYou":

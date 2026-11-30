@@ -82,6 +82,7 @@ export default defineConfig({
     "src/microsoft-dynamics.ts",
     "src/capability-connect-inputs.ts",
     "src/editable-artifacts.ts",
+    "src/service-domains.ts",
     "src/editable-artifact-committed-transaction.ts",
     "src/editable-artifact-serialized-commit.ts",
     "src/editable-artifact-live.ts",

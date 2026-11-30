@@ -2,13 +2,14 @@ import type { ChatSession as Session, UpdateSessionToolPolicyRequest } from "@op
 import type { CapabilityCatalogItem, ConnectionMetadata } from "../types";
 import type { McpServerOption } from "./session-tools";
 import { connectionHealth, connectionRepair } from "./capabilities";
-import { capabilityLogoSource } from "../components/capabilities/capability-logo-source";
+import { capabilityOwnLogoSource } from "../components/capabilities/capability-logo-source";
+import { capabilitySiteIcon } from "../../capability-logo-fallback";
 import { connectorLogo, connectorLogoIndex } from "../../timeline/connector-logo-index";
 
 /**
  * A connection's logo, the one the Connectors picker shows: its catalog
- * entry's own logo, else any entry filed under its provider's domain. Null
- * when there is none, so callers fall back to a monogram.
+ * entry's own logo, else any entry filed under its provider's domain, else
+ * its site icon. Null when there is none, so callers fall back to a monogram.
  */
 export function connectionLogoResolver(
   items: readonly CapabilityCatalogItem[],
@@ -16,10 +17,15 @@ export function connectionLogoResolver(
 ): (item: CapabilityCatalogItem | undefined, domain?: string | null) => string | null {
   let domains: ReadonlyMap<string, string> | null = null;
   return (item, domain) => {
-    const own = item ? capabilityLogoSource(item, assetUrl) : null;
-    if (own || !domain) return own;
-    domains ??= connectorLogoIndex(items, (path) => assetUrl(path ?? null));
-    return connectorLogo(domains, domain);
+    const own = item ? capabilityOwnLogoSource(item, assetUrl) : null;
+    if (own) return own;
+    if (domain) {
+      domains ??= connectorLogoIndex(items, (path) => assetUrl(path ?? null));
+      const filed = connectorLogo(domains, domain);
+      if (filed) return filed;
+    }
+    // Last, the service's own site icon.
+    return item ? capabilitySiteIcon(item) : null;
   };
 }
 
@@ -60,6 +66,7 @@ export function composerConnectorOptions(
   assetUrl: (path: string | null) => string | null,
 ): McpServerOption[] {
   const byId = new Map(servers.map((server) => [server.id, server]));
+  const logo = connectionLogoResolver(items, assetUrl);
   for (const item of items) {
     const id = item.runtime.mcpServerId;
     if (item.kind !== "mcp" || !item.enabled || !id) continue;
@@ -84,7 +91,7 @@ export function composerConnectorOptions(
     byId.set(id, {
       id,
       name: item.name,
-      logoSrc: capabilityLogoSource(item, assetUrl),
+      logoSrc: logo(item, item.providerDomain),
       connectionStatus: state,
       ...(connection
         ? { detail: connection.subjectId ? "Personal account" : "Workspace connection" }
