@@ -127,6 +127,7 @@ export {
   humanInputHeading,
   initialDrafts,
   resolveSecretSaveTo,
+  SECRET_AUTOFILL_OPT_OUT,
   SECRET_SAVE_TO_ORDER,
   secretAnswerFromReading,
   secretAnswerLabel,
@@ -137,6 +138,7 @@ export {
   secretInputMode,
   secretPatternMismatch,
   secretVaultForTarget,
+  secretWebsiteHost,
 } from "./human-input-model";
 export type {
   HumanInputAnswerDraft,

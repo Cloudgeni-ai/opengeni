@@ -256,7 +256,10 @@ function HumanInputForm({
     Object.fromEntries(
       questions
         .filter(isSecretQuestion)
-        .map((question) => [question.id, initialSecretDraft(question.secret)]),
+        .map((question) => [
+          question.id,
+          initialSecretDraft(question.secret, request.secretSaveTargets),
+        ]),
     ),
   );
   useEffect(
@@ -364,7 +367,9 @@ function HumanInputForm({
   ) => {
     setSecretDrafts((existing) => ({
       ...existing,
-      [question.id]: change(existing[question.id] ?? initialSecretDraft(question.secret)),
+      [question.id]: change(
+        existing[question.id] ?? initialSecretDraft(question.secret, request.secretSaveTargets),
+      ),
     }));
     clearError(question.id);
   };
@@ -477,11 +482,15 @@ function HumanInputForm({
                 {isSecretQuestion(question) ? (
                   <SecretQuestionField
                     question={question}
-                    draft={secretDrafts[question.id] ?? initialSecretDraft(question.secret)}
+                    draft={
+                      secretDrafts[question.id] ??
+                      initialSecretDraft(question.secret, request.secretSaveTargets)
+                    }
                     onDraft={(change) => updateSecret(question, change)}
                     onValue={(value) => setSecretValue(question.id, value)}
                     registerClear={registerSecretClear(question.id)}
                     messages={secretMessages}
+                    allowedSaveTo={request.secretSaveTargets}
                     error={errors[question.id]}
                     disabled={busy}
                   />
