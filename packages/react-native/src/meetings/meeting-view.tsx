@@ -504,16 +504,18 @@ export function useMeetingView({
                 {transcript.loading && turns.length === 0 ? (
                   <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
                 ) : turns.length === 0 ? (
-                  <Text
-                    style={{
-                      ...fontStyle(theme),
-                      fontSize: 15,
-                      color: c["fg-muted"],
-                      marginTop: 20,
-                    }}
-                  >
-                    {msg("meetings.detailPage.noSpeechWasFoundIn")}
-                  </Text>
+                  <View style={{ marginTop: 20, gap: 12, alignItems: "flex-start" }}>
+                    <Text style={{ ...fontStyle(theme), fontSize: 15, color: c["fg-muted"] }}>
+                      {msg("meetings.detailPage.noSpeechWasFoundIn")}
+                    </Text>
+                    {viewerSubjectId === null || recording.ownerSubjectId === viewerSubjectId ? (
+                      <Button
+                        icon="trash-2"
+                        label={msg("meetings.detailPage.deleteMeeting")}
+                        onPress={() => runAction("delete")}
+                      />
+                    ) : null}
+                  </View>
                 ) : (
                   <View style={{ marginTop: 8 }}>
                     {interleaveUnrecordedMarks(turns, marks).map((item) =>

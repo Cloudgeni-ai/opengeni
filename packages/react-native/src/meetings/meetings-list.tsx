@@ -8,6 +8,7 @@ import {
   meetingPhase,
   meetingStatusLabel,
   meetingTitle,
+  microphoneSilenceWatch,
   tidyLiveText,
   tidyPartialText,
   useRecordingModels,
@@ -964,13 +965,6 @@ function LivePreview({ recorder }: { recorder: MeetingRecorder }) {
   );
 }
 
-/* The microphone's level, read a few times a second; a flat bar while paused. */
-// Input levels are RMS x 4. A working microphone's own noise stays well above
-// this (about -112 dBFS) even in a quiet room between sentences; a muted,
-// blocked or broken one delivers digital silence.
-const SILENT_LEVEL = 0.00001;
-const SILENT_AFTER_MS = 10_000;
-
 /**
  * True once a running recording has heard nothing at all since it started or
  * resumed. A microphone that has delivered sound is working, so a pause in
@@ -987,14 +981,13 @@ function useSilentMicrophone(recorder: MeetingRecorder, active: boolean): boolea
       setSilent(false);
       return;
     }
-    const since = Date.now();
+    // The same rule as the web recorder's: digital silence from the start,
+    // held for a few seconds.
+    const watch = microphoneSilenceWatch(Date.now());
     const timer = setInterval(() => {
-      if ((levels()[0] ?? 0) > SILENT_LEVEL) {
-        setSilent(false);
-        clearInterval(timer);
-        return;
-      }
-      setSilent(Date.now() - since > SILENT_AFTER_MS);
+      const silence = watch(levels()[0], Date.now());
+      setSilent(silence === "silent");
+      if (silence === "heard") clearInterval(timer);
     }, 500);
     return () => clearInterval(timer);
   }, [checking, levels]);

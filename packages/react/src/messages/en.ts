@@ -2984,6 +2984,10 @@ export const englishMessages = {
     "Microphone only: other people on a call won't be heard.",
   "meetings.recorderPanel.nameIt": "Name it",
   "meetings.recorderPanel.nothingRecordingReasons": "Nothing is being recorded. {reasons}.",
+  "meetings.recorderPanel.noSoundReachesTheMicrophone":
+    "No sound is reaching the microphone. It may be muted, or the wrong one is selected. Check its mute switch, and the microphone chosen in your browser's site settings and your computer's sound settings.",
+  "meetings.recorderPanel.noSoundReachesTheMicrophoneApp":
+    "No sound is reaching the microphone. It may be muted, or the wrong one is selected. Check its mute switch, and the input chosen in your computer's sound settings.",
   "meetings.recorderPanel.notRecording": "Not recording",
   "meetings.recorderPanel.nameThisMeeting": "Name this meeting",
   "meetings.recorderPanel.nameThisMeetingOptional": "Name this meeting, or it's named for you",
