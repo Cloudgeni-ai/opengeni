@@ -106,6 +106,11 @@ export const TRANSITIONS: readonly Transition[] = [
     after: { connectors: [] },
   },
   { name: "tool search was used", after: { toolRouterInHistory: true } },
+  {
+    name: "the person answers the agent's question with an optional server's eager tool",
+    before: { optionalEagerServer: true },
+    trigger: { kind: "answer", text: "Yes, go ahead." },
+  },
   { name: "a Skill is installed", after: { skills: ["release-notes", "incident-review"] } },
   { name: "the last Skill is removed", after: { skills: [] } },
   { name: "workspace governance changes", after: { governance: "Write in plain Norwegian." } },

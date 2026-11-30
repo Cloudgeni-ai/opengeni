@@ -4701,6 +4701,17 @@ function maybeInstallLazyToolTransport(
   // Prepared servers use exact model-name mappings, not SDK lifecycle names
   // or parseable prefixes. Preserve legacy embedded/test-server classification.
   const mcpServerIds = new Set(mcpServers.map((server) => mcpServerRegistryId(server)));
+  // A best-effort server (optional, connection-backed or Codex Apps) never
+  // joins the first-request barrier on a turn that defers preparation, so
+  // there its tools arrive behind search. A turn that prepares every server
+  // first (an approval or an answer to the agent's question) would otherwise
+  // list its eager tools in the first request, and the tool block would flip
+  // between attempts of one chat. Its tools stay behind search on every turn.
+  for (const server of mcpServers) {
+    if (server instanceof PrefixedMcpServer && server.preparesBestEffort()) {
+      server.deferModelToolSchemaAccounting();
+    }
+  }
   const deferredMcpServerIds = new Set(
     mcpServers
       .filter((server) => mcpServerDefersModelSchemas(server))
@@ -11067,6 +11078,13 @@ export class PrefixedMcpServer implements MCPServer {
   firstRequestModelToolNames(): ReadonlySet<string> {
     return this.firstRequestModelNames;
   }
+  /**
+   * Prepared best effort (optional, connection-backed or Codex Apps): its
+   * tools may arrive after the first request, so none of them is listed there.
+   */
+  preparesBestEffort(): boolean {
+    return this.bestEffort;
+  }
   private attemptToolEnvironment: AttemptToolEnvironment | null = null;
   private attemptToolSubjectId = "worker:mcp-model";
   private readonly resultCustomDataBridge: McpResultCustomDataBridge;
@@ -11524,10 +11542,14 @@ export class PrefixedMcpServer implements MCPServer {
         this.reportDroppedTools(fitted.dropped, bounded.length);
       }
       this.listedToolSchemaTokens = estimateSerializedValueTokens(bounded);
+      // A best-effort server's eager tools are admitted first but stay behind
+      // search (preparesBestEffort): only the harness control tools are in
+      // the first request.
       const alwaysVisible = bounded.filter(
         (tool) =>
           isHarnessControlMcpToolName(this.registryId, tool.name) ||
-          this.eagerToolNames.has(this.originalToolNames.get(tool.name) ?? ""),
+          (!this.bestEffort &&
+            this.eagerToolNames.has(this.originalToolNames.get(tool.name) ?? "")),
       );
       this.firstRequestModelNames.clear();
       for (const tool of alwaysVisible) this.firstRequestModelNames.add(tool.name);

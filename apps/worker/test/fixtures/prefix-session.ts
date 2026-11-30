@@ -375,6 +375,11 @@ export type SessionState = {
   machineAttached: boolean;
   /** Connectors connected to the chat, besides Opengeni's own. */
   connectors: string[];
+  /**
+   * An optional server with an eager tool, prepared best effort, as a new
+   * chat's document-search fallback is.
+   */
+  optionalEagerServer: boolean;
   /** Installed workspace Skills. */
   skills: string[];
   governance: string;
@@ -391,12 +396,16 @@ export type SessionState = {
   knowledgeLearning: "automatic" | "off";
 };
 
+/** The optional server of `optionalEagerServer`. */
+const OPTIONAL_EAGER_SERVER = "docs";
+
 export const INITIAL_STATE: SessionState = {
   goal: "none",
   model: 0,
   credential: "first",
   machineAttached: false,
   connectors: [],
+  optionalEagerServer: false,
   skills: ["release-notes"],
   governance: "Write in plain English.",
   agentInstructions: "You help the team ship.",
@@ -410,6 +419,8 @@ export const INITIAL_STATE: SessionState = {
 /** What starts a turn. */
 export type TurnTrigger =
   | { kind: "message"; text: string; attachment?: boolean }
+  /** The person answers the agent's question; the turn resumes with the answer. */
+  | { kind: "answer"; text: string }
   | { kind: "scheduled"; text: string }
   | { kind: "goal_continuation" }
   | { kind: "child_result"; text: string }
@@ -487,17 +498,28 @@ export function prefixChat(wire: Wire) {
     const attemptId = `55555555-5555-4555-8555-${suffix}`;
     const mcp = startTestMcpServer({
       toolsForAuthorization: () => [...FIRST_PARTY_MCP_TOOL_NAMES],
+      servesWorkspaceRoute: true,
     });
     const modelId = wire.modelIds[state.model];
-    const serverIds = ["opengeni", ...state.connectors];
+    const serverIds = [
+      "opengeni",
+      ...state.connectors,
+      ...(state.optionalEagerServer ? [OPTIONAL_EAGER_SERVER] : []),
+    ];
+    // Opengeni's own server is first-party, as in production: the worker
+    // reaches it at its workspace-scoped URL, and its harness control tools
+    // join the first request on every kind of turn.
+    const firstPartyUrl = `${new URL(mcp.url).origin}/v1/workspaces/{workspaceId}/mcp`;
     const settings: Settings = {
       ...wire.settings(),
       openaiModel: modelId,
       lazyToolSearchEnabled: true,
       allowedFirstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
+      opengeniMcpUrl: firstPartyUrl,
+      opengeniMcpInternalUrl: firstPartyUrl,
       mcpServers: serverIds.map((id) => ({
         id,
-        url: mcp.url,
+        url: id === "opengeni" ? firstPartyUrl : mcp.url,
         cacheToolsList: false,
         allowedTools: id === "opengeni" ? [...FIRST_PARTY_MCP_TOOL_NAMES] : ["search_documents"],
       })),
@@ -620,7 +642,11 @@ export function prefixChat(wire: Wire) {
       resources: [],
       // Connectors stay behind tool search unless a product lists them
       // eagerly (an embedding's opening tools), as a chat's connectors do.
-      tools: serverIds.map((id) => ({ kind: "mcp" as const, id })),
+      tools: serverIds.map((id) =>
+        id === OPTIONAL_EAGER_SERVER
+          ? { kind: "mcp" as const, id, optional: true, eager: ["search_documents"] }
+          : { kind: "mcp" as const, id },
+      ),
       toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
       bundledSkillIds: [],
       skills: [],
@@ -632,7 +658,7 @@ export function prefixChat(wire: Wire) {
       nestedAgentDepth: 0,
       effectiveMaxNestedAgentDepth: 3,
     } as unknown as BuildTurnAgentDeps["session"];
-    const human = trigger.kind === "message";
+    const human = trigger.kind === "message" || trigger.kind === "answer";
     const turnRow = {
       id: turnId,
       executionGeneration: 1,
@@ -655,7 +681,12 @@ export function prefixChat(wire: Wire) {
       workflowRunId: "workflow-run",
       trigger: { kind: "next" as const },
     };
-    const triggerEvent = { type: "user.message", payload: {} } as BuildTurnAgentDeps["trigger"];
+    // An answer resumes the turn: the worker prepares every tool server before
+    // its first request, where a message defers the optional ones.
+    const triggerEvent = {
+      type: trigger.kind === "answer" ? "user.humanInputResponse" : "user.message",
+      payload: {},
+    } as BuildTurnAgentDeps["trigger"];
     const turnExecutionPolicy = resolveTurnExecutionPolicyV1(settings, {
       modelId,
       requestedModelId: null,
@@ -935,7 +966,9 @@ function triggerItem(trigger: TurnTrigger, state: SessionState): AgentInputItem 
         ? `A child session finished: ${trigger.text}`
         : trigger.kind === "scheduled"
           ? `Scheduled run: ${trigger.text}`
-          : trigger.text;
+          : trigger.kind === "answer"
+            ? `Answer to your question: ${trigger.text}`
+            : trigger.text;
   const content = renderUserMessageContentForModel(
     text,
     [],
