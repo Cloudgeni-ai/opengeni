@@ -4213,14 +4213,17 @@ export type MeetingSummaryCandidate =
     }
   | {
       start: false;
-      reason: "not_a_meeting" | "not_current" | "turned_off" | "has_notes";
+      reason: "not_a_meeting" | "not_current" | "no_speech" | "turned_off" | "has_notes";
     };
 
 /**
  * Whether a just-completed transcript version should start the built-in
  * summary: a meeting (not a dictation or an agent's browser recording) whose
- * shown transcript is this version, in a workspace that has not turned it off
- * (`settings.recordings.autoSummary: false`), with no notes saved yet. It
+ * shown transcript is this version and has something said in it, in a
+ * workspace that has not turned it off (`settings.recordings.autoSummary:
+ * false`), with no notes saved yet. A transcript with no lines (a muted
+ * microphone, or silence) starts nothing: the meeting keeps its default name
+ * and shows that no speech was found, with no notes and no notes chat. It
  * does not guess whether an automation will write notes: whatever saves notes
  * first keeps them, because the summary only saves the first notes.
  *
@@ -4252,7 +4255,10 @@ export async function meetingSummaryCandidate(
       return { start: false, reason: "not_a_meeting" };
     }
     const [version] = await tx
-      .select({ id: schema.recordingTranscriptVersions.id })
+      .select({
+        id: schema.recordingTranscriptVersions.id,
+        segmentCount: schema.recordingTranscriptVersions.segmentCount,
+      })
       .from(schema.recordingTranscriptVersions)
       .where(
         and(
@@ -4264,6 +4270,7 @@ export async function meetingSummaryCandidate(
         ),
       );
     if (!version) return { start: false, reason: "not_current" };
+    if (version.segmentCount === 0) return { start: false, reason: "no_speech" };
     const [workspace] = await tx
       .select({ settings: schema.workspaces.settings })
       .from(schema.workspaces)

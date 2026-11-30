@@ -1971,9 +1971,17 @@ function MeetingDetailPageForRecording({
           {msg("meetings.detailPage.checkYourConnectionThenTry")}
         </ErrorMessage>
       ) : segments.length === 0 ? (
-        <p className="text-sm leading-5 text-fg-muted">
-          {msg("meetings.detailPage.noSpeechWasFoundIn")}
-        </p>
+        <div className="grid justify-items-start gap-3">
+          <p className="text-sm leading-5 text-fg-muted">
+            {msg("meetings.detailPage.noSpeechWasFoundIn")}
+          </p>
+          {owner ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => setDeleting(true)}>
+              <Trash2Icon aria-hidden="true" />
+              {msg("meetings.detailPage.deleteMeeting")}
+            </Button>
+          ) : null}
+        </div>
       ) : (
         <MeetingTranscript
           segments={segments}

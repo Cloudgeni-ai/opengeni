@@ -24,7 +24,9 @@ import {
   freezeAgentLearningPolicy,
   importRecordingTranscript,
   markRecordingDeleting,
+  getRecording,
   getSessionForSubject,
+  listRecordingNotes,
   markRecordingChunksUploaded,
   reserveRecordingChunks,
   saveRecordingNote,
@@ -166,14 +168,21 @@ async function workspace(options: { subscription: boolean }) {
   }
   const actor = { workspaceId, subjectId: owner };
 
-  /** A meeting whose transcript just became ready; returns the summary input. */
-  async function meeting(visibility: "private" | "workspace" = "private") {
+  /**
+   * A meeting whose transcript just became ready; returns the summary input.
+   * A silent one is unnamed and its transcript has no lines, as when the
+   * microphone sent nothing.
+   */
+  async function meeting(
+    visibility: "private" | "workspace" = "private",
+    shape: { silent?: boolean } = {},
+  ) {
     const recordingId = crypto.randomUUID();
     await createRecording(client.db, {
       ...actor,
       accountId,
       recordingId,
-      title: "Roof planning",
+      ...(shape.silent ? {} : { title: "Roof planning" }),
       visibility,
       tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
     });
@@ -220,15 +229,17 @@ async function workspace(options: { subscription: boolean }) {
       diarized: true,
       diarization: "provider",
       audioMilliseconds: 60_000,
-      segments: [
-        {
-          startMilliseconds: 0,
-          endMilliseconds: 4_000,
-          trackNumber: 0,
-          speakerLabel: "speaker_0",
-          text: "Tomas will order the roof tiles by Friday.",
-        },
-      ],
+      segments: shape.silent
+        ? []
+        : [
+            {
+              startMilliseconds: 0,
+              endMilliseconds: 4_000,
+              trackNumber: 0,
+              speakerLabel: "speaker_0",
+              text: "Tomas will order the roof tiles by Friday.",
+            },
+          ],
     });
     return { accountId, workspaceId, recordingId, versionId, ownerSubjectId: owner };
   }
@@ -456,6 +467,29 @@ describe("built-in meeting summary", () => {
       { id: first.sessionId, archived: true, by: scope.owner, open: 0 },
       { id: second.sessionId, archived: false, by: null, open: 1 },
     ]);
+  }, 180_000);
+
+  test("a transcript with nothing said starts no notes and leaves the meeting unnamed", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    const input = await scope.meeting("private", { silent: true });
+    expect(await startMeetingSummary(services(), input)).toEqual({
+      started: false,
+      reason: "no_speech",
+    });
+    expect(await scope.sessionsFor(input.recordingId)).toEqual([]);
+    expect(
+      await getRecording(client.db, { ...scope.actor, recordingId: input.recordingId }),
+    ).toMatchObject({ titleSource: "default" });
+    expect(
+      await listRecordingNotes(client.db, { ...scope.actor, recordingId: input.recordingId }),
+    ).toEqual([]);
+    // Recorded again with speech, the same meeting gets its notes as usual.
+    const spoken = await scope.rerun(input.recordingId);
+    const started = await startMeetingSummary(services(), spoken);
+    if (!started.started) throw new Error(JSON.stringify(started));
+    expect(await scope.sessionsFor(input.recordingId)).toEqual([{ id: started.sessionId }]);
   }, 180_000);
 
   test("nothing starts when the setting is off or notes exist; the owner's automations don't stop it", async () => {

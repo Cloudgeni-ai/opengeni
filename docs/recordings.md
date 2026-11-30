@@ -1188,6 +1188,12 @@ the notes' revision and saves over exactly that one; if anyone saved since,
 it keeps theirs. Notes a person edited, an automation wrote, or someone
 talked to the notes chat about are never replaced.
 
+A transcript with no speech in it (no segments, as when the microphone sent
+only silence) starts no summary: there is nothing to write notes about. The
+meeting keeps its default title and has no notes and no notes chat, and its
+page says no speech was found, with Delete meeting beside it for the person
+who recorded it.
+
 A meeting [imported as text](#importing-a-transcript) is ready the moment it
 is imported, so nothing transcribes it: the import starts a small workflow,
 one per transcript version (`recording-imported-summary:<versionId>`), that

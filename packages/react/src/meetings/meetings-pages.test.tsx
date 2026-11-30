@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 // The DOM comes first: dialogs and menus portal only where a document existed at load.
@@ -23,6 +23,7 @@ afterAll(() => {
   if (ownsDom) GlobalRegistrator.unregister();
 });
 
+const { SILENT_MICROPHONE_AFTER_MS } = await import("../recordings");
 const { MeetingsListPage } = await import("./meetings-list-page");
 const { MeetingDetailPage, meetingShareTargets } = await import("./meeting-detail-page");
 const {
@@ -1378,6 +1379,41 @@ describe("Meeting page", () => {
     }
   });
 
+  test("a meeting where no speech was found can be deleted from there, by its owner", async () => {
+    const fixture = createMeetingsFixture({ silent: true });
+    const page = (viewerSubjectId: string) => (
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={fixture.readyId}
+        viewerSubjectId={viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+      />
+    );
+    const deleteButton = (container: HTMLElement) =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Delete meeting",
+      );
+    const view = await render(page(fixture.viewerSubjectId));
+    try {
+      await waitForText(view.container, "No speech was found in this recording.");
+      const button = deleteButton(view.container);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+      await waitFor(() => (document.body.textContent ?? "").includes("This can't be undone."));
+    } finally {
+      await view.unmount();
+    }
+    // Someone else in the workspace reads the same state without the button.
+    const other = await render(page("user:someone-else"));
+    try {
+      await waitForText(other.container, "No speech was found in this recording.");
+      expect(deleteButton(other.container)).toBeUndefined();
+    } finally {
+      await other.unmount();
+    }
+  });
+
   test("the owner shares a Personal workspace meeting with one of their team workspaces, and back to Only me", async () => {
     const fixture = createMeetingsFixture();
     const sales = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
@@ -2245,6 +2281,41 @@ describe("Live transcript", () => {
       expect(view.container.textContent).toContain("Paused");
       expect(view.container.textContent).toContain("Resume");
     } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a microphone that sends only silence says so within seconds, until sound arrives", async () => {
+    const fixture = createMeetingsFixture();
+    const { recorder, recordingId } = await fakeRecorder("recording");
+    let level = 0;
+    const silentRecorder = { ...recorder, levels: () => ({ 0: level }) };
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={recordingId}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={fixture.client}
+        onBack={() => {}}
+      />,
+    );
+    try {
+      await act(async () => view.store.set(silentRecorder));
+      await waitForText(view.container, "Platform standup");
+      const warning = "No sound is reaching the microphone";
+      expect(view.container.textContent).not.toContain(warning);
+      // A few seconds of nothing but digital silence.
+      setSystemTime(new Date(Date.now() + SILENT_MICROPHONE_AFTER_MS + 100));
+      await waitForText(view.container, warning);
+      const status = view.container.querySelector(
+        'section[aria-label="Recording"] [role="status"]',
+      );
+      expect(status?.textContent).toContain("site settings");
+      // Sound arriving clears it.
+      level = 0.01;
+      await waitFor(() => !(view.container.textContent ?? "").includes(warning));
+    } finally {
+      setSystemTime();
       await view.unmount();
     }
   });

@@ -276,6 +276,11 @@ export function createMeetingsFixture(
      * transcript gave it (`imported:1`, `imported:2`, …).
      */
     imported?: boolean;
+    /**
+     * Nothing was said in the ready meeting: its transcript is complete with
+     * no segments, so no notes were written.
+     */
+    silent?: boolean;
   } = {},
 ): MeetingsFixture {
   const readyId = "5f2d1c4b-0a9e-4d8c-b7f6-e5d4c3b2a190";
@@ -326,6 +331,7 @@ export function createMeetingsFixture(
       edited: false,
     };
   });
+  if (options.silent) segments = [];
   const readyDuration = 152_000;
   const ready = recording(readyId, "Weekly product sync", minutes(55), readyDuration, {
     visibility: "workspace",
@@ -629,6 +635,7 @@ export function createMeetingsFixture(
       ],
     ],
   ]);
+  if (options.silent) notes.set(readyId, []);
   if (options.sharedFromPersonal) {
     recordings = recordings.map((entry) =>
       entry.id === readyId
