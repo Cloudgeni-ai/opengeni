@@ -317,11 +317,13 @@ export type CreateDbOptions = {
    */
   poolObserver?: DatabasePoolObserver;
   /**
-   * Keep this many connections open between bursts: the pool pings them before
-   * the idle timeout closes them. A new backend plans every statement against a
-   * cold catalog cache, which costs a single-row read under RLS about ten
-   * times its warm duration; a pool whose work arrives less often than the idle
-   * timeout otherwise pays that on nearly every burst. Capped at `max`; the
+   * Keep at least this many connections open between bursts: the pool pings
+   * idle ones before the idle timeout closes them. A new backend plans every
+   * statement against a cold catalog cache, which costs a single-row read under
+   * RLS about ten times its warm duration; a pool whose work arrives less often
+   * than the idle timeout otherwise pays that on nearly every burst. This is a
+   * floor on total connections, not extra ones: connections in use count toward
+   * it, so the pool holds max(peak concurrent use, floor), capped at `max`. The
    * connection lifetime still recycles them. Unset or 0 → none.
    */
   warmConnections?: number;
@@ -387,33 +389,46 @@ function observingPoolAdmission<T extends postgres.Sql>(
   });
 }
 
-/** Ping interval that keeps a connection inside the idle timeout. */
-export function warmDatabaseConnectionIntervalMs(idleTimeoutSeconds: number): number {
-  if (idleTimeoutSeconds === 0) return 60_000;
-  return Math.min(60_000, Math.max(1_000, (idleTimeoutSeconds * 1_000) / 2));
+/**
+ * Ping interval that keeps a connection inside the idle timeout, or null when
+ * no timer is needed: connections never idle out (0), or the timeout is too
+ * short for a ping to land inside it.
+ */
+export function warmDatabaseConnectionIntervalMs(idleTimeoutSeconds: number): number | null {
+  if (idleTimeoutSeconds <= 0) return null;
+  const intervalMs = Math.min(60_000, Math.max(1_000, (idleTimeoutSeconds * 1_000) / 2));
+  return intervalMs >= idleTimeoutSeconds * 1_000 ? null : intervalMs;
 }
 
 /**
- * Ping `count` connections at once, so each goes to its own connection: the
- * pool hands a query to an idle connection or opens one while under `max`, and
- * reuses the most recently idle connection first, so the warm ones are the
- * ones the next burst gets.
+ * Hold total connections at `floor`: each tick sends one `select 1` per
+ * connection missing from the floor (those in use count toward it), all at
+ * once so each goes to its own connection. The pool hands a query to an idle
+ * connection first and opens one only when none is idle, so warming opens a
+ * connection only while the total is below the floor.
  */
 function keepDatabaseConnectionsWarm(
   client: postgres.Sql,
-  count: number,
-  intervalMs: number,
+  floor: number,
+  intervalMs: number | null,
 ): () => void {
   let stopped = false;
   let running = false;
   const ping = () => {
     if (stopped || running) return;
+    const pings = Math.max(0, floor - client.poolStats().active);
+    if (pings === 0) return;
     running = true;
-    void Promise.allSettled(Array.from({ length: count }, () => client`select 1`)).finally(() => {
+    void Promise.allSettled(Array.from({ length: pings }, () => client`select 1`)).finally(() => {
       running = false;
     });
   };
   ping();
+  if (intervalMs === null) {
+    return () => {
+      stopped = true;
+    };
+  }
   const timer = setInterval(ping, intervalMs);
   (timer as { unref?: () => void }).unref?.();
   return () => {

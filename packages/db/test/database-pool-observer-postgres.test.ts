@@ -117,12 +117,39 @@ describe("pool observer", () => {
 });
 
 describe("warm connections", () => {
-  test("the ping interval stays inside the idle timeout", () => {
+  test("the ping interval stays inside the idle timeout, or is skipped", () => {
     expect(warmDatabaseConnectionIntervalMs(30)).toBe(15_000);
-    expect(warmDatabaseConnectionIntervalMs(1)).toBe(1_000);
     expect(warmDatabaseConnectionIntervalMs(600)).toBe(60_000);
-    expect(warmDatabaseConnectionIntervalMs(0)).toBe(60_000);
+    // No idle timeout, or one too short to ping inside: no timer.
+    expect(warmDatabaseConnectionIntervalMs(0)).toBeNull();
+    expect(warmDatabaseConnectionIntervalMs(1)).toBeNull();
   });
+
+  // The floor counts connections in use: N transactions in flight leave the
+  // pool at max(N, floor), never N + floor.
+  for (const inFlight of [3, 6]) {
+    test(`with ${inFlight} transactions in flight the pool holds max(${inFlight}, 4) connections`, async () => {
+      const floor = 4;
+      const seen = recorder();
+      const pool = createDb(shared.appUrl, {
+        max: 10,
+        idleTimeoutSeconds: 2,
+        maxLifetimeSeconds: 0,
+        warmConnections: floor,
+        poolObserver: seen.observer,
+      });
+      try {
+        const deadline = Date.now() + 10_000;
+        while (seen.opened() < floor && Date.now() < deadline) await Bun.sleep(50);
+        expect(seen.opened()).toBe(floor);
+        // Hold the transactions across several 1 s ping ticks.
+        await Promise.all(Array.from({ length: inFlight }, () => inTransaction(pool.db, 2_500)));
+        expect(seen.opened()).toBe(Math.max(inFlight, floor));
+      } finally {
+        await pool.close();
+      }
+    }, 60_000);
+  }
 
   test("keeps the configured connections open past the idle timeout; an unwarmed pool reopens", async () => {
     const warm = recorder();

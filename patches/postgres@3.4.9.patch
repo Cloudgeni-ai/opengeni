@@ -200,10 +200,25 @@ index 07f6716702ac888215c86ad6e0071aaf55ae519c..575f7547795128f4c4301100bb9323b6
    }
  
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c7e998f411560b95c9a8e1ed6a97972c11..f8e491eab71221a3cb2130efa521b8646e244feb 100644
+index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe41652709 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
-@@ -202,14 +202,17 @@ function Postgres(a, b) {
+@@ -78,7 +78,13 @@ function Postgres(a, b) {
+     listen,
+     begin,
+     close,
+-    end
++    end,
++    // Idle connections, and those opening or in use (queries, transactions,
++    // reserved), so a caller can keep a warm floor without adding to it.
++    poolStats: () => ({
++      idle: open.length,
++      active: connecting.length + reserved.length + busy.length + full.length
++    })
+   })
+ 
+   return sql
+@@ -202,14 +208,17 @@ function Postgres(a, b) {
  
    async function reserve() {
      const queue = Queue()
@@ -222,7 +237,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..f8e491eab71221a3cb2130efa521b864
      move(c, reserved)
      c.reserved = () => queue.length
        ? c.execute(queue.shift())
-@@ -218,6 +221,8 @@ function Postgres(a, b) {
+@@ -218,6 +227,8 @@ function Postgres(a, b) {
  
      const sql = Sql(handler)
      sql.release = () => {
@@ -231,7 +246,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..f8e491eab71221a3cb2130efa521b864
        c.reserved = null
        onopen(c)
      }
-@@ -225,6 +230,7 @@ function Postgres(a, b) {
+@@ -225,6 +236,7 @@ function Postgres(a, b) {
      return sql
  
      function handler(q) {
@@ -239,7 +254,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..f8e491eab71221a3cb2130efa521b864
        c.queue === full
          ? queue.push(q)
          : c.execute(q) || move(c, full)
-@@ -236,13 +242,17 @@ function Postgres(a, b) {
+@@ -236,13 +248,17 @@ function Postgres(a, b) {
      const queries = Queue()
      let savepoints = 0
        , connection
@@ -258,7 +273,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..f8e491eab71221a3cb2130efa521b864
        ])
      } catch (error) {
        throw error
-@@ -289,6 +299,9 @@ function Postgres(a, b) {
+@@ -289,6 +305,9 @@ function Postgres(a, b) {
        }
  
        function handler(q) {
@@ -268,7 +283,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..f8e491eab71221a3cb2130efa521b864
          q.catch(e => uncaughtError || (uncaughtError = e))
          c.queue === full
            ? queries.push(q)
-@@ -330,8 +343,14 @@ function Postgres(a, b) {
+@@ -330,8 +349,14 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -284,7 +299,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..f8e491eab71221a3cb2130efa521b864
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -492,6 +511,7 @@ function parseOptions(a, b) {
+@@ -492,6 +517,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -556,10 +571,25 @@ index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..610d1d6cacb9857509fd0e26851a054d
    }
  
 diff --git a/src/index.js b/src/index.js
-index c7fba3dace20173f4cb13f3f138bb6d213b43683..80f8ee6ee59c3d833c87797b399ba551ffebb1db 100644
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4c6b02f5c 100644
 --- a/src/index.js
 +++ b/src/index.js
-@@ -202,14 +202,17 @@ function Postgres(a, b) {
+@@ -78,7 +78,13 @@ function Postgres(a, b) {
+     listen,
+     begin,
+     close,
+-    end
++    end,
++    // Idle connections, and those opening or in use (queries, transactions,
++    // reserved), so a caller can keep a warm floor without adding to it.
++    poolStats: () => ({
++      idle: open.length,
++      active: connecting.length + reserved.length + busy.length + full.length
++    })
+   })
+ 
+   return sql
+@@ -202,14 +208,17 @@ function Postgres(a, b) {
  
    async function reserve() {
      const queue = Queue()
@@ -578,7 +608,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..80f8ee6ee59c3d833c87797b399ba551
      move(c, reserved)
      c.reserved = () => queue.length
        ? c.execute(queue.shift())
-@@ -218,6 +221,8 @@ function Postgres(a, b) {
+@@ -218,6 +227,8 @@ function Postgres(a, b) {
  
      const sql = Sql(handler)
      sql.release = () => {
@@ -587,7 +617,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..80f8ee6ee59c3d833c87797b399ba551
        c.reserved = null
        onopen(c)
      }
-@@ -225,6 +230,7 @@ function Postgres(a, b) {
+@@ -225,6 +236,7 @@ function Postgres(a, b) {
      return sql
  
      function handler(q) {
@@ -595,7 +625,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..80f8ee6ee59c3d833c87797b399ba551
        c.queue === full
          ? queue.push(q)
          : c.execute(q) || move(c, full)
-@@ -236,13 +242,17 @@ function Postgres(a, b) {
+@@ -236,13 +248,17 @@ function Postgres(a, b) {
      const queries = Queue()
      let savepoints = 0
        , connection
@@ -614,7 +644,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..80f8ee6ee59c3d833c87797b399ba551
        ])
      } catch (error) {
        throw error
-@@ -289,6 +299,9 @@ function Postgres(a, b) {
+@@ -289,6 +305,9 @@ function Postgres(a, b) {
        }
  
        function handler(q) {
@@ -624,7 +654,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..80f8ee6ee59c3d833c87797b399ba551
          q.catch(e => uncaughtError || (uncaughtError = e))
          c.queue === full
            ? queries.push(q)
-@@ -330,8 +343,14 @@ function Postgres(a, b) {
+@@ -330,8 +349,14 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -640,7 +670,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..80f8ee6ee59c3d833c87797b399ba551
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -492,6 +511,7 @@ function parseOptions(a, b) {
+@@ -492,6 +517,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -711,7 +741,7 @@ index c4ef97164f057db99dce1b9af3401dbb1af37e31..3f91f5b4ccc50bc11c03af18d8c71b72
        const out = xs[index++]
  
 diff --git a/types/index.d.ts b/types/index.d.ts
-index 13c3432f761e2c2ee5b7dc1bdafe93e49f993dc7..5062a2425cb1d210f3da33cb204dd8deb58742ff 100644
+index 13c3432f761e2c2ee5b7dc1bdafe93e49f993dc7..0050d2abfb2cdc57bd6be47b80109992b23a436d 100644
 --- a/types/index.d.ts
 +++ b/types/index.d.ts
 @@ -74,6 +74,8 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
@@ -746,3 +776,13 @@ index 13c3432f761e2c2ee5b7dc1bdafe93e49f993dc7..5062a2425cb1d210f3da33cb204dd8de
  
      /**
       * @deprecated `.stream` has been renamed to `.forEach`
+@@ -714,6 +719,9 @@ declare namespace postgres {
+ 
+     largeObject(oid?: number | undefined, /** @default 0x00020000 | 0x00040000 */ mode?: number | undefined): Promise<LargeObject>;
+ 
++    /** Idle connections, and those opening or in use. */
++    poolStats(): { idle: number; active: number };
++
+     begin<T>(cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
+     begin<T>(options: string, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
+ 

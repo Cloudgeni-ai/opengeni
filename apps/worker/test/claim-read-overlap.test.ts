@@ -2,10 +2,13 @@ import { expect, test, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseSync } from "oxc-parser";
 import * as core from "@opengeni/core";
+import * as config from "@opengeni/config";
 import * as dbPorts from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { measureTurnStartupPhase } from "../src/observability-metrics";
 import { claimTurnAttempt, type ClaimTurnDeps } from "../src/activities/agent-turn/claim";
+import * as admission from "../src/activities/agent-turn/admission";
+import * as servingClaim from "../src/activities/agent-turn/subscription-serving-claim";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import * as capabilities from "../src/activities/capabilities";
 
@@ -467,7 +470,6 @@ test("injected round-trip delays: provider credentials overlap the session read"
     getSessionEvent: async () => ({ id: "trigger", type: "user.message", payload: {} }),
     afterReads: () => undefined,
   };
-  const started = performance.now();
   const result = await productionReads()(
     ports,
     {},
@@ -478,14 +480,12 @@ test("injected round-trip delays: provider credentials overlap the session read"
     },
     {},
   );
-  const elapsedMs = performance.now() - started;
-  console.info(`claim reads with injected delays: ${elapsedMs.toFixed(0)} ms (serial 250 ms)`);
   expect(result.capabilitySettings).toEqual({
     marker: "provider",
     codexSubscriptionEnabled: false,
   });
+  // The ordering proves the overlap without a wall-clock bound.
   expect(events.indexOf("provider_start")).toBeLessThan(events.indexOf("session_done"));
-  expect(elapsedMs).toBeLessThan(220);
 });
 
 test("resume reads start on the trigger; their failure waits for its original position", async () => {
@@ -529,6 +529,116 @@ test("resume reads start on the trigger; their failure waits for its original po
   // its policy, serving-attempt and trigger checks, where it always did.
   expect(await running).toMatchObject({ session: { id: "session" } });
 });
+
+// The full claim, read failures aside: a failed resume read is raised after the
+// serving-attempt claim, so that claim's own failure still wins.
+for (const serving of ["throws", "none"] as const) {
+  test(`full claim raises a failed resume read after the serving-attempt claim; serving ${serving}`, async () => {
+    const settings = testSettings({ sandboxBackend: "none" });
+    const context = createTurnContext({ settings, cancellationRequestedAt: null });
+    const calls: string[] = [];
+    const resumeFailure = new Error("resume read failed");
+    const servingFailure = new Error("serving attempt failed");
+    const policy = { productModelId: "model", providerId: "provider" };
+    const verified = {
+      policy,
+      model: { label: "Model", providerLabel: "Provider", cost: "credits" },
+      provider: { kind: "api" },
+    };
+    const turn = {
+      id: "turn",
+      executionGeneration: 1,
+      triggerEventId: "trigger",
+      sandboxBackend: "none",
+      source: "user",
+      initiator: { kind: "service", subjectId: "internal" },
+      initiatorContext: { credentialRestriction: "developer_setup" },
+      personalConnectionDelegations: [],
+      metadata: {},
+    };
+    const spies = [
+      spyOn(core, "resolveCatalogSettings").mockResolvedValue({ settings } as Awaited<
+        ReturnType<typeof core.resolveCatalogSettings>
+      >),
+      spyOn(dbPorts, "claimSessionWorkForAttempt").mockResolvedValue({
+        action: "claimed",
+        turn,
+      } as unknown as Awaited<ReturnType<typeof dbPorts.claimSessionWorkForAttempt>>),
+      spyOn(dbPorts, "requireSession").mockResolvedValue({
+        id: "session",
+        metadata: {},
+      } as unknown as Awaited<ReturnType<typeof dbPorts.requireSession>>),
+      spyOn(capabilities, "settingsWithEnabledCapabilityMcpServers").mockResolvedValue(settings),
+      spyOn(core, "settingsWithModelProviderCredentials").mockResolvedValue(settings),
+      spyOn(dbPorts, "getSessionEvent").mockResolvedValue({
+        id: "trigger",
+        type: "user.humanInputResponse",
+        payload: { requestId: "request" },
+      } as unknown as Awaited<ReturnType<typeof dbPorts.getSessionEvent>>),
+      spyOn(dbPorts, "getHumanInputResumeForEvent").mockImplementation(async () => {
+        calls.push("resume_read");
+        throw resumeFailure;
+      }),
+      spyOn(dbPorts, "installOrReadTurnExecutionPolicyForAttempt").mockResolvedValue({
+        accepted: true,
+        policy,
+      } as unknown as Awaited<
+        ReturnType<typeof dbPorts.installOrReadTurnExecutionPolicyForAttempt>
+      >),
+      spyOn(config, "resolveTurnExecutionPolicyV1").mockReturnValue(
+        policy as unknown as ReturnType<typeof config.resolveTurnExecutionPolicyV1>,
+      ),
+      spyOn(config, "settingsForAcceptedSubscriptionTurn").mockImplementation((current) => current),
+      spyOn(config, "assertTurnExecutionPolicyMatchesConfigV1").mockReturnValue(
+        verified as unknown as ReturnType<typeof config.assertTurnExecutionPolicyMatchesConfigV1>,
+      ),
+      spyOn(core, "sessionNeedsPortableModelSwitch").mockReturnValue(false),
+      spyOn(servingClaim, "claimServingAttempt").mockImplementation(async () => {
+        calls.push("serving_attempt");
+        if (serving === "throws") throw servingFailure;
+        return null;
+      }),
+      spyOn(admission, "turnExecutionPolicyBillingIdentity").mockReturnValue({
+        externallyBilled: false,
+        countsTowardTokenCap: true,
+        codexSubscription: false,
+        xaiSubscription: false,
+      } as ReturnType<typeof admission.turnExecutionPolicyBillingIdentity>),
+      spyOn(admission, "turnExecutionPolicyOwnFunding").mockReturnValue({
+        isByokTurn: false,
+        isOwnSubscriptionTurn: false,
+      } as ReturnType<typeof admission.turnExecutionPolicyOwnFunding>),
+    ];
+    try {
+      const error = await claimTurnAttempt({
+        ...context,
+        leases: { codex: { holderId: null } },
+        runtime: { configure: () => calls.push("configure") },
+        settings,
+        catalogSourceSettings: settings,
+        db: {},
+        input: {
+          accountId: "account",
+          workspaceId: "workspace",
+          sessionId: "session",
+          attemptId: "attempt",
+          workflowId: "workflow",
+          workflowRunId: "run",
+          trigger: { kind: "next" },
+        },
+        dispatchId: "dispatch",
+      } as unknown as ClaimTurnDeps).catch((caught: unknown) => caught);
+      expect(error).toBe(serving === "throws" ? servingFailure : resumeFailure);
+      expect(calls).toEqual(
+        serving === "throws"
+          ? ["resume_read", "serving_attempt"]
+          : ["resume_read", "serving_attempt", "configure"],
+      );
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+}
 
 test("provider credential failure keeps its precedence after the four joined reads", async () => {
   const sessionFailure = new Error("session read failed");
