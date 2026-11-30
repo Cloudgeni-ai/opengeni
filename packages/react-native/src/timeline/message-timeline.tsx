@@ -134,6 +134,7 @@ import {
 } from "./inline-input-focus";
 import { LabelText } from "./label-text";
 import { MessageFooter, nativeClockTime } from "./message-footer";
+import { CollapsibleUserText } from "./collapsible-user-text";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /** Room kept above a focused card field, so its label and card stay in view. */
@@ -157,8 +158,6 @@ export type NativeMarkdownRenderer = (
 
 /** Start fetching older history this far before the reader reaches the top. */
 const OLDER_HISTORY_PREFETCH_PX = 600;
-/** Web's phone clamp for long user messages (max-h-56). */
-const USER_MESSAGE_COLLAPSED_PX = 224;
 /** The vertical gap between top-level rows (the scroll content's `gap`). */
 const ROW_GAP_PX = 20;
 
@@ -1451,65 +1450,6 @@ function SeparatorRow({ text, dot }: { text: string; dot?: string | undefined })
 }
 
 /** Copy + time under a message: the web CopyHoverFrame footer at coarse pointer. */
-/**
- * Web's long-message disclosure: a sent message taller than the phone clamp
- * shows its top with a fade and "Show more"; the full text stays mounted.
- */
-function CollapsibleUserText({ children }: { children: ReactNode }) {
-  const theme = useNativeTimelineTheme();
-  const m = useNativeTimelineMessages();
-  const [height, setHeight] = useState(0);
-  const [expanded, setExpanded] = useState(false);
-  // A little slack so a message just over the clamp isn't hidden behind a control.
-  const collapsible = height > USER_MESSAGE_COLLAPSED_PX + 48;
-  const collapsed = collapsible && !expanded;
-  const surface = theme.colors["surface-2"];
-  return (
-    <View>
-      <View style={collapsed ? { maxHeight: USER_MESSAGE_COLLAPSED_PX, overflow: "hidden" } : null}>
-        {/* Measure only while unclipped: inside the clip the content is laid out
-            shorter, and re-measuring there would flip collapse on and off. */}
-        <View
-          onLayout={(event) => {
-            if (!collapsed) setHeight(event.nativeEvent.layout.height);
-          }}
-        >
-          {children}
-        </View>
-        {collapsed ? (
-          <View
-            pointerEvents="none"
-            style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 48 }}
-          >
-            {[0.25, 0.5, 0.75, 0.95].map((alpha) => (
-              <View key={alpha} style={{ flex: 1, backgroundColor: withAlpha(surface, alpha) }} />
-            ))}
-          </View>
-        ) : null}
-      </View>
-      {collapsible ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          hitSlop={TEXT_CONTROL_SLOP}
-          onPress={() => setExpanded((value) => !value)}
-          style={{ alignSelf: "flex-start", paddingTop: 6 }}
-        >
-          <Text
-            style={{
-              ...fontStyle(theme, 500),
-              fontSize: theme.size.sm,
-              color: theme.colors["fg-muted"],
-            }}
-          >
-            {expanded ? m.showLess : m.showMore}
-          </Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
-
 /** Top of the loaded window: a spinner while older history loads, else a manual control. */
 function OlderHistoryRow({ loading, onPress }: { loading: boolean; onPress: () => void }) {
   const t = useOpenGeniText();

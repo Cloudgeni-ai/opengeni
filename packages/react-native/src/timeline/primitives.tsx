@@ -64,23 +64,39 @@ const TITLE_LINE_HEIGHT = 20;
 
 export function Chip({ chip }: { chip: DisclosureChip }) {
   const theme = useNativeTimelineTheme();
+  const scaled = useTextScale();
   const text: TextStyle = {
     ...fontStyle(theme, 400, "mono"),
     fontSize: theme.size.xs,
     lineHeight: theme.size.xs + 2,
     color: chip.tone === "bad" ? theme.colors["status-failed"] : theme.colors["fg-subtle"],
+    // Wraps within the row instead of running past its edge at large sizes.
+    flexShrink: 1,
   };
   if (chip.tone === "bad") {
+    // The dot grows with the text and sits on its first line, so at large
+    // sizes it neither shrinks to a stray point nor centres on a wrapped block.
     return (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: chip.text ? 6 : 0 }}>
-        <View
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: 3,
-            backgroundColor: theme.colors["status-failed"],
-          }}
-        />
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "flex-start",
+          gap: chip.text ? scaled(6) : 0,
+          flexShrink: 1,
+          minWidth: 0,
+        }}
+      >
+        <View style={{ height: scaled(theme.size.xs + 2), justifyContent: "center" }}>
+          <View
+            testID="chip-dot"
+            style={{
+              width: scaled(6),
+              height: scaled(6),
+              borderRadius: scaled(3),
+              backgroundColor: theme.colors["status-failed"],
+            }}
+          />
+        </View>
         {chip.text ? <Text style={text}>{chip.text}</Text> : null}
       </View>
     );

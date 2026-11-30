@@ -53,9 +53,17 @@ function flatten(style: unknown): Record<string, unknown> {
       .map(([key, value]) => [key, resolve(value)]),
   );
 }
+type ViewLayout = (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+const viewLayouts = new Map<string, ViewLayout>();
 function host(tag: string) {
-  return function Host(props: { children?: ReactNode; testID?: string; style?: unknown }) {
+  return function Host(props: {
+    children?: ReactNode;
+    testID?: string;
+    style?: unknown;
+    onLayout?: ViewLayout;
+  }) {
     if (props.testID === "model-level-control") levelRoot = props as RootProps;
+    if (props.testID && props.onLayout) viewLayouts.set(props.testID, props.onLayout);
     return createElement(
       tag,
       { "data-testid": props.testID, "data-style": JSON.stringify(flatten(props.style)) },
@@ -161,6 +169,8 @@ const { textLayoutMode } = await import("../src/timeline/theme");
 const { OpenGeniMessagesProvider } = await import("@opengeni/react/messages");
 const { ActivityDisclosure } = await import("../src/timeline/primitives");
 const { MessageFooter } = await import("../src/timeline/message-footer");
+const { CollapsibleUserText, USER_MESSAGE_COLLAPSED_PX } =
+  await import("../src/timeline/collapsible-user-text");
 
 const AX5 = 3.1;
 
@@ -413,6 +423,8 @@ test("at the largest sizes a failed row's chip sits under its title instead of b
     expect(chip.parentElement!.getAttribute("data-testid")).toBe("activity-row-title-column");
     expect(styleOf(view.container, "activity-row-title-column").flexDirection).toBe("column");
     expect(chip.textContent).toContain("Failed");
+    // The status dot grows with the text instead of reading as a stray point.
+    expect(styleOf(view.container, "chip-dot").width).toBe(Math.round(6 * AX5));
   } finally {
     await view.unmount();
     fontScale = 1;
@@ -426,6 +438,7 @@ test("at the default size a failed row's chip stays in the right gutter", async 
     expect(chip.parentElement!.getAttribute("data-testid")).not.toBe("activity-row-title-column");
     expect(styleOf(view.container, "activity-row-title-column").flexDirection).toBe("row");
     expect(styleOf(view.container, "activity-row-chip").paddingLeft).toBe(8);
+    expect(styleOf(view.container, "chip-dot").width).toBe(6);
   } finally {
     await view.unmount();
   }
@@ -485,9 +498,75 @@ test("a message footer wraps inside its column instead of pushing the time off s
       expect(footer.minHeight).toBe(44);
       expect(footer.height).toBeUndefined();
       expect(footer.justifyContent).toBe("flex-end");
+      // One line sits centred in the 44 pt row, where the time was before it
+      // could wrap; a wrapping row would otherwise stack it at the top.
+      expect(footer.alignContent).toBe("center");
     } finally {
       await view.unmount();
       fontScale = 1;
     }
+  }
+});
+
+test("a model off the levels, or a single level, draws no marks", async () => {
+  const off = await renderComponent(levelControl("codex/small"));
+  try {
+    expect(off.container.querySelector('[data-testid^="model-level-mark-"]')).toBeNull();
+  } finally {
+    await off.unmount();
+  }
+  const single = await renderComponent(
+    createElement(ModelLevelControl, {
+      levels: [LEVELS[0]!],
+      models: LEVEL_MODELS,
+      model: "codex/everyday",
+      effort: "high",
+      latencyMode: "standard",
+      onModelChange: () => {},
+      onEffortChange: () => {},
+      onLatencyModeChange: () => {},
+    }),
+  );
+  try {
+    expect(single.container.querySelector('[data-testid^="model-level-mark-"]')).toBeNull();
+  } finally {
+    await single.unmount();
+  }
+  // On a level among several, the marks are there.
+  const on = await renderComponent(levelControl("codex/everyday"));
+  try {
+    expect(on.container.querySelector('[data-testid="model-level-mark-1"]')).not.toBeNull();
+  } finally {
+    await on.unmount();
+  }
+});
+
+async function layOut(testID: string, height: number) {
+  await act(async () => {
+    viewLayouts.get(testID)!({ nativeEvent: { layout: { width: 240, height } } });
+  });
+}
+
+test("a long sent message is clipped without squeezing its text, and re-decides on a size change", async () => {
+  const view = await renderComponent(
+    <CollapsibleUserText>
+      <p>long message</p>
+    </CollapsibleUserText>,
+  );
+  try {
+    // At the largest size the text needs 1204 pt: collapsed behind the clip.
+    await layOut("user-message-content", 1204);
+    const clip = styleOf(view.container, "user-message-clip");
+    expect(clip.maxHeight).toBe(USER_MESSAGE_COLLAPSED_PX);
+    // A scroll container to layout, so the content keeps its own height
+    // inside the clip; `hidden` measured it against the clip's max height.
+    expect(clip.overflow).toBe("scroll");
+    // Measured while collapsed too: back at the default size the text needs
+    // 180 pt, so it shows whole and the disclosure goes.
+    await layOut("user-message-content", 180);
+    expect(styleOf(view.container, "user-message-clip").maxHeight).toBeUndefined();
+    expect(view.container.querySelector("button")).toBeNull();
+  } finally {
+    await view.unmount();
   }
 });

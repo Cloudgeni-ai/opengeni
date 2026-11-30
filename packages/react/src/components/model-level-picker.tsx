@@ -494,12 +494,10 @@ function LevelStrip(props: {
         className="pointer-events-none absolute inset-y-0 left-0 rounded-full bg-og-charge/20"
         style={{ width: fill, opacity: glow }}
       />
-      <LevelDots
-        count={count}
-        index={custom ? -1 : index}
-        charge={charge}
-        ultrafast={view.ultrafast}
-      />
+      {/* Off the levels, or with one level, there is nothing to place. */}
+      {custom || count < 2 ? null : (
+        <LevelDots count={count} index={index} charge={charge} ultrafast={view.ultrafast} />
+      )}
       {custom ? (
         <span className="block max-w-40 truncate px-[5px] leading-[18px] text-og-fg-muted">
           {view.customLabel}
