@@ -1553,15 +1553,14 @@ chrome.tabs.onCreated.addListener((tab) => {
 
 // A group Chrome opens again (restoring a session, or the person opening it
 // from their saved groups) that holds no controlled tab is dissolved. Chrome
-// exposes tabGroups only while the person allows it, so this listens from the
-// first run that has it.
-let followingTabGroups = false;
+// exposes tabGroups only while the person allows it, and a new object each
+// time they allow it again, so this listens on each one it gets.
+const groupAppeared = (group: chrome.tabGroups.TabGroup) => tabGroup?.appeared(group);
 function followTabGroups(): void {
-  if (followingTabGroups || !chrome.tabGroups?.onCreated) return;
-  followingTabGroups = true;
-  const appeared = (group: chrome.tabGroups.TabGroup) => tabGroup?.appeared(group);
-  chrome.tabGroups.onCreated.addListener(appeared);
-  chrome.tabGroups.onUpdated?.addListener(appeared);
+  const groups = chrome.tabGroups;
+  if (!groups?.onCreated || groups.onCreated.hasListener?.(groupAppeared)) return;
+  groups.onCreated.addListener(groupAppeared);
+  groups.onUpdated?.addListener(groupAppeared);
 }
 followTabGroups();
 

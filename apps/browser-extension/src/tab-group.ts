@@ -169,6 +169,12 @@ export class TabGroup {
       const tab = await this.chrome.tabs.get(tabId).catch(() => null);
       if (!tab || tab.pinned) return;
       const existing = await this.groupInWindow(tab);
+      // The tabs a group left behind holds besides this one.
+      const leftovers = existing?.leftBehind
+        ? (await this.chrome.tabs.query({ groupId: existing.groupId }).catch(() => []))
+            .map((other) => other.id)
+            .filter((id): id is number => id !== undefined && id !== tabId)
+        : [];
       // A group of this indicator's, even one left behind, is never the
       // person's to go back to.
       const restoreGroupId =
@@ -205,9 +211,27 @@ export class TabGroup {
       this.indicated.set(tabId, { groupId, restoreGroupId, restoreGroup, restoreIndex });
       this.changed();
       // A group left behind that this tab now holds: the tabs left in it,
-      // and any other group left behind in the window, leave.
-      if (existing?.leftBehind) await this.dissolveLeftBehind(tab.windowId, groupId);
+      // and any other group left behind in the window, leave unless an agent
+      // takes them within the release delay.
+      if (existing?.leftBehind) this.tidyLater(tab.windowId, groupId, leftovers);
     });
+  }
+
+  private tidyLater(windowId: number, groupId: number, leftovers: number[]): void {
+    this.schedule(() => {
+      void this.run(async () => {
+        const live = new Set(this.controlled());
+        const left: number[] = [];
+        for (const tabId of leftovers) {
+          if (this.indicated.has(tabId) || live.has(tabId)) continue;
+          const tab = await this.chrome.tabs.get(tabId).catch(() => null);
+          if (tab?.groupId === groupId) left.push(tabId);
+        }
+        if (left.length > 0)
+          await this.edit(() => this.chrome.tabs.ungroup(left)).catch(() => undefined);
+        await this.dissolveLeftBehind(windowId);
+      });
+    }, this.options.releaseDelayMs);
   }
 
   /** A group was made or changed (tabGroups.onCreated, onUpdated). One of
@@ -231,16 +255,20 @@ export class TabGroup {
     this.releases.clear();
     this.retries.clear();
     return this.run(async () => {
+      const groups = new Set([...this.indicated.values()].map((entry) => entry.groupId));
       for (const [tabId, entry] of this.indicated) {
-        // Without the permission Chrome may no longer say which groups
-        // exist: then the tab is just ungrouped.
         await this.putBack(tabId, entry).catch(() =>
           this.edit(() => this.chrome.tabs.ungroup([tabId])).catch(() => undefined),
         );
       }
       this.indicated.clear();
       this.declined.clear();
+      this.controlled = () => [];
       this.changed();
+      // Without the permission Chrome hides tabGroups, so the groups are
+      // dissolved through the tabs they hold: tabs opened from controlled
+      // tabs, or controlled ones not yet shown, leave too.
+      for (const groupId of groups) await this.dissolveIfLeftBehind(groupId);
       await this.dissolveLeftBehind();
       this.disposed = true;
     });
@@ -471,7 +499,11 @@ export class TabGroup {
   }
 
   private async exists(groupId: number): Promise<boolean> {
-    return (await this.group(groupId)) !== null;
+    if ((await this.group(groupId)) !== null) return true;
+    // Chrome hides tabGroups once the person removes the permission; the
+    // tabs API still tells.
+    const tabs = await this.chrome.tabs.query({ groupId }).catch(() => []);
+    return tabs.length > 0;
   }
 
   private async group(groupId: number): Promise<GroupLook | null> {
@@ -502,21 +534,21 @@ export class TabGroup {
   }
 
   /** Dissolves this indicator's groups (in the window, or in every window)
-   * that hold no controlled tab; in `keep`, only the tabs left in it that
-   * are not controlled leave. */
-  private async dissolveLeftBehind(windowId?: number, keep?: number): Promise<void> {
-    for (const groupId of await this.ours(windowId)) await this.dissolveIfLeftBehind(groupId, keep);
+   * that hold no controlled tab. */
+  private async dissolveLeftBehind(windowId?: number): Promise<void> {
+    for (const groupId of await this.ours(windowId)) await this.dissolveIfLeftBehind(groupId);
   }
 
-  private async dissolveIfLeftBehind(groupId: number, keep?: number): Promise<void> {
-    const tabs = await this.chrome.tabs.query({ groupId }).catch(() => []);
+  /** Dissolves the group, with any tab the person dragged into it, unless it
+   * holds a controlled tab (one shown, or one an agent took whose turn to be
+   * shown has not come yet). */
+  private async dissolveIfLeftBehind(groupId: number): Promise<void> {
+    const ids = (await this.chrome.tabs.query({ groupId }).catch(() => []))
+      .map((tab) => tab.id)
+      .filter((id): id is number => id !== undefined);
     const live = new Set(this.controlled());
-    const held = (tabId: number) => this.indicated.has(tabId) || live.has(tabId);
-    const ids = tabs.map((tab) => tab.id).filter((id): id is number => id !== undefined);
-    if (groupId !== keep && ids.some(held)) return;
-    const left = groupId === keep ? ids.filter((id) => !held(id)) : ids;
-    if (left.length > 0)
-      await this.edit(() => this.chrome.tabs.ungroup(left)).catch(() => undefined);
+    if (ids.some((tabId) => this.indicated.has(tabId) || live.has(tabId))) return;
+    if (ids.length > 0) await this.edit(() => this.chrome.tabs.ungroup(ids)).catch(() => undefined);
   }
 
   /** Whether the group exists with this indicator's title and colour. */
@@ -545,11 +577,7 @@ export class TabGroup {
 
   private async dissolveIfUnused(groupId: number): Promise<void> {
     if ([...this.indicated.values()].some((entry) => entry.groupId === groupId)) return;
-    const left = (await this.chrome.tabs.query({ groupId }).catch(() => []))
-      .map((tab) => tab.id)
-      .filter((id): id is number => id !== undefined);
-    if (left.length > 0)
-      await this.edit(() => this.chrome.tabs.ungroup(left)).catch(() => undefined);
+    await this.dissolveIfLeftBehind(groupId);
   }
 
   private async edit<T>(change: () => Promise<T>): Promise<T> {

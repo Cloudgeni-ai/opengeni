@@ -29,6 +29,8 @@ class TabStrip {
   private nextGroup = 100;
   dragging = 0;
   failTitles = false;
+  // Chrome hides tabGroups once the person removes the permission.
+  tabGroupsHidden = false;
 
   constructor(tabs: { id: number; windowId?: number; groupId?: number; pinned?: boolean }[]) {
     for (const tab of tabs)
@@ -126,6 +128,12 @@ class TabStrip {
     return tab;
   }
 
+  private hidden(): undefined {
+    if (this.tabGroupsHidden)
+      throw new TypeError("Cannot read properties of undefined (reading 'get')");
+    return undefined;
+  }
+
   private busy() {
     if (this.dragging > 0) {
       this.dragging -= 1;
@@ -194,11 +202,13 @@ class TabStrip {
     },
     tabGroups: {
       get: async (groupId) => {
+        this.hidden();
         const group = this.groups.get(groupId);
         if (!group) throw new Error(`No group with id: ${groupId}.`);
         return group;
       },
       query: async ({ title, color, windowId }) =>
+        this.hidden() ??
         [...this.groups.values()].filter(
           (group) =>
             group.title === title &&
@@ -206,6 +216,7 @@ class TabStrip {
             (windowId === undefined || group.windowId === windowId),
         ),
       update: async (groupId, properties) => {
+        this.hidden();
         if (this.failTitles) throw new Error("Could not update the group.");
         Object.assign(this.groups.get(groupId)!, properties);
         return this.groups.get(groupId);
@@ -690,8 +701,12 @@ describe("the controlled tabs' group", () => {
     await tabs.show(3);
     expect(strip.groupOf(2)?.id).toBe(left);
     expect(strip.groupOf(3)?.id).toBe(left);
-    // The tab left in it is not controlled, so it leaves.
+    // The tab left in it is not controlled, so it leaves, once no agent took
+    // it within the release delay.
+    expect(strip.groupOf(1)?.id).toBe(left);
+    await elapse();
     expect(strip.groupOf(1)).toBeNull();
+    expect(strip.groupOf(2)?.id).toBe(left);
     // Another window has its own group.
     await tabs.show(4);
     expect(strip.groupOf(4)).toMatchObject({ title: OURS, windowId: 2 });
@@ -713,8 +728,9 @@ describe("the controlled tabs' group", () => {
     const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]);
     strip.leftGroup([1]);
     strip.leftGroup([2]);
-    const { indicator: tabs } = indicator(strip);
+    const { indicator: tabs, elapse } = indicator(strip);
     await tabs.show(3);
+    await elapse();
     expect(strip.ours()).toHaveLength(1);
     expect(strip.groupOf(3)?.title).toBe(OURS);
     expect(strip.groupOf(1)).toBeNull();
@@ -766,11 +782,17 @@ describe("the controlled tabs' group", () => {
   });
 
   test("a new run keeps a group left behind that holds a controlled tab, as the window's group", async () => {
-    const strip = new TabStrip([{ id: 1 }, { id: 2 }]);
-    const left = strip.leftGroup([1, 2]);
-    const next = indicator(strip).indicator;
-    await next.resume(null, () => [1]);
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    const left = strip.leftGroup([1, 2, 3]);
+    const { indicator: next, elapse } = indicator(strip);
+    const live = [1];
+    await next.resume(null, () => live);
+    // An agent takes tab 3 within the release delay: it stays.
+    live.push(3);
+    await next.show(3);
+    await elapse();
     expect(strip.groupOf(1)?.id).toBe(left);
+    expect(strip.groupOf(3)?.id).toBe(left);
     expect(strip.groupOf(2)).toBeNull();
     expect(strip.ours()).toHaveLength(1);
   });
@@ -839,6 +861,42 @@ describe("the controlled tabs' group", () => {
     await elapse();
     expect(strip.groupOf(4)).toBeNull();
     expect(strip.groups.size).toBe(1);
+  });
+
+  test("turned off while Chrome hides tabGroups, tabs still go back to the person's groups", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]);
+    const work = strip.userGroup(1, "Work");
+    strip.move(1, work);
+    strip.move(2, work);
+    const { indicator: tabs } = indicator(strip);
+    await tabs.show(2);
+    await tabs.show(3);
+    // A tab opened from a controlled tab, still in the group.
+    strip.move(4, strip.groupOf(3)!.id);
+    strip.tabGroupsHidden = true;
+    await tabs.dispose();
+    strip.tabGroupsHidden = false;
+    expect(strip.groupOf(2)?.id).toBe(work);
+    expect(strip.groupOf(3)).toBeNull();
+    expect(strip.groupOf(4)).toBeNull();
+    expect(strip.ours()).toHaveLength(0);
+  });
+
+  test("a tab an agent took that is not shown yet keeps the group when its opener is released", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }]);
+    const { indicator: tabs } = indicator(strip);
+    const live = [1];
+    await tabs.resume(null, () => live);
+    await tabs.show(1);
+    const group = strip.groupOf(1)!.id;
+    // Opened from tab 1 into its group, and taken by an agent.
+    strip.move(2, group);
+    live.splice(0, 1, 2);
+    await tabs.releaseNow(1);
+    expect(strip.groupOf(2)?.id).toBe(group);
+    await tabs.show(2);
+    expect(strip.groupOf(2)?.id).toBe(group);
+    expect(strip.ours()).toHaveLength(1);
   });
 
   test("parses only well-formed recorded state", () => {
