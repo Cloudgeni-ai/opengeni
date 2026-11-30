@@ -1012,6 +1012,10 @@ describe("deployment contract", () => {
         OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY:
           "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
         OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER: "ai.example.app",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-login-staging",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY:
+          "-----BEGIN PRIVATE KEY-----\nmicrosoft\n-----END PRIVATE KEY-----",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: "ab".repeat(32),
         OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: testEnvironmentsEncryptionKey,
         OPENGENI_INTEGRATIONS_ENABLED: "true",
         OPENGENI_INTEGRATIONS_STATE_SECRET: "integration-state",
@@ -1081,6 +1085,15 @@ describe("deployment contract", () => {
     );
     expect(artifacts.runtimeEnv).toContain(
       "OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nfixture\\n-----END PRIVATE KEY-----",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID=microsoft-login-staging",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT=${"ab".repeat(32)}`,
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nmicrosoft\\n-----END PRIVATE KEY-----",
     );
     expect(artifacts.helmValuesYaml).not.toContain("PRIVATE KEY");
     expect(artifacts.runtimeEnv).not.toContain("OPENGENI_ACCESS_KEY=");

@@ -219,7 +219,7 @@ export type AppStateHost = Readonly<{
   }) => Promise<unknown>;
   signOutManaged: () => Promise<unknown>;
   startManagedSocialSignIn: (
-    provider: "google" | "github" | "apple",
+    provider: "google" | "github" | "apple" | "microsoft",
     signupChallengeToken?: string,
   ) => Promise<void>;
   /**
@@ -2642,7 +2642,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   }
 
   async function handleManagedSocialAuth(
-    provider: "google" | "github" | "apple",
+    provider: "google" | "github" | "apple" | "microsoft",
     signupChallengeToken?: string,
   ) {
     invalidatePrincipalWorkspaceState({

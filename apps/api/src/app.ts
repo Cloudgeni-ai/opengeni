@@ -318,6 +318,8 @@ import {
 import { createManagedEmailTransport } from "./auth/managed-email";
 import { startManagedSignInNotificationDelivery } from "./auth/managed-sign-in-notifications";
 import { startBillingAutoTopUpMaintenance } from "./billing-auto-top-up-maintenance";
+import { startEntraSsoChecks } from "./auth/entra-sso-recheck";
+import { registerEntraSsoRoutes } from "./routes/entra-sso";
 import {
   assertManagedEmailTransportMetadata,
   assertOrganizationUserSetupQueryTransportConfigured,
@@ -641,7 +643,8 @@ export function createAppComposition(
   deps: AppDependencies,
   lifecycle: {
     /** A router alone cannot own a background charge loop. Only opt in when
-     * the host will call stopBillingAutoTopUps before closing its database. */
+     * the host will call stopBillingAutoTopUps before closing its database.
+     * The daily Entra SSO check runs with it. */
     startBillingAutoTopUps?: boolean;
   } = {},
 ): {
@@ -650,8 +653,9 @@ export function createAppComposition(
   /** One pass renewing the holds of the browsers agent sessions hold; the
    * server runs it on a timer (see `startBrowserHoldRenewalPump`). */
   renewBrowserHolds: () => Promise<BrowserHoldRenewal>;
-  /** Stop admission synchronously, then drain the current top-up pass before
-   * closing the database. Embedded composition owners must call this too. */
+  /** Stop admission synchronously, then drain the current top-up pass (and
+   * Entra SSO check) before closing the database. Embedded composition owners
+   * must call this too. */
   stopBillingAutoTopUps: () => Promise<void>;
 } {
   assertOrganizationUserSetupQueryTransportConfigured(deps.settings);
@@ -3055,6 +3059,7 @@ export function createAppComposition(
   registerAgentCallRoutes(app, routeDeps);
   registerWorkspaceIntegrationRoutes(app, routeDeps);
   registerOrganizationIntegrationRoutes(app, routeDeps);
+  registerEntraSsoRoutes(app, routeDeps);
   registerScheduledTaskRoutes(app, routeDeps);
   registerEventSourceRoutes(app, routeDeps);
   registerAutomationTemplateRoutes(app, routeDeps);
@@ -3219,11 +3224,15 @@ export function createAppComposition(
   const billingAutoTopUps = lifecycle.startBillingAutoTopUps
     ? startBillingAutoTopUpMaintenance(routeDeps)
     : null;
+  // The daily Entra SSO check runs where the Microsoft credentials are: the API process.
+  const entraSsoChecks = lifecycle.startBillingAutoTopUps ? startEntraSsoChecks(routeDeps) : null;
   return {
     app,
     routeDeps,
     renewBrowserHolds: browserSessionRoutes.renewBrowserHolds,
-    stopBillingAutoTopUps: () => billingAutoTopUps?.stop() ?? Promise.resolve(),
+    stopBillingAutoTopUps: async () => {
+      await Promise.all([billingAutoTopUps?.stop(), entraSsoChecks?.stop()]);
+    },
   };
 }
 

@@ -8,6 +8,7 @@ export const SOCIAL_PROVIDER_LABELS: Record<ManagedSocialProvider, string> = {
   google: "Google",
   github: "GitHub",
   apple: "Apple",
+  microsoft: "Microsoft",
 };
 
 export function ManagedSocialAuthButtons(props: {
@@ -41,6 +42,8 @@ export function ManagedSocialAuthButtons(props: {
             <GoogleIcon />
           ) : provider === "github" ? (
             <GitHubIcon />
+          ) : provider === "microsoft" ? (
+            <MicrosoftIcon />
           ) : (
             <AppleIcon />
           )}
@@ -102,6 +105,17 @@ function GitHubIcon() {
         fill="currentColor"
         d="M 12 .7a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.8 18 5.1 18 5.1c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.4-2.8 5.4-5.5 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.5 11.5 0 0 0 12 .7Z"
       />
+    </svg>
+  );
+}
+
+function MicrosoftIcon() {
+  return (
+    <svg viewBox="0 0 21 21" className="size-4" aria-hidden="true">
+      <path fill="#F25022" d="M1 1h9v9H1z" />
+      <path fill="#7FBA00" d="M11 1h9v9h-9z" />
+      <path fill="#00A4EF" d="M1 11h9v9H1z" />
+      <path fill="#FFB900" d="M11 11h9v9h-9z" />
     </svg>
   );
 }

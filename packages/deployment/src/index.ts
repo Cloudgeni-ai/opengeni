@@ -1723,6 +1723,7 @@ export function requiredRuntimeEnvVars(
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID",
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET",
       ...MANAGED_AUTH_APPLE_ENV,
+      ...MANAGED_AUTH_MICROSOFT_ENV,
     ] as const) {
       if (env[key]) vars.push(key);
     }
@@ -2731,6 +2732,7 @@ function runtimeEnvValues(
             env.OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET,
           ),
           ...MANAGED_AUTH_APPLE_ENV.map((key) => valueEnv(key, env[key])),
+          ...MANAGED_AUTH_MICROSOFT_ENV.map((key) => valueEnv(key, env[key])),
           requiredEnv(
             "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
             env.OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY,
@@ -3112,6 +3114,13 @@ const MANAGED_AUTH_APPLE_ENV = [
   "OPENGENI_MANAGED_AUTH_APPLE_KEY_ID",
   "OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY",
   "OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER",
+] as const;
+
+const MANAGED_AUTH_MICROSOFT_ENV = [
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET",
 ] as const;
 
 function valueEnv(key: string, value: string | undefined): RuntimeEnvEntry {

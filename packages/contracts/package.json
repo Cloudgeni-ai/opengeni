@@ -150,6 +150,10 @@
       "types": "./src/managed-sign-in-methods.ts",
       "default": "./src/managed-sign-in-methods.ts"
     },
+    "./entra-sso": {
+      "types": "./src/entra-sso.ts",
+      "default": "./src/entra-sso.ts"
+    },
     "./passkey-only-account": {
       "types": "./src/passkey-only-account.ts",
       "default": "./src/passkey-only-account.ts"
