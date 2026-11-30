@@ -689,7 +689,7 @@ describe("secret ask card: Save to", () => {
     expect(radios(container).map((radio) => radio.value)).toEqual(["user", "task", "workspace"]);
     expect(container.querySelector("[data-secret-save-to] legend")?.textContent).toBe("Save to");
     expect(optionText(container, "user")).toBe(
-      "Only meSuggestedYour private vault. Your agents can reuse it in other chats.",
+      "Only me SuggestedYour private vault. Your agents can reuse it in other chats.",
     );
     expect(optionText(container, "task")).toBe(
       "This chatOnly this chat and the agents it starts can use it.",
@@ -700,6 +700,13 @@ describe("secret ask card: Save to", () => {
     for (const radio of radios(container)) {
       expect(radio.getAttribute("autocomplete")).toBe("off");
       expectAutofillOptOut(radio);
+      // Named by its title (and the Suggested tag), described by its line.
+      const name = container.querySelector(
+        `#${CSS.escape(radio.getAttribute("aria-labelledby")!)}`,
+      );
+      expect(name?.textContent?.startsWith(radio.value === "user" ? "Only me" : "")).toBe(true);
+      const description = radio.getAttribute("aria-describedby")!;
+      expect(container.querySelector(`#${CSS.escape(description)}`)?.textContent).toContain("can");
     }
   });
 

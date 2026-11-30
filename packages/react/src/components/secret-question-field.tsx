@@ -344,6 +344,7 @@ export function SecretQuestionField({
           {saveToChoice.options.map((option) => {
             const checked = saveTo === option;
             const descriptionId = `${saveToId}-${option}`;
+            const optionLabelId = `${saveToId}-${option}-label`;
             return (
               <label
                 key={option}
@@ -359,21 +360,28 @@ export function SecretQuestionField({
                     if (event.target.checked) setSaveTo(option);
                   }}
                   autoComplete="off"
+                  aria-labelledby={optionLabelId}
                   aria-describedby={descriptionId}
                   {...SECRET_AUTOFILL_OPT_OUT}
                   className="sr-only"
                 />
                 <ChoiceIndicator multiple={false} checked={checked} />
                 <span className="min-w-0 flex-1">
-                  <span className="block text-og-sm font-medium leading-5 [overflow-wrap:anywhere]">
+                  <span
+                    id={optionLabelId}
+                    className="block text-og-sm font-medium leading-5 [overflow-wrap:anywhere]"
+                  >
                     {messages.secretSaveToOptions[option]}
                     {option === saveToChoice.requested && !saveToChoice.downgraded ? (
-                      <span
-                        data-secret-save-to-requested=""
-                        className="ml-2 inline-flex -translate-y-px items-center rounded-full bg-og-accent/12 px-2 align-middle text-og-xs font-medium leading-[1.125rem] text-og-accent"
-                      >
-                        {messages.secretSaveToRequested}
-                      </span>
+                      <>
+                        {" "}
+                        <span
+                          data-secret-save-to-requested=""
+                          className="ml-1.5 inline-flex -translate-y-px items-center rounded-full bg-og-accent/12 px-2 align-middle text-og-xs font-medium leading-[1.125rem] text-og-accent"
+                        >
+                          {messages.secretSaveToRequested}
+                        </span>
+                      </>
                     ) : null}
                   </span>
                   <span
