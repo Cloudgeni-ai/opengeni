@@ -41,6 +41,7 @@ import { RunloopSandboxSession } from "@openai/agents-extensions/sandbox/runloop
 import { VercelSandboxSession } from "@openai/agents-extensions/sandbox/vercel";
 import { DockerSandboxSession, UnixLocalSandboxSession } from "@openai/agents/sandbox/local";
 import { ComputeSandboxSession } from "../src/sandbox/compute/session";
+import { BoxdSandboxSession } from "../src/sandbox/providers/boxd-adapter";
 import { OpenSandboxSession } from "../src/sandbox/providers/opensandbox-adapter";
 import { SelfhostedSession } from "../src/sandbox/selfhosted/session";
 
@@ -55,6 +56,7 @@ const CREDS: Record<SandboxBackendType, Record<string, unknown>> = {
   runloop: { runloopApiKey: "k" },
   e2b: { e2bApiKey: "k" },
   blaxel: { blaxelApiKey: "k" },
+  boxd: { boxdApiKey: "k" },
   cloudflare: { cloudflareWorkerUrl: "https://w.example.com" },
   vercel: { vercelToken: "t", vercelProjectId: "p" },
   // selfhosted needs no per-box creds (the user's own machine over the agent's
@@ -192,11 +194,13 @@ describe("provider registry — descriptor invariants + backendId assertion", ()
     }
     expect(providerWorkspaceCapturePolicy("none", {})).toBeNull();
     expect(providerWorkspaceCapturePolicy("selfhosted", {})).toBeNull();
-    expect(providerWorkspaceCapturePolicy("opensandbox", {})).toEqual({
-      takeover: "parallel_read",
-      strategy: "portable_tar",
-      liveInstance: "preserved",
-    });
+    for (const backend of ["opensandbox", "boxd"] as const) {
+      expect(providerWorkspaceCapturePolicy(backend, {})).toEqual({
+        takeover: "parallel_read",
+        strategy: "portable_tar",
+        liveInstance: "preserved",
+      });
+    }
     expect(providerWorkspaceCapturePolicy("unknown", {})).toBeNull();
   });
 
@@ -232,6 +236,7 @@ describe("provider registry — descriptor invariants + backendId assertion", ()
         sandbox: { process: { createPty: () => undefined } },
       }),
       opensandbox: live(OpenSandboxSession),
+      boxd: live(BoxdSandboxSession),
       selfhosted: live(SelfhostedSession),
       compute: live(ComputeSandboxSession),
       none: false,
@@ -528,6 +533,7 @@ describe("createSandboxClient — per-backend matrix construction", () => {
       "cloudflare",
       "vercel",
       "compute",
+      "boxd",
     ] as const) {
       const settings = testSettings({ sandboxBackend: backend });
       expect(() => createSandboxClient(settings)).toThrow(SandboxConfigError);

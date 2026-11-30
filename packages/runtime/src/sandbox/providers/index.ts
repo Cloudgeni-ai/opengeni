@@ -14,6 +14,7 @@ import {
 import type { RuntimeMetricsHooks } from "../../metrics";
 import { assertDescriptorRegistryInvariants } from "../capabilities";
 import { blaxelProvider } from "./blaxel";
+import { boxdProvider } from "./boxd";
 import { cloudflareProvider } from "./cloudflare";
 import { computeProvider } from "./compute";
 import { daytonaProvider } from "./daytona";
@@ -48,6 +49,7 @@ export const PROVIDER_REGISTRY: Record<SandboxBackend, ProviderRegistration> = {
   selfhosted: selfhostedProvider,
   opensandbox: opensandboxProvider,
   compute: computeProvider,
+  boxd: boxdProvider,
 };
 
 // Stub settings carrying every per-provider credential, used ONLY by the
@@ -73,6 +75,7 @@ const ASSERTION_STUB_SETTINGS = {
   runloopTunnel: true,
   e2bApiKey: "stub",
   blaxelApiKey: "stub",
+  boxdApiKey: "stub",
   cloudflareWorkerUrl: "https://stub.example.com",
   vercelToken: "stub",
   vercelProjectId: "stub",

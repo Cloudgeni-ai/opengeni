@@ -304,6 +304,16 @@ export {
   type NativeFreshCreateCompilation,
 } from "./providers/modal-native-create-preparation";
 export {
+  BOXD_MACHINE_SIZES,
+  BoxdSandboxClient,
+  BoxdSandboxSession,
+  setBoxdApplyDiff,
+  type BoxdApplyDiff,
+  type BoxdClientOptions,
+  type BoxdEditor,
+  type BoxdSandboxSessionState,
+} from "./providers/boxd-adapter";
+export {
   OpenSandboxClient,
   OpenSandboxSession,
   setOpenSandboxApplyDiff,

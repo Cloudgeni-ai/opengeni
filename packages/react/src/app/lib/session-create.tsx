@@ -707,6 +707,7 @@ const MANAGED_BACKEND_LABELS: Partial<Record<SandboxBackend, string>> = {
   vercel: "Vercel",
   opensandbox: "OpenSandbox",
   compute: "Opengeni compute",
+  boxd: "boxd",
 };
 
 function backendLabel(backend: SandboxBackend): string {

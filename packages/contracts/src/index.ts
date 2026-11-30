@@ -422,13 +422,14 @@ export {
   type ModalCheckpointProviderBinding,
 } from "./checkpoint-provider-bindings";
 
-// 13 backends; 3-way enum parity (contracts / sdk / deployment) is pinned by
+// 14 backends; 3-way enum parity (contracts / sdk / deployment) is pinned by
 // `packages/sdk/test/contract-parity.test.ts`. Every member is ADDITIVE AT THE
 // END (the parity test pins positions): the original four, then the six cloud
 // backends, then `selfhosted` (bring-your-own-compute — a user's own machine
 // enrolled as a first-class sandbox), then `opensandbox` (an optional
 // Kubernetes-native provisioned sandbox provider), then `compute` (Opengeni's
-// own microVM sandboxes; every box runs the Connected Machine agent).
+// own microVM sandboxes; every box runs the Connected Machine agent), then
+// `boxd` (boxd cloud machines through `@boxd-sh/sdk`).
 export const SandboxBackend = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "docker",
@@ -444,6 +445,7 @@ export const SandboxBackend = /* @__PURE__ */ defineSchema(() =>
     "selfhosted",
     "opensandbox",
     "compute",
+    "boxd",
   ]),
 );
 export type SandboxBackend = z.infer<typeof SandboxBackend>;
@@ -472,6 +474,7 @@ export const SANDBOX_PROVIDER_INSTANCE_ID_FIELDS_BY_BACKEND = {
   selfhosted: ["agentId"],
   opensandbox: ["sandboxId"],
   compute: ["sandboxId"],
+  boxd: ["machineId"],
 } as const satisfies Record<SandboxBackend, readonly string[]>;
 export const LEGACY_SANDBOX_PROVIDER_INSTANCE_ID_FIELDS = [
   "sandboxId",
@@ -481,6 +484,7 @@ export const LEGACY_SANDBOX_PROVIDER_INSTANCE_ID_FIELDS = [
   "containerId",
   "workspaceRootPath",
   "agentId",
+  "machineId",
 ] as const;
 
 /**
@@ -955,6 +959,36 @@ export const CAPABILITY_DESCRIPTORS: Record<SandboxBackend, CapabilityDescriptor
     // The box agent runs as root on Linux; each request still gates on the
     // live agent's Hello `run_as` capability.
     supportsRunAs: true,
+  },
+  // boxd cloud machines: one isolated Linux microVM with a persistent disk per
+  // sandbox. Commands run to completion over the boxd exec API (no PTY), and
+  // Opengeni's portable tar archive is the workspace checkpoint. An idle
+  // machine is never killed: boxd parks it and wakes it on the next command.
+  // Ports are published on demand through named HTTPS proxies.
+  boxd: {
+    backend: "boxd",
+    backendId: "boxd",
+    tier: "headless",
+    os: { supported: ["linux"], default: "linux" },
+    capabilities: {
+      FileSystem: { available: true, readOnly: false },
+      Terminal: { available: true, transport: "sse-events", pty: false },
+      Git: { available: true },
+      DesktopStream: { available: false, transport: null },
+      Recording: { available: false },
+    },
+    lifetime: {
+      requiresSnapshotRollover: false,
+      hasIdleKiller: false,
+      supportsSuspendResume: true,
+      resumeIsLockFree: true,
+    },
+    snapshot: { kind: "tar-only", hasTarFallback: true },
+    portExposure: { kind: "provider-tunnel", supportsOnDemandPorts: true },
+    workspaceRoot: "/workspace",
+    bucketMount: "none",
+    persistable: true,
+    supportsRunAs: false,
   },
 };
 

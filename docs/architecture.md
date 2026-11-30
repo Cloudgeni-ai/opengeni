@@ -3236,6 +3236,10 @@ Three compute shapes:
 
 Each backend has one registered capability descriptor and implementation.
 Additions require contracts, runtime, SDK/deployment parity, tests, and map updates.
+Most cloud backends wrap an Agents SDK extension client; OpenSandbox and boxd
+(`sandbox/providers/boxd-adapter.ts`, one isolated boxd machine per sandbox over
+`@boxd-sh/sdk`) are in-repo adapters that use Opengeni portable tar archives
+instead of provider-native snapshots.
 
 Managed sandboxes are grouped, lease-owned and lazily provisioned after session
 creation. Leases track provider identity, epoch, holders, workspace mutation

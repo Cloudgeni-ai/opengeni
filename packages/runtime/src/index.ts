@@ -690,6 +690,7 @@ import {
   renderRoutingMutationOutcomeUnknownToolResult,
   restoredSandboxSessionStateFromEntry,
   setOpenSandboxApplyDiff,
+  setBoxdApplyDiff,
   setSelfhostedApplyDiff,
   codemodeTokenFileFromEnvironment,
   GIT_SESSION_CONFIG_LINES,
@@ -1176,6 +1177,9 @@ setSelfhostedApplyDiff(
   applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
 );
 setOpenSandboxApplyDiff(
+  applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
+);
+setBoxdApplyDiff(
   applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
 );
 
@@ -18782,6 +18786,7 @@ const MANAGED_SHELL_TOOLS_BACKENDS: ReadonlySet<Settings["sandboxBackend"]> = ne
   "cloudflare",
   "vercel",
   "opensandbox",
+  "boxd",
 ]);
 
 /**

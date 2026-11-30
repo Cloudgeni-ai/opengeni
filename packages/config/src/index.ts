@@ -2181,6 +2181,23 @@ const SettingsSchema = z.object({
   blaxelExposedPortUrlTtlSeconds: z.coerce.number().int().positive().optional(),
   blaxelMemoryMb: z.coerce.number().int().positive().optional(),
   blaxelTtl: z.string().optional(),
+  // --- boxd (cloud machines) ---
+  boxdApiKey: z.string().min(1).optional(),
+  // The org that owns the machines; omitted uses the API key's org.
+  boxdOrg: z.string().min(1).optional(),
+  boxdRegion: z.string().min(1).optional(),
+  // Create every machine from this boxd snapshot (a prepared machine).
+  boxdSnapshot: z.string().min(1).optional(),
+  // Machine size by vCPU count; memory follows at 4 GiB per vCPU.
+  boxdVcpu: z.coerce
+    .number()
+    .int()
+    .refine((value) => [1, 2, 4, 8].includes(value), "must be 1, 2, 4 or 8")
+    .optional(),
+  boxdNamePrefix: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{0,39}$/u, "must start with a-z and use only a-z, 0-9 and '-'")
+    .optional(),
   // --- cloudflare (headless) ---
   cloudflareWorkerUrl: z.string().url().optional(),
   cloudflareApiKey: z.string().optional(),
@@ -6953,6 +6970,7 @@ export const SANDBOX_REQUIRED_ENV: Record<
   runloop: [{ field: "runloopApiKey", env: "OPENGENI_RUNLOOP_API_KEY" }],
   e2b: [{ field: "e2bApiKey", env: "OPENGENI_E2B_API_KEY" }],
   blaxel: [{ field: "blaxelApiKey", env: "OPENGENI_BLAXEL_API_KEY" }],
+  boxd: [{ field: "boxdApiKey", env: "OPENGENI_BOXD_API_KEY" }],
   cloudflare: [{ field: "cloudflareWorkerUrl", env: "OPENGENI_CLOUDFLARE_WORKER_URL" }],
   vercel: [
     { field: "vercelToken", env: "OPENGENI_VERCEL_TOKEN" },
@@ -7620,6 +7638,12 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     blaxelExposedPortUrlTtlSeconds: optional("OPENGENI_BLAXEL_EXPOSED_PORT_URL_TTL_SECONDS"),
     blaxelMemoryMb: optional("OPENGENI_BLAXEL_MEMORY_MB"),
     blaxelTtl: optional("OPENGENI_BLAXEL_TTL"),
+    boxdApiKey: optional("OPENGENI_BOXD_API_KEY"),
+    boxdOrg: optional("OPENGENI_BOXD_ORG"),
+    boxdRegion: optional("OPENGENI_BOXD_REGION"),
+    boxdSnapshot: optional("OPENGENI_BOXD_SNAPSHOT"),
+    boxdVcpu: optional("OPENGENI_BOXD_VCPU"),
+    boxdNamePrefix: optional("OPENGENI_BOXD_NAME_PREFIX"),
     cloudflareWorkerUrl: optional("OPENGENI_CLOUDFLARE_WORKER_URL"),
     cloudflareApiKey: optional("OPENGENI_CLOUDFLARE_API_KEY"),
     experimentalBrowserContextPoolEnabled: optional(
@@ -16536,6 +16560,11 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   }
   // An invalid large size is logged here and not offered; never a boot failure.
   computeLargeSizeConfigured(settings);
+  if (settings.boxdSnapshot && settings.boxdVcpu !== undefined) {
+    throw new Error(
+      "OPENGENI_BOXD_VCPU cannot be combined with OPENGENI_BOXD_SNAPSHOT: a machine made from a snapshot keeps the snapshot's size",
+    );
+  }
   if (settings.sandboxBackend === "opensandbox") {
     if (!/@sha256:[0-9a-f]{64}$/i.test(settings.openSandboxImage ?? "")) {
       throw new Error(

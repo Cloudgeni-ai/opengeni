@@ -689,7 +689,8 @@ export type SandboxBackend =
   | "vercel"
   | "selfhosted"
   | "opensandbox"
-  | "compute";
+  | "compute"
+  | "boxd";
 
 // Mirror of `@opengeni/contracts` SandboxOs. Only "linux" is reachable in v1.
 export type SandboxOs = "linux" | "macos" | "windows";
@@ -12313,7 +12314,8 @@ export type MachineKind =
   | "vercel"
   | "selfhosted"
   | "opensandbox"
-  | "compute";
+  | "compute"
+  | "boxd";
 
 export type MachineConnectionAuthority = {
   state: "not_applicable" | "unclaimed" | "active" | "expired";
