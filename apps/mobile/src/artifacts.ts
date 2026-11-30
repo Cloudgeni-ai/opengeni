@@ -114,13 +114,14 @@ export function viewerMode(kind: ArtifactCatalogKind): ArtifactViewerMode {
 }
 
 /**
- * The web app's chromeless page the viewer shows a Site or an editable
- * artifact in (the app draws the header). Images and files are drawn natively.
- * `page` opens a Site at one of its own pages (a sidebar link's path).
+ * The web app's chromeless page the viewer shows a Site, an editable artifact
+ * or an HTML file in (the app draws the header). An HTML file shows as its
+ * page, in the web app's sandboxed frame. Images and other files are drawn
+ * natively. `page` opens a Site at one of its own pages (a sidebar link's path).
  */
 export function nativeViewPath(
   workspaceId: string,
-  item: Pick<ArtifactCatalogItem, "kind" | "id">,
+  item: Pick<ArtifactCatalogItem, "kind" | "id" | "contentType" | "filename">,
   page?: string | undefined,
 ): string | null {
   const ws = encodeURIComponent(workspaceId);
@@ -130,7 +131,21 @@ export function nativeViewPath(
     return `/native-view/workspaces/${ws}/sites/${id}${at ? `?page=${encodeURIComponent(at)}` : ""}`;
   }
   if (isEditableKind(item.kind)) return `/native-view/workspaces/${ws}/artifacts/editable/${id}`;
+  if (item.kind === "file" && isHtmlFile(item.contentType, item.filename))
+    return `/native-view/workspaces/${ws}/artifacts/files/${id}`;
   return null;
+}
+
+/** An HTML page, by its type or, for an untyped file, its name. */
+export function isHtmlFile(
+  contentType: string | null | undefined,
+  filename: string | null | undefined,
+): boolean {
+  const essence = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
+  if (essence === "text/html") return true;
+  return (
+    (essence === "" || essence === "application/octet-stream") && /\.html?$/iu.test(filename ?? "")
+  );
 }
 
 /** Inside the viewer's web page: same-origin pages stay; other addresses open outside. */

@@ -148,8 +148,8 @@ test("text stays download-only outside the explicit workbench opt-in", async () 
   expect(client.downloadRetainedArtifact).not.toHaveBeenCalled();
 });
 
-test("workbench text uses authenticated SDK bytes and keeps HTML inert", async () => {
-  artifact = { ...artifact, contentType: "text/html" };
+test("workbench text uses authenticated SDK bytes and keeps markup inert", async () => {
+  artifact = { ...artifact, contentType: "application/xml" };
   client.downloadRetainedArtifact.mockResolvedValueOnce({
     artifact,
     bytes: new TextEncoder().encode("<script>alert(1)</script>"),
@@ -159,8 +159,8 @@ test("workbench text uses authenticated SDK bytes and keeps HTML inert", async (
       <RetainedFilePreview
         workspaceId={workspaceId}
         artifact={artifact}
-        title="HTML"
-        filename="file.html"
+        title="XML"
+        filename="file.xml"
         workbenchTextPreview
       />,
     );
@@ -170,6 +170,122 @@ test("workbench text uses authenticated SDK bytes and keeps HTML inert", async (
     signal: expect.any(AbortSignal),
   });
   expect(container.querySelector("script")).toBeNull();
+});
+
+const DECK = "<!doctype html><h1>Entra SSO</h1><script>document.title='deck'</script>";
+
+function expectSandboxedPage(frame: HTMLIFrameElement | null): HTMLIFrameElement {
+  expect(frame).not.toBeNull();
+  const flags = (frame!.getAttribute("sandbox") ?? "").split(/\s+/);
+  // Scripts run, as in an app, but in an opaque origin that cannot navigate
+  // the console: the same flags as every app frame.
+  expect(flags).toContain("allow-scripts");
+  expect(flags).not.toContain("allow-same-origin");
+  expect(flags.some((flag) => flag.startsWith("allow-top-navigation"))).toBe(false);
+  expect(frame!.getAttribute("referrerpolicy")).toBe("no-referrer");
+  return frame!;
+}
+
+test("an HTML file opens as its page in the apps' sandboxed frame, its source one click away", async () => {
+  artifact = { ...artifact, contentType: "text/html; charset=utf-8", originalBytes: DECK.length };
+  client.downloadRetainedArtifact.mockImplementation(async () => ({
+    artifact,
+    bytes: new TextEncoder().encode(DECK),
+  }));
+  await act(async () => {
+    root.render(
+      <RetainedFilePreview
+        workspaceId={workspaceId}
+        artifact={artifact}
+        title="entra-sso.html"
+        filename="entra-sso.html"
+        workbenchTextPreview
+        fullSize
+      />,
+    );
+  });
+  await waitForPreview(() => expect(container.querySelector("iframe")).not.toBeNull());
+  const frame = expectSandboxedPage(container.querySelector("iframe"));
+  expect(frame.getAttribute("srcdoc")).toContain("<h1>Entra SSO</h1>");
+  expect(frame.getAttribute("title")).toBe("entra-sso.html");
+  // The page's markup never enters the console's own document.
+  expect(container.querySelector("script,h1")).toBeNull();
+  expect(container.textContent).not.toContain("Read-only source");
+  expect(client.downloadRetainedArtifact).toHaveBeenCalledWith(workspaceId, artifact, {
+    signal: expect.any(AbortSignal),
+  });
+  const button = (label: string) =>
+    Array.from(container.querySelectorAll("button")).find((each) =>
+      each.textContent?.includes(label),
+    );
+  await act(async () => button("View source")!.click());
+  await waitForPreview(() => expect(container.textContent).toContain("<h1>Entra SSO</h1>"));
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(container.querySelector("script,h1")).toBeNull();
+  await act(async () => button("View page")!.click());
+  expectSandboxedPage(container.querySelector("iframe"));
+  // One read: switching views reuses the bytes.
+  expect(client.downloadRetainedArtifact).toHaveBeenCalledTimes(1);
+});
+
+test("an HTML file embedded in chat renders its page inline", async () => {
+  artifact = { ...artifact, contentType: "text/html", originalBytes: DECK.length };
+  client.downloadRetainedArtifact.mockImplementation(async () => ({
+    artifact,
+    bytes: new TextEncoder().encode(DECK),
+  }));
+  await act(async () =>
+    root.render(<InlineChatArtifact workspaceId={workspaceId} artifactId={id} alt="Deck" />),
+  );
+  const load = container.querySelector<HTMLButtonElement>("button");
+  if (load && !container.querySelector("iframe")) await act(async () => load.click());
+  await waitForPreview(() => expect(container.querySelector("iframe")).not.toBeNull());
+  expectSandboxedPage(container.querySelector("iframe"));
+  expect(container.querySelector("iframe")!.getAttribute("style")).toContain("height: 300px");
+  expect(container.querySelector("a[data-router-link]")?.textContent).toContain("Open Deck");
+});
+
+test("on a console with a frame host, the page renders there, never in a srcdoc", async () => {
+  const { configureContentHosting } = await import("../../../lib/content-hosting");
+  configureContentHosting({ htmlFrameHost: "https://og.sites.example" });
+  try {
+    artifact = { ...artifact, contentType: "text/html", originalBytes: DECK.length };
+    client.downloadRetainedArtifact.mockImplementation(async () => ({
+      artifact,
+      bytes: new TextEncoder().encode(DECK),
+    }));
+    await act(async () =>
+      root.render(
+        <RetainedFilePreview
+          workspaceId={workspaceId}
+          artifact={artifact}
+          title="Deck"
+          filename="deck.html"
+          fullSize
+        />,
+      ),
+    );
+    await waitForPreview(() => expect(container.querySelector("iframe")).not.toBeNull());
+    const frame = expectSandboxedPage(container.querySelector("iframe"));
+    expect(frame.getAttribute("srcdoc")).toBeNull();
+    expect(frame.getAttribute("src")).toBe(
+      "https://og.sites.example/_og/html-frame?parent=https%3A%2F%2Fconsole.example",
+    );
+  } finally {
+    configureContentHosting({});
+  }
+});
+
+test("only saved files render as pages; other HTML results stay download-only", async () => {
+  artifact = { ...artifact, kind: "tool_result", contentType: "text/html" };
+  await act(async () =>
+    root.render(
+      <RetainedFilePreview workspaceId={workspaceId} artifact={artifact} title="Result" />,
+    ),
+  );
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(container.textContent).toContain("Download it");
+  expect(client.downloadRetainedArtifact).not.toHaveBeenCalled();
 });
 
 test("oversized workbench text is rejected before downloading", async () => {
@@ -311,14 +427,18 @@ test("legacy media uses the saved filename without changing the download receipt
   expect(client.downloadRetainedArtifact).not.toHaveBeenCalled();
 });
 
-test("filename fallback stays limited to generic media, not active documents or explicit types", () => {
+test("filename fallback stays limited to generic media and pages, never explicit types", () => {
   expect(retainedPreviewKind("application/octet-stream", "full-recording.mp4")).toBe("video");
   expect(retainedPreviewKind("application/octet-stream", "recording.wav")).toBe("audio");
-  for (const filename of ["source.zip", "page.html", "drawing.svg", "movie.mp4.exe"]) {
+  expect(retainedPreviewKind("application/octet-stream", "page.HTML")).toBe("html");
+  for (const filename of ["source.zip", "drawing.svg", "movie.mp4.exe", "page.html.exe"]) {
     expect(retainedPreviewKind("application/octet-stream", filename)).toBeNull();
   }
   expect(retainedPreviewKind("application/octet-stream")).toBeNull();
-  expect(retainedPreviewKind("text/html", "movie.mp4")).toBeNull();
+  expect(retainedPreviewKind("text/html", "movie.mp4")).toBe("html");
+  expect(retainedPreviewKind("Text/HTML; charset=utf-8")).toBe("html");
+  expect(retainedPreviewKind("image/svg+xml")).not.toBe("html");
+  expect(retainedPreviewKind("text/plain", "page.html")).toBeNull();
 });
 
 test("equivalent receipts preserve playback while authorization changes refresh the source", async () => {
@@ -412,9 +532,9 @@ test("audio and generated video use authorized sources; unknown formats never fe
     ),
   );
   expect(client.createVideoArtifactPlaybackSource).toHaveBeenCalled();
-  artifact = { ...artifact, kind: "file", contentType: "text/html" };
+  artifact = { ...artifact, kind: "file", contentType: "application/zip" };
   await act(async () =>
-    root.render(<RetainedFilePreview workspaceId={workspaceId} artifact={artifact} title="HTML" />),
+    root.render(<RetainedFilePreview workspaceId={workspaceId} artifact={artifact} title="Zip" />),
   );
   expect(container.querySelector("iframe,object,video,audio")).toBeNull();
   expect(container.textContent).toContain("Download it");

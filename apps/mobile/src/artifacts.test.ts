@@ -188,6 +188,29 @@ test("Sites and editors show in the web app's chromeless pages; images and files
     "/native-view/workspaces/work/artifacts/editable/e1",
   );
   expect(nativeViewPath("work", { kind: "image", id: "i1" })).toBeNull();
+  // An HTML file shows as its page, in the web app's sandboxed frame.
+  expect(nativeViewPath("work", { kind: "file", id: "f1", contentType: "text/html" })).toBe(
+    "/native-view/workspaces/work/artifacts/files/f1",
+  );
+  expect(
+    nativeViewPath("work", {
+      kind: "file",
+      id: "f1",
+      contentType: "application/octet-stream",
+      filename: "deck.HTM",
+    }),
+  ).toBe("/native-view/workspaces/work/artifacts/files/f1");
+  expect(nativeViewPath("work", { kind: "file", id: "f1", contentType: "application/pdf" })).toBe(
+    null,
+  );
+  expect(
+    nativeViewPath("work", {
+      kind: "file",
+      id: "f1",
+      contentType: "text/plain",
+      filename: "a.html",
+    }),
+  ).toBeNull();
   expect(viewerMode("presentation")).toBe("editable");
   expect(viewerMode("image")).toBe("image");
 });

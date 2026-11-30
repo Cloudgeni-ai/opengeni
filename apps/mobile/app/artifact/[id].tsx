@@ -269,15 +269,17 @@ function ArtifactViewer() {
     );
   } else {
     const mode = viewerMode(item.kind);
+    // Sites, editors and HTML pages show in the web app's own page.
+    const webPath = nativeViewPath(workspaceId, item, page);
     content =
       mode === "image" ? (
         <ImageView workspaceId={workspaceId} item={item} />
-      ) : mode === "file" ? (
+      ) : !webPath ? (
         <FileView workspaceId={workspaceId} item={item} />
       ) : account ? (
         <WebPageView
           account={account}
-          path={nativeViewPath(workspaceId, item, page)!}
+          path={webPath}
           fallbackPath={
             url
               ? `${new URL(url).pathname}${item.kind === "site" && page ? `?page=${encodeURIComponent(page)}` : ""}`
