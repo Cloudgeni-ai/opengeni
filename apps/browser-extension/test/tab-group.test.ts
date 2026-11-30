@@ -864,13 +864,16 @@ describe("the controlled tabs' group", () => {
   });
 
   test("turned off while Chrome hides tabGroups, tabs still go back to the person's groups", async () => {
-    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]);
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]);
     const work = strip.userGroup(1, "Work");
     strip.move(1, work);
     strip.move(2, work);
+    // The only tab of another group of theirs.
+    strip.move(5, strip.userGroup(1, "Solo"));
     const { indicator: tabs } = indicator(strip);
     await tabs.show(2);
     await tabs.show(3);
+    await tabs.show(5);
     // A tab opened from a controlled tab, still in the group.
     strip.move(4, strip.groupOf(3)!.id);
     strip.tabGroupsHidden = true;
@@ -879,7 +882,10 @@ describe("the controlled tabs' group", () => {
     expect(strip.groupOf(2)?.id).toBe(work);
     expect(strip.groupOf(3)).toBeNull();
     expect(strip.groupOf(4)).toBeNull();
+    // Its group cannot be made again as it looked: no untitled one instead.
+    expect(strip.groupOf(5)).toBeNull();
     expect(strip.ours()).toHaveLength(0);
+    expect([...strip.groups.values()].map((group) => group.title)).toEqual(["Work"]);
   });
 
   test("a tab an agent took that is not shown yet keeps the group when its opener is released", async () => {

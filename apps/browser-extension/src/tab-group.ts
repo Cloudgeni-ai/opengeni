@@ -495,7 +495,11 @@ export class TabGroup {
     );
     // Collapsing the group of the active tab would make another tab active.
     const shown = active ? { ...look, collapsed: false } : look;
-    await this.edit(() => this.chrome.tabGroups.update(made, shown)).catch(() => undefined);
+    await this.edit(() => this.chrome.tabGroups.update(made, shown)).catch(async () => {
+      // An untitled group is not theirs (Chrome hides tabGroups once the
+      // person removes the permission): the tab is just ungrouped.
+      await this.edit(() => this.chrome.tabs.ungroup([tabId])).catch(() => undefined);
+    });
   }
 
   private async exists(groupId: number): Promise<boolean> {
