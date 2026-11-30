@@ -2348,6 +2348,11 @@ jobs:
         with:
           name: ${{ steps.runtime_inputs.outputs.artifact_name }}
           path: ${{ runner.temp }}/artifact-runtime
+          # Find the artifact through the REST listing the wait just read. The
+          # action's default lookup lags that listing and answered "Artifact
+          # not found" right after the wait reported it ready.
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
 
       - name: Build headless sandbox image
         id: sandbox_image
@@ -2439,6 +2444,9 @@ jobs:
         with:
           name: ${{ steps.runtime_inputs.outputs.artifact_name }}
           path: ${{ runner.temp }}/artifact-runtime
+          # The same REST listing as the wait; see the headless sandbox image.
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
 
       - name: Build desktop sandbox image
         id: desktop_image
