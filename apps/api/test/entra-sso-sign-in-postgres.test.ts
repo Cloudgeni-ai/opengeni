@@ -7,6 +7,7 @@ import {
   completeSelfServiceOrganizationSetupWithSignupNetwork,
   createDb,
   createOrganizationInvitation,
+  createOrganizationWorkspace,
   ensureCanonicalHumanIdentityForAuthUser,
   entraSsoApiKeyRefusal,
   isEntraSsoAccessPaused,
@@ -216,6 +217,17 @@ test("when the recorded admins have left, any current owner or admin adds people
   await shared!.admin`update entra_sso_connections
     set connected_by_subject_id = ${`user:${crypto.randomUUID()}`}, updated_by_subject_id = null
     where account_id = ${org.accountId}::uuid`;
+  // Many earlier workspace members who aren't organization admins come first.
+  const workspace = await createOrganizationWorkspace(client!.db, {
+    organizationId: org.accountId,
+    actorSubjectId: `user:${org.ownerId}`,
+    name: "Shared",
+    operationId: crypto.randomUUID(),
+  });
+  await shared!.admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role, created_at)
+    select ${org.accountId}::uuid, ${workspace.id}::uuid, 'user:' || gen_random_uuid(), 'admin',
+      now() - interval '1 day'
+    from generate_series(1, 60)`;
   const warnings: string[] = [];
   const warn = (message: string) => warnings.push(message);
   const joined = async (person: string) =>

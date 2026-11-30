@@ -313,21 +313,22 @@ export async function recordEntraSsoJoinActor(
 }
 
 /**
- * People in the organization's workspaces, longest-standing first: where SSO
- * looks for a current admin to add people when none it recorded is one.
- * The caller confirms each is an active owner or admin.
+ * Everyone in the organization's workspaces, workspace owners and admins
+ * first, then longest-standing: where SSO looks for a current admin to add
+ * people when none it recorded is one. The caller confirms each is an active
+ * organization owner or admin and stops at the first.
  */
 export async function listEntraSsoJoinActorCandidates(
   db: Database,
   accountId: string,
-  limit = 50,
 ): Promise<string[]> {
   const rows = await withAccountRls(db, accountId, (scoped) =>
     rawRows<{ subject_id: string }>(
       scoped,
       sql`select subject_id from workspace_memberships
           where account_id = ${accountId}::uuid and subject_id like 'user:%'
-          group by subject_id order by min(created_at) limit ${limit}`,
+          group by subject_id
+          order by bool_or(role in ('owner', 'admin')) desc, min(created_at), subject_id`,
     ),
   );
   return rows.map((row) => row.subject_id);
