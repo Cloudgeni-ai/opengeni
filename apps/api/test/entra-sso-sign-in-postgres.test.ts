@@ -194,6 +194,8 @@ test("Require SSO refuses linking another tenant, pauses keys of people outside 
   await shared!.admin`update entra_sso_connections
     set emergency_owner_subject_id = ${`user:${person}`} where account_id = ${org.accountId}::uuid`;
   expect(await admitted(person, "credential")).toBe("sso_required");
+  // Their personal API keys don't get the exemption either.
+  expect(await entraSsoApiKeyRefusal(client!.db, person)).toBe("sso_required");
 });
 
 test("a paused emergency owner still gets in with their password or passkey", async () => {
@@ -224,7 +226,8 @@ test("when the recorded admins have left, any current owner or admin adds people
     name: "Shared",
     operationId: crypto.randomUUID(),
   });
-  await shared!.admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role, created_at)
+  await shared!
+    .admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role, created_at)
     select ${org.accountId}::uuid, ${workspace.id}::uuid, 'user:' || gen_random_uuid(), 'admin',
       now() - interval '1 day'
     from generate_series(1, 60)`;

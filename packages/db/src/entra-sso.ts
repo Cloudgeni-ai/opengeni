@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
+import { listSelfOrganizationMemberships } from "./organization-membership-lifecycle";
 
 /**
  * An organization's Microsoft Entra ID single sign-on (docs/entra-sso.md).
@@ -404,7 +405,11 @@ export async function entraSsoApiKeyRefusal(
   db: Database,
   authUserId: string,
 ): Promise<"paused" | "sso_required" | null> {
-  const [row] = await rawRows<{ paused: boolean; sso_required: boolean }>(
+  const [row] = await rawRows<{
+    paused: boolean;
+    sso_required: boolean;
+    emergency_account_id: string | null;
+  }>(
     db,
     sql`select
         exists (
@@ -422,11 +427,34 @@ export async function entraSsoApiKeyRefusal(
               where su.auth_user_id = u.id and su.tenant_id = c.tenant_id
                 and su.access_paused_at is null
             )
-        ) as sso_required
+        ) as sso_required,
+        (
+          select c.account_id from entra_sso_domains d
+          join entra_sso_connections c on c.account_id = d.account_id and c.require_sso
+          where d.domain = lower(split_part(u.email, '@', 2))
+            and c.emergency_owner_subject_id = ('user:' || u.id)
+            and not exists (
+              select 1 from entra_sso_users su
+              where su.auth_user_id = u.id and su.tenant_id = c.tenant_id
+                and su.access_paused_at is null
+            )
+          limit 1
+        ) as emergency_account_id
       from auth_users u where u.id = ${authUserId}`,
   );
   if (row?.paused) return "paused";
   if (row?.sso_required) return "sso_required";
+  // The emergency owner is exempt only while they are still an active owner.
+  if (row?.emergency_account_id) {
+    const memberships = await listSelfOrganizationMemberships(db, `user:${authUserId}`);
+    const owner = memberships.some(
+      (membership) =>
+        membership.organizationId === row.emergency_account_id &&
+        membership.role === "owner" &&
+        membership.status === "active",
+    );
+    if (!owner) return "sso_required";
+  }
   return null;
 }
 
