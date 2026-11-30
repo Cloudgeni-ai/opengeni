@@ -313,7 +313,10 @@ the console uses:
   even when a live model is connected; `recordingOff` to show why this person
   can't record here instead of the recorder, such as a setting an
   administrator has to turn on, while the meetings stay listed; and
-  `header={false}` when the list sits inside a page of your own.
+  `header={false}` when the list sits inside a page of your own. To make the
+  list's empty and error states match your other lists, pass
+  `renderEmpty({ query, recordingOff })` and
+  `renderError({ error, retry })`; without them the page shows its own.
 - `MeetingDetailPage`: one meeting, with its player, speaker naming,
   versions and sharing, and Summary · Transcript · Notepad tabs under the
   title. It opens on Summary when the meeting has written `notes`, otherwise
@@ -475,8 +478,11 @@ Native screens:
   even when `workspaceId` changes. A host without an `OpenGeniProvider` above
   its screens passes its SDK `client`, and `workspaceId={null}` until it
   knows the workspace.
-- `MeetingsList`: the recorder plus the list. `useMeetingView`: one
-  meeting's transcript, player and actions, for a screen of your own.
+- `MeetingsList`: the recorder plus the list. Like `MeetingsListPage` it
+  takes `renderEmpty({ recordingOff })` and `renderError({ error, retry })`
+  for your own empty and error states; `retry` reloads the list and calls
+  `onRefresh`, as pulling the list does. `useMeetingView`: one meeting's
+  transcript, player and actions, for a screen of your own.
 - Meetings from audio recorded elsewhere. A phone app can't record the other
   side of a phone call, but the phone's own call recording can be brought in:
   on iPhone the Phone app's record button saves the call to Notes, and on

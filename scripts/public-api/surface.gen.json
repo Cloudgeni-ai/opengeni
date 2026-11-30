@@ -44765,6 +44765,8 @@
       "MeetingRecorderStoreProvider": "value",
       "MeetingSettingsViewer": "type",
       "MeetingsListPage": "value",
+      "MeetingsListPageEmptyState": "type",
+      "MeetingsListPageErrorState": "type",
       "MeetingStartRequest": "type",
       "MeetingTranscript": "value",
       "RecorderPanel": "value",

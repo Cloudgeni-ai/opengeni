@@ -54,6 +54,20 @@ import {
 } from "./recorder";
 import { LabelText } from "../timeline/label-text";
 
+/** What {@link MeetingsListProps.renderEmpty} gets. */
+export type MeetingsListEmptyState = {
+  /** `recordingOff` replaces the recorder here, so the list can't suggest recording one. */
+  recordingOff: boolean;
+};
+
+/** What {@link MeetingsListProps.renderError} gets. */
+export type MeetingsListErrorState = {
+  /** Why the list couldn't load. */
+  error: Error;
+  /** Load the list again, and call `onRefresh`, as pulling the list does. */
+  retry: () => Promise<void>;
+};
+
 export type MeetingsListProps = {
   /** The SDK client. The `OpenGeniProvider`'s client otherwise. */
   client?: object;
@@ -80,6 +94,18 @@ export type MeetingsListProps = {
   recordingOff?: ReactNode;
   /** Above the recorder, scrolled with the list. */
   header?: ReactNode;
+  /**
+   * Shown instead of the list's own line when there are no meetings yet, for
+   * example your app's empty state. Return null to show nothing.
+   */
+  renderEmpty?: (state: MeetingsListEmptyState) => ReactNode;
+  /**
+   * Shown instead of the list's own line when the meetings couldn't load and
+   * none are shown, for example your app's error state with a retry button.
+   * Return null to show nothing. Once some meetings have loaded, a later failed
+   * refresh keeps showing them.
+   */
+  renderError?: (state: MeetingsListErrorState) => ReactNode;
   /**
    * The screen is in front. Pass your navigator's focus (`useIsFocused()`) so
    * the list refreshes when the person comes back to it.
@@ -112,6 +138,8 @@ export function MeetingsList({
   liveTranscriptDefault,
   recordingOff,
   header,
+  renderEmpty,
+  renderError,
   focused,
   onRefresh,
   bottomInset = 0,
@@ -142,6 +170,9 @@ export function MeetingsList({
     () => Promise.all([refreshList(), Promise.resolve(hostRefresh.current?.())]),
     [refreshList],
   );
+  const retry = useCallback(async () => {
+    await refreshAll();
+  }, [refreshAll]);
 
   useEffect(() => {
     if (focused) void refreshAll();
@@ -226,30 +257,38 @@ export function MeetingsList({
       {list.loading && list.recordings.length === 0 ? (
         <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
       ) : list.error && list.recordings.length === 0 ? (
-        <Text
-          style={{
-            ...fontStyle(theme),
-            fontSize: 14,
-            color: c.danger,
-            padding: 4,
-          }}
-        >
-          {msg("native.meetings.meetingsList.meetingsCouldntLoadPullDown")}
-        </Text>
+        renderError ? (
+          renderError({ error: list.error, retry })
+        ) : (
+          <Text
+            style={{
+              ...fontStyle(theme),
+              fontSize: 14,
+              color: c.danger,
+              padding: 4,
+            }}
+          >
+            {msg("native.meetings.meetingsList.meetingsCouldntLoadPullDown")}
+          </Text>
+        )
       ) : list.recordings.length === 0 ? (
-        <Text
-          style={{
-            ...fontStyle(theme),
-            fontSize: 14,
-            lineHeight: 20,
-            color: c["fg-muted"],
-            padding: 4,
-          }}
-        >
-          {recordingOff
-            ? msg("meetings.listPage.noMeetingsYet")
-            : msg("native.meetings.meetingsList.noMeetingsYetRecordOne")}
-        </Text>
+        renderEmpty ? (
+          renderEmpty({ recordingOff: Boolean(recordingOff) })
+        ) : (
+          <Text
+            style={{
+              ...fontStyle(theme),
+              fontSize: 14,
+              lineHeight: 20,
+              color: c["fg-muted"],
+              padding: 4,
+            }}
+          >
+            {recordingOff
+              ? msg("meetings.listPage.noMeetingsYet")
+              : msg("native.meetings.meetingsList.noMeetingsYetRecordOne")}
+          </Text>
+        )
       ) : (
         <View
           style={{

@@ -392,6 +392,92 @@ describe("Meetings list", () => {
     }
   });
 
+  test("a host's renderEmpty replaces the empty state and knows the search and recorder", async () => {
+    const fixture = createMeetingsFixture({ state: "empty" });
+    const seen: { query: string | null; recordingOff: boolean }[] = [];
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={fixture.client}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+        renderEmpty={(state) => {
+          seen.push(state);
+          return <p>Host empty state</p>;
+        }}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Host empty state");
+      expect(view.container.textContent).not.toContain("No meetings yet");
+      expect(seen.at(-1)).toEqual({ query: null, recordingOff: false });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a failed list shows the page's own error with Try again", async () => {
+    const fixture = createMeetingsFixture();
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={{
+          ...fixture.client,
+          listRecordings: async () => {
+            throw new Error("The network is offline");
+          },
+        }}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Couldn't load meetings");
+      expect(view.container.textContent).toContain("The network is offline");
+      expect(view.container.textContent).toContain("Try again");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a host's renderError gets the error and a retry that loads the list again", async () => {
+    const fixture = createMeetingsFixture();
+    let fail = true;
+    let retry: (() => Promise<void>) | null = null;
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={{
+          ...fixture.client,
+          listRecordings: async (...args: Parameters<typeof fixture.client.listRecordings>) => {
+            if (fail) throw new Error("The network is offline");
+            return await fixture.client.listRecordings(...args);
+          },
+        }}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+        renderError={(state) => {
+          retry = state.retry;
+          return <p>{`Host error: ${state.error.message}`}</p>;
+        }}
+      />,
+    );
+    try {
+      await waitForText(view.container, "Host error: The network is offline");
+      expect(view.container.textContent).not.toContain("Couldn't load meetings");
+      fail = false;
+      await act(async () => {
+        await retry?.();
+      });
+      await waitFor(() => !(view.container.textContent ?? "").includes("Host error"));
+      expect(
+        view.container.querySelectorAll("[data-slot='row-list'] a, a[href^='/meetings/']").length,
+      ).toBeGreaterThan(0);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("an EU-only workspace without an EU route says Not supported in EU instead of recording", async () => {
     const fixture = createMeetingsFixture();
     const view = await render(
