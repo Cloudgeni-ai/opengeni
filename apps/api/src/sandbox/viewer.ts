@@ -38,7 +38,6 @@ import {
   getLiveEnrollmentConnection,
   getSandbox,
   getSandboxSessionEnvelope,
-  heartbeatLeaseHolderStatus,
   heartbeatSessionViewerHolderStatus,
   leaseWarmingPollDelayMs,
   markSandboxProviderReady,
@@ -193,8 +192,8 @@ export async function sessionAttachEnvironment(
   return environment;
 }
 
-/** How soon an attach that joined a box still starting first reads its lease;
- * later reads double up to the maximum. */
+/** How often an attach that joined a box still starting reads its lease while
+ * most starts finish; after that quick window it reads at the maximum. */
 export const VIEWER_WARMING_POLL_INITIAL_MS = 100;
 export const VIEWER_WARMING_POLL_MAX_MS = 1_000;
 
@@ -335,43 +334,7 @@ export async function attachViewer(
         : {}),
     });
   } catch (error) {
-    if (error instanceof SandboxViewerBoxLimitError) {
-      // 429 is the client's existing "viewer cap reached" signal: the surface
-      // degrades instead of retrying into the limit. A slot frees when a task
-      // finishes or an idle box drains, so a retrying caller is told when.
-      throw viewerRefusal(
-        viewerBoxLimitMessage(error),
-        "computer_limit",
-        error.limit === 0 ? undefined : { retryAfterSeconds: RUNNING_LIMIT_RETRY_AFTER_SECONDS },
-      );
-    }
-    if (error instanceof SandboxOrganizationBoxLimitError) {
-      const retryAfterSeconds = sandboxComputeRefusalRetryAfterSeconds(error);
-      throw viewerRefusal(error.message, "computer_limit", {
-        ...(error.reason === "card_required" ? { code: error.code } : {}),
-        ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}),
-      });
-    }
-    if (error instanceof SandboxPaidComputeAdmissionError) {
-      throw new HTTPException(402, { message: error.message, cause: error });
-    }
-    if (error instanceof SandboxViewerAdmissionBlockedError) {
-      if (error.reason === "balance") {
-        throw new HTTPException(402, {
-          message: "insufficient workspace credits for an idle sandbox viewer",
-          cause: error,
-        });
-      }
-      throw error.reason === "viewer_idle"
-        ? viewerRefusal(
-            "the sandbox was stopped because its page went unused; interact with the page to resume it",
-            "viewer_idle",
-          )
-        : viewerRefusal("workspace sandbox warm allowance exhausted", "warm_allowance", {
-            retryAfterSeconds: RUNNING_LIMIT_RETRY_AFTER_SECONDS,
-          });
-    }
-    throw error;
+    throw viewerAdmissionRefusal(error) ?? error;
   }
 
   // FENCED: a newer epoch re-established the box. Release our just-registered
@@ -487,14 +450,16 @@ export async function attachViewer(
   // viewer attachment.
   try {
     const deadline = Date.now() + settings.sandboxWarmingTimeoutMs;
+    const waitStartedAt = Date.now();
     let live = acquired.lease;
-    // Wait for the sibling spawner: read quickly first, then back off, and stop
-    // when the request that asked has gone (its holder is released below).
-    for (let reads = 0; live.liveness === "warming" && Date.now() < deadline; reads += 1) {
+    // Wait for the sibling spawner: read quickly while most starts finish, then
+    // back off, and stop when the request that asked has gone (its holder is
+    // released below).
+    while (live.liveness === "warming" && Date.now() < deadline) {
       await viewerWarmingDelay(
         Math.min(
           leaseWarmingPollDelayMs(
-            reads,
+            Date.now() - waitStartedAt,
             VIEWER_WARMING_POLL_INITIAL_MS,
             VIEWER_WARMING_POLL_MAX_MS,
           ),
@@ -649,41 +614,12 @@ export async function ensureSessionGroupReady(
 }
 
 /**
- * Refresh a viewer holder's TTL (the app-level viewer heartbeat). Epoch-fenced:
- * a stale-epoch heartbeat (a box re-established under a newer epoch) returns
- * false and the client must re-attach. Returns whether the holder is still live.
- */
-export async function heartbeatViewer(
-  services: ViewerServices,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sandboxGroupId: string;
-    viewerId: string;
-    expectedEpoch: number;
-    /** How long ago the viewer last saw real user interaction, when the
-     * client reports it. Recorded for the viewer-only idle drain. */
-    interactionAgeMs?: number;
-  },
-): Promise<boolean> {
-  const status = await heartbeatLeaseHolderStatus(services.db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sandboxGroupId: input.sandboxGroupId,
-    kind: "viewer",
-    holderId: input.viewerId,
-    leaseTtlMs: services.settings.sandboxLeaseTtlMs,
-    expectedEpoch: input.expectedEpoch,
-    billingMode: services.settings.sandboxWarmBillingMode,
-    ...(input.interactionAgeMs !== undefined ? { interactionAgeMs: input.interactionAgeMs } : {}),
-  });
-  return await finishViewerHeartbeat(services, input, status);
-}
-
-/**
- * {@link heartbeatViewer} for the viewer route: the session's sandbox group is
- * resolved in the heartbeat's own transaction, so a live heartbeat is one
- * transaction. Null when the session is not visible in the workspace.
+ * Refresh a viewer holder's TTL (the app-level viewer heartbeat). The session's
+ * sandbox group is resolved in the heartbeat's own transaction, so a live
+ * heartbeat is one transaction. Epoch-fenced: a stale-epoch heartbeat (a box
+ * re-established under a newer epoch) returns false and the client must
+ * re-attach. Returns whether the holder is still live, or null when the
+ * session is not visible in the workspace.
  */
 export async function heartbeatSessionViewer(
   services: ViewerServices,
@@ -693,6 +629,8 @@ export async function heartbeatSessionViewer(
     sessionId: string;
     viewerId: string;
     expectedEpoch: number;
+    /** How long ago the viewer last saw real user interaction, when the
+     * client reports it. Recorded for the viewer-only idle drain. */
     interactionAgeMs?: number;
   },
 ): Promise<boolean | null> {
@@ -1810,17 +1748,62 @@ export function viewerInteractionAgeFor(
  * clients branch on it, never on the message. */
 export type ViewerRefusalReason = "viewer_idle" | "computer_limit" | "warm_allowance";
 
+/**
+ * The HTTP answer to a viewer attach refused at admission, or null for any
+ * other error. 429 is the client's existing "viewer cap reached" signal: the
+ * surface degrades instead of retrying into the limit. A refusal a wait can
+ * lift (a computer slot frees when a task finishes or an idle box drains) is
+ * retryable and names when; one only the person can lift (a card, an
+ * exhausted monthly warm allowance, an idle page) names no retry time.
+ */
+export function viewerAdmissionRefusal(error: unknown): HTTPException | null {
+  if (error instanceof SandboxViewerBoxLimitError) {
+    return viewerRefusal(
+      viewerBoxLimitMessage(error),
+      "computer_limit",
+      error.limit === 0 ? undefined : { retryAfterSeconds: RUNNING_LIMIT_RETRY_AFTER_SECONDS },
+    );
+  }
+  if (error instanceof SandboxOrganizationBoxLimitError) {
+    const retryAfterSeconds = sandboxComputeRefusalRetryAfterSeconds(error);
+    return viewerRefusal(error.message, "computer_limit", {
+      ...(error.reason === "card_required" ? { code: error.code } : {}),
+      ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}),
+    });
+  }
+  if (error instanceof SandboxPaidComputeAdmissionError) {
+    return new HTTPException(402, { message: error.message, cause: error });
+  }
+  if (error instanceof SandboxViewerAdmissionBlockedError) {
+    if (error.reason === "balance") {
+      return new HTTPException(402, {
+        message: "insufficient workspace credits for an idle sandbox viewer",
+        cause: error,
+      });
+    }
+    // The warm allowance is monthly: no near retry time would be honest.
+    return error.reason === "viewer_idle"
+      ? viewerRefusal(
+          "the sandbox was stopped because its page went unused; interact with the page to resume it",
+          "viewer_idle",
+        )
+      : viewerRefusal("workspace sandbox warm allowance exhausted", "warm_allowance");
+  }
+  return null;
+}
+
 function viewerRefusal(
   message: string,
   reason: ViewerRefusalReason,
   extra?: { code?: string; retryAfterSeconds?: number },
 ): ApiHttpError {
   // `details.retryAfterSeconds` is also sent as `Retry-After`, so a client that
-  // retries a refusal a wait can lift backs off instead of hammering it.
+  // retries a refusal a wait can lift backs off instead of hammering it. Such a
+  // refusal is retryable, as the sandbox route's compute refusal is.
   return new ApiHttpError(429, {
     code: "limit_exceeded",
     message,
-    retryable: false,
+    retryable: extra?.retryAfterSeconds !== undefined,
     outcomeUnknown: false,
     details: { viewerRefusal: reason, ...extra },
   });

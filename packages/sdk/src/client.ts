@@ -4776,11 +4776,14 @@ export class OpenGeniClient {
     workspaceId: string,
     sessionId: string,
     request: AttachViewerRequest = {},
+    options: OpenGeniRequestOptions = {},
   ): Promise<AttachViewerResponse> {
     return await this.requestJson<AttachViewerResponse>(
       "POST",
       `${sessionPath(workspaceId, sessionId)}/viewers`,
       request,
+      {},
+      options,
     );
   }
 

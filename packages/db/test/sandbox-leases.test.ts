@@ -8723,7 +8723,12 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       holderAlive: true,
       leaseExtended: true,
       fence: null,
-      renewed: expect.objectContaining({ liveness: "warm", leaseEpoch: epoch }),
+      renewed: expect.objectContaining({
+        liveness: "warm",
+        leaseEpoch: epoch,
+        instanceId: "box-status",
+        backend: "modal",
+      }),
     });
     // Stale epoch: the holder row is still touched, but the lease is not ours.
     expect(await heartbeatLeaseHolderStatus(db, { ...base, expectedEpoch: epoch + 7 })).toEqual({

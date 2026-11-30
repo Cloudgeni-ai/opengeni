@@ -21,6 +21,9 @@ import {
   listSessionTurns,
   reapStaleLeaseHolders,
   readLease,
+  SandboxOrganizationBoxLimitError,
+  SandboxViewerAdmissionBlockedError,
+  waitWhileLeaseWarming,
   type Database,
   type DbClient,
 } from "@opengeni/db";
@@ -39,10 +42,14 @@ import {
   detachViewer,
   ensureSessionGroupReady,
   heartbeatSessionViewer,
-  heartbeatViewer,
+  viewerAdmissionRefusal,
 } from "../src/sandbox/viewer";
-import { withChannelA } from "../src/sandbox/channel-a";
-import { apiErrorRetryAfterSeconds } from "../src/http/api-error";
+import {
+  WARMING_POLL_INTERVAL_MS,
+  WARMING_POLL_MAX_INTERVAL_MS,
+  withChannelA,
+} from "../src/sandbox/channel-a";
+import { ApiHttpError, apiErrorRetryAfterSeconds } from "../src/http/api-error";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -1154,12 +1161,12 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
 
     // Refresh the viewer holder so its heartbeat stays fresh across the sweep,
     // then run the reaper. With a live viewer holder the box must NOT drain.
-    await heartbeatViewer(
+    await heartbeatSessionViewer(
       { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
-        sandboxGroupId,
+        sessionId,
         viewerId: attached.viewerId,
         expectedEpoch: attached.leaseEpoch,
       },
@@ -1203,6 +1210,10 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     expect(blocked).toBeInstanceOf(HTTPException);
     expect((blocked as HTTPException).status).toBe(429);
     expect((blocked as Error).message).toContain("warm allowance exhausted");
+    // The allowance is monthly: no near retry time is named.
+    expect((blocked as ApiHttpError).details).toEqual({ viewerRefusal: "warm_allowance" });
+    expect((blocked as ApiHttpError).retryable).toBe(false);
+    expect(apiErrorRetryAfterSeconds(blocked)).toBeNull();
     expect(await readLease(db, workspaceId, sandboxGroupId)).toMatchObject({
       liveness: "draining",
       refcount: 0,
@@ -1249,12 +1260,12 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     // The force drain alone spares the attached viewer; its next heartbeat ends it.
     expect((await readLease(db, workspaceId, sandboxGroupId))?.viewerHolders).toBe(1);
 
-    const alive = await heartbeatViewer(
+    const alive = await heartbeatSessionViewer(
       { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
-        sandboxGroupId,
+        sessionId,
         viewerId: attached.viewerId,
         expectedEpoch: attached.leaseEpoch,
       },
@@ -1305,9 +1316,48 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       viewerRefusal: "computer_limit",
       retryAfterSeconds: 60,
     });
+    expect((blocked as ApiHttpError).retryable).toBe(true);
     expect(apiErrorRetryAfterSeconds(blocked)).toBe(60);
     expect((await readLease(db, workspaceId, second.sandboxGroupId))?.viewerHolders).toBe(0);
   }, 60_000);
+
+  test("viewer refusals name a retry time only when a wait can lift them, like the sandbox route", () => {
+    // The organization's running-box limit frees when a box stops.
+    const running = viewerAdmissionRefusal(
+      new SandboxOrganizationBoxLimitError("w", "g", 1, "running"),
+    ) as ApiHttpError;
+    expect(running.status).toBe(429);
+    expect(running.retryable).toBe(true);
+    expect(running.details).toEqual({ viewerRefusal: "computer_limit", retryAfterSeconds: 60 });
+    expect(apiErrorRetryAfterSeconds(running)).toBe(60);
+    // A young organization's first-day bound names when it lifts.
+    const liftsAt = new Date(Date.now() + 3_600_000);
+    const young = viewerAdmissionRefusal(
+      new SandboxOrganizationBoxLimitError("w", "g", 7200, "young_box_time", liftsAt),
+    ) as ApiHttpError;
+    expect(young.retryable).toBe(true);
+    expect(apiErrorRetryAfterSeconds(young)).toBeGreaterThanOrEqual(3_590);
+    // Refusals only the person can lift name no retry time and are not retryable.
+    for (const refusal of [
+      viewerAdmissionRefusal(new SandboxOrganizationBoxLimitError("w", "g", 600, "young_turnless")),
+      viewerAdmissionRefusal(new SandboxOrganizationBoxLimitError("w", "g", 0, "card_required")),
+      viewerAdmissionRefusal(new SandboxViewerAdmissionBlockedError("w", "g", "warm_cap")),
+      viewerAdmissionRefusal(new SandboxViewerAdmissionBlockedError("w", "g", "viewer_idle")),
+    ] as ApiHttpError[]) {
+      expect(refusal.status).toBe(429);
+      expect(refusal.retryable).toBe(false);
+      expect(refusal.details?.retryAfterSeconds).toBeUndefined();
+      expect(apiErrorRetryAfterSeconds(refusal)).toBeNull();
+    }
+    expect(
+      (
+        viewerAdmissionRefusal(
+          new SandboxViewerAdmissionBlockedError("w", "g", "warm_cap"),
+        ) as ApiHttpError
+      ).details,
+    ).toEqual({ viewerRefusal: "warm_allowance" });
+    expect(viewerAdmissionRefusal(new Error("other"))).toBeNull();
+  });
 
   test("a live viewer heartbeat is one transaction with the same answers", async () => {
     if (!available) return;
@@ -1323,18 +1373,6 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       // share one transaction (before: session read, heartbeat, lease reread).
       expect(
         await heartbeatSessionViewer(services, { ...beat, expectedEpoch: attached.leaseEpoch }),
-      ).toBe(true);
-      expect(transactions).toHaveBeenCalledTimes(1);
-      transactions.mockClear();
-      // The group-addressed heartbeat no longer rereads the lease it renewed.
-      expect(
-        await heartbeatViewer(services, {
-          accountId,
-          workspaceId,
-          sandboxGroupId,
-          viewerId: attached.viewerId,
-          expectedEpoch: attached.leaseEpoch,
-        }),
       ).toBe(true);
       expect(transactions).toHaveBeenCalledTimes(1);
     } finally {
@@ -1380,7 +1418,150 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     });
   }, 60_000);
 
-  test("an attach waiting on a box still starting backs off and stops when its request goes", async () => {
+  test("an attach waiting on a box still starting sees it ready within one quick poll", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "warming",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    const spawner = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
+      accountId,
+      workspaceId,
+      sandboxGroupId: created.sandboxGroupId,
+      kind: "turn",
+      holderId: "warming-turn",
+      subjectId: created.id,
+      backend: "local",
+      leaseTtlMs: 60_000,
+    });
+    expect(spawner.role).toBe("spawner");
+    const session = await getSession(db, workspaceId, created.id);
+    // Every lease read the waiting attach makes, by when it started.
+    const readStarts: number[] = [];
+    const transaction = db.transaction.bind(db);
+    const reads = spyOn(db, "transaction").mockImplementation(((...args: unknown[]) => {
+      readStarts.push(Date.now());
+      return (transaction as (...inner: unknown[]) => unknown)(...args);
+    }) as typeof db.transaction);
+    const attachStartedAt = Date.now();
+    const attach = attachViewer(
+      { db, settings: localDeploymentSettings },
+      { accountId, workspaceId, session: session! },
+    );
+    let committedAt = 0;
+    let readsBeforeCommit = 0;
+    try {
+      // The sibling spawner brings a real box up and commits it 2 s in, the
+      // p90 box start, while the attach keeps waiting.
+      const established = await establishSandboxSessionFromEnvelope(localDeploymentSettings, null, {
+        sessionId: created.id,
+        recovery: "create-or-restore",
+        backendOverride: "local",
+      });
+      seededLocalBoxes.push(established);
+      const resumeState = await serializeEstablishedSandboxEnvelope(established);
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.max(0, attachStartedAt + 2_000 - Date.now())),
+      );
+      readsBeforeCommit = readStarts.length;
+      const committed = await commitWarmingToWarm(db, {
+        accountId,
+        workspaceId,
+        sandboxGroupId: created.sandboxGroupId,
+        expectedEpoch: spawner.lease.leaseEpoch,
+        instanceId: established.instanceId,
+        dataPlaneUrl: null,
+        resumeBackendId: established.backendId,
+        resumeState,
+        leaseTtlMs: 60_000,
+      });
+      committedAt = Date.now();
+      expect(committed.committed).toBe(true);
+      const attached = await attach;
+      expect(attached.liveness).toBe("warm");
+      await detachViewer(
+        { db, settings: localDeploymentSettings },
+        {
+          accountId,
+          workspaceId,
+          sandboxGroupId: created.sandboxGroupId,
+          viewerId: attached.viewerId,
+        },
+      );
+    } finally {
+      reads.mockRestore();
+      await attach.catch(() => undefined);
+    }
+    // The read that saw it warm started within one 100 ms poll of the commit
+    // (plus timer slack); a doubling backoff would have read it about 1 s late.
+    const observedAt = readStarts.find((startedAt) => startedAt >= committedAt);
+    expect(observedAt).toBeDefined();
+    expect(observedAt! - committedAt).toBeLessThanOrEqual(150);
+    // Before the commit it read at the quick interval, about every 100 ms.
+    expect(readsBeforeCommit).toBeGreaterThanOrEqual(12);
+  }, 60_000);
+
+  test("a file or terminal operation joining a starting box sees it ready within one quick poll", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "warming",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    const spawner = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
+      accountId,
+      workspaceId,
+      sandboxGroupId: created.sandboxGroupId,
+      kind: "turn",
+      holderId: "warming-turn",
+      subjectId: created.id,
+      backend: "local",
+      leaseTtlMs: 60_000,
+    });
+    expect(spawner.role).toBe("spawner");
+    // The operation path's wait, with its own intervals.
+    const waiting = waitWhileLeaseWarming(db, workspaceId, created.sandboxGroupId, {
+      timeoutMs: 30_000,
+      pollMs: WARMING_POLL_INTERVAL_MS,
+      maxPollMs: WARMING_POLL_MAX_INTERVAL_MS,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const committed = await commitWarmingToWarm(db, {
+      accountId,
+      workspaceId,
+      sandboxGroupId: created.sandboxGroupId,
+      expectedEpoch: spawner.lease.leaseEpoch,
+      instanceId: "ops-wait-box",
+      resumeBackendId: "unix_local",
+      resumeState: null,
+      leaseTtlMs: 60_000,
+    });
+    const committedAt = Date.now();
+    expect(committed.committed).toBe(true);
+    const seen = await waiting;
+    // Seen within one 250 ms poll of the commit (plus timer and read slack).
+    expect(Date.now() - committedAt).toBeLessThanOrEqual(300);
+    expect(seen?.liveness).toBe("warm");
+  }, 60_000);
+
+  test("an attach waiting on a box still starting stops when its request goes", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();
     const created = await createSession(db, {
@@ -1410,25 +1591,25 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     const session = await getSession(db, workspaceId, created.id);
     const request = new AbortController();
     const reads = spyOn(db, "transaction");
-    const startedAt = Date.now();
     const attach = attachViewer(
       { db, settings: localDeploymentSettings },
       { accountId, workspaceId, session: session!, waitSignal: request.signal },
     ).catch((error: unknown) => error);
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
     const readsWhileWaiting = reads.mock.calls.length;
+    const abortedAt = Date.now();
     request.abort(new Error("client went away"));
     const outcome = await attach;
-    const settledMs = Date.now() - startedAt;
+    const settledMs = Date.now() - abortedAt;
     await new Promise((resolve) => setTimeout(resolve, 300));
     const readsAfterAbort = reads.mock.calls.length;
     reads.mockRestore();
-    // Before: a read every 100 ms (about 25 in 2.5 s) that went on for the
-    // whole warming timeout after the request had gone.
-    expect(readsWhileWaiting).toBeLessThan(15);
+    // It was still waiting at the quick interval; before, those reads went on
+    // for the whole warming timeout after the request had gone.
+    expect(readsWhileWaiting).toBeGreaterThan(3);
     expect(outcome).toBeInstanceOf(Error);
     expect((outcome as Error).message).toBe("client went away");
-    expect(settledMs).toBeLessThan(4_000);
+    expect(settledMs).toBeLessThan(1_000);
     // The abort released the holder (one release transaction), then no reads.
     expect(readsAfterAbort - readsWhileWaiting).toBeLessThanOrEqual(2);
     expect((await readLease(db, workspaceId, created.sandboxGroupId))?.viewerHolders).toBe(0);
@@ -1453,12 +1634,12 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     expect(attached.viewerIdleDrainMs).toBe(1_800_000);
 
     // The heartbeat records the interaction the client reports.
-    const alive = await heartbeatViewer(
+    const alive = await heartbeatSessionViewer(
       { db, settings: idleSettings },
       {
         accountId,
         workspaceId,
-        sandboxGroupId,
+        sessionId,
         viewerId: attached.viewerId,
         expectedEpoch: attached.leaseEpoch,
         interactionAgeMs: 4_000,
@@ -1652,31 +1833,31 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
   test("a stale-epoch viewer heartbeat is rejected (the split-brain fence)", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();
-    const { sandboxGroupId, leaseEpoch, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const { leaseEpoch, sessionId } = await seedWarmBox(accountId, workspaceId);
     const session = await getSession(db, workspaceId, sessionId);
     const attached = await attachViewer(
       { db, settings: localDeploymentSettings },
       { accountId, workspaceId, session: session! },
     );
     // A heartbeat on the WRONG (superseded) epoch is rejected.
-    const stale = await heartbeatViewer(
+    const stale = await heartbeatSessionViewer(
       { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
-        sandboxGroupId,
+        sessionId,
         viewerId: attached.viewerId,
         expectedEpoch: leaseEpoch + 99,
       },
     );
     expect(stale).toBe(false);
     // A heartbeat on the CURRENT epoch succeeds.
-    const fresh = await heartbeatViewer(
+    const fresh = await heartbeatSessionViewer(
       { db, settings: localDeploymentSettings },
       {
         accountId,
         workspaceId,
-        sandboxGroupId,
+        sessionId,
         viewerId: attached.viewerId,
         expectedEpoch: attached.leaseEpoch,
       },

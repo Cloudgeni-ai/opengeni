@@ -769,10 +769,11 @@ async function channelAMachineAuthority(
 
 /** How often a direct operation that is still running reports itself. */
 const DIRECT_OPERATION_SLOW_REPORT_MS = 60_000;
-/** How soon a request that joined a box still starting first reads its lease;
- * later reads back off to {@link WARMING_POLL_MAX_INTERVAL_MS}. */
-const WARMING_POLL_INTERVAL_MS = 250;
-const WARMING_POLL_MAX_INTERVAL_MS = 1_000;
+/** How often a request that joined a box still starting reads its lease while
+ * most starts finish; after that quick window it reads every
+ * {@link WARMING_POLL_MAX_INTERVAL_MS}. */
+export const WARMING_POLL_INTERVAL_MS = 250;
+export const WARMING_POLL_MAX_INTERVAL_MS = 1_000;
 
 async function withChannelAOperation<T>(
   services: ChannelAServices,

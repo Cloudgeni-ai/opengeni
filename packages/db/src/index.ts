@@ -71967,8 +71967,8 @@ export async function readSandboxReducedSave(
 
 /**
  * Waits while a sandbox group's lease is warming, the spawner that won
- * cold->warming still bringing its box up, reading it first after `pollMs` and
- * then backing off (see {@link leaseWarmingPollDelayMs}) up to `maxPollMs`. Returns
+ * cold->warming still bringing its box up, reading it every `pollMs` while most
+ * starts finish and every `maxPollMs` after (see {@link leaseWarmingPollDelayMs}). Returns
  * the first read that is no longer warming (warm once the spawner commits,
  * cold or draining if its attempt ended, null if the lease is gone), or the
  * last read, still warming, once `timeoutMs` has passed. An abort of `signal`
@@ -71981,40 +71981,53 @@ export async function waitWhileLeaseWarming(
   options: {
     timeoutMs: number;
     pollMs: number;
-    /** The longest gap between reads; defaults to `pollMs` (no backoff). */
+    /** The gap between reads once the quick window has passed; defaults to
+     * `pollMs` (no backoff). */
     maxPollMs?: number | undefined;
     signal?: AbortSignal | undefined;
   },
 ): Promise<LeaseSnapshot | null> {
-  const deadline = Date.now() + options.timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + options.timeoutMs;
   let lease: LeaseSnapshot | null = null;
-  let reads = 0;
   do {
     await waitForSandboxTransition(
       Math.max(
         0,
         Math.min(
-          leaseWarmingPollDelayMs(reads, options.pollMs, options.maxPollMs ?? options.pollMs),
+          leaseWarmingPollDelayMs(
+            Date.now() - startedAt,
+            options.pollMs,
+            options.maxPollMs ?? options.pollMs,
+          ),
           deadline - Date.now(),
         ),
       ),
       options.signal,
       "sandbox warming wait cancelled",
     );
-    reads += 1;
     lease = await readLease(db, workspaceId, sandboxGroupId);
     if (lease?.liveness !== "warming") return lease;
   } while (Date.now() < deadline);
   return lease;
 }
 
+/** How long a wait on a starting box keeps reading its lease at the quick
+ * interval: past the p90 box start, so most starts are seen within one poll. */
+export const LEASE_WARMING_QUICK_POLL_WINDOW_MS = 10_000;
+
 /**
- * The wait before warming-lease read number `reads` (0-based): `pollMs`,
- * doubling per read up to `maxPollMs`. A box that starts quickly is seen
- * quickly; a long start does not read the lease several times a second.
+ * The wait before the next warming-lease read after waiting `waitedMs`:
+ * `pollMs` for the first {@link LEASE_WARMING_QUICK_POLL_WINDOW_MS}, where
+ * most starts finish, so a ready box is seen within one quick poll; then
+ * `maxPollMs`, so a long start does not read the lease several times a second.
  */
-export function leaseWarmingPollDelayMs(reads: number, pollMs: number, maxPollMs: number): number {
-  return Math.min(Math.max(pollMs, maxPollMs), pollMs * 2 ** Math.min(reads, 20));
+export function leaseWarmingPollDelayMs(
+  waitedMs: number,
+  pollMs: number,
+  maxPollMs: number,
+): number {
+  return waitedMs < LEASE_WARMING_QUICK_POLL_WINDOW_MS ? pollMs : Math.max(pollMs, maxPollMs);
 }
 
 // P4.2 — record the (re-)resolved desktop data-plane URL on an ALREADY-WARM
