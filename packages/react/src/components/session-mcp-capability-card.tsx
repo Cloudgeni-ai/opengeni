@@ -118,6 +118,9 @@ function ScopedCard({
   });
   const reconnecting = Boolean(reconnectConnectionId);
   const { item, personalOnly, busy, waiting, reconciling, connected, ownership, offHere } = flow;
+  // Until this viewer's state is known the card offers nothing: never a
+  // Connect or Reconnect for an account that may already be connected.
+  const pending = !flow.settled && !dialogOnly;
   // Your own login, off here or for a connector not set up here yet: one
   // click uses it here instead of signing in again. It comes first even where
   // others could use a shared connection; connecting one for everyone stays
@@ -256,7 +259,12 @@ function ScopedCard({
       icon={presentation?.icon}
       typeLabel={dialogSubtitle ?? (technical ? t("sessionMcpCapabilityCard.mcpServer") : "")}
       badge={technical ? t("sessionMcpCapabilityCard.mcpServer") : undefined}
-      description={hostDescription || rationale || introduction || item?.description || ""}
+      pending={pending}
+      description={
+        pending
+          ? t("sessionMcpCapabilityCard.checkingConnection")
+          : hostDescription || rationale || introduction || item?.description || ""
+      }
       clampDescription={!hostDescription && Boolean(rationale)}
       skill={false}
       expanded={flow.expanded}

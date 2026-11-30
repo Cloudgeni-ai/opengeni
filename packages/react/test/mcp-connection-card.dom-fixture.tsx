@@ -45,7 +45,8 @@ test("connection-only details finish without reading or mutating a session", asy
   const client = new Proxy(
     {
       listCapabilities: async () => ({ items: [item] }),
-      listConnections: async () => [connection],
+      // The card reads the viewer's account inventory, shared with the chat.
+      listOwnConnectionAccounts: async () => [connection],
       connectTransport: () => ({}),
     },
     {
@@ -779,12 +780,19 @@ test("personal setup reads sender accounts without conversation grants or consen
   const personal = {
     ...item,
     connectionRef: { providerDomain: "service.example", kind: "oauth2", subjectScope: "subject" },
+    tools: [{ kind: "mcp", id: "service" }],
   };
   const client = new Proxy(
     {
       listCapabilities: async () => ({ items: [personal] }),
       listOwnConnectionAccounts: async () => [{ ...connection, subjectId: "owner" }],
-      getSession: async () => ({ tools: [], toolPolicy: { mode: "explicit" } }),
+      getSession: async () => ({
+        tools: [],
+        firstPartyMcpTools: [],
+        toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+        toolPolicyVersion: 1,
+        effectiveToolPolicy: { effectiveIds: [], mandatoryIds: [], idsTruncated: false },
+      }),
       connectTransport: () => ({}),
     },
     {
@@ -1329,6 +1337,7 @@ function conversationClient(
   const client = {
     listCapabilities: async () => ({ items: [attached] }),
     listConnections: async () => options.connections ?? [connection],
+    listOwnConnectionAccounts: async () => options.connections ?? [connection],
     getSession: async () =>
       options.session ?? {
         tools: [],
@@ -2121,3 +2130,167 @@ for (const [name, options] of [
       await view.unmount();
     }
   });
+
+/** A chat with connected personal-account connectors whose reads answer only when let go. */
+function slowChatClient(ids: readonly string[]) {
+  const counts = { listCapabilities: 0, listOwnConnectionAccounts: 0, getSession: 0, other: 0 };
+  const gates: (() => void)[] = [];
+  const later = <T,>(value: T) =>
+    new Promise<T>((resolve) => {
+      gates.push(() => resolve(value));
+    });
+  const items = ids.map((id) => ({
+    ...item,
+    id,
+    name: `Service ${id}`,
+    mcpUrl: `https://${id}.example/mcp`,
+    providerDomain: `${id}.example`,
+    connectionRef: { providerDomain: `${id}.example`, kind: "oauth2", subjectScope: "subject" },
+    tools: [{ kind: "mcp", id }],
+  }));
+  const accounts = ids.map((id) => ({
+    ...connection,
+    id: `account-${id}`,
+    subjectId: "user:viewer",
+    providerDomain: `${id}.example`,
+    metadata: { mcpUrl: `https://${id}.example/mcp` },
+  }));
+  const session = defaultPolicySession([...ids]);
+  const target = {
+    listCapabilities: async () => {
+      counts.listCapabilities++;
+      return await later({ items });
+    },
+    listOwnConnectionAccounts: async () => {
+      counts.listOwnConnectionAccounts++;
+      return await later(accounts);
+    },
+    getSession: async () => {
+      counts.getSession++;
+      return await later(session);
+    },
+    connectTransport: () => ({}),
+  };
+  const client = new Proxy(target, {
+    get(object, key) {
+      if (key in object) return Reflect.get(object, key);
+      // Any other read (a per-card connection list) is a request the chat didn't need.
+      return async () => {
+        counts.other++;
+        return [];
+      };
+    },
+  }) as unknown as OpenGeniClient;
+  const release = async () => {
+    while (gates.length) gates.shift()!();
+    await flush();
+  };
+  return { client, counts, release };
+}
+
+function connectCardButtons() {
+  return [...document.querySelectorAll("button")]
+    .map((node) => node.textContent ?? "")
+    .filter((text) => /^(Connect|Reconnect|Use in this conversation)/.test(text));
+}
+
+test("a connected account's card never offers Connect or Reconnect while its state is still loading", async () => {
+  const h = slowChatClient(["eleven"]);
+  const offered: string[] = [];
+  const observer = new MutationObserver(() => offered.push(...connectCardButtons()));
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      reconnectConnectionId="account-eleven"
+      returnUrl="https://host.example/"
+    />,
+  );
+  try {
+    // The reads are still out: a quiet card, no action and no sign-in note.
+    expect(connectCardButtons()).toEqual([]);
+    expect(document.querySelector('[data-state="pending"]')?.textContent).toContain(
+      "Checking connection…",
+    );
+    expect(document.querySelector(".og-session-capability-note")).toBeNull();
+    await h.release();
+    expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
+    observer.takeRecords();
+    expect(offered).toEqual([]);
+  } finally {
+    observer.disconnect();
+    await view.unmount();
+  }
+});
+
+test("a chat with several connection cards reads each resource once, not once per card", async () => {
+  const ids = ["one", "two", "three", "four"];
+  const h = slowChatClient(ids);
+  const view = await renderComponent(
+    <>
+      {ids.map((id) => (
+        <McpConnectionCard
+          key={id}
+          client={h.client}
+          workspaceId="workspace"
+          sessionId="session"
+          capabilityId={id}
+          name={`Service ${id}`}
+          returnUrl="https://host.example/"
+        />
+      ))}
+    </>,
+  );
+  try {
+    await h.release();
+    expect(document.querySelectorAll('[data-state="complete"]').length).toBe(ids.length);
+    expect(h.counts).toEqual({
+      listCapabilities: 1,
+      listOwnConnectionAccounts: 1,
+      getSession: 1,
+      other: 0,
+    });
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a finished card drawn again shows Connected at once from the reads the client holds", async () => {
+  const { retainSharedQueries } = await import("../src/hooks/shared-query");
+  const h = slowChatClient(["eleven"]);
+  const stopRetaining = retainSharedQueries(h.client);
+  const card = (
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      reconnectConnectionId="account-eleven"
+      returnUrl="https://host.example/"
+    />
+  );
+  try {
+    const first = await renderComponent(card);
+    await h.release();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    await first.unmount();
+    // Scrolled away and back, or the chat opened again: the first paint is
+    // already the finished card, and nothing is offered while it rechecks.
+    const again = await renderComponent(card);
+    try {
+      expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
+      expect(connectCardButtons()).toEqual([]);
+      await h.release();
+      expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    } finally {
+      await again.unmount();
+    }
+  } finally {
+    stopRetaining();
+  }
+});

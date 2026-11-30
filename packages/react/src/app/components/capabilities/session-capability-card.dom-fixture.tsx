@@ -392,7 +392,7 @@ describe("conversation connection card", () => {
       expect(card?.querySelector("span")?.textContent).toBe("MCP server");
       // No catalog logo: the service's own site icon, then the monogram if it fails.
       const image = h.host.querySelector(".og-session-capability-logo img");
-      expect(image?.getAttribute("src")).toBe("https://googleapis.com/favicon.ico");
+      expect(image?.getAttribute("src")).toBe("https://searchconsole.googleapis.com/favicon.ico");
       expect(image?.getAttribute("referrerpolicy")).toBe("no-referrer");
       await act(async () => image!.dispatchEvent(new Event("error")));
       expect(h.host.querySelector(".og-session-capability-logo img")).toBeNull();
@@ -403,7 +403,8 @@ describe("conversation connection card", () => {
   });
 
   test("a server someone added by hand shows its service's logo, not its initials", async () => {
-    // As ElevenLabs' hosted MCP is added: no catalog logo, no provider domain.
+    // As ElevenLabs' hosted MCP is added: no catalog logo and no provider domain,
+    // only its server address; the chat request names just the API host.
     const added = CapabilityCatalogItem.parse({
       id: "mcp:elevenlabs-1a1lcxl",
       kind: "mcp",

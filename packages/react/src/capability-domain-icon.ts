@@ -9,54 +9,7 @@
  * monogram. Framework-neutral so every surface derives it the same way.
  */
 
-/**
- * Hosts shared by many unrelated tenants: the domain's own icon is the host's
- * brand, not the service's, so only the tenant's full host is used there.
- */
-const SHARED_HOST_SUFFIXES = [
-  "amazonaws.com",
-  "appspot.com",
-  "azurecontainerapps.io",
-  "azurewebsites.net",
-  "cloudfront.net",
-  "deno.dev",
-  "firebaseapp.com",
-  "fly.dev",
-  "github.io",
-  "glitch.me",
-  "herokuapp.com",
-  "modal.run",
-  "netlify.app",
-  "ngrok-free.app",
-  "ngrok.app",
-  "ngrok.io",
-  "onrender.com",
-  "pages.dev",
-  "railway.app",
-  "replit.app",
-  "run.app",
-  "supabase.co",
-  "trycloudflare.com",
-  "vercel.app",
-  "web.app",
-  "workers.dev",
-] as const;
-
-/** Second-level labels of country registries ("co.uk", "com.au"). */
-const COUNTRY_SECOND_LEVELS = new Set([
-  "ac",
-  "co",
-  "com",
-  "edu",
-  "gov",
-  "ltd",
-  "mil",
-  "net",
-  "ne",
-  "or",
-  "org",
-  "plc",
-]);
+import { registrableHostDomain, sharedHostingDomain } from "@opengeni/contracts/service-domains";
 
 /** Names that never belong to a public service (RFC 2606, RFC 6761, private use). */
 const NON_PUBLIC_TOP_LEVELS = new Set([
@@ -99,26 +52,26 @@ export function serviceIconSite(host: string): string | null {
   const labels = name.split(".");
   const top = labels.at(-1)!;
   if (/^\d+$/u.test(top) || NON_PUBLIC_TOP_LEVELS.has(top)) return null;
-  const shared = SHARED_HOST_SUFFIXES.find(
-    (suffix) => name === suffix || name.endsWith(`.${suffix}`),
-  );
+  const shared = sharedHostingDomain(name);
   if (shared) return name === shared ? null : name;
-  const keep =
-    labels.length >= 3 && top.length === 2 && COUNTRY_SECOND_LEVELS.has(labels.at(-2)!) ? 3 : 2;
-  const site = labels.slice(-keep).join(".");
+  const site = registrableHostDomain(name);
+  if (!site) return null;
   return RESERVED_EXAMPLE_DOMAINS.has(site) ? null : site;
 }
 
 /**
- * The service's site icon for a catalog row, by its provider domain or else
- * the host of its server address. Null when no public site is known.
+ * The service's site icon for a catalog row: the first of its provider domain
+ * and server addresses that names a public site. Null when no public site is known.
  */
 export function capabilityDomainIcon(item: {
   providerDomain?: string | null | undefined;
   mcpUrl?: string | null | undefined;
   endpointUrl?: string | null | undefined;
 }): string | null {
-  const host = hostOf(item.providerDomain) ?? hostOf(item.mcpUrl) ?? hostOf(item.endpointUrl);
-  const site = host ? serviceIconSite(host) : null;
-  return site ? `https://${site}/favicon.ico` : null;
+  for (const value of [item.providerDomain, item.mcpUrl, item.endpointUrl]) {
+    const host = hostOf(value);
+    const site = host ? serviceIconSite(host) : null;
+    if (site) return `https://${site}/favicon.ico`;
+  }
+  return null;
 }

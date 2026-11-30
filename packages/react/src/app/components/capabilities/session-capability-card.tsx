@@ -192,6 +192,11 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       />
     );
   }
+  // Until the chat's catalog has loaded, which card this is isn't known yet:
+  // a quiet card with no action, rather than a card that reads everything
+  // again on its own and may offer a step that isn't needed.
+  if (capability && context.workspaceMcpCatalogReady === false)
+    return <CheckingCapabilityCard name={capability.name} />;
   const resolved = context.workspaceCapabilityCatalog.find((entry) => entry.id === capability?.id);
   const grant = context.accessContext?.workspaceGrants.find(
     (entry) => entry.workspaceId === props.workspaceId,
@@ -266,6 +271,29 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       restoreFocus={registered?.restoreFocus ?? false}
       openSetup={registered?.open ?? false}
       onOpenedSetup={openedSetup}
+    />
+  );
+}
+
+const ignore = () => undefined;
+
+/** A connection card whose state isn't known yet: its name and a quiet line, no action. */
+function CheckingCapabilityCard({ name }: { name: string }) {
+  return (
+    <SessionCapabilityFrame
+      name={name}
+      subtitle=""
+      logo={null}
+      typeLabel=""
+      description={t("sessionMcpCapabilityCard.checkingConnection")}
+      skill={false}
+      expanded={false}
+      complete={false}
+      actionLabel=""
+      note=""
+      onOpen={ignore}
+      onClose={ignore}
+      pending
     />
   );
 }

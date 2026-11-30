@@ -34,8 +34,27 @@ export function capabilityCatalogLogo(
  * Passive catalogue identity, shared by embedded and console surfaces: the
  * catalogue's own mark, else the service's site icon (see
  * capability-domain-icon), so a well-known service never reads as two letters.
- * A row with a stored logo asset keeps that asset as its only image source.
+ * A row with a stored logo asset keeps that asset as its only image source,
+ * and a curated row with no logo source stays a monogram.
  */
 export function capabilityLogoFallback(item: LogoFallbackItem): string | null {
-  return capabilityCatalogLogo(item) ?? (item.logoAssetPath ? null : capabilityDomainIcon(item));
+  const own = capabilityCatalogLogo(item);
+  if (own) return own;
+  if (item.logoAssetPath || curatedWithoutLogo(item)) return null;
+  return capabilityDomainIcon(item);
+}
+
+/**
+ * A curated row whose overlay set `logoSourceUrl: null`: the catalog decided
+ * it has no fetchable mark, so the UI never guesses one either.
+ */
+function curatedWithoutLogo(item: LogoFallbackItem): boolean {
+  const metadata = item.metadata;
+  const curation = metadata?.curation;
+  return (
+    metadata?.logoSource === "generic_monogram" &&
+    typeof curation === "object" &&
+    curation !== null &&
+    (curation as { curated?: unknown }).curated === true
+  );
 }

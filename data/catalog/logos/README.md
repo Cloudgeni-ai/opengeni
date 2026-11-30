@@ -32,7 +32,8 @@ catalog, which is nominative use.
   catalog from vendoring or fetching a logo for that row. Use it when no
   reusable mark can be fetched, or when the product UI ships the mark itself,
   as it does for Gmail, Google Drive and Google Calendar today. That decision
-  belongs in the overlay, never here.
+  belongs in the overlay, never here. The product UI respects it too and never
+  substitutes a site icon for such a row.
 - The importer refuses an asset whose bytes no longer match its manifest digest,
   whose row moved to a different logo source, whose content type the
   catalog-asset route cannot serve, or, for SVG, that carries active content.

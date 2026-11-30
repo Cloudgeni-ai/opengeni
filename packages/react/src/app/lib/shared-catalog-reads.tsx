@@ -4,6 +4,16 @@
 import type { ConnectionMetadata } from "../types";
 import { fetchSharedQuery } from "../../hooks/shared-query";
 
+/** The shared-read key of `loadConnectionHealthAccounts`. */
+export function connectionHealthAccountsQueryKey(workspaceId: string) {
+  return ["connection-accounts", workspaceId, "include-inactive"] as const;
+}
+
+/** The shared-read key of `loadWorkspaceCapabilities`. */
+export function workspaceCapabilitiesQueryKey(workspaceId: string) {
+  return ["workspace-capabilities", workspaceId] as const;
+}
+
 /**
  * Read the account inventory `connectionHealth` takes: this workspace's shared
  * accounts and the caller's own accounts from every workspace, inactive ones
@@ -26,7 +36,7 @@ export async function loadConnectionHealthAccounts(
 ): Promise<ConnectionMetadata[]> {
   return await fetchSharedQuery(
     client,
-    ["connection-accounts", workspaceId, "include-inactive"],
+    connectionHealthAccountsQueryKey(workspaceId),
     async () => await client.listOwnConnectionAccounts(workspaceId, { includeInactive: true }),
     { fresh: options.reuseRecent !== true },
   );
@@ -45,7 +55,7 @@ export async function loadWorkspaceCapabilities<Catalog>(
 ): Promise<Catalog> {
   return await fetchSharedQuery(
     client,
-    ["workspace-capabilities", workspaceId],
+    workspaceCapabilitiesQueryKey(workspaceId),
     async () => await client.listCapabilities(workspaceId),
     { fresh: options.reuseRecent !== true },
   );

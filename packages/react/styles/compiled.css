@@ -13490,11 +13490,12 @@
 }
 :where(.og-root).og-session-capability-status,:where(.og-root) .og-session-capability-status {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
 }
 :where(.og-root).og-session-capability-status > svg,:where(.og-root) .og-session-capability-status > svg {
   flex-shrink: 0;
+  margin-top: 3px;
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child,:where(.og-root) .og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child {
   padding-bottom: 16px;
@@ -15039,11 +15040,12 @@
 }
 :where(.og-root).og-session-capability-status,:where(.og-root) .og-session-capability-status {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
 }
 :where(.og-root).og-session-capability-status > svg,:where(.og-root) .og-session-capability-status > svg {
   flex-shrink: 0;
+  margin-top: 3px;
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child,:where(.og-root) .og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child {
   padding-bottom: 16px;

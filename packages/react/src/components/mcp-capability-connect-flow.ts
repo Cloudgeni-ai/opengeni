@@ -13,14 +13,21 @@ import {
 import type { ChatClient } from "@opengeni/sdk";
 import {
   OpenGeniApiError,
+  type CapabilityCatalogResponse,
   type CapabilityCatalogItem,
+  type ChatSession,
   type ConnectionMetadata,
 } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AdminStepUpHandler } from "../admin-step-up";
+import {
+  connectionHealthAccountsQueryKey,
+  workspaceCapabilitiesQueryKey,
+} from "../app/lib/shared-catalog-reads";
 import { ConnectCardMessage, type CardStepUp } from "../connect-card-message";
 import { attemptHint, type ConnectWindowHost } from "../connect-window-host";
+import { fetchSharedQuery, peekSharedQuery, useSharedQuery } from "../hooks/shared-query";
 import { useConnect, type ConnectView } from "../hooks/use-connect";
 import { matchingActiveMcpConnections } from "../mcp-connection-status";
 import {
@@ -98,12 +105,107 @@ function personalOnlyService(item: Pick<CapabilityCatalogItem, "mcpUrl" | "endpo
   return !!url && PERSONAL_ONLY_MCP_URLS.has(url);
 }
 
+/** The chat a connect card reads whether the connector is already used in, shared by its cards. */
+export function connectCardSessionQueryKey(workspaceId: string, sessionId: string) {
+  return ["connect-card-session", workspaceId, sessionId] as const;
+}
+
+/** What an OAuth MCP card shows for this viewer: their account, and whether this chat uses it. */
+export type McpCardReading = {
+  /** One usable account of theirs (or the shared one) is connected. */
+  connected: boolean;
+  /** Their own login it could use here instead of a sign-in. */
+  ownLogin: ConnectionMetadata | null;
+  /** Connected and already used in this chat: nothing left to do. */
+  complete: boolean;
+};
+
+/**
+ * The card's state from the catalog entry, the viewer's account inventory
+ * (`loadConnectionHealthAccounts`: this workspace's shared accounts and their
+ * own from every workspace, lapsed ones included) and the chat. Null while
+ * something it depends on is unknown: the card then offers no action yet.
+ *
+ * `session` is null without a chat, undefined while the chat is unknown.
+ */
+export function mcpCardReading(
+  resolved: CapabilityCatalogItem,
+  accounts: readonly ConnectionMetadata[] | null,
+  session: ChatSession | null | undefined,
+  reconnectConnectionId: string | undefined,
+): McpCardReading | null {
+  let connected = false;
+  let ownLogin: ConnectionMetadata | null = null;
+  if (resolved.enabled && resolved.connectionRef) {
+    if (!accounts) return null;
+    const matches = matchingActiveMcpConnections(resolved, [...accounts]);
+    const usableHere = matches.filter((entry) => !ownLoginOffHere(entry));
+    // Asked to reconnect one account: another working account does not
+    // finish that, only this one working again does.
+    connected = reconnectConnectionId
+      ? usableHere.some((entry) => entry.id === reconnectConnectionId)
+      : usableHere.length === 1;
+    if (usableHere.length === 0) ownLogin = matches.find(ownLoginOffHere) ?? null;
+  } else if (
+    !resolved.enabled &&
+    !reconnectConnectionId &&
+    // A shared account it was set up with before stays its account: turning
+    // it on again connects that, not someone's own login.
+    (!resolved.connectionRef || resolved.connectionRef.subjectScope === "subject")
+  ) {
+    // Not set up here yet, but the person may already have their own login
+    // for it, turned on here or not. Only an offer: without the inventory the
+    // card signs in as usual.
+    ownLogin = ownLoginToUseHere(accounts ?? [], resolved.mcpUrl ?? resolved.endpointUrl);
+  }
+  if (connected && session === undefined) return null;
+  // Already used in this chat: read from the session the way adding it
+  // does, so a reload shows the same finished card.
+  const complete = connected && !!session && sessionUsesCapability(session, resolved);
+  return { connected, ownLogin, complete };
+}
+
+/**
+ * A finished card from reads this client already holds (another card, the
+ * chat's own reads, or a chat opened before), for the first paint. Only a
+ * finished reading is drawn before this card's own check: an action is never
+ * offered from remembered reads.
+ */
+function rememberedFinishedReading(
+  client: object,
+  workspaceId: string,
+  sessionId: string | undefined,
+  capabilityId: string,
+  reconnectConnectionId: string | undefined,
+): { item: CapabilityCatalogItem; reading: McpCardReading } | null {
+  if (!sessionId) return null;
+  const catalog = peekSharedQuery<CapabilityCatalogResponse>(
+    client,
+    workspaceCapabilitiesQueryKey(workspaceId),
+  )?.data;
+  const item = catalog?.items.find((entry) => entry.id === capabilityId);
+  if (!item || item.kind !== "mcp" || item.authKind !== "oauth2") return null;
+  const accounts =
+    peekSharedQuery<ConnectionMetadata[]>(client, connectionHealthAccountsQueryKey(workspaceId))
+      ?.data ?? null;
+  const session =
+    peekSharedQuery<ChatSession>(client, connectCardSessionQueryKey(workspaceId, sessionId))
+      ?.data ?? undefined;
+  const reading = mcpCardReading(item, accounts, session, reconnectConnectionId);
+  return reading?.complete ? { item, reading } : null;
+}
+
 /** The OAuth MCP connect card, as a renderer draws it. */
 export type McpCapabilityConnect = {
   controller: ConnectController;
   view: ConnectView;
   /** The live catalog entry, once read. */
   item: CapabilityCatalogItem | null;
+  /**
+   * The card knows this viewer's state. Until then it offers no action
+   * (never a Connect or Reconnect for an account that may be connected).
+   */
+  settled: boolean;
   personalOnly: boolean;
   expanded: boolean;
   complete: boolean;
@@ -212,14 +314,47 @@ export function useMcpCapabilityConnect({
     () => new ConnectController(client.connectTransport(), workspaceId),
   );
   const view = useConnect(controller);
-  const [item, setItem] = useState<CapabilityCatalogItem | null>(null);
+  // Every card in a chat (and the chat's own catalog and account reads) shares
+  // one read per resource in the client's shared reads: a chat with several
+  // cards sends no request per card, and a card that mounts again draws from
+  // what is already held while it checks.
+  const loadCatalog = useCallback(
+    async () => await client.listCapabilities(workspaceId),
+    [client, workspaceId],
+  );
+  const loadAccounts = useCallback(
+    async () => await client.listOwnConnectionAccounts(workspaceId, { includeInactive: true }),
+    [client, workspaceId],
+  );
+  const loadSession = useCallback(
+    async () => await client.getSession(workspaceId, sessionId!),
+    [client, workspaceId, sessionId],
+  );
+  useSharedQuery(client, workspaceCapabilitiesQueryKey(workspaceId), loadCatalog);
+  useSharedQuery(client, connectionHealthAccountsQueryKey(workspaceId), loadAccounts);
+  useSharedQuery(client, connectCardSessionQueryKey(workspaceId, sessionId ?? ""), loadSession, {
+    enabled: Boolean(sessionId),
+  });
+  const [remembered] = useState(() =>
+    dialogOnly
+      ? null
+      : rememberedFinishedReading(
+          client,
+          workspaceId,
+          sessionId,
+          capabilityId,
+          reconnectConnectionId,
+        ),
+  );
+  const [item, setItem] = useState<CapabilityCatalogItem | null>(remembered?.item ?? null);
+  const [settled, setSettled] = useState(remembered !== null);
   // Nobody else is in this workspace: there is no one to share with, so the
   // card connects the person's own account without asking.
   const [alone, setAlone] = useState(false);
   const personalOnly = configuredPersonalOnly || personalOnlyService(item) || alone;
   const [expanded, setExpanded] = useState(dialogOnly);
-  const [complete, setComplete] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const [complete, setComplete] = useState(remembered?.reading.complete ?? false);
+  const [connected, setConnected] = useState(remembered?.reading.connected ?? false);
   const [ownLogin, setOwnLogin] = useState<ConnectionMetadata | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [reconciling, setReconciling] = useState(false);
@@ -264,11 +399,31 @@ export function useMcpCapabilityConnect({
     if (attemptState && RESTART_STATES.includes(attemptState)) hints.forget(storageKey);
   }, [attemptState, hints, storageKey]);
 
-  async function load(active: () => boolean = current) {
+  /**
+   * Read the card's state. The first read on mount takes the shared reads in
+   * flight or a few seconds old; every read after an action reads afresh, so
+   * the other cards and the chat see the change too.
+   */
+  async function load(active: () => boolean = current, options: { fresh?: boolean } = {}) {
     const invocation = lifetime.current;
-    const [catalog, session] = await Promise.all([
-      client.listCapabilities(workspaceId),
-      sessionId ? client.getSession(workspaceId, sessionId) : Promise.resolve(null),
+    const fresh = options.fresh ?? true;
+    const [catalog, accounts, session] = await Promise.all([
+      fetchSharedQuery(client, workspaceCapabilitiesQueryKey(workspaceId), loadCatalog, { fresh }),
+      // Only needed for an account; its failure is decided below.
+      fetchSharedQuery(client, connectionHealthAccountsQueryKey(workspaceId), loadAccounts, {
+        fresh,
+      }).catch((failure: unknown) => ({ failure })),
+      sessionId
+        ? fetchSharedQuery(
+            client,
+            connectCardSessionQueryKey(workspaceId, sessionId),
+            // After an action, never join a chat read that started before it.
+            fresh
+              ? async () => await client.getSession(workspaceId, sessionId, { fresh })
+              : loadSession,
+            { fresh },
+          )
+        : Promise.resolve(null),
     ]);
     if (!invocation || invocation.signal.aborted || lifetime.current !== invocation || !active())
       return null;
@@ -288,6 +443,11 @@ export function useMcpCapabilityConnect({
     }
     if (!resolved || resolved.kind !== "mcp" || resolved.authKind !== "oauth2")
       throw new ConnectCardMessage(t("sessionMcpCapabilityCard.thisRecommendationIsNotAn"));
+    const inventory = Array.isArray(accounts) ? accounts : null;
+    // A connected connector's state needs the accounts; without them the
+    // card says it couldn't load rather than guessing either way.
+    if (!inventory && resolved.enabled && resolved.connectionRef)
+      throw (accounts as { failure: unknown }).failure;
     // Only a choice the card would otherwise ask about needs the workspace's people.
     const nobodyToShareWith =
       !resolved.connectionRef && !personalOnly && !personalOnlyService(resolved)
@@ -306,48 +466,15 @@ export function useMcpCapabilityConnect({
         resolved.metadata?.defaultConnectionOwnership === "personal")
     )
       setOwnership("personal");
-    let accountReady = false;
-    let ownLoginElsewhere: ConnectionMetadata | null = null;
-    if (resolved.enabled && resolved.connectionRef) {
-      const connections =
-        resolved.connectionRef.subjectScope === "subject"
-          ? await client.listOwnConnectionAccounts(workspaceId)
-          : await client.listConnections(workspaceId);
-      if (invocation.signal.aborted || lifetime.current !== invocation || !active()) return null;
-      const matches = matchingActiveMcpConnections(resolved, connections);
-      const usableHere = matches.filter((entry) => !ownLoginOffHere(entry));
-      // Asked to reconnect one account: another working account does not
-      // finish that, only this one working again does.
-      accountReady = reconnectConnectionId
-        ? usableHere.some((entry) => entry.id === reconnectConnectionId)
-        : usableHere.length === 1;
-      if (usableHere.length === 0) ownLoginElsewhere = matches.find(ownLoginOffHere) ?? null;
-    } else if (
-      !resolved.enabled &&
-      !reconnectConnectionId &&
-      // A shared account it was set up with before stays its account: turning
-      // it on again connects that, not someone's own login.
-      (!resolved.connectionRef || resolved.connectionRef.subjectScope === "subject")
-    ) {
-      // Not set up here yet, but the person may already have their own login
-      // for it, turned on here or not. The card offers it first, as theirs
-      // (each person's own account), without asking who can use it: they
-      // already chose to connect their own account. Connecting one for
-      // everyone stays a choice. Only an offer: if this read fails the card
-      // signs in as usual.
-      const accounts = await Promise.resolve()
-        .then(() => client.listOwnConnectionAccounts(workspaceId))
-        .catch((): ConnectionMetadata[] => []);
-      if (invocation.signal.aborted || lifetime.current !== invocation || !active()) return null;
-      ownLoginElsewhere = ownLoginToUseHere(accounts, resolved.mcpUrl ?? resolved.endpointUrl);
-      if (ownLoginElsewhere && !item && !resolved.connectionRef) setOwnership("personal");
-    }
-    if (invocation.signal.aborted || lifetime.current !== invocation || !active()) return null;
-    setConnected(accountReady);
-    setOwnLogin(ownLoginElsewhere);
-    // Already used in this chat: read from the session the way adding it
-    // does, so a reload shows the same finished card.
-    setComplete(accountReady && !!session && sessionUsesCapability(session, resolved));
+    const reading = mcpCardReading(resolved, inventory, session, reconnectConnectionId)!;
+    // Your own login is offered first, as yours, without asking who can use
+    // it; connecting one for everyone stays a choice.
+    if (reading.ownLogin && !resolved.enabled && !item && !resolved.connectionRef)
+      setOwnership("personal");
+    setConnected(reading.connected);
+    setOwnLogin(reading.ownLogin);
+    setComplete(reading.complete);
+    setSettled(true);
     return resolved;
   }
 
@@ -359,17 +486,20 @@ export function useMcpCapabilityConnect({
     // flight; that must not suppress the replacement mount's initialization.
     if (dialogOnly) setBusy(true);
     void (async () => {
-      await load();
+      await load(current, { fresh: false });
       if (abort.signal.aborted || !dialogOnly) return;
       await recoverSavedAttempt();
     })()
       .catch((failure) => {
-        if (!abort.signal.aborted)
+        if (!abort.signal.aborted) {
+          // A card that couldn't check says so; it never waits forever.
+          setSettled(true);
           setError(
             failure instanceof ConnectCardMessage
               ? failure.message
               : t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails"),
           );
+        }
       })
       .finally(() => {
         if (!abort.signal.aborted && dialogOnly) setBusy(false);
@@ -891,6 +1021,7 @@ export function useMcpCapabilityConnect({
     controller,
     view,
     item,
+    settled,
     personalOnly,
     expanded,
     complete,

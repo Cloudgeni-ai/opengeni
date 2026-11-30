@@ -5164,6 +5164,7 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.finishSigningInWithName":
     "Finish signing in with {name} in the opened window. This will close automatically when you’re connected.",
   "sessionMcpCapabilityCard.loadingConnectionDetails": "Loading connection details…",
+  "sessionMcpCapabilityCard.checkingConnection": "Checking connection…",
   "sessionMcpCapabilityCard.mcpServer": "MCP server",
   "sessionMcpCapabilityCard.moreThanOnePersonalAccount":
     "More than one personal account matches. Choose the account in connection settings before reconnecting.",

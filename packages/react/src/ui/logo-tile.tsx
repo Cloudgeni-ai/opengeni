@@ -211,6 +211,7 @@ function LogoImage({
       <img
         ref={measureIfLoaded}
         src={displayImageSrc(src)}
+        referrerPolicy="no-referrer"
         alt=""
         loading="lazy"
         decoding="async"

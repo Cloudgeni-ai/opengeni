@@ -382,7 +382,7 @@ function Line({
   lines,
 }: {
   children: ReactNode;
-  tone?: "body" | "muted" | "small" | "error" | "waiting";
+  tone?: "body" | "muted" | "small" | "error" | "waiting" | "done";
   icon?: NativeIconName | undefined;
   /**
    * `status` is announced politely (progress, outcomes); `alert` only for a
@@ -398,8 +398,11 @@ function Line({
       ? text.c["status-failed"]
       : tone === "waiting"
         ? text.c["status-waiting"]
-        : undefined;
-  const base = tone === "body" ? text.body : tone === "small" ? text.small : text.muted;
+        : tone === "done"
+          ? text.c["status-idle"]
+          : undefined;
+  const base =
+    tone === "body" || tone === "done" ? text.body : tone === "small" ? text.small : text.muted;
   const line = (
     <Text
       accessibilityRole={role === "alert" ? "alert" : undefined}
@@ -474,10 +477,9 @@ function CapabilityFrame({
             </LabelText>
             {subtitle ? <LabelText style={text.small}>{subtitle}</LabelText> : null}
           </View>
-          {complete ? <Icon scaleWithText name="check" size={18} color={c["status-idle"]} /> : null}
         </View>
         {complete ? (
-          <Line tone="body" role="status">
+          <Line tone="done" role="status" icon="check">
             {completeLabel ?? t("sessionCapabilityFrame.connected")}
           </Line>
         ) : description ? (
@@ -1242,10 +1244,16 @@ export function NativeMcpCapabilityCard({
       clampDescription={Boolean(rationale)}
       complete={flow.complete}
       note={
-        ownLoginQuestion ?? t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn")
+        !flow.settled
+          ? undefined
+          : (ownLoginQuestion ??
+            t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn"))
       }
     >
-      {flow.complete ? null : !flow.expanded && useOwnLoginHere ? (
+      {flow.complete ? null : !flow.settled && !flow.expanded ? (
+        // Until this person's state is known, no Connect or Reconnect.
+        <Line role="status">{t("sessionMcpCapabilityCard.checkingConnection")}</Line>
+      ) : !flow.expanded && useOwnLoginHere ? (
         <PrimaryAction
           label={t("sessionMcpCapabilityCard.useMyNameHere", { name: item.name })}
           busy={busy}

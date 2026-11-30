@@ -23,6 +23,29 @@ describe("a service's site icon", () => {
     expect(serviceIconSite("tickets-mcp.acme.workers.dev")).toBe("tickets-mcp.acme.workers.dev");
     expect(serviceIconSite("acme.vercel.app")).toBe("acme.vercel.app");
     expect(serviceIconSite("workers.dev")).toBeNull();
+    for (const host of [
+      "abc.lambda-url.us-east-1.on.aws",
+      "acme.azure-api.net",
+      "vm1.westeurope.cloudapp.azure.com",
+      "acme-mcp.hf.space",
+      "x1y2.ngrok-free.dev",
+      "raw.githubusercontent.com",
+      "acme.cloudfunctions.net",
+    ])
+      expect(serviceIconSite(host)).toBe(host);
+    expect(serviceIconSite("on.aws")).toBeNull();
+  });
+
+  test("falls through to the server address when the provider domain is not public", () => {
+    expect(
+      capabilityDomainIcon({
+        providerDomain: "mcp.corp.internal",
+        mcpUrl: "https://mcp.vendor.io/mcp",
+      }),
+    ).toBe("https://vendor.io/favicon.ico");
+    expect(
+      capabilityDomainIcon({ providerDomain: "nango:gmail", endpointUrl: "https://api.acme.dev" }),
+    ).toBe("https://acme.dev/favicon.ico");
   });
 
   test("is never derived for private, reserved or malformed addresses", () => {
@@ -76,5 +99,24 @@ describe("capability logo fallback", () => {
         logoAssetPath: "catalog-assets/logos/vendor.svg",
       }),
     ).toBeNull();
+  });
+
+  test("a curated row with no logo source stays a monogram", () => {
+    // A curated `logoSourceUrl: null`: the catalog decided there is no mark to fetch.
+    expect(
+      capabilityLogoFallback({
+        id: "mcp:curated",
+        providerDomain: "vendor.io",
+        metadata: { logoSource: "generic_monogram", curation: { curated: true } },
+      }),
+    ).toBeNull();
+    // An uncurated row whose upstream logo was a generated letter gets its site icon.
+    expect(
+      capabilityLogoFallback({
+        id: "mcp:placeholder",
+        providerDomain: "vendor.io",
+        metadata: { logoSource: "generic_monogram" },
+      }),
+    ).toBe("https://vendor.io/favicon.ico");
   });
 });
