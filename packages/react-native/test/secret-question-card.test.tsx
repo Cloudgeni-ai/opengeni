@@ -185,12 +185,15 @@ function secretQuestion(secret: HumanInputSecretSpec, id = "pw"): HumanInputQues
   };
 }
 
-async function renderCard(questions: HumanInputQuestion[]) {
+async function renderCard(
+  questions: HumanInputQuestion[],
+  secretSaveTargets?: SessionHumanInputRequest["secretSaveTargets"],
+) {
   inputs.clear();
   const submitted: SubmitHumanInputResponseRequest[] = [];
   const view = await renderComponent(
     <HumanInputCard
-      requests={[request(questions)]}
+      requests={[{ ...request(questions), ...(secretSaveTargets ? { secretSaveTargets } : {}) }]}
       onSubmit={async (_id, response) => {
         submitted.push(structuredClone(response));
       }}
@@ -257,16 +260,20 @@ function containsString(value: unknown, needle: string, seen = new Set<unknown>(
 }
 
 describe("native ask card: secret question", () => {
-  test("renders a secure, autofill-aware input with a 44pt show/hide toggle", async () => {
+  test("renders a secure input that never offers the app's own login, with a 44pt toggle", async () => {
     const { view, press } = await renderCard([
-      secretQuestion({ item: "GitHub", username: { prompt: "GitHub username", value: "octo" } }),
+      secretQuestion({
+        item: "GitHub",
+        website: "https://www.example.com/login",
+        username: { prompt: "GitHub username", value: "octo" },
+      }),
     ]);
     const password = inputs.get("secret-input-pw")!.props;
     expect(password).toMatchObject({
       secureTextEntry: true,
-      textContentType: "password",
-      autoComplete: "password",
-      importantForAutofill: "yes",
+      textContentType: "none",
+      autoComplete: "off",
+      importantForAutofill: "no",
       autoCorrect: false,
       autoCapitalize: "none",
       keyboardType: "default",
@@ -278,11 +285,13 @@ describe("native ask card: secret question", () => {
 
     const username = inputs.get("GitHub username")!.props;
     expect(username).toMatchObject({
-      textContentType: "username",
-      autoComplete: "username",
+      textContentType: "none",
+      autoComplete: "off",
+      importantForAutofill: "no",
       value: "octo",
     });
-    // Username comes before the password so the OS pairs them.
+    // The site line names whose login this is; username comes before the password.
+    expect(view.container.textContent).toContain("Your login for example.com");
     const order = [...view.container.querySelectorAll("input")].map((input) =>
       input.getAttribute("data-key"),
     );
@@ -370,16 +379,48 @@ describe("native ask card: secret question", () => {
     const { view, submitted, button, press, type } = await renderCard([
       secretQuestion({ item: "Deploy key", saveTo: "task", vault: "Deploys" }),
     ]);
-    expect(button("This task").getAttribute("data-checked")).toBe("true");
+    expect(button("This chat, Suggested").getAttribute("data-checked")).toBe("true");
     expect(button("Only me").getAttribute("data-checked")).toBeNull();
     expect(view.container.textContent).toContain("Saves to the Deploys vault");
-    await press("Workspace");
-    expect(button("Workspace").getAttribute("data-checked")).toBe("true");
+    expect(view.container.textContent).toContain(
+      "Only this chat and the agents it starts can use it.",
+    );
+    await press("Whole workspace");
+    expect(button("Whole workspace").getAttribute("data-checked")).toBe("true");
     expect(view.container.textContent).not.toContain("Saves to the Deploys vault");
     await type("secret-input-pw", "k");
     await press("Send answer");
     expect(submitted[0]).toMatchObject({
       secretAnswers: [{ questionId: "pw", value: "k", saveTo: "workspace" }],
+    });
+    await view.unmount();
+  });
+
+  test("Save to offers only the server's targets and keeps the request when allowed", async () => {
+    const { view, submitted, button, type, press } = await renderCard(
+      [secretQuestion({ item: "Example", saveTo: "task" })],
+      ["task", "workspace"],
+    );
+    expect(() => button("Only me")).toThrow();
+    expect(button("This chat, Suggested").getAttribute("data-checked")).toBe("true");
+    await type("secret-input-pw", "k");
+    await press("Send answer");
+    expect(submitted[0]).toMatchObject({
+      secretAnswers: [{ questionId: "pw", value: "k", saveTo: "task" }],
+    });
+    await view.unmount();
+  });
+
+  test("a request the person may not write falls back to the allowed target", async () => {
+    const { view, submitted, type, press } = await renderCard(
+      [secretQuestion({ item: "Example", saveTo: "user" })],
+      ["task"],
+    );
+    expect(view.container.textContent).toContain("This chat · Only this chat");
+    await type("secret-input-pw", "k");
+    await press("Send answer");
+    expect(submitted[0]).toMatchObject({
+      secretAnswers: [{ questionId: "pw", value: "k", saveTo: "task" }],
     });
     await view.unmount();
   });

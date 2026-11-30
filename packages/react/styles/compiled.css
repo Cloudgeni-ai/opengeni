@@ -2550,9 +2550,6 @@
 :where(.og-root).min-w-\[9rem\],:where(.og-root) .min-w-\[9rem\] {
     min-width: 9rem;
   }
-:where(.og-root).min-w-\[10rem\],:where(.og-root) .min-w-\[10rem\] {
-    min-width: 10rem;
-  }
 :where(.og-root).min-w-\[11rem\],:where(.og-root) .min-w-\[11rem\] {
     min-width: 11rem;
   }
