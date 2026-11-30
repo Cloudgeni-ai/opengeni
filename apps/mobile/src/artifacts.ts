@@ -143,10 +143,17 @@ export function nativeViewPath(
  */
 export const NATIVE_FILE_VIEW_READY = "opengeni.native-file-view.ready";
 
-/** Whether a web view message is the file view's readiness. */
-export function isNativeFileViewReady(data: string): boolean {
+/**
+ * Whether a web view message is the file view's readiness, from the console
+ * page itself (a sandboxed page in its frame reports another origin).
+ */
+export function isNativeFileViewReady(
+  baseUrl: string,
+  message: { url: string; data: string },
+): boolean {
   try {
-    return (JSON.parse(data) as { type?: unknown } | null)?.type === NATIVE_FILE_VIEW_READY;
+    if (new URL(message.url).origin !== new URL(baseUrl).origin) return false;
+    return (JSON.parse(message.data) as { type?: unknown } | null)?.type === NATIVE_FILE_VIEW_READY;
   } catch {
     return false;
   }

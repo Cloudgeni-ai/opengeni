@@ -21,7 +21,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { WebView } from "react-native-webview";
+import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import { downloadArtifact } from "@/artifact-download";
@@ -407,8 +407,8 @@ function Problem({
   );
 }
 
-/** How long after loading the file view has to say it is there. */
-const FILE_VIEW_READY_GRACE_MS = 10_000;
+/** How long after the page loads the file view has to say it is there (its code loads after). */
+const FILE_VIEW_READY_GRACE_MS = 20_000;
 
 /**
  * A Site, editor or HTML file: the web app's chromeless page, signed in from
@@ -471,17 +471,27 @@ function WebPageView({
             return false;
           }}
           onLoadEnd={() => {
-            setPainted(true);
-            if (!onPageMissingRef.current || pageReady.current || readyTimer.current) return;
+            // A file view shows once it says it is there, so an old server's
+            // not-found page never flashes before the fallback.
+            if (!onPageMissingRef.current) {
+              setPainted(true);
+              return;
+            }
+            if (pageReady.current || readyTimer.current) return;
             readyTimer.current = setTimeout(() => {
               if (!pageReady.current) onPageMissingRef.current?.();
             }, FILE_VIEW_READY_GRACE_MS);
           }}
-          onMessage={(event) => {
-            if (!isNativeFileViewReady(event.nativeEvent.data)) return;
-            pageReady.current = true;
-            clearTimeout(readyTimer.current);
-          }}
+          {...(onPageMissing
+            ? {
+                onMessage: (event: WebViewMessageEvent) => {
+                  if (!isNativeFileViewReady(account.baseUrl, event.nativeEvent)) return;
+                  pageReady.current = true;
+                  clearTimeout(readyTimer.current);
+                  setPainted(true);
+                },
+              }
+            : {})}
           onError={() => setFailedLoad(true)}
           style={{ flex: 1, backgroundColor: theme.colors.bg, opacity: painted ? 1 : 0 }}
         />

@@ -171,8 +171,8 @@ export default function RetainedHtmlPreview({
       <div hidden={view === "source"} className={fill ? "h-full" : undefined}>
         <ArtifactLabelsProvider labels={pageLabels}>
           <ArtifactSandbox
-            title={title}
-            // Full screen names the file, so a page can't pass for the console.
+            // Full screen names the saved file (not chat text), so a page can't pass for the console.
+            title={filename ?? title}
             showTitle={fullScreen}
             showLiveStatus={false}
             showFullScreen={!fill}

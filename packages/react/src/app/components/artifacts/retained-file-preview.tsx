@@ -391,10 +391,12 @@ function InlineArtifactBody({
           return;
         }
         // Legacy binary publications need their authorized saved filename, not
-        // model-authored alt text, to share the panel's media classification.
+        // model-authored alt text, to share the panel's media classification;
+        // a page needs it to name itself in full screen.
+        const essence = mediaTypeEssence(artifact.contentType);
         const file =
           artifact.kind === "file" &&
-          mediaTypeEssence(artifact.contentType) === "application/octet-stream"
+          (essence === "application/octet-stream" || essence === "text/html")
             ? await client.getFile(workspaceId, artifactId).catch(() => null)
             : null;
         if (active)

@@ -229,12 +229,21 @@ test("Sites and editors show in the web app's chromeless pages; images and files
 });
 
 test("the web file view's readiness message is recognised, nothing else is", () => {
-  expect(isNativeFileViewReady(JSON.stringify({ type: "opengeni.native-file-view.ready" }))).toBe(
-    true,
-  );
-  expect(isNativeFileViewReady(JSON.stringify({ type: "opengeni.site.ready" }))).toBe(false);
-  expect(isNativeFileViewReady("null")).toBe(false);
-  expect(isNativeFileViewReady("not json")).toBe(false);
+  const base = "https://app.example";
+  const page = "https://app.example/native-view/workspaces/w/artifacts/files/f";
+  const ready = JSON.stringify({ type: "opengeni.native-file-view.ready" });
+  expect(isNativeFileViewReady(base, { url: page, data: ready })).toBe(true);
+  // A sandboxed page can reach the bridge on Android; it is another origin.
+  expect(isNativeFileViewReady(base, { url: "null", data: ready })).toBe(false);
+  expect(isNativeFileViewReady(base, { url: "https://frames.example/x", data: ready })).toBe(false);
+  expect(
+    isNativeFileViewReady(base, {
+      url: page,
+      data: JSON.stringify({ type: "opengeni.site.ready" }),
+    }),
+  ).toBe(false);
+  expect(isNativeFileViewReady(base, { url: page, data: "null" })).toBe(false);
+  expect(isNativeFileViewReady(base, { url: page, data: "not json" })).toBe(false);
 });
 
 test("the viewer's page stays on the deployment; other addresses open outside", () => {

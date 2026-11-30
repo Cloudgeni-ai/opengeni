@@ -364,6 +364,25 @@ test("an HTML file embedded in chat renders its page inline", async () => {
   expectSandboxedPage(container.querySelector("iframe"));
   expect(container.querySelector("iframe")!.getAttribute("style")).toContain("height: 300px");
   expect(container.querySelector("a[data-router-link]")?.textContent).toContain("Open Deck");
+  // Full screen names the saved file, not the chat's alt text.
+  client.getFile.mockResolvedValueOnce({ id, workspaceId, filename: "entra-sso.html" });
+  await act(async () => root.render(<></>));
+  await act(async () =>
+    root.render(<InlineChatArtifact workspaceId={workspaceId} artifactId={id} alt="Deck" />),
+  );
+  const reload = container.querySelector<HTMLButtonElement>("button");
+  if (reload && !container.querySelector("iframe")) await act(async () => reload.click());
+  await waitForPreview(() =>
+    expect(container.querySelector('button[aria-label="Open page full screen"]')).not.toBeNull(),
+  );
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Open page full screen"]')!
+      .click(),
+  );
+  const toolbar = container.querySelector("[data-artifact-toolbar]")!;
+  expect(toolbar.textContent).toContain("entra-sso.html");
+  expect(toolbar.textContent).not.toContain("Deck");
 });
 
 test("on a console with a frame host, the page renders there, never in a srcdoc", async () => {
