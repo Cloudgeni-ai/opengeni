@@ -1,10 +1,12 @@
 import { fontStyle, Icon, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import * as Haptics from "expo-haptics";
 import { usePathname } from "expo-router";
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import {
+  AccessibilityInfo,
   BackHandler,
   Dimensions,
+  Keyboard,
   Platform,
   Pressable,
   StyleSheet,
@@ -28,6 +30,7 @@ import {
   drawerProgressFromDrag,
   drawerSettlesOpen,
 } from "@/sessions-drawer-model";
+import { createDrawerStore } from "@/sessions-drawer-store";
 import { SessionsMenu } from "@/sessions-menu";
 import { AppThemeProvider } from "@/theme";
 
@@ -48,22 +51,7 @@ const panelWidth: SharedValue<number> = makeMutable(
   drawerPanelWidth(Dimensions.get("window").width),
 );
 
-type DrawerState = {
-  /** Mounted and shown (open, opening or being dragged). */
-  visible: boolean;
-  refresh: number;
-  focusSearch: number;
-};
-let state: DrawerState = { visible: false, refresh: 0, focusSearch: 0 };
-const listeners = new Set<() => void>();
-function update(next: Partial<DrawerState>) {
-  state = { ...state, ...next };
-  for (const listener of listeners) listener();
-}
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+const store = createDrawerStore();
 
 /** Sheets that open over the drawer and come back to it. */
 const OPENS_OVER_DRAWER = new Set(["/workspaces", "/add-account"]);
@@ -88,22 +76,42 @@ function settle(open: boolean, velocity = 0) {
 }
 
 function show() {
-  if (!state.visible) update({ visible: true, refresh: state.refresh + 1 });
+  Keyboard.dismiss();
+  store.show();
 }
 function hide() {
-  if (progress.value === 0 && state.visible) update({ visible: false });
+  if (progress.value === 0) store.hide();
 }
 
 /** Opens the chats menu; with `search` it opens ready to type. */
 export function openSessionsDrawer(options: { search?: boolean } = {}): void {
   show();
-  if (options.search) update({ focusSearch: state.focusSearch + 1 });
+  if (options.search) store.requestSearch();
   settle(true);
 }
 
 export function closeSessionsDrawer(): void {
-  if (!state.visible) return;
+  if (!store.get().visible) return;
   settle(false);
+}
+
+/** Whether the drawer is shown. */
+export function useSessionsDrawerVisible(): boolean {
+  return useSyncExternalStore(store.subscribe, () => store.get().visible);
+}
+
+/** Wraps the app's navigator so screen readers skip it while the drawer is shown. */
+export function SessionsDrawerBackdrop(props: { children: ReactNode }) {
+  const hidden = useSessionsDrawerVisible();
+  return (
+    <View
+      style={{ flex: 1 }}
+      accessibilityElementsHidden={hidden}
+      importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
+    >
+      {props.children}
+    </View>
+  );
 }
 
 function haptic() {
@@ -166,7 +174,7 @@ function drawerCloseSwipe() {
 
 /** The drawer itself; render once, after the app's navigator, so it covers its header. */
 export function SessionsDrawerHost() {
-  const drawer = useSyncExternalStore(subscribe, () => state);
+  const drawer = useSyncExternalStore(store.subscribe, store.get);
   const closeSwipe = useMemo(drawerCloseSwipe, []);
   const { width } = useWindowDimensions();
   useEffect(() => {
@@ -205,7 +213,11 @@ export function SessionsDrawerHost() {
   return (
     <AppThemeProvider>
       <GestureDetector gesture={closeSwipe}>
-        <View style={StyleSheet.absoluteFill}>
+        <View
+          style={StyleSheet.absoluteFill}
+          accessibilityViewIsModal
+          onAccessibilityEscape={closeSessionsDrawer}
+        >
           <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: "#000" }, scrim]}>
             <Pressable
               accessibilityRole="button"
@@ -229,10 +241,16 @@ function DrawerPanel(props: {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const insets = useSafeAreaInsets();
+  // Screen readers start on the drawer's title.
+  const title = useRef<Text>(null);
+  useEffect(() => {
+    const handle = setTimeout(() => {
+      if (title.current) AccessibilityInfo.sendAccessibilityEvent(title.current, "focus");
+    }, 50);
+    return () => clearTimeout(handle);
+  }, []);
   return (
     <Animated.View
-      accessibilityViewIsModal
-      onAccessibilityEscape={closeSessionsDrawer}
       style={[
         {
           position: "absolute",
@@ -261,6 +279,7 @@ function DrawerPanel(props: {
             }}
           >
             <Text
+              ref={title}
               accessibilityRole="header"
               style={{
                 ...fontStyle(theme, 600),

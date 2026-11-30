@@ -16,7 +16,7 @@ import { AppLinkRouting } from "@/app-link-routing";
 import { FeedbackHost } from "@/feedback/host";
 import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
-import { SessionsDrawerHost } from "@/sessions-drawer";
+import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
 import { NotificationRouting } from "@/notifications";
 import { canOpenLabRoutes } from "@/store-review";
 
@@ -65,84 +65,86 @@ export default function RootLayout() {
                         <NotificationRouting />
                         <AppLinkRouting />
                         <FeedbackHost />
-                        <Stack screenOptions={{ headerShown: true }}>
-                          <Stack.Screen name="index" options={{ title: "Opengeni" }} />
-                          <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
-                            <Stack.Screen name="lab" />
-                            <Stack.Screen name="lab-call" />
-                            <Stack.Screen name="lab-meeting" />
-                            <Stack.Screen name="lab-app-review" />
-                          </Stack.Protected>
-                          {/* The chats menu opens as a drawer (SessionsDrawerHost); this
+                        <SessionsDrawerBackdrop>
+                          <Stack screenOptions={{ headerShown: true }}>
+                            <Stack.Screen name="index" options={{ title: "Opengeni" }} />
+                            <Stack.Protected guard={canOpenLabRoutes(__DEV__)}>
+                              <Stack.Screen name="lab" />
+                              <Stack.Screen name="lab-call" />
+                              <Stack.Screen name="lab-meeting" />
+                              <Stack.Screen name="lab-app-review" />
+                            </Stack.Protected>
+                            {/* The chats menu opens as a drawer (SessionsDrawerHost); this
                     page is for links straight to it, and leaves with the back swipe. */}
-                          <Stack.Screen name="sessions" options={{ title: "Sessions" }} />
-                          <Stack.Screen
-                            name="inbox"
-                            options={{ title: "Inbox", animation: "none" }}
-                          />
-                          {/* The bottom bar's places sit above Home and swap in place, like
+                            <Stack.Screen name="sessions" options={{ title: "Sessions" }} />
+                            <Stack.Screen
+                              name="inbox"
+                              options={{ title: "Inbox", animation: "none" }}
+                            />
+                            {/* The bottom bar's places sit above Home and swap in place, like
                     tabs, so they appear without a slide. */}
-                          <Stack.Screen
-                            name="artifacts"
-                            options={{ title: "Artifacts", animation: "none" }}
-                          />
-                          <Stack.Screen name="artifact/[id]" options={{ title: "" }} />
-                          <Stack.Screen
-                            name="meetings"
-                            options={{ title: "Meetings", animation: "none" }}
-                          />
-                          <Stack.Screen name="meeting/[id]" options={{ title: "" }} />
-                          <Stack.Screen name="automations" options={{ title: "Automations" }} />
-                          <Stack.Screen name="automation/[id]" options={{ title: "" }} />
-                          <Stack.Screen
-                            name="automation-new"
-                            // A page sheet like Feedback: it opens with the keyboard up, and
-                            // a detented form sheet fights the keyboard over the layout.
-                            options={{ headerShown: false, presentation: "modal" }}
-                          />
-                          <Stack.Screen name="session/[id]" options={{ title: "" }} />
-                          <Stack.Screen name="settings" options={{ title: "Settings" }} />
-                          <Stack.Screen name="ai-providers" options={{ title: "AI providers" }} />
-                          <Stack.Screen
-                            name="delete-account"
-                            options={{ title: "Delete account" }}
-                          />
-                          <Stack.Screen
-                            name="voice-command"
-                            // A page sheet, like a new automation: it opens with the keyboard up.
-                            options={{ headerShown: false, presentation: "modal" }}
-                          />
-                          <Stack.Screen name="wake-phrase" options={{ title: "" }} />
-                          <Stack.Screen
-                            name="workspaces"
-                            options={{
-                              title: "Workspaces",
-                              headerShown: false,
-                              presentation: "formSheet",
-                              sheetAllowedDetents: [0.55, 1],
-                              sheetGrabberVisible: true,
-                            }}
-                          />
-                          <Stack.Screen
-                            name="add-account"
-                            // One sign-in sheet at a time: pushing it again goes to the open one.
-                            dangerouslySingular
-                            options={{ headerShown: false, presentation: "modal" }}
-                          />
-                          <Stack.Screen name="call" options={{ headerShown: false }} />
-                          <Stack.Screen
-                            name="feedback"
-                            options={{ headerShown: false, presentation: "modal" }}
-                          />
-                          <Stack.Screen
-                            name="open"
-                            options={{
-                              headerShown: false,
-                              animation: "none",
-                              presentation: "transparentModal",
-                            }}
-                          />
-                        </Stack>
+                            <Stack.Screen
+                              name="artifacts"
+                              options={{ title: "Artifacts", animation: "none" }}
+                            />
+                            <Stack.Screen name="artifact/[id]" options={{ title: "" }} />
+                            <Stack.Screen
+                              name="meetings"
+                              options={{ title: "Meetings", animation: "none" }}
+                            />
+                            <Stack.Screen name="meeting/[id]" options={{ title: "" }} />
+                            <Stack.Screen name="automations" options={{ title: "Automations" }} />
+                            <Stack.Screen name="automation/[id]" options={{ title: "" }} />
+                            <Stack.Screen
+                              name="automation-new"
+                              // A page sheet like Feedback: it opens with the keyboard up, and
+                              // a detented form sheet fights the keyboard over the layout.
+                              options={{ headerShown: false, presentation: "modal" }}
+                            />
+                            <Stack.Screen name="session/[id]" options={{ title: "" }} />
+                            <Stack.Screen name="settings" options={{ title: "Settings" }} />
+                            <Stack.Screen name="ai-providers" options={{ title: "AI providers" }} />
+                            <Stack.Screen
+                              name="delete-account"
+                              options={{ title: "Delete account" }}
+                            />
+                            <Stack.Screen
+                              name="voice-command"
+                              // A page sheet, like a new automation: it opens with the keyboard up.
+                              options={{ headerShown: false, presentation: "modal" }}
+                            />
+                            <Stack.Screen name="wake-phrase" options={{ title: "" }} />
+                            <Stack.Screen
+                              name="workspaces"
+                              options={{
+                                title: "Workspaces",
+                                headerShown: false,
+                                presentation: "formSheet",
+                                sheetAllowedDetents: [0.55, 1],
+                                sheetGrabberVisible: true,
+                              }}
+                            />
+                            <Stack.Screen
+                              name="add-account"
+                              // One sign-in sheet at a time: pushing it again goes to the open one.
+                              dangerouslySingular
+                              options={{ headerShown: false, presentation: "modal" }}
+                            />
+                            <Stack.Screen name="call" options={{ headerShown: false }} />
+                            <Stack.Screen
+                              name="feedback"
+                              options={{ headerShown: false, presentation: "modal" }}
+                            />
+                            <Stack.Screen
+                              name="open"
+                              options={{
+                                headerShown: false,
+                                animation: "none",
+                                presentation: "transparentModal",
+                              }}
+                            />
+                          </Stack>
+                        </SessionsDrawerBackdrop>
                         {/* After the navigator, so the drawer covers its header. */}
                         <SessionsDrawerHost />
                       </CallProvider>

@@ -5,10 +5,10 @@ import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reani
 /**
  * The keyboard's live frame, from a source the host trusts to follow it on
  * every frame, including while it is dragged down by an interactive dismissal
- * (for example react-native-keyboard-controller's
- * `useReanimatedKeyboardAnimation`, negated). Without one, the composer reads
- * Reanimated's `useAnimatedKeyboard`, which on iOS 26 only reports where the
- * keyboard ends up.
+ * (for example a shared value written from react-native-keyboard-controller's
+ * `useKeyboardHandler` in `onMove`, `onInteractive` and `onEnd`). Without one,
+ * the composer reads Reanimated's `useAnimatedKeyboard`, which on iOS 26 only
+ * reports where the keyboard ends up.
  */
 export type NativeKeyboardFrame = {
   /** How many points the keyboard covers, measured up from the window's bottom. */
@@ -16,6 +16,14 @@ export type NativeKeyboardFrame = {
 };
 
 const KeyboardFrameContext = createContext<NativeKeyboardFrame | null>(null);
+
+/** True inside a column that already clears the keyboard (`KeyboardLiftColumn` with a frame). */
+const KeyboardLiftedContext = createContext(false);
+
+/** Whether an ancestor column already lifts its content above the keyboard. */
+export function useKeyboardLifted(): boolean {
+  return useContext(KeyboardLiftedContext);
+}
 
 /**
  * Gives the session screen and composers a live keyboard frame. With it, the
@@ -104,5 +112,9 @@ function LiftedColumn({
       }) - restingBottom,
     ),
   }));
-  return <Animated.View {...viewProps} style={[style, lift]} />;
+  return (
+    <KeyboardLiftedContext.Provider value={true}>
+      <Animated.View {...viewProps} style={[style, lift]} />
+    </KeyboardLiftedContext.Provider>
+  );
 }

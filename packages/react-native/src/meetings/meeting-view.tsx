@@ -43,7 +43,14 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { BottomSheet, Button, fontStyle, Icon, useNativeTimelineTheme } from "../timeline";
+import {
+  BottomSheet,
+  BottomSheetScrollView,
+  Button,
+  fontStyle,
+  Icon,
+  useNativeTimelineTheme,
+} from "../timeline";
 import { useTextFieldSelectionColors } from "../timeline/theme";
 import { meetingDateLabel } from "./phone-text";
 import { isCapturing, useMeetingRecorder } from "./recorder";
@@ -1039,7 +1046,7 @@ function SpeakerSheet(props: {
       onClose={props.onClose}
       accessibilityLabel={msg("native.meetings.meetingView.nameSpeaker")}
     >
-      <ScrollView
+      <BottomSheetScrollView
         keyboardShouldPersistTaps="handled"
         style={{ flexGrow: 0 }}
         contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12 }}
@@ -1173,7 +1180,7 @@ function SpeakerSheet(props: {
           </View>
         ) : null}
         {saving ? <ActivityIndicator style={{ marginTop: 8 }} color={c["fg-muted"]} /> : null}
-      </ScrollView>
+      </BottomSheetScrollView>
     </BottomSheet>
   );
 }

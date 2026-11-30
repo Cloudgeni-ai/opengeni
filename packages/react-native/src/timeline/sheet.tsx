@@ -85,7 +85,8 @@ export const BottomSheetScrollView = forwardRef<ComponentRef<typeof ScrollView>,
         }}
         onScroll={(event) => {
           offset.current = event.nativeEvent.contentOffset.y;
-          props.onScroll?.(event);
+          // An `Animated.event` object is not callable here.
+          if (typeof props.onScroll === "function") props.onScroll(event);
         }}
       />
     );
@@ -174,7 +175,8 @@ export function BottomSheet(props: {
         else
           Animated.spring(drag, {
             toValue: 0,
-            velocity: gesture.vy,
+            // The gesture reports px/ms; the spring takes px/s.
+            velocity: gesture.vy * 1000,
             useNativeDriver: true,
             bounciness: 0,
           }).start();

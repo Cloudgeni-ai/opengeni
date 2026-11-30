@@ -32,7 +32,11 @@ function attribute(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** Passes the frame's report to the app; nothing else, from nowhere else. */
+/**
+ * Passes the frame's paint report to the app, rebuilt from checked fields.
+ * On Android the WebView's bridge is reachable from every frame, so the app
+ * still validates each message (`sitePreviewPainted`).
+ */
 export const SITE_PREVIEW_FORWARD_SCRIPT = [
   `(()=>{"use strict";const f=document.getElementById("page"),N=window.ReactNativeWebView;`,
   `addEventListener("message",(e)=>{if(!f||e.source!==f.contentWindow)return;const d=e.data;`,

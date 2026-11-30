@@ -4,18 +4,42 @@ import {
 } from "@opengeni/react-native/timeline";
 import { useMemo, type ReactNode } from "react";
 import { Platform } from "react-native";
-import { KeyboardProvider, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
-import { useDerivedValue } from "react-native-reanimated";
+import {
+  KeyboardProvider,
+  useKeyboardHandler,
+  type KeyboardHandler,
+} from "react-native-keyboard-controller";
+import { useSharedValue } from "react-native-reanimated";
 
-/** Points the keyboard covers, from keyboard-controller's height (negative while it is up). */
-export function keyboardCoverFromControllerHeight(height: number): number {
-  "worklet";
-  return Math.max(0, -height);
+/**
+ * Writes the keyboard's covered height on every frame it moves: each frame
+ * of a show or hide (`onMove`), each frame of a swipe that drags it down the
+ * conversation (`onInteractive`), and where it settles (`onEnd`). Nothing is
+ * written when it starts moving, since that event already carries the end
+ * height and the composer would jump there.
+ */
+export function keyboardFrameHandler(height: {
+  value: number;
+}): Required<Pick<KeyboardHandler, "onMove" | "onInteractive" | "onEnd">> {
+  return {
+    onMove: (event) => {
+      "worklet";
+      height.value = Math.max(0, event.height);
+    },
+    onInteractive: (event) => {
+      "worklet";
+      height.value = Math.max(0, event.height);
+    },
+    onEnd: (event) => {
+      "worklet";
+      height.value = Math.max(0, event.height);
+    },
+  };
 }
 
 /**
  * The keyboard's live frame for the chat and new-chat composers. On iOS,
- * keyboard-controller follows the keyboard on every frame, including while a
+ * keyboard-controller reports the keyboard on every frame, including while a
  * swipe down the conversation drags it away (keyboardDismissMode
  * "interactive"); Reanimated's own keyboard observer only reports where the
  * keyboard ends up on iOS 26, which left the composer floating mid-screen.
@@ -31,8 +55,8 @@ export function AppKeyboardProvider({ children }: { children: ReactNode }) {
 }
 
 function LiveKeyboardFrame({ children }: { children: ReactNode }) {
-  const { height } = useReanimatedKeyboardAnimation();
-  const covered = useDerivedValue(() => keyboardCoverFromControllerHeight(height.value));
-  const frame = useMemo<NativeKeyboardFrame>(() => ({ height: covered }), [covered]);
+  const height = useSharedValue(0);
+  useKeyboardHandler(keyboardFrameHandler(height), []);
+  const frame = useMemo<NativeKeyboardFrame>(() => ({ height }), [height]);
   return <NativeKeyboardFrameProvider value={frame}>{children}</NativeKeyboardFrameProvider>;
 }

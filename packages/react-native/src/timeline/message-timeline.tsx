@@ -135,6 +135,7 @@ import {
 import { LabelText } from "./label-text";
 import { MessageFooter, nativeClockTime } from "./message-footer";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
+import { useKeyboardLifted } from "./keyboard-frame";
 
 /** Room kept above a focused card field, so its label and card stay in view. */
 const INLINE_INPUT_CONTEXT_PX = 96;
@@ -307,6 +308,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // content (the composer floats over the timeline, so it does not shrink),
   // and no floating buttons over the card.
   const [inlineInput, setInlineInput] = useState<{ keyboard: number } | null>(null);
+  // Inside a column that already rises with the keyboard, that room is there.
+  const keyboardLifted = useKeyboardLifted();
   const inlineNode = useRef<InlineInputNode | null>(null);
   // Expanded outer turn headers, for the pinned copy (web: sticky in its section).
   const stickyHeaders = useRef(new Map<string, StickyWorkHeader>()).current;
@@ -771,7 +774,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                         Math.max(
                           0,
                           (props.contentInsetBottom ?? 24) - (props.overlayInsetBottom ?? 0),
-                        ) + (inlineInput?.keyboard ?? 0),
+                        ) + (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
                       gap: ROW_GAP_PX,
                       flexGrow: 1,
                     }}
