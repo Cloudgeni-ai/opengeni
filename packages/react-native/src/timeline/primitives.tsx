@@ -65,11 +65,10 @@ const TITLE_LINE_HEIGHT = 20;
 export function Chip({ chip }: { chip: DisclosureChip }) {
   const theme = useNativeTimelineTheme();
   const scaled = useTextScale();
-  // At accessibility sizes the chip reads in the regular face: the mono face
-  // is far wider there, so a status word split mid-word even on its own line.
-  const wrapping = useTextLayoutKey() === "accessibility";
+  // Mono at every size, like the web chip. At accessibility sizes the row
+  // gives the chip its full width, so a status word fits on one line.
   const text: TextStyle = {
-    ...fontStyle(theme, 400, wrapping ? "sans" : "mono"),
+    ...fontStyle(theme, 400, "mono"),
     fontSize: theme.size.xs,
     lineHeight: theme.size.xs + 2,
     color: chip.tone === "bad" ? theme.colors["status-failed"] : theme.colors["fg-subtle"],
