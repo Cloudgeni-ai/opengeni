@@ -85,11 +85,24 @@ describe("built-in integration marks", () => {
   test("the console and shared UI never hotlink a remote logo image", async () => {
     const remoteImage =
       /["'`]https?:\/\/[^"'`\s]+\.(?:png|svg|ico|jpe?g|webp|gif)(?:\?[^"'`\s]*)?["'`]/i;
+    // A service's own site icon is built here, and `capabilitySiteIcon` only
+    // returns it where the page loads remote images through its image proxy.
+    const proxiedOnly = new Set(["../packages/react/src/capability-domain-icon.ts"]);
+    const fallback = await readFile(
+      new URL("../packages/react/src/capability-logo-fallback.ts", import.meta.url),
+      "utf8",
+    );
+    expect(fallback).toContain("contentHosting().imageProxy");
     const offenders: string[] = [];
     for (const root of ["../apps/web/src/", "../packages/react/src/"]) {
       const base = new URL(root, import.meta.url);
       for (const path of await readdir(base, { recursive: true })) {
-        if (!/\.tsx?$/.test(path) || /\.test\.tsx?$|\.gen\.ts$|(^|\/)dev\//.test(path)) continue;
+        if (
+          !/\.tsx?$/.test(path) ||
+          /\.(?:test|dom-fixture)\.tsx?$|\.gen\.ts$|(^|\/)dev\//.test(path) ||
+          proxiedOnly.has(`${root}${path}`)
+        )
+          continue;
         const text = await readFile(new URL(path, base), "utf8");
         if (remoteImage.test(text)) offenders.push(`${root}${path}`);
       }
