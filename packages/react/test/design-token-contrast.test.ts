@@ -30,6 +30,18 @@ function contrast(first: string, second: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** Composites `top` at `alpha` over the opaque `bottom`, as sRGB hex. */
+function over(top: string, alpha: number, bottom: string): string {
+  return `#${[1, 3, 5]
+    .map((index) => {
+      const mixed =
+        Number.parseInt(top.slice(index, index + 2), 16) * alpha +
+        Number.parseInt(bottom.slice(index, index + 2), 16) * (1 - alpha);
+      return Math.round(mixed).toString(16).padStart(2, "0");
+    })
+    .join("")}`;
+}
+
 const themes = { dark: block(":root"), light: block(".og-light") };
 
 const spec = {
@@ -83,6 +95,17 @@ for (const [name, values] of Object.entries(themes)) {
 
     test("the solid primary reads clearly", () => {
       expect(contrast(read("primary-fg"), read("primary"))).toBeGreaterThanOrEqual(7);
+    });
+
+    // The workspace switcher's initial (ScopeSwitcherTrigger): `text-brand` on
+    // `bg-brand-strong/25`, inside the `bg-surface-2/50` trigger on the rail
+    // (`hover:bg-surface-2` when pointed at). Axe cannot judge one-letter text,
+    // so live acceptance measures it by hand and fails it below 4.5:1.
+    test("the workspace mark's initial meets WCAG AA, resting and hovered", () => {
+      for (const trigger of [over(read("surface-2"), 0.5, read("bg")), read("surface-2")]) {
+        const ground = over(read("accent-deep"), 0.25, trigger);
+        expect([trigger, contrast(read("accent"), ground) >= 4.5]).toEqual([trigger, true]);
+      }
     });
 
     test("titles, body and subtle text are distinct steps", () => {

@@ -62,7 +62,7 @@ export const STOCK_COLOR_TOKENS: Readonly<Record<string, readonly [string, strin
   "--og-color-fg-label": ["#e3e3e3", "#2e2e2e"],
   "--og-color-fg-muted": ["#a6a6a6", "#525252"],
   "--og-color-fg-subtle": ["#8c8c8c", "#6b6b6b"],
-  "--og-color-accent": ["#c4c4c4", "#545454"],
+  "--og-color-accent": ["#c4c4c4", "#515151"],
   "--og-color-accent-strong": ["#dcdcdc", "#383838"],
   "--og-color-accent-deep": ["#d5d5d5", "#383838"],
   "--og-color-accent-fg": ["#171717", "#ffffff"],

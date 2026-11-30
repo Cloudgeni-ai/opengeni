@@ -285,7 +285,9 @@
   --og-color-fg-muted: #525252;
   --og-color-fg-subtle: #6b6b6b;
 
-  --og-color-accent: #545454;
+  /* #515151, not #545454: the workspace mark's initial sits on a 25% accent-deep
+     tint over the rail and needs 4.5:1 there, resting and hovered. */
+  --og-color-accent: #515151;
   --og-color-accent-strong: #383838;
   --og-color-accent-deep: #383838;
   --og-color-accent-fg: #ffffff;
