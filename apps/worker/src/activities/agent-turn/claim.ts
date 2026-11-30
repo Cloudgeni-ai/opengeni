@@ -364,41 +364,71 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // the exact live attempt fence. Legacy policy installation stays below.
   // Join every scope before failure handling so no policy operation outlives
   // preparation. No transaction-local RLS scopes overlap on one connection.
-  const [loadedSession, mcpSettings, preparedPolicy, trigger] = await Promise.allSettled([
-    measureTurnStartupPhase(
+  // Two reads depend on one of these only, so each starts when its input
+  // resolves: provider credentials on the capability settings, and the
+  // human-input and intervention resumes on the trigger. Each failure is
+  // still raised at its original position below, after every earlier one.
+  let sessionReadFailed = false;
+  const sessionRead = measureTurnStartupPhase(
+    observability,
+    {
+      phase: "claim_session_read",
+      provider: "unresolved",
+      backend: turn.sandboxBackend,
+    },
+    () => requireSession(db, input.workspaceId, input.sessionId),
+  );
+  void sessionRead.catch(() => {
+    sessionReadFailed = true;
+  });
+  const capabilitiesRead = measureTurnStartupPhase(
+    observability,
+    {
+      phase: "claim_capability_settings",
+      provider: "unresolved",
+      backend: turn.sandboxBackend,
+    },
+    () =>
+      settingsWithEnabledCapabilityMcpServers(db, input.workspaceId, deploymentCatalogSettings, {
+        accountId: input.accountId,
+        ...(credentialSubjectId
+          ? { subjectId: credentialSubjectId }
+          : {
+              personalConnectionDelegations: turn.personalConnectionDelegations,
+            }),
+        onResolvedApiIntegrations: (integrations) => {
+          installedApiIntegrations = integrations;
+        },
+        onResolvedCapabilityServers: (servers) => {
+          for (const server of servers)
+            if (server.category) capabilityServerCategories.set(server.id, server.category);
+        },
+        codexApps: codexAppsDesignationRead,
+      }),
+  );
+  const providerRead = capabilitiesRead.then((mcpSettings) => {
+    // The claim already fails with the session error; skip the credentials.
+    if (sessionReadFailed) return null;
+    // Read the active-credential flag once for the runtime capability overlay.
+    // Accepted billing/provider identity comes from the turn policy below,
+    // never from this mutable health snapshot.
+    // Shared-core placement decides accepted-turn availability; the catalog
+    // overlay is installed for every turn model.
+    return measureTurnStartupPhase(
       observability,
-      {
-        phase: "claim_session_read",
-        provider: "unresolved",
-        backend: turn.sandboxBackend,
-      },
-      () => requireSession(db, input.workspaceId, input.sessionId),
-    ),
-    measureTurnStartupPhase(
-      observability,
-      {
-        phase: "claim_capability_settings",
-        provider: "unresolved",
-        backend: turn.sandboxBackend,
-      },
+      { phase: "claim_provider_settings", provider: "unresolved", backend: turn.sandboxBackend },
       () =>
-        settingsWithEnabledCapabilityMcpServers(db, input.workspaceId, deploymentCatalogSettings, {
+        settingsWithModelProviderCredentials(db, {
           accountId: input.accountId,
-          ...(credentialSubjectId
-            ? { subjectId: credentialSubjectId }
-            : {
-                personalConnectionDelegations: turn.personalConnectionDelegations,
-              }),
-          onResolvedApiIntegrations: (integrations) => {
-            installedApiIntegrations = integrations;
-          },
-          onResolvedCapabilityServers: (servers) => {
-            for (const server of servers)
-              if (server.category) capabilityServerCategories.set(server.id, server.category);
-          },
-          codexApps: codexAppsDesignationRead,
+          workspaceId: input.workspaceId,
+          settings: mcpSettings,
+          productModelId:
+            claimedPolicy.kind === "valid" ? claimedPolicy.policy.productModelId : turn.model,
+          codexSubscriptionActive: mcpSettings.codexSubscriptionEnabled,
         }),
-    ),
+    );
+  });
+  const policyRead =
     claimedPolicy.kind === "valid"
       ? installOrReadTurnExecutionPolicyForAttempt(db, {
           accountId: input.accountId,
@@ -409,40 +439,52 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           attemptId: input.attemptId,
           policyForAbsent: claimedPolicy.policy,
         })
-      : Promise.resolve(null),
-    getSessionEvent(db, input.workspaceId, turn.triggerEventId),
-  ]).then(([sessionRead, capabilitiesRead, policyRead, triggerRead]) => {
-    if (sessionRead.status === "rejected") throw sessionRead.reason;
-    if (capabilitiesRead.status === "rejected") throw capabilitiesRead.reason;
-    if (policyRead.status === "rejected") throw policyRead.reason;
-    if (triggerRead.status === "rejected") throw triggerRead.reason;
-    return [
-      sessionRead.value,
-      capabilitiesRead.value,
-      policyRead.value,
-      triggerRead.value,
-    ] as const;
+      : Promise.resolve(null);
+  const triggerRead = getSessionEvent(db, input.workspaceId, turn.triggerEventId);
+  const resumeReads = triggerRead.then(async (event) => {
+    if (!event) return null;
+    const humanInputResume = await getHumanInputResumeForEvent(
+      db,
+      input.workspaceId,
+      input.sessionId,
+      event,
+    );
+    const interactionInterventionResume = await getInteractionInterventionResumeForEvent(
+      db,
+      input.workspaceId,
+      input.sessionId,
+      event,
+    );
+    return { humanInputResume, interactionInterventionResume };
   });
+  // The capability settings reach the claim only through provider settings.
+  const [loadedSession, , preparedPolicy, trigger, providerSettingsRead, resumeRead] =
+    await Promise.allSettled([
+      sessionRead,
+      capabilitiesRead,
+      policyRead,
+      triggerRead,
+      providerRead,
+      resumeReads,
+    ]).then(([session, capabilities, policy, triggerEvent, provider, resumes]) => {
+      if (session.status === "rejected") throw session.reason;
+      if (capabilities.status === "rejected") throw capabilities.reason;
+      if (policy.status === "rejected") throw policy.reason;
+      if (triggerEvent.status === "rejected") throw triggerEvent.reason;
+      return [
+        session.value,
+        capabilities.value,
+        policy.value,
+        triggerEvent.value,
+        provider,
+        resumes,
+      ] as const;
+    });
   let session = loadedSession;
-  // Read the active-credential flag once for the runtime capability overlay.
-  // Accepted billing/provider identity comes from the turn policy below,
-  // never from this mutable health snapshot.
-  // Shared-core placement decides accepted-turn availability; the catalog
-  // overlay is installed for every turn model.
-  const codexSubscriptionActive = mcpSettings.codexSubscriptionEnabled;
-  let capabilitySettings = await measureTurnStartupPhase(
-    observability,
-    { phase: "claim_provider_settings", provider: "unresolved", backend: turn.sandboxBackend },
-    () =>
-      settingsWithModelProviderCredentials(db, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        settings: mcpSettings,
-        productModelId:
-          claimedPolicy.kind === "valid" ? claimedPolicy.policy.productModelId : turn.model,
-        codexSubscriptionActive,
-      }),
-  );
+  if (providerSettingsRead.status === "rejected") throw providerSettingsRead.reason;
+  // Started once the capability settings resolved and the session read had
+  // not failed; both succeeded to reach here.
+  let capabilitySettings = providerSettingsRead.value!;
   // Reuse the exact core designation already resolved above.
   const codexAppsDesignation = capabilitySettings.codexConnectedAppsEnabled
     ? await codexAppsDesignationRead
@@ -593,18 +635,8 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     throw new Error(`Trigger event not found: ${attempt.triggerEventId}`);
   }
   if (trigger.type === "user.message") linkCurrentSpanToAdmission(trigger.id);
-  const humanInputResume = await getHumanInputResumeForEvent(
-    db,
-    input.workspaceId,
-    input.sessionId,
-    trigger,
-  );
-  const interactionInterventionResume = await getInteractionInterventionResumeForEvent(
-    db,
-    input.workspaceId,
-    input.sessionId,
-    trigger,
-  );
+  if (resumeRead.status === "rejected") throw resumeRead.reason;
+  const { humanInputResume, interactionInterventionResume } = resumeRead.value!;
   attempt.triggerType = trigger.type;
   const attachPendingUpdatesAfterOpenSuffix = async (): Promise<boolean> => {
     const attached = await claimSessionWorkForAttempt(db, input.workspaceId, {

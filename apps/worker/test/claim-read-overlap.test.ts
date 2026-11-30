@@ -37,7 +37,7 @@ function productionReads() {
             id?.type === "Identifier" &&
             [
               "session",
-              "mcpSettings",
+              "capabilitySettings",
               "installedApiIntegrations",
               "credentialSubjectId",
               "fileAuthoritySubjectId",
@@ -59,10 +59,21 @@ function productionReads() {
     `return (async () => {
     const observability = {};
     const claimedPolicy = ports.claimedPolicy ?? { kind: "absent" };
-    const { requireSession, settingsWithEnabledCapabilityMcpServers, credentialSubjectIdForTurnInitiator, measureTurnStartupPhase, afterReads, getSessionEvent, installOrReadTurnExecutionPolicyForAttempt } = ports;
+    const {
+      requireSession,
+      settingsWithEnabledCapabilityMcpServers,
+      credentialSubjectIdForTurnInitiator,
+      measureTurnStartupPhase,
+      afterReads,
+      getSessionEvent,
+      installOrReadTurnExecutionPolicyForAttempt,
+      settingsWithModelProviderCredentials = async (_db, { settings }) => settings,
+      getHumanInputResumeForEvent = async () => null,
+      getInteractionInterventionResumeForEvent = async () => null,
+    } = ports;
     ${code}
     await afterReads();
-    return { session, mcpSettings, installedApiIntegrations, credentialSubjectId, fileAuthoritySubjectId };
+    return { session, capabilitySettings, installedApiIntegrations, credentialSubjectId, fileAuthoritySubjectId };
   })();`,
   ) as (...args: unknown[]) => Promise<Record<string, unknown>>;
 }
@@ -151,7 +162,7 @@ for (const subject of ["human", null]) {
         f.reads[1 - first]!.resolve(`value-${1 - first}`);
         expect(await f.running).toEqual({
           session: "value-0",
-          mcpSettings: "value-1",
+          capabilitySettings: "value-1",
           installedApiIntegrations: f.integrations,
           credentialSubjectId: subject,
           fileAuthoritySubjectId: "file-owner",
@@ -310,8 +321,13 @@ const flush = async () => {
 };
 
 for (const first of [0, 1]) {
-  test(`full claim holds ownership first and joins both reads before credential gate; completion=${first}`, async () => {
+  test(`full claim holds ownership first, starts the credential gate on capabilities, joins both reads; completion=${first}`, async () => {
     const f = actualClaimFixture();
+    let settled = false;
+    void f.running.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
     try {
       await flush();
       expect(f.calls).toEqual([]);
@@ -320,7 +336,10 @@ for (const first of [0, 1]) {
       expect(f.calls).toEqual(["session", "capabilities"]);
       f.reads[first]!.resolve(first ? f.settings : {});
       await flush();
-      expect(f.calls).not.toContain("credential_gate");
+      // Provider credentials need only the capability settings.
+      expect(f.calls.includes("credential_gate")).toBe(first === 1);
+      // The claim still waits for the session read before it fails.
+      expect(settled).toBe(false);
       f.reads[1 - first]!.resolve(first ? {} : f.settings);
       await expect(f.running).rejects.toBe(f.stop);
       expect(f.calls).toEqual(["session", "capabilities", "credential_gate"]);
@@ -419,4 +438,130 @@ test("accepted-policy fence and trigger overlap both reads; every scope joins on
     for (const read of reads) read.resolve({});
     await running;
   }
+});
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("injected round-trip delays: provider credentials overlap the session read", async () => {
+  // One round trip each. Joined first, the provider read added its own delay
+  // after the slower session read (150 + 100 ms); started on the capability
+  // settings, it finishes inside it (max(150, 50 + 100) ms).
+  const events: string[] = [];
+  const ports = {
+    measureTurnStartupPhase,
+    credentialSubjectIdForTurnInitiator: () => "human",
+    requireSession: async () => {
+      await sleep(150);
+      events.push("session_done");
+      return { id: "session" };
+    },
+    settingsWithEnabledCapabilityMcpServers: async () => {
+      await sleep(50);
+      return { marker: "capabilities", codexSubscriptionEnabled: false };
+    },
+    settingsWithModelProviderCredentials: async (_db: unknown, input: { settings: object }) => {
+      events.push("provider_start");
+      await sleep(100);
+      return { ...input.settings, marker: "provider" };
+    },
+    getSessionEvent: async () => ({ id: "trigger", type: "user.message", payload: {} }),
+    afterReads: () => undefined,
+  };
+  const started = performance.now();
+  const result = await productionReads()(
+    ports,
+    {},
+    { workspaceId: "w", sessionId: "s" },
+    {
+      sandboxBackend: "none",
+      triggerEventId: "trigger",
+    },
+    {},
+  );
+  const elapsedMs = performance.now() - started;
+  console.info(`claim reads with injected delays: ${elapsedMs.toFixed(0)} ms (serial 250 ms)`);
+  expect(result.capabilitySettings).toEqual({
+    marker: "provider",
+    codexSubscriptionEnabled: false,
+  });
+  expect(events.indexOf("provider_start")).toBeLessThan(events.indexOf("session_done"));
+  expect(elapsedMs).toBeLessThan(220);
+});
+
+test("resume reads start on the trigger; their failure waits for its original position", async () => {
+  const session = deferred();
+  const calls: string[] = [];
+  const failure = new Error("resume read failed");
+  const ports = {
+    measureTurnStartupPhase,
+    credentialSubjectIdForTurnInitiator: () => "human",
+    requireSession: () => session.promise,
+    settingsWithEnabledCapabilityMcpServers: async () => ({}),
+    getSessionEvent: async () => ({
+      id: "trigger",
+      type: "user.humanInputResponse",
+      payload: { requestId: "request" },
+    }),
+    getHumanInputResumeForEvent: async () => {
+      calls.push("human_input_resume");
+      throw failure;
+    },
+    getInteractionInterventionResumeForEvent: async () => {
+      calls.push("intervention_resume");
+      return null;
+    },
+    afterReads: () => undefined,
+  };
+  const running = productionReads()(
+    ports,
+    {},
+    { workspaceId: "w", sessionId: "s" },
+    {
+      sandboxBackend: "none",
+      triggerEventId: "trigger",
+    },
+    {},
+  );
+  await flush();
+  expect(calls).toEqual(["human_input_resume"]);
+  session.resolve({ id: "session" });
+  // The joined reads succeed; the claim raises the resume failure only after
+  // its policy, serving-attempt and trigger checks, where it always did.
+  expect(await running).toMatchObject({ session: { id: "session" } });
+});
+
+test("provider credential failure keeps its precedence after the four joined reads", async () => {
+  const sessionFailure = new Error("session read failed");
+  const providerFailure = new Error("provider read failed");
+  const base = {
+    measureTurnStartupPhase,
+    credentialSubjectIdForTurnInitiator: () => "human",
+    settingsWithEnabledCapabilityMcpServers: async () => ({}),
+    settingsWithModelProviderCredentials: async () => {
+      throw providerFailure;
+    },
+    getSessionEvent: async () => null,
+    afterReads: () => undefined,
+  };
+  const run = (ports: object) =>
+    productionReads()(
+      ports,
+      {},
+      { workspaceId: "w", sessionId: "s" },
+      {
+        sandboxBackend: "none",
+        triggerEventId: "trigger",
+      },
+      {},
+    ).catch((error: unknown) => error);
+  expect(
+    await run({
+      ...base,
+      requireSession: async () => {
+        await sleep(20);
+        throw sessionFailure;
+      },
+    }),
+  ).toBe(sessionFailure);
+  expect(await run({ ...base, requireSession: async () => ({}) })).toBe(providerFailure);
 });

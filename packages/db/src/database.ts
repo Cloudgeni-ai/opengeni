@@ -310,7 +310,117 @@ export type CreateDbOptions = {
    * LISTEN connection; defaults to a console line.
    */
   onCredentialEvent?: DatabaseCredentialEventListener;
+  /**
+   * Content-free pool diagnostics: each physical connection the pool opens
+   * (login included) and each top-level transaction's admission (waiting for
+   * a free connection, opening one if needed, and BEGIN). Unset → none.
+   */
+  poolObserver?: DatabasePoolObserver;
+  /**
+   * Keep this many connections open between bursts: the pool pings them before
+   * the idle timeout closes them. A new backend plans every statement against a
+   * cold catalog cache, which costs a single-row read under RLS about ten
+   * times its warm duration; a pool whose work arrives less often than the idle
+   * timeout otherwise pays that on nearly every burst. Capped at `max`; the
+   * connection lifetime still recycles them. Unset or 0 → none.
+   */
+  warmConnections?: number;
 };
+
+export type DatabasePoolObservation =
+  | { kind: "connection_opened"; durationMs: number }
+  | {
+      kind: "transaction_admission";
+      outcome: "completed" | "failed";
+      durationMs: number;
+    };
+export type DatabasePoolObserver = (observation: DatabasePoolObservation) => void;
+
+function observePool(observer: DatabasePoolObserver, observation: DatabasePoolObservation) {
+  try {
+    observer(observation);
+  } catch {
+    // Diagnostics must not replace database results or the original error.
+  }
+}
+
+/** Time each top-level BEGIN from the call to its callback's entry. */
+function observingPoolAdmission<T extends postgres.Sql>(
+  client: T,
+  observer: DatabasePoolObserver,
+): T {
+  return new Proxy(client, {
+    get(base, property) {
+      const value = Reflect.get(base, property) as unknown;
+      if (property !== "begin" || typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        const started = performance.now();
+        let admitted = false;
+        const tracked = args.map((arg) =>
+          typeof arg === "function"
+            ? (scoped: unknown) => {
+                if (!admitted) {
+                  admitted = true;
+                  observePool(observer, {
+                    kind: "transaction_admission",
+                    outcome: "completed",
+                    durationMs: performance.now() - started,
+                  });
+                }
+                return (arg as (scoped: unknown) => unknown)(scoped);
+              }
+            : arg,
+        );
+        const pending = (value as (...args: unknown[]) => Promise<unknown>).apply(base, tracked);
+        void Promise.resolve(pending).catch(() => {
+          if (admitted) return;
+          admitted = true;
+          observePool(observer, {
+            kind: "transaction_admission",
+            outcome: "failed",
+            durationMs: performance.now() - started,
+          });
+        });
+        return pending;
+      };
+    },
+  });
+}
+
+/** Ping interval that keeps a connection inside the idle timeout. */
+export function warmDatabaseConnectionIntervalMs(idleTimeoutSeconds: number): number {
+  if (idleTimeoutSeconds === 0) return 60_000;
+  return Math.min(60_000, Math.max(1_000, (idleTimeoutSeconds * 1_000) / 2));
+}
+
+/**
+ * Ping `count` connections at once, so each goes to its own connection: the
+ * pool hands a query to an idle connection or opens one while under `max`, and
+ * reuses the most recently idle connection first, so the warm ones are the
+ * ones the next burst gets.
+ */
+function keepDatabaseConnectionsWarm(
+  client: postgres.Sql,
+  count: number,
+  intervalMs: number,
+): () => void {
+  let stopped = false;
+  let running = false;
+  const ping = () => {
+    if (stopped || running) return;
+    running = true;
+    void Promise.allSettled(Array.from({ length: count }, () => client`select 1`)).finally(() => {
+      running = false;
+    });
+  };
+  ping();
+  const timer = setInterval(ping, intervalMs);
+  (timer as { unref?: () => void }).unref?.();
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}
 
 /**
  * The active RLS strategy + userLookup for an injected `Database`, recorded in a
@@ -891,8 +1001,10 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   const credential = rotatingDatabasePasswordFor(databaseUrl, options.passwordFiles, (event) =>
     onCredentialEvent(event, "pool"),
   );
+  const poolObserver = options.poolObserver;
+  const poolMax = options.max ?? 10;
   const client = postgres(databaseUrl, {
-    max: options.max ?? 10,
+    max: poolMax,
     prepare: preparedStatements,
     idle_timeout: idleTimeoutSeconds,
     // postgres.js accepts a function here (its own default is one) but types
@@ -902,6 +1014,13 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
     // pool's selected candidate and records it for that login (our postgres.js
     // patch passes the login's identity and tags its 28P01 with it).
     ...(credential ? { pass: (login: object) => credential.password(login) } : {}),
+    // Our postgres.js patch reports each physical connection once it logs in.
+    ...(poolObserver
+      ? {
+          onconnect: ({ durationMs }: { durationMs: number }) =>
+            observePool(poolObserver, { kind: "connection_opened", durationMs }),
+        }
+      : {}),
     // postgres.js grows one pool-wide reconnect delay after every refused or
     // reset connection (3^n / 100 s, up to 20 s) and queues queries behind it.
     // After a restart or failover that left the server refusing connections
@@ -938,8 +1057,23 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   // per table on every transaction/savepoint, even for a single raw SQL query.
   // One attempt per pool connection plus one: see retryingStalePreparedResults.
   const db = drizzle(
-    preparingUnsafe(client, preparedStatements, false, credential, (options.max ?? 10) + 1),
+    preparingUnsafe(
+      poolObserver ? observingPoolAdmission(client, poolObserver) : client,
+      preparedStatements,
+      false,
+      credential,
+      poolMax + 1,
+    ),
   );
+  const warmConnections = Math.min(poolMax, Math.max(0, Math.floor(options.warmConnections ?? 0)));
+  const stopWarming =
+    warmConnections > 0
+      ? keepDatabaseConnectionsWarm(
+          client,
+          warmConnections,
+          warmDatabaseConnectionIntervalMs(idleTimeoutSeconds),
+        )
+      : undefined;
   const notificationDatabaseUrl = options.notificationDatabaseUrl;
   // The LISTEN connection is its own pool with its own sticky candidate. The
   // files hold one login's password, so they apply only to that same login.
@@ -967,6 +1101,7 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   return {
     db,
     close: async () => {
+      stopWarming?.();
       await sessionListChanges?.close();
       await client.end();
     },
