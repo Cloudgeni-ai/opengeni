@@ -905,6 +905,29 @@ describe("the controlled tabs' group", () => {
     expect(strip.ours()).toHaveLength(1);
   });
 
+  test("a tab the person drags out and back in does not keep the group once control ends", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }]);
+    const { indicator: tabs, elapse } = indicator(strip);
+    const live = [1, 2];
+    await tabs.resume(null, () => live);
+    const group = strip.groupOf(1)!.id;
+    strip.move(2, -1);
+    await tabs.groupChanged(2);
+    strip.move(2, group);
+    await tabs.groupChanged(2);
+    live.splice(0, 1);
+    tabs.release(1);
+    await elapse();
+    // The group's last tab it holds left: the group goes, with the tab the
+    // person dragged into it.
+    expect(strip.groupOf(2)).toBeNull();
+    expect(strip.groups.size).toBe(0);
+    live.splice(0);
+    tabs.release(2);
+    await elapse();
+    expect(strip.groups.size).toBe(0);
+  });
+
   test("parses only well-formed recorded state", () => {
     expect(parseTabGroupState(null)).toBeNull();
     expect(

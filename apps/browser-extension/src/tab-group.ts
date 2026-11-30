@@ -315,7 +315,12 @@ export class TabGroup {
       const hadDecline = this.declined.delete(tabId);
       const entry = this.indicated.get(tabId);
       if (!entry) {
-        if (hadDecline) this.changed();
+        if (hadDecline) {
+          this.changed();
+          // The person may have dragged it back into a group of this
+          // indicator's, which nothing else holds now.
+          await this.dissolveLeftBehind();
+        }
         return;
       }
       this.indicated.delete(tabId);
@@ -556,8 +561,12 @@ export class TabGroup {
     const ids = (await this.chrome.tabs.query({ groupId }).catch(() => []))
       .map((tab) => tab.id)
       .filter((id): id is number => id !== undefined);
+    // A controlled tab the person took out of the group does not hold one
+    // they drag it back into.
     const live = new Set(this.controlled());
-    if (ids.some((tabId) => this.indicated.has(tabId) || live.has(tabId))) return;
+    const held = (tabId: number) =>
+      this.indicated.has(tabId) || (live.has(tabId) && !this.declined.has(tabId));
+    if (ids.some(held)) return;
     if (ids.length > 0) await this.edit(() => this.chrome.tabs.ungroup(ids)).catch(() => undefined);
   }
 
