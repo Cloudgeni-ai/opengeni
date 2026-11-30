@@ -13620,10 +13620,13 @@ const VIEWPORT_PAGE_BUSY_MESSAGE =
 
 /** Captures tried, and the pause between them, to have a hidden tab draw
  * before input is sent to it, and the time all of them may take together
- * (see drawHiddenTabForInput). */
+ * (see drawHiddenTabForInput). A never-drawn background tab on a busy host
+ * answers its first capture in about 3 s and now and then in over 6 s, so
+ * the attempts get as long together as one screenshot capture
+ * (SCREENSHOT_CAPTURE_TIMEOUT_MS). */
 const HIDDEN_TAB_DRAW_ATTEMPTS = 3;
 const HIDDEN_TAB_DRAW_RETRY_MS = 100;
-const HIDDEN_TAB_DRAW_TIMEOUT_MS = 6_000;
+const HIDDEN_TAB_DRAW_TIMEOUT_MS = SCREENSHOT_CAPTURE_TIMEOUT_MS;
 /** Whether the document is shown now or ever was (Chromium records each
  * visibility change of a document in its performance timeline). */
 const DOCUMENT_SHOWN_EXPRESSION =
