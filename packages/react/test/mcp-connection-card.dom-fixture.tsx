@@ -2273,7 +2273,6 @@ test("a finished card drawn again shows Connected at once from the reads the cli
       sessionId="session"
       capabilityId="eleven"
       name="Service eleven"
-      reconnectConnectionId="account-eleven"
       returnUrl="https://host.example/"
     />
   );
@@ -2292,6 +2291,26 @@ test("a finished card drawn again shows Connected at once from the reads the cli
       expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
     } finally {
       await again.unmount();
+    }
+    // A reconnect card never draws Connected from retained reads before its
+    // own check, and offers nothing meanwhile.
+    const reconnect = await renderComponent(
+      <McpConnectionCard
+        client={h.client}
+        workspaceId="workspace"
+        sessionId="session"
+        capabilityId="eleven"
+        name="Service eleven"
+        reconnectConnectionId="account-eleven"
+        returnUrl="https://host.example/"
+      />,
+    );
+    try {
+      expect(connectCardButtons()).toEqual([]);
+      await h.release();
+      expect(connectCardButtons()).toEqual([]);
+    } finally {
+      await reconnect.unmount();
     }
   } finally {
     stopRetaining();

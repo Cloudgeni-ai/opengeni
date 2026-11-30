@@ -167,6 +167,9 @@ export function mcpCardReading(
   return { connected, ownLogin, complete };
 }
 
+/** Retained reads older than this never draw a finished card before its own check. */
+const REMEMBERED_READ_MAX_AGE_MS = 60_000;
+
 /**
  * A finished card from reads this client retains (another card, the chat's
  * own reads, or a chat opened before), for the first paint. Only a
@@ -180,21 +183,32 @@ function rememberedFinishedReading(
   capabilityId: string,
   reconnectConnectionId: string | undefined,
 ): { item: CapabilityCatalogItem; reading: McpCardReading } | null {
-  if (!sessionId) return null;
+  // A reconnect card exists because the account was seen lapsing: it never
+  // draws "Connected" from reads taken before that.
+  if (!sessionId || reconnectConnectionId) return null;
   const catalog = peekRetainedSharedQuery<CapabilityCatalogResponse>(
     client,
     workspaceCapabilitiesQueryKey(workspaceId),
   )?.data;
   const item = catalog?.items.find((entry) => entry.id === capabilityId);
   if (!item || item.kind !== "mcp" || item.authKind !== "oauth2") return null;
-  const accounts =
+  const recent = <T>(snapshot: { data: T | null; updatedAt: number | null } | null) =>
+    snapshot?.updatedAt != null && Date.now() - snapshot.updatedAt < REMEMBERED_READ_MAX_AGE_MS
+      ? snapshot.data
+      : null;
+  const accounts = recent(
     peekRetainedSharedQuery<ConnectionMetadata[]>(
       client,
       connectionHealthAccountsQueryKey(workspaceId),
-    )?.data ?? null;
+    ),
+  );
   const session =
-    peekRetainedSharedQuery<ChatSession>(client, connectCardSessionQueryKey(workspaceId, sessionId))
-      ?.data ?? undefined;
+    recent(
+      peekRetainedSharedQuery<ChatSession>(
+        client,
+        connectCardSessionQueryKey(workspaceId, sessionId),
+      ),
+    ) ?? undefined;
   const reading = mcpCardReading(item, accounts, session, reconnectConnectionId);
   return reading?.complete ? { item, reading } : null;
 }
@@ -537,10 +551,10 @@ export function useMcpCapabilityConnect({
   // revoke seen by the chat, or a background re-read updates it in place.
   // Never during setup, and never from a read older than this card's own
   // last action.
-  const attemptOpen = Boolean(view.attempt && !RESTART_STATES.includes(view.attempt.state));
   useEffect(() => {
     if (!sessionId || !settled || !item || error) return;
-    if (dialogOnly || expanded || busy || waiting || reconciling || attemptOpen) return;
+    // Live setup is open, running or waiting; a finished sign-in is not.
+    if (dialogOnly || expanded || busy || waiting || reconciling) return;
     if (operation.current) return;
     const stamps = [accountsRead.updatedAt, sessionRead.updatedAt];
     if (stamps.some((stamp) => stamp === null || stamp < actedAt.current)) return;
@@ -574,7 +588,6 @@ export function useMcpCapabilityConnect({
     busy,
     waiting,
     reconciling,
-    attemptOpen,
   ]);
 
   async function run(action: (active: () => boolean) => Promise<void>) {

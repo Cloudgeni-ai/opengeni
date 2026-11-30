@@ -1255,7 +1255,8 @@ export function NativeMcpCapabilityCard({
     >
       {flow.complete ? null : !flow.settled && !flow.expanded ? (
         // Until this person's state is known, no Connect or Reconnect.
-        <Line role="status">{t("sessionMcpCapabilityCard.checkingConnection")}</Line>
+        // Not announced: a chat opening with several cards would say it once each.
+        <Line>{t("sessionMcpCapabilityCard.checkingConnection")}</Line>
       ) : !flow.expanded && useOwnLoginHere ? (
         <PrimaryAction
           label={t("sessionMcpCapabilityCard.useMyNameHere", { name: item.name })}

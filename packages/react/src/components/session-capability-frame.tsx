@@ -209,8 +209,6 @@ export function SessionCapabilityFrame({
           <>
             <p
               className="og-session-capability-copy"
-              // The checking line is announced; it is replaced when the state is known.
-              role={pending ? "status" : undefined}
               data-clamp={clampDescription ? "" : undefined}
               title={clampDescription ? description : undefined}
             >
