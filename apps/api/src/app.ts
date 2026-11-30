@@ -318,7 +318,7 @@ import {
 import { createManagedEmailTransport } from "./auth/managed-email";
 import { startManagedSignInNotificationDelivery } from "./auth/managed-sign-in-notifications";
 import { startBillingAutoTopUpMaintenance } from "./billing-auto-top-up-maintenance";
-import { startEntraSsoChecks } from "./entra-sso-recheck";
+import { startEntraSsoChecks } from "./auth/entra-sso-recheck";
 import { registerEntraSsoRoutes } from "./routes/entra-sso";
 import {
   assertManagedEmailTransportMetadata,

@@ -69,7 +69,7 @@ tenant, except the emergency owner's. Their personal API keys are refused at
 use (`entraSsoApiKeyRefusal`). While it is on, only owners change SSO, and
 connecting a different tenant is refused.
 
-The daily check (`apps/api/src/entra-sso-recheck.ts`) runs in the API every
+The daily check (`apps/api/src/auth/entra-sso-recheck.ts`) runs in the API every
 five minutes over due people (25 per pass, taking turns across tenants, with a
 one-hour lease). It redeems the person's stored refresh token in their tenant.
 `invalid_grant`, `interaction_required`, `consent_required`, or an AADSTS code

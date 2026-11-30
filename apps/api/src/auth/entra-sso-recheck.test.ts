@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { ManagedAuth } from "@opengeni/core";
 import type { Database } from "@opengeni/db";
 import { checkEntraSsoUser } from "./entra-sso-recheck";
-import type { MicrosoftCredentials } from "./auth/microsoft-sign-in";
+import type { MicrosoftCredentials } from "./microsoft-sign-in";
 
 const tenantId = "017dcee4-abab-4d45-9546-a26f65d15431";
 const credentials: MicrosoftCredentials = {

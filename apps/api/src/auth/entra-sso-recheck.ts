@@ -12,7 +12,7 @@ import {
   microsoftCredentials,
   requestMicrosoftToken,
   type MicrosoftCredentials,
-} from "./auth/microsoft-sign-in";
+} from "./microsoft-sign-in";
 
 /**
  * The daily Entra SSO check (docs/entra-sso.md): about once a day each person
