@@ -2654,6 +2654,7 @@ function SessionModelControl({
   if (simplified) return null;
   return (
     <ModelPicker
+      composer
       hasImageAttachments={hasImageAttachments}
       onOpenChange={(open) => {
         if (open) void modelCatalog.refresh();
