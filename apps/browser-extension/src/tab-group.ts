@@ -249,18 +249,12 @@ export class TabGroup {
   }
 
   /** The person turned the group off: every tab in it goes back as when
-   * control ends, and nothing changes the tab strip afterwards. A run that
-   * starts with the group already off passes the last run's record, whose
-   * tabs still in their group go back too. */
-  dispose(recorded?: TabGroupState | null): Promise<void> {
+   * control ends, and nothing changes the tab strip afterwards. */
+  dispose(): Promise<void> {
     for (const timer of [...this.releases.values(), ...this.retries.values()]) this.cancel(timer);
     this.releases.clear();
     this.retries.clear();
     return this.run(async () => {
-      for (const [tab, entry] of Object.entries(recorded?.tabs ?? {})) {
-        const current = await this.chrome.tabs.get(Number(tab)).catch(() => null);
-        if (current?.groupId === entry.groupId) this.indicated.set(Number(tab), entry);
-      }
       const groups = new Set([...this.indicated.values()].map((entry) => entry.groupId));
       for (const [tabId, entry] of this.indicated) {
         await this.putBack(tabId, entry).catch(() =>
@@ -494,8 +488,10 @@ export class TabGroup {
       const moved = await this.chrome.tabs.get(tabId);
       if (moved.groupId !== NO_GROUP) await this.edit(() => this.chrome.tabs.ungroup([tabId]));
     }
-    if (entry.restoreGroup)
-      await this.rejoin(tabId, tab.windowId, null, entry.restoreGroup, tab.active ?? false);
+    // A record from before may hold the look of a group of this indicator's.
+    const look = entry.restoreGroup;
+    if (look && !(look.title === this.title && look.color === this.options.color))
+      await this.rejoin(tabId, tab.windowId, null, look, tab.active ?? false);
   }
 
   /** Puts the tab in the person's group it came from, or makes that group

@@ -522,15 +522,21 @@ describe("the tabs an agent controls", () => {
     expect(chrome.groupTitle(9)).toBeNull();
   });
 
-  test("leave the group when it was turned off while the extension was not running", async () => {
+  test("a group turned off while no worker ran waits for the permission to come back", async () => {
     const chrome = new FakeChrome();
     const command = await chrome.startWorker().ready();
     await command({ type: "debugger.attach", tabId: "8" });
     await flush();
-    expect(chrome.groupTitle(8)).toBe(`Opengeni${GROUP_TITLE_MARK}`);
-    // Removed with no worker to see it, as while the extension was off.
+    // Removed with no worker to see it, as while the extension was off;
+    // control ended meanwhile.
     chrome.granted.delete("tabGroups");
-    await chrome.restartWorker().ready();
+    chrome.attached.clear();
+    const next = chrome.restartWorker();
+    await next.ready();
+    await flush();
+    // Without the permission it cannot tell its groups from the person's.
+    expect(chrome.groupTitle(8)).toBe(`Opengeni${GROUP_TITLE_MARK}`);
+    next.allow("tabGroups");
     await flush();
     await flush();
     expect(chrome.groupTitle(8)).toBeNull();
