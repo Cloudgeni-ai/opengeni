@@ -56,11 +56,14 @@ session-create hook, which every sign-in method passes through:
   Microsoft identity from another tenant is refused before it is linked.
 - A person paused by the daily check gets back in only through a fresh
   Microsoft sign-in in the same tenant (the OAuth callback; Console and app
-  handoffs never count).
+  handoffs never count). The emergency owner's password or passkey sign-in
+  is exempt, so they can get back in when the tenant cut everyone off.
 - After that fresh sign-in from the tenant at a covered domain, the person is
   recorded for the daily check and, unless they have a pending invitation,
   joins the organization as a member (an invitation from the connecting admin,
-  or the emergency owner if that admin left, accepted as the person).
+  else the last admin who changed the settings, else the emergency owner,
+  accepted as the person). When none of them is an active admin any more, the
+  next admin who opens the SSO settings is recorded instead.
 
 Turning Require SSO on deletes that domain's sessions not created by the
 tenant's Microsoft sign-in (`auth_sessions.microsoft_tenant_id`) and revokes
@@ -78,8 +81,12 @@ sessions pauses them. Conditional Access or MFA asking for the person (for
 example 50076, 53000, 53003) counts as confirmed: the account is active and
 the policy applies at their next interactive sign-in. A pause deletes their
 sessions, revokes their MCP OAuth tokens and refuses their personal API keys
-with 403 until a Microsoft sign-in clears it. Any other error retries with backoff (1 to 12 hours); after
-72 hours without a confirmation the person is paused too. Each check is
+with 403 until a Microsoft sign-in clears it. Microsoft refusing Opengeni's
+own sign-in app credentials (`invalid_client`, `unauthorized_client` without a
+refusal code, or 7000215, 7000222, 700027, 700024) stops the pass with an
+error log and never counts against people. Any other error retries with
+backoff (1 to 12 hours); after 72 hours without a confirmation the person is
+paused too. Each check is
 fenced by a generation that every SSO sign-in advances, so a late refusal
 never pauses someone who signed in meanwhile.
 

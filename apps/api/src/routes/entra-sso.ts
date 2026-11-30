@@ -14,6 +14,7 @@ import {
   EntraSsoConflictError,
   entraSsoOfferedToOrganization,
   getEntraSsoConnection,
+  recordEntraSsoJoinActor,
   saveEntraSsoConnection,
   updateEntraSsoConnection,
   type EntraSsoConnectionRow,
@@ -21,6 +22,7 @@ import {
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { isActiveOrganizationAdmin } from "../auth/entra-sso-sign-in";
 import {
   MICROSOFT_AUTHORITY,
   MICROSOFT_CONSUMER_TENANT_ID,
@@ -220,14 +222,39 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     return value;
   };
   const redirectUri = () => new URL(CALLBACK_PATH, deps.settings.publicBaseUrl).toString();
+  /**
+   * SSO adds people as an admin it recorded. When none of them is an active
+   * admin any more, the admin viewing the settings takes over.
+   */
+  const keepJoinActor = async (
+    row: EntraSsoConnectionRow,
+    accountId: string,
+    subjectId: string,
+  ): Promise<void> => {
+    const recorded = [
+      ...new Set(
+        [row.connectedBySubjectId, row.updatedBySubjectId, row.emergencyOwnerSubjectId].filter(
+          (actor): actor is string => Boolean(actor),
+        ),
+      ),
+    ];
+    if (recorded.includes(subjectId)) return;
+    for (const actor of recorded) {
+      if (await isActiveOrganizationAdmin(deps.db, actor, accountId)) return;
+    }
+    await recordEntraSsoJoinActor(deps.db, accountId, subjectId);
+  };
 
   app.get(base, async (c) => {
-    const { accountId } = await requireOrganizationIntegrationScope(
+    const { accountId, subjectId } = await requireOrganizationIntegrationScope(
       c,
       deps,
       c.req.param("organizationId"),
     );
     const row = await getEntraSsoConnection(deps.db, accountId);
+    if (row && subjectId.startsWith("user:")) {
+      await keepJoinActor(row, accountId, subjectId).catch(() => undefined);
+    }
     // Shown to Enterprise organizations, and to any that is still connected.
     const offered = row !== null || (await entraSsoOfferedToOrganization(deps.db, accountId));
     return c.json(
@@ -301,6 +328,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
         ...(request.enabled === undefined ? {} : { enabled: request.enabled }),
         ...(request.requireSso === undefined ? {} : { requireSso: request.requireSso }),
         ...(emergencyOwnerSubjectId ? { emergencyOwnerSubjectId } : {}),
+        ...(subjectId.startsWith("user:") ? { actorSubjectId: subjectId } : {}),
       });
       return c.json(
         UpdateEntraSsoResponse.parse({

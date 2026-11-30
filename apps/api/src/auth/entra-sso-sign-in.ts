@@ -37,14 +37,32 @@ export class EntraSsoRequiredError extends APIError {
 const userEmail = findAuthUserEmail;
 
 /** Whether the person is still an active owner of the organization. */
-async function isActiveOwner(db: Database, subjectId: string, accountId: string) {
+async function hasActiveRole(
+  db: Database,
+  subjectId: string,
+  accountId: string,
+  roles: readonly string[],
+) {
   const memberships = await listSelfOrganizationMemberships(db, subjectId);
   return memberships.some(
     (membership) =>
       membership.organizationId === accountId &&
-      membership.role === "owner" &&
+      roles.includes(membership.role) &&
       membership.status === "active",
   );
+}
+
+async function isActiveOwner(db: Database, subjectId: string, accountId: string) {
+  return await hasActiveRole(db, subjectId, accountId, ["owner"]);
+}
+
+/** Whether the person can still add members to the organization. */
+export async function isActiveOrganizationAdmin(
+  db: Database,
+  subjectId: string,
+  accountId: string,
+): Promise<boolean> {
+  return await hasActiveRole(db, subjectId, accountId, ["owner", "admin"]);
 }
 
 /**
@@ -56,7 +74,9 @@ async function isActiveOwner(db: Database, subjectId: string, accountId: string)
  *   use a password or passkey while they are still an active owner.
  * - Paused by the daily check: only a fresh Microsoft sign-in in the same
  *   tenant, which re-checks them with Microsoft, restores access. Console
- *   and app handoffs carry the original provider but are not fresh.
+ *   and app handoffs carry the original provider but are not fresh. The
+ *   emergency owner's password or passkey sign-in still works, so they can
+ *   get back in when the tenant cut everyone off.
  */
 export async function admitEntraSsoSession(
   db: Database,
@@ -71,15 +91,16 @@ export async function admitEntraSsoSession(
     input.providerId === "microsoft" ? await findMicrosoftIdentity(db, input.authUserId) : null;
   const subjectId = `user:${input.authUserId}`;
   const policy = await findEntraSsoPolicyForEmail(db, await userEmail(db, input.authUserId));
-  if (policy?.requireSso && identity?.tenantId !== policy.tenantId) {
-    const emergencyOwner =
-      policy.emergencyOwnerSubjectId === subjectId &&
-      (input.providerId === "credential" || input.providerId === "passkey") &&
-      (await isActiveOwner(db, subjectId, policy.accountId));
-    if (!emergencyOwner) throw new EntraSsoRequiredError();
+  const emergencyOwner =
+    policy?.requireSso === true &&
+    policy.emergencyOwnerSubjectId === subjectId &&
+    (input.providerId === "credential" || input.providerId === "passkey") &&
+    (await isActiveOwner(db, subjectId, policy.accountId));
+  if (policy?.requireSso && identity?.tenantId !== policy.tenantId && !emergencyOwner) {
+    throw new EntraSsoRequiredError();
   }
   const sso = await getEntraSsoUserTenant(db, input.authUserId);
-  if (sso?.paused) {
+  if (sso?.paused && !emergencyOwner) {
     const restores =
       input.freshMicrosoftSignIn && identity !== null && identity.tenantId === sso.tenantId;
     if (!restores) throw new EntraSsoRequiredError();
@@ -152,13 +173,16 @@ export async function completeEntraSsoSignIn(
     // The same command per organization, person and day, so a retry replays.
     const day = Math.floor(Date.now() / 86_400_000);
     const expiresAt = new Date((day + 2) * 86_400_000).toISOString();
-    // The admin who connected Entra adds the people it vouches for; the
-    // emergency owner does if that admin has left.
+    // The admin who connected Entra adds the people it vouches for; if they
+    // have left, the last admin who changed or viewed the SSO settings, or
+    // the emergency owner, does.
     const actors = [
       ...new Set(
-        [connection.connectedBySubjectId, connection.emergencyOwnerSubjectId].filter(
-          (actor): actor is string => Boolean(actor),
-        ),
+        [
+          connection.connectedBySubjectId,
+          connection.updatedBySubjectId,
+          connection.emergencyOwnerSubjectId,
+        ].filter((actor): actor is string => Boolean(actor)),
       ),
     ];
     let invitation;

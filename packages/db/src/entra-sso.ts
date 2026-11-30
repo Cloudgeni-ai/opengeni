@@ -17,6 +17,7 @@ export type EntraSsoConnectionRow = {
   requireSso: boolean;
   emergencyOwnerSubjectId: string | null;
   connectedBySubjectId: string;
+  updatedBySubjectId: string | null;
   connectedByLabel: string | null;
   connectedAt: string;
   revision: number;
@@ -49,6 +50,7 @@ type ConnectionDbRow = {
   require_sso: boolean;
   emergency_owner_subject_id: string | null;
   connected_by_subject_id: string;
+  updated_by_subject_id: string | null;
   connected_by_label: string | null;
   connected_at: string | Date;
   revision: number;
@@ -66,6 +68,7 @@ function connection(row: ConnectionDbRow): EntraSsoConnectionRow {
     requireSso: row.require_sso,
     emergencyOwnerSubjectId: row.emergency_owner_subject_id,
     connectedBySubjectId: row.connected_by_subject_id,
+    updatedBySubjectId: row.updated_by_subject_id ?? null,
     connectedByLabel: row.connected_by_label,
     connectedAt: new Date(row.connected_at).toISOString(),
     revision: Number(row.revision),
@@ -186,6 +189,8 @@ export type EntraSsoSettingsChange = {
   requireSso?: boolean;
   /** Required when Require SSO turns on: the owner who keeps password and passkey sign-in. */
   emergencyOwnerSubjectId?: string | null;
+  /** The admin making the change. */
+  actorSubjectId?: string;
 };
 
 /**
@@ -249,6 +254,7 @@ export async function updateEntraSsoConnection(
         enabled = ${enabled},
         require_sso = ${requireSso},
         emergency_owner_subject_id = ${requireSso ? emergencyOwner : null},
+        updated_by_subject_id = coalesce(${change.actorSubjectId ?? null}::text, updated_by_subject_id),
         updated_at = clock_timestamp(),
         revision = revision + 1
       where account_id = ${accountId}::uuid
@@ -291,6 +297,19 @@ export async function updateEntraSsoConnection(
 
 export async function deleteEntraSsoConnection(db: Database, accountId: string): Promise<void> {
   await db.execute(sql`delete from entra_sso_connections where account_id = ${accountId}::uuid`);
+}
+
+/**
+ * Records an admin who can add people when SSO signs them in, without
+ * changing the settings (no revision bump).
+ */
+export async function recordEntraSsoJoinActor(
+  db: Database,
+  accountId: string,
+  subjectId: string,
+): Promise<void> {
+  await db.execute(sql`update entra_sso_connections set updated_by_subject_id = ${subjectId}
+    where account_id = ${accountId}::uuid`);
 }
 
 /** The SSO that covers an email address, if its organization turned SSO on. */

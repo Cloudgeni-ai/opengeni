@@ -74,8 +74,6 @@ test("only Microsoft refusing the person pauses them; Conditional Access counts 
     );
   }
   for (const [status, body] of [
-    [400, { error: "invalid_client" }],
-    [400, { error: "unauthorized_client" }],
     [400, { error: "interaction_required" }],
     [500, { error: "server_error" }],
     [503, {}],
@@ -84,6 +82,18 @@ test("only Microsoft refusing the person pauses them; Conditional Access counts 
     const { fetchImpl } = respond(status, body);
     expect(await checkEntraSsoUser(db, fakeAuth(linked).auth, credentials, user, fetchImpl)).toBe(
       "retry",
+    );
+  }
+  // Opengeni's own credentials refused: not the person's fault.
+  for (const body of [
+    { error: "invalid_client", error_codes: [7000215] },
+    { error: "invalid_client", error_codes: [7000222] },
+    { error: "invalid_client" },
+    { error: "unauthorized_client" },
+  ]) {
+    const { fetchImpl } = respond(401, body);
+    expect(await checkEntraSsoUser(db, fakeAuth(linked).auth, credentials, user, fetchImpl)).toBe(
+      "service_failure",
     );
   }
   // Conditional Access asking for the person: the account is active.

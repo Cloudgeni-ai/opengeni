@@ -45,21 +45,40 @@ const REFUSAL_CODES = new Set([700016, 7000112, 50057, 50034, 50053, 50173, 7004
  */
 const CONDITIONAL_ACCESS_CODES = new Set([50072, 50074, 50076, 50079, 50158, 53000, 53001, 53003]);
 
+/**
+ * Opengeni's own sign-in app credentials were refused (an expired or wrongly
+ * rotated certificate or secret: 7000215, 7000222, 700027, 700024). That says
+ * nothing about the person, so it never counts toward pausing them.
+ */
+const SERVICE_CODES = new Set([7000215, 7000222, 700027, 700024]);
+
 function classify(
   status: number,
   body: { error?: string; error_codes?: unknown },
-): "allowed" | "refused" | "retry" {
+): "allowed" | "refused" | "retry" | "service_failure" {
   if (status < 400 || status >= 500) return "retry";
   const codes = (Array.isArray(body.error_codes) ? body.error_codes : []).map(Number);
   if (codes.some((code) => REFUSAL_CODES.has(code))) return "refused";
   if (codes.some((code) => CONDITIONAL_ACCESS_CODES.has(code))) return "allowed";
+  if (
+    codes.some((code) => SERVICE_CODES.has(code)) ||
+    body.error === "invalid_client" ||
+    body.error === "unauthorized_client"
+  ) {
+    return "service_failure";
+  }
   // invalid_grant: the refresh token is no longer valid (revoked, or the
   // password changed). consent_required: the tenant withdrew consent.
   if (body.error === "invalid_grant" || body.error === "consent_required") return "refused";
   return "retry";
 }
 
-export type EntraSsoCheckOutcome = "allowed" | "refused" | "retry" | "not_linked";
+export type EntraSsoCheckOutcome =
+  | "allowed"
+  | "refused"
+  | "retry"
+  | "not_linked"
+  | "service_failure";
 
 export async function checkEntraSsoUser(
   db: Database,
@@ -116,6 +135,14 @@ export async function runEntraSsoChecks(
       );
       if (outcome === "allowed") {
         await settleEntraSsoCheck(deps.db, user.authUserId, "allowed", user.generation);
+      } else if (outcome === "service_failure") {
+        // Everyone claimed in this pass comes due again in an hour (the
+        // claim moved their check), without counting toward a pause.
+        deps.observability?.error(
+          "Entra SSO check: Microsoft refused Opengeni's sign-in app credentials; checks paused until they work",
+          { organizationId: user.accountId },
+        );
+        break;
       } else if (outcome === "retry") await retry(deps, user);
       else if (outcome === "not_linked") {
         // They disconnected Microsoft from their sign-in; stop checking.

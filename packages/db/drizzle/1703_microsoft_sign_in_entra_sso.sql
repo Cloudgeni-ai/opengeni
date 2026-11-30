@@ -68,6 +68,9 @@ CREATE TABLE entra_sso_connections (
   require_sso boolean NOT NULL DEFAULT false,
   emergency_owner_subject_id text,
   connected_by_subject_id text NOT NULL,
+  -- The last admin who changed (or viewed, when no recorded admin is still
+  -- active) the settings; adds people when the connecting admin has left.
+  updated_by_subject_id text,
   connected_by_label text CHECK (connected_by_label IS NULL OR length(connected_by_label) <= 320),
   connected_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
