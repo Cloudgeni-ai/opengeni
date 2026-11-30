@@ -66,6 +66,20 @@ class TabStrip {
     );
   }
 
+  /** A group of the indicator's that an earlier run left, or Chrome opened
+   * again from the person's saved groups, holding these tabs. */
+  leftGroup(tabIds: number[], windowId = 1): number {
+    const id = this.userGroup(windowId, OURS);
+    this.groups.get(id)!.color = "grey";
+    for (const tabId of tabIds) this.move(tabId, id);
+    return id;
+  }
+
+  /** The groups with the indicator's title. */
+  ours(): Group[] {
+    return [...this.groups.values()].filter((group) => group.title === OURS);
+  }
+
   userGroup(windowId: number, title: string): number {
     const id = this.nextGroup++;
     this.groups.set(id, { id, windowId, title, color: "green" });
@@ -184,8 +198,13 @@ class TabStrip {
         if (!group) throw new Error(`No group with id: ${groupId}.`);
         return group;
       },
-      query: async ({ title, color }) =>
-        [...this.groups.values()].filter((group) => group.title === title && group.color === color),
+      query: async ({ title, color, windowId }) =>
+        [...this.groups.values()].filter(
+          (group) =>
+            group.title === title &&
+            group.color === color &&
+            (windowId === undefined || group.windowId === windowId),
+        ),
       update: async (groupId, properties) => {
         if (this.failTitles) throw new Error("Could not update the group.");
         Object.assign(this.groups.get(groupId)!, properties);
@@ -661,6 +680,165 @@ describe("the controlled tabs' group", () => {
     strip.move(1, theirs);
     await indicator(strip).indicator.resume(null, () => []);
     expect(strip.groupOf(1)?.id).toBe(theirs);
+  });
+
+  test("a group left behind in the window is reused, never joined by another", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4, windowId: 2 }]);
+    const left = strip.leftGroup([1]);
+    const { indicator: tabs, elapse } = indicator(strip);
+    await tabs.show(2);
+    await tabs.show(3);
+    expect(strip.groupOf(2)?.id).toBe(left);
+    expect(strip.groupOf(3)?.id).toBe(left);
+    // The tab left in it is not controlled, so it leaves.
+    expect(strip.groupOf(1)).toBeNull();
+    // Another window has its own group.
+    await tabs.show(4);
+    expect(strip.groupOf(4)).toMatchObject({ title: OURS, windowId: 2 });
+    expect(
+      strip
+        .ours()
+        .map((group) => group.windowId)
+        .sort(),
+    ).toEqual([1, 2]);
+
+    tabs.release(2);
+    tabs.release(3);
+    tabs.release(4);
+    await elapse();
+    expect(strip.groups.size).toBe(0);
+  });
+
+  test("of several groups left behind in a window, one is reused and the others dissolved", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]);
+    strip.leftGroup([1]);
+    strip.leftGroup([2]);
+    const { indicator: tabs } = indicator(strip);
+    await tabs.show(3);
+    expect(strip.ours()).toHaveLength(1);
+    expect(strip.groupOf(3)?.title).toBe(OURS);
+    expect(strip.groupOf(1)).toBeNull();
+    expect(strip.groupOf(2)).toBeNull();
+  });
+
+  test("a controlled tab in a group left behind keeps that group", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }]);
+    const left = strip.leftGroup([2]);
+    const { indicator: tabs, elapse } = indicator(strip);
+    await tabs.show(2);
+    expect(strip.groupOf(2)?.id).toBe(left);
+    // It is not the person's group to go back to: none is made again.
+    tabs.release(2);
+    await elapse();
+    expect(strip.groupOf(2)).toBeNull();
+    expect(strip.groups.size).toBe(0);
+  });
+
+  test("a group left behind is never taken for the person's own group", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    const { indicator: tabs, elapse } = indicator(strip);
+    await tabs.show(1);
+    // A group of the indicator's this run does not know, as after Chrome
+    // restored one, holding a tab that becomes controlled.
+    strip.leftGroup([3]);
+    await tabs.show(3);
+    expect(strip.groupOf(3)?.id).toBe(strip.groupOf(1)!.id);
+    tabs.release(1);
+    tabs.release(3);
+    await elapse();
+    expect(strip.groups.size).toBe(0);
+  });
+
+  test("a new run dissolves groups left behind even when its record is intact", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3, windowId: 2 }]);
+    const saved: TabGroupState[] = [];
+    await indicator(strip, saved).indicator.show(1);
+    const recorded = saved.at(-1)!;
+    // Left by a run whose record was lost, or opened again by Chrome.
+    strip.leftGroup([2]);
+    strip.leftGroup([3], 2);
+    const next = indicator(strip).indicator;
+    await next.resume(recorded, () => [1]);
+    expect(strip.groupOf(1)?.title).toBe(OURS);
+    expect(strip.groupOf(2)).toBeNull();
+    expect(strip.groupOf(3)).toBeNull();
+    expect(strip.ours()).toHaveLength(1);
+  });
+
+  test("a new run keeps a group left behind that holds a controlled tab, as the window's group", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }]);
+    const left = strip.leftGroup([1, 2]);
+    const next = indicator(strip).indicator;
+    await next.resume(null, () => [1]);
+    expect(strip.groupOf(1)?.id).toBe(left);
+    expect(strip.groupOf(2)).toBeNull();
+    expect(strip.ours()).toHaveLength(1);
+  });
+
+  test("control ending leaves no group of the indicator's behind", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3, windowId: 2 }]);
+    const { indicator: tabs, elapse } = indicator(strip);
+    await tabs.show(1);
+    strip.leftGroup([3], 2);
+    tabs.release(1);
+    await elapse();
+    expect(strip.groups.size).toBe(0);
+
+    await tabs.show(2);
+    strip.leftGroup([3], 2);
+    strip.close(2);
+    await tabs.closed(2);
+    expect(strip.groups.size).toBe(0);
+  });
+
+  test("a group Chrome opens again holding no controlled tab is dissolved", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    const { indicator: tabs, elapse } = indicator(strip);
+    const reopened = strip.leftGroup([1, 2]);
+    tabs.appeared(strip.groups.get(reopened)!);
+    await tabs.settled();
+    // Not until the release delay: an agent may be taking one of its tabs.
+    expect(strip.groupOf(1)?.id).toBe(reopened);
+    await elapse();
+    expect(strip.groups.size).toBe(0);
+
+    // One holding a tab an agent took meanwhile is the window's group.
+    const again = strip.leftGroup([3]);
+    tabs.appeared(strip.groups.get(again)!);
+    await tabs.show(3);
+    await elapse();
+    expect(strip.groupOf(3)?.id).toBe(again);
+
+    // The person's own groups are never touched.
+    const theirs = strip.userGroup(1, "Opengeni");
+    strip.groups.get(theirs)!.color = "grey";
+    strip.move(1, theirs);
+    tabs.appeared(strip.groups.get(theirs)!);
+    await elapse();
+    expect(strip.groupOf(1)?.id).toBe(theirs);
+  });
+
+  test("turned off, its tabs go back as when control ends, and it changes nothing more", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]);
+    const work = strip.userGroup(1, "Work");
+    strip.move(1, work);
+    strip.move(2, work);
+    const saved: TabGroupState[] = [];
+    const { indicator: tabs, elapse } = indicator(strip, saved);
+    await tabs.show(2);
+    await tabs.show(3);
+    tabs.release(3);
+    await tabs.dispose();
+    expect(strip.groupOf(2)?.id).toBe(work);
+    expect(strip.groupOf(3)).toBeNull();
+    expect(strip.ours()).toHaveLength(0);
+    expect(saved.at(-1)).toEqual({ tabs: {}, declined: [] });
+
+    // A release timer still running, and later calls, change nothing.
+    await tabs.show(4);
+    await elapse();
+    expect(strip.groupOf(4)).toBeNull();
+    expect(strip.groups.size).toBe(1);
   });
 
   test("parses only well-formed recorded state", () => {

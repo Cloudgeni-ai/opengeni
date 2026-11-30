@@ -312,10 +312,14 @@ function followTabGroupPermission(): Promise<void> {
   tabGroupPermission = tabGroupPermission.then(async () => {
     const allowed = await tabGroupsAllowed();
     if (!allowed) {
+      // Turned off: its tabs go back as when control ends.
+      const old = tabGroup;
       tabGroup = null;
+      await old?.dispose();
       return;
     }
     if (tabGroup || !chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
+    followTabGroups();
     tabGroup = new TabGroup(chrome as never, {
       title: BRAND.product,
       color: "grey",
@@ -1546,6 +1550,20 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 chrome.tabs.onCreated.addListener((tab) => {
   if (tab.id !== undefined) tabGroup?.opened(tab.id);
 });
+
+// A group Chrome opens again (restoring a session, or the person opening it
+// from their saved groups) that holds no controlled tab is dissolved. Chrome
+// exposes tabGroups only while the person allows it, so this listens from the
+// first run that has it.
+let followingTabGroups = false;
+function followTabGroups(): void {
+  if (followingTabGroups || !chrome.tabGroups?.onCreated) return;
+  followingTabGroups = true;
+  const appeared = (group: chrome.tabGroups.TabGroup) => tabGroup?.appeared(group);
+  chrome.tabGroups.onCreated.addListener(appeared);
+  chrome.tabGroups.onUpdated?.addListener(appeared);
+}
+followTabGroups();
 
 // The person allowed or removed tab groups, in the menu or on chrome://extensions.
 const followTabGroupChange = () => {
