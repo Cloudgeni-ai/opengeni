@@ -85,14 +85,21 @@ describe("built-in integration marks", () => {
   test("the console and shared UI never hotlink a remote logo image", async () => {
     const remoteImage =
       /["'`]https?:\/\/[^"'`\s]+\.(?:png|svg|ico|jpe?g|webp|gif)(?:\?[^"'`\s]*)?["'`]/i;
-    // A service's own site icon is built here, and `capabilitySiteIcon` only
-    // returns it where the page loads remote images through its image proxy.
-    const proxiedOnly = new Set(["../packages/react/src/capability-domain-icon.ts"]);
+    // A service's own site icon is built in one place, which holds no other
+    // remote image, and only `capabilitySiteIcon` reads it: that returns it
+    // only where the page loads remote images through its image proxy.
+    const siteIconModule = "../packages/react/src/capability-domain-icon.ts";
+    const proxiedOnly = new Set([siteIconModule]);
+    const siteIconSource = await readFile(new URL(siteIconModule, import.meta.url), "utf8");
+    expect(
+      [...siteIconSource.matchAll(new RegExp(remoteImage.source, "gi"))].map((match) => match[0]),
+    ).toEqual(["`https://${site}/favicon.ico`"]);
     const fallback = await readFile(
       new URL("../packages/react/src/capability-logo-fallback.ts", import.meta.url),
       "utf8",
     );
-    expect(fallback).toContain("contentHosting().imageProxy");
+    expect(fallback).toContain("if (!contentHosting().imageProxy) return null;");
+    const siteIconReaders: string[] = [];
     const offenders: string[] = [];
     for (const root of ["../apps/web/src/", "../packages/react/src/"]) {
       const base = new URL(root, import.meta.url);
@@ -105,8 +112,11 @@ describe("built-in integration marks", () => {
           continue;
         const text = await readFile(new URL(path, base), "utf8");
         if (remoteImage.test(text)) offenders.push(`${root}${path}`);
+        if (/capability-domain-icon["']|\bcapabilityDomainIcon\b/.test(text))
+          siteIconReaders.push(`${root}${path}`);
       }
     }
     expect(offenders).toEqual([]);
+    expect(siteIconReaders).toEqual(["../packages/react/src/capability-logo-fallback.ts"]);
   });
 });

@@ -104,17 +104,20 @@ function Mark({
   src,
   name,
   icon,
+  blank = false,
 }: {
   src: string | null;
   name: string;
   icon?: IntegrationExperienceIcon | undefined;
+  /** Still checking: an empty tile, so initials never swap for the logo. */
+  blank?: boolean;
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const Icon = icon ? MARK_ICONS[icon] : null;
   return (
     <span
       className="og-session-capability-logo"
-      data-mark={src && failed !== src ? "image" : Icon ? "icon" : "initials"}
+      data-mark={src && failed !== src ? "image" : Icon ? "icon" : blank ? "blank" : "initials"}
       aria-hidden
     >
       {src && failed !== src ? (
@@ -128,7 +131,7 @@ function Mark({
         />
       ) : Icon ? (
         <Icon size={18} strokeWidth={1.75} />
-      ) : (
+      ) : blank ? null : (
         capabilityMarkInitials(name)
       )}
     </span>
@@ -178,7 +181,7 @@ export function SessionCapabilityFrame({
   const meta = [complete ? "" : badge, shownSubtitle].filter(Boolean).join(" · ");
   const identity = (
     <>
-      <Mark src={logo} name={name} icon={icon} />
+      <Mark src={logo} name={name} icon={icon} blank={pending} />
       <div className="og-session-capability-identity">
         <h3>{name}</h3>
         {meta ? <span>{meta}</span> : null}

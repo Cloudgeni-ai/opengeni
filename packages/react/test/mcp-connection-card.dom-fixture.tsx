@@ -2225,6 +2225,10 @@ test("a connected account's card never offers Connect or Reconnect while its sta
     expect(document.querySelector('[data-state="pending"]')?.textContent).toContain(
       "Checking connection…",
     );
+    // An empty tile while checking: initials never swap for the logo later.
+    expect(document.querySelector(".og-session-capability-logo")?.getAttribute("data-mark")).toBe(
+      "blank",
+    );
     expect(document.querySelector(".og-session-capability-note")).toBeNull();
     await h.release();
     expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
