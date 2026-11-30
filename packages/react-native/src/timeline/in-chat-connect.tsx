@@ -1240,7 +1240,10 @@ export function NativeMcpCapabilityCard({
       name={title}
       subtitle={item?.providerDomain ?? ""}
       typeLabel={showsMcpServerLabel(item) ? t("sessionMcpCapabilityCard.mcpServer") : ""}
-      description={rationale || item?.description || undefined}
+      // While checking, the checking line stands in for the description, as on the web.
+      description={
+        !flow.settled && !flow.expanded ? undefined : rationale || item?.description || undefined
+      }
       clampDescription={Boolean(rationale)}
       complete={flow.complete}
       note={

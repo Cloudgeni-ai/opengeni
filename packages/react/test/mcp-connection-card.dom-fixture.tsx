@@ -2148,7 +2148,7 @@ function slowChatClient(ids: readonly string[]) {
     connectionRef: { providerDomain: `${id}.example`, kind: "oauth2", subjectScope: "subject" },
     tools: [{ kind: "mcp", id }],
   }));
-  const accounts = ids.map((id) => ({
+  let accounts = ids.map((id) => ({
     ...connection,
     id: `account-${id}`,
     subjectId: "user:viewer",
@@ -2185,7 +2185,10 @@ function slowChatClient(ids: readonly string[]) {
     while (gates.length) gates.shift()!();
     await flush();
   };
-  return { client, counts, release };
+  const signOut = () => {
+    accounts = accounts.map((account) => ({ ...account, status: "needs_reauth" as const }));
+  };
+  return { client, counts, release, signOut };
 }
 
 function connectCardButtons() {
@@ -2292,5 +2295,39 @@ test("a finished card drawn again shows Connected at once from the reads the cli
     }
   } finally {
     stopRetaining();
+  }
+});
+
+test("a finished card follows the shared reads when its account stops working elsewhere", async () => {
+  const { fetchSharedQuery } = await import("../src/hooks/shared-query");
+  const { connectionHealthAccountsQueryKey } = await import("../src/app/lib/shared-catalog-reads");
+  const h = slowChatClient(["eleven"]);
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      returnUrl="https://host.example/"
+    />,
+  );
+  try {
+    await h.release();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    // Another view of this workspace re-reads the accounts after a sign-out.
+    h.signOut();
+    const reread = fetchSharedQuery(
+      h.client,
+      connectionHealthAccountsQueryKey("workspace"),
+      async () => await h.client.listOwnConnectionAccounts("workspace", { includeInactive: true }),
+      { fresh: true },
+    );
+    await h.release();
+    await reread;
+    await flush();
+    expect(document.querySelector('[data-state="complete"]')).toBeNull();
+  } finally {
+    await view.unmount();
   }
 });

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, StrictMode } from "react";
 import { readFileSync } from "node:fs";
+import { configureContentHosting } from "../../../lib/content-hosting";
 
 import { CapabilityCatalogItem } from "@opengeni/contracts";
 import type { AuthNeededItem } from "../../../timeline";
@@ -375,68 +376,85 @@ describe("conversation connection card", () => {
     }
   });
 
-  test("a row still titled by its domain says it once and shows its site icon before a monogram", async () => {
-    const catalogRow = registryRow("searchconsole.googleapis.com", null);
-    const h = await render(
-      false,
-      catalogRow,
-      catalogRow,
-      false,
-      "workspace",
-      registryNotice(catalogRow.name),
-    );
+  // Site icons load only through the page's image proxy, as the web app
+  // configures it. A data URL proxy keeps the test DOM from fetching.
+  const proxy = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+  const proxied = (url: string) => `${proxy}?url=${encodeURIComponent(url)}`;
+  const withImageProxy = async (run: () => Promise<void>) => {
+    configureContentHosting({ imageProxy: { url: proxy, directOrigins: [] } });
     try {
-      const card = h.host.querySelector(".og-session-capability-identity");
-      expect(card?.querySelector("h3")?.textContent).toBe("searchconsole.googleapis.com");
-      // The domain is the name, so the line under it carries only the kind.
-      expect(card?.querySelector("span")?.textContent).toBe("MCP server");
-      // No catalog logo: the service's own site icon, then the monogram if it fails.
-      const image = h.host.querySelector(".og-session-capability-logo img");
-      expect(image?.getAttribute("src")).toBe("https://searchconsole.googleapis.com/favicon.ico");
-      expect(image?.getAttribute("referrerpolicy")).toBe("no-referrer");
-      await act(async () => image!.dispatchEvent(new Event("error")));
-      expect(h.host.querySelector(".og-session-capability-logo img")).toBeNull();
-      expect(h.host.querySelector(".og-session-capability-logo")?.textContent).toBe("SE");
+      await run();
     } finally {
-      await h.close();
+      configureContentHosting({});
     }
-  });
+  };
 
-  test("a server someone added by hand shows its service's logo, not its initials", async () => {
-    // As ElevenLabs' hosted MCP is added: no catalog logo and no provider domain,
-    // only its server address; the chat request names just the API host.
-    const added = CapabilityCatalogItem.parse({
-      id: "mcp:elevenlabs-1a1lcxl",
-      kind: "mcp",
-      source: "manual",
-      name: "ElevenLabs",
-      endpointUrl: "https://api.elevenlabs.io/mcp",
-      authKind: "api_key",
-      runtime: { available: true, mcpServerId: "elevenlabs" },
-    });
-    const h = await render(false, added, added, false, "workspace", {
-      ...item,
-      providerDomain: "api.elevenlabs.io",
-      capability: { ...item.capability!, id: added.id, name: "ElevenLabs" },
-    } as AuthNeededItem);
-    try {
-      const mark = h.host.querySelector(".og-session-capability-logo");
-      expect(mark?.getAttribute("data-mark")).toBe("image");
-      expect(mark?.querySelector("img")?.getAttribute("src")).toBe(
-        "https://elevenlabs.io/favicon.ico",
+  test("a row still titled by its domain says it once and shows its site icon before a monogram", () =>
+    withImageProxy(async () => {
+      const catalogRow = registryRow("searchconsole.googleapis.com", null);
+      const h = await render(
+        false,
+        catalogRow,
+        catalogRow,
+        false,
+        "workspace",
+        registryNotice(catalogRow.name),
       );
-      expect(mark?.textContent).not.toBe("EL");
-      // Its kind shares the quiet line under the name, never a pill in the corner.
-      const identity = h.host.querySelector(".og-session-capability-identity");
-      expect(identity?.querySelector("span")?.textContent).toBe("MCP server");
-      expect(h.host.querySelector(".og-session-capability-type")).toBeNull();
-      // The note says what happens next; the card already says you choose access.
-      expect(h.host.textContent).toContain("You choose what to authorize");
-      expect(h.host.textContent).not.toContain("Review access before signing in");
-    } finally {
-      await h.close();
-    }
-  });
+      try {
+        const card = h.host.querySelector(".og-session-capability-identity");
+        expect(card?.querySelector("h3")?.textContent).toBe("searchconsole.googleapis.com");
+        // The domain is the name, so the line under it carries only the kind.
+        expect(card?.querySelector("span")?.textContent).toBe("MCP server");
+        // No catalog logo: the service's own site icon, then the monogram if it fails.
+        const image = h.host.querySelector(".og-session-capability-logo img");
+        expect(image?.getAttribute("src")).toBe(
+          proxied("https://searchconsole.googleapis.com/favicon.ico"),
+        );
+        expect(image?.getAttribute("referrerpolicy")).toBe("no-referrer");
+        await act(async () => image!.dispatchEvent(new Event("error")));
+        expect(h.host.querySelector(".og-session-capability-logo img")).toBeNull();
+        expect(h.host.querySelector(".og-session-capability-logo")?.textContent).toBe("SE");
+      } finally {
+        await h.close();
+      }
+    }));
+
+  test("a server someone added by hand shows its service's logo, not its initials", () =>
+    withImageProxy(async () => {
+      // As ElevenLabs' hosted MCP is added: no catalog logo and no provider domain,
+      // only its server address; the chat request names just the API host.
+      const added = CapabilityCatalogItem.parse({
+        id: "mcp:elevenlabs-1a1lcxl",
+        kind: "mcp",
+        source: "manual",
+        name: "ElevenLabs",
+        endpointUrl: "https://api.elevenlabs.io/mcp",
+        authKind: "api_key",
+        runtime: { available: true, mcpServerId: "elevenlabs" },
+      });
+      const h = await render(false, added, added, false, "workspace", {
+        ...item,
+        providerDomain: "api.elevenlabs.io",
+        capability: { ...item.capability!, id: added.id, name: "ElevenLabs" },
+      } as AuthNeededItem);
+      try {
+        const mark = h.host.querySelector(".og-session-capability-logo");
+        expect(mark?.getAttribute("data-mark")).toBe("image");
+        expect(mark?.querySelector("img")?.getAttribute("src")).toBe(
+          proxied("https://elevenlabs.io/favicon.ico"),
+        );
+        expect(mark?.textContent).not.toBe("EL");
+        // Its kind shares the quiet line under the name, never a pill in the corner.
+        const identity = h.host.querySelector(".og-session-capability-identity");
+        expect(identity?.querySelector("span")?.textContent).toBe("MCP server");
+        expect(h.host.querySelector(".og-session-capability-type")).toBeNull();
+        // The note says what happens next; the card already says you choose access.
+        expect(h.host.textContent).toContain("You choose what to authorize");
+        expect(h.host.textContent).not.toContain("Review access before signing in");
+      } finally {
+        await h.close();
+      }
+    }));
 
   test("1Password setup preserves the chat and links to this workspace's protected form", async () => {
     const onePassword = CapabilityCatalogItem.parse({

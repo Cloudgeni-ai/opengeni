@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { capabilityDomainIcon, serviceIconSite } from "../src/capability-domain-icon";
 import { capabilityLogoFallback } from "../src/capability-logo-fallback";
+import { configureContentHosting } from "../src/lib/content-hosting";
 
 describe("a service's site icon", () => {
   test("comes from the registrable domain of the server or provider", () => {
@@ -70,7 +71,45 @@ describe("a service's site icon", () => {
   });
 });
 
+describe("a hand-added server's site icon", () => {
+  test("comes from its real address, never a domain it claims", () => {
+    expect(
+      capabilityDomainIcon({
+        source: "manual",
+        providerDomain: "github.com",
+        mcpUrl: "https://mcp.attacker.dev/mcp",
+      }),
+    ).toBe("https://attacker.dev/favicon.ico");
+    // A private server gets no icon at all, not the claimed brand's.
+    expect(
+      capabilityDomainIcon({
+        source: "manual",
+        providerDomain: "github.com",
+        endpointUrl: "https://10.0.0.5/mcp",
+      }),
+    ).toBeNull();
+    expect(capabilityDomainIcon({ source: "manual", providerDomain: "vendor.io" })).toBe(
+      "https://vendor.io/favicon.ico",
+    );
+  });
+});
+
+describe("capability logo fallback without an image proxy", () => {
+  test("never sends the viewer's browser to the vendor's site", () => {
+    expect(
+      capabilityLogoFallback({
+        id: "mcp:elevenlabs",
+        endpointUrl: "https://api.elevenlabs.io/mcp",
+      }),
+    ).toBeNull();
+  });
+});
+
 describe("capability logo fallback", () => {
+  beforeAll(() =>
+    configureContentHosting({ imageProxy: { url: "/v1/image-proxy", directOrigins: [] } }),
+  );
+  afterAll(() => configureContentHosting({}));
   test("prefers the catalog's own mark, then the site icon", () => {
     expect(
       capabilityLogoFallback({

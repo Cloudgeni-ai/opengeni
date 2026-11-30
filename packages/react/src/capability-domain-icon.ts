@@ -60,15 +60,27 @@ export function serviceIconSite(host: string): string | null {
 }
 
 /**
- * The service's site icon for a catalog row: the first of its provider domain
- * and server addresses that names a public site. Null when no public site is known.
+ * The service's site icon for a catalog row: the first of its addresses that
+ * names a public site. A reviewed row (registry or built in) is known by its
+ * provider domain first; any other row by its server's real address, so a
+ * hand-added server can't borrow another brand's icon through the domain it
+ * claims. Null when no public site is known.
  */
 export function capabilityDomainIcon(item: {
+  source?: string | null | undefined;
   providerDomain?: string | null | undefined;
   mcpUrl?: string | null | undefined;
   endpointUrl?: string | null | undefined;
 }): string | null {
-  for (const value of [item.providerDomain, item.mcpUrl, item.endpointUrl]) {
+  const reviewed =
+    item.source === undefined || item.source === "registry" || item.source === "built_in";
+  const server = [item.mcpUrl, item.endpointUrl].filter(Boolean);
+  const candidates = reviewed
+    ? [item.providerDomain, ...server]
+    : server.length > 0
+      ? server
+      : [item.providerDomain];
+  for (const value of candidates) {
     const host = hostOf(value);
     const site = host ? serviceIconSite(host) : null;
     if (site) return `https://${site}/favicon.ico`;

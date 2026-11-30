@@ -14,6 +14,27 @@ export function workspaceCapabilitiesQueryKey(workspaceId: string) {
   return ["workspace-capabilities", workspaceId] as const;
 }
 
+/** The one read behind `connectionHealthAccountsQueryKey`, for every reader of that key. */
+export function readConnectionHealthAccounts(
+  client: {
+    listOwnConnectionAccounts: (
+      workspaceId: string,
+      options: { includeInactive: boolean },
+    ) => Promise<ConnectionMetadata[]>;
+  },
+  workspaceId: string,
+): () => Promise<ConnectionMetadata[]> {
+  return async () => await client.listOwnConnectionAccounts(workspaceId, { includeInactive: true });
+}
+
+/** The one read behind `workspaceCapabilitiesQueryKey`, for every reader of that key. */
+export function readWorkspaceCapabilities<Catalog>(
+  client: { listCapabilities: (workspaceId: string) => Promise<Catalog> },
+  workspaceId: string,
+): () => Promise<Catalog> {
+  return async () => await client.listCapabilities(workspaceId);
+}
+
 /**
  * Read the account inventory `connectionHealth` takes: this workspace's shared
  * accounts and the caller's own accounts from every workspace, inactive ones
@@ -37,7 +58,7 @@ export async function loadConnectionHealthAccounts(
   return await fetchSharedQuery(
     client,
     connectionHealthAccountsQueryKey(workspaceId),
-    async () => await client.listOwnConnectionAccounts(workspaceId, { includeInactive: true }),
+    readConnectionHealthAccounts(client, workspaceId),
     { fresh: options.reuseRecent !== true },
   );
 }
@@ -56,7 +77,7 @@ export async function loadWorkspaceCapabilities<Catalog>(
   return await fetchSharedQuery(
     client,
     workspaceCapabilitiesQueryKey(workspaceId),
-    async () => await client.listCapabilities(workspaceId),
+    readWorkspaceCapabilities(client, workspaceId),
     { fresh: options.reuseRecent !== true },
   );
 }

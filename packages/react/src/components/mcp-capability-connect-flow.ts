@@ -19,10 +19,12 @@ import {
   type ConnectionMetadata,
 } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AdminStepUpHandler } from "../admin-step-up";
 import {
   connectionHealthAccountsQueryKey,
+  readConnectionHealthAccounts,
+  readWorkspaceCapabilities,
   workspaceCapabilitiesQueryKey,
 } from "../app/lib/shared-catalog-reads";
 import { ConnectCardMessage, type CardStepUp } from "../connect-card-message";
@@ -318,23 +320,34 @@ export function useMcpCapabilityConnect({
   // one read per resource in the client's shared reads: a chat with several
   // cards sends no request per card, and a card that mounts again draws from
   // what is already held while it checks.
-  const loadCatalog = useCallback(
-    async () => await client.listCapabilities(workspaceId),
+  const loadCatalog = useMemo(
+    () => readWorkspaceCapabilities(client, workspaceId),
     [client, workspaceId],
   );
-  const loadAccounts = useCallback(
-    async () => await client.listOwnConnectionAccounts(workspaceId, { includeInactive: true }),
+  const loadAccounts = useMemo(
+    () => readConnectionHealthAccounts(client, workspaceId),
     [client, workspaceId],
   );
   const loadSession = useCallback(
     async () => await client.getSession(workspaceId, sessionId!),
     [client, workspaceId, sessionId],
   );
-  useSharedQuery(client, workspaceCapabilitiesQueryKey(workspaceId), loadCatalog);
-  useSharedQuery(client, connectionHealthAccountsQueryKey(workspaceId), loadAccounts);
-  useSharedQuery(client, connectCardSessionQueryKey(workspaceId, sessionId ?? ""), loadSession, {
-    enabled: Boolean(sessionId),
-  });
+  const catalogRead = useSharedQuery(
+    client,
+    workspaceCapabilitiesQueryKey(workspaceId),
+    loadCatalog,
+  );
+  const accountsRead = useSharedQuery(
+    client,
+    connectionHealthAccountsQueryKey(workspaceId),
+    loadAccounts,
+  );
+  const sessionRead = useSharedQuery(
+    client,
+    connectCardSessionQueryKey(workspaceId, sessionId ?? ""),
+    loadSession,
+    { enabled: Boolean(sessionId) },
+  );
   const [remembered] = useState(() =>
     dialogOnly
       ? null
@@ -381,6 +394,9 @@ export function useMcpCapabilityConnect({
   // confirmation didn't reach this session), the card says so plainly and
   // offers Try again instead of opening the step-up again and again.
   const steppedUp = useRef(false);
+  // When this card last changed its own state by an action: shared reads that
+  // finished before then never overwrite what the action just showed.
+  const actedAt = useRef(0);
   const startKey = useRef(crypto.randomUUID());
   const advanceKey = useRef(crypto.randomUUID());
   const startInput = useRef<string | null>(null);
@@ -401,8 +417,8 @@ export function useMcpCapabilityConnect({
 
   /**
    * Read the card's state. The first read on mount takes the shared reads in
-   * flight or a few seconds old; every read after an action reads afresh, so
-   * the other cards and the chat see the change too.
+   * flight or a few seconds old; every read after an action reads afresh and
+   * updates the shared reads, which the other settled cards follow.
    */
   async function load(active: () => boolean = current, options: { fresh?: boolean } = {}) {
     const invocation = lifetime.current;
@@ -513,6 +529,35 @@ export function useMcpCapabilityConnect({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, workspaceId, sessionId, capabilityId, dialogOnly, t]);
 
+  // A settled card follows the shared reads: another card connecting, a
+  // revoke seen by the chat, or a background re-read updates it in place.
+  // Never during setup, and never from a read older than this card's own
+  // last action.
+  const attemptOpen = Boolean(view.attempt && !RESTART_STATES.includes(view.attempt.state));
+  useEffect(() => {
+    if (!sessionId || !settled || !item || error) return;
+    if (dialogOnly || expanded || busy || waiting || reconciling || attemptOpen) return;
+    if (operation.current) return;
+    const stamps = [accountsRead.updatedAt, sessionRead.updatedAt];
+    if (stamps.some((stamp) => stamp === null || stamp < actedAt.current)) return;
+    const latest = catalogRead.data?.items.find((entry) => entry.id === capabilityId);
+    // Keep an authentication kind this card discovered from the server.
+    const resolved = latest ? { ...latest, authKind: latest.authKind ?? item.authKind } : item;
+    if (resolved.kind !== "mcp" || resolved.authKind !== "oauth2") return;
+    const reading = mcpCardReading(
+      resolved,
+      accountsRead.data,
+      sessionRead.data ?? undefined,
+      reconnectConnectionId,
+    );
+    if (!reading) return;
+    setConnected(reading.connected);
+    setOwnLogin(reading.ownLogin);
+    setComplete(reading.complete);
+    // Only the shared reads' data drives this; the guards are read as of now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogRead.data, accountsRead.data, sessionRead.data]);
+
   async function run(action: (active: () => boolean) => Promise<void>) {
     if (operation.current || !current()) return;
     const pending = new AbortController();
@@ -554,6 +599,7 @@ export function useMcpCapabilityConnect({
         }
       }
     } finally {
+      actedAt.current = Date.now();
       if (operation.current === pending) {
         operation.current = null;
         if (current()) setBusy(false);
@@ -943,6 +989,21 @@ export function useMcpCapabilityConnect({
     continueAfterCapabilitySetup(client, workspaceId, sessionId, capability.id);
     setComplete(true);
     setExpanded(false);
+    // Other cards for this service, and this chat's other views, follow.
+    refreshSharedReads();
+  }
+
+  function refreshSharedReads() {
+    void fetchSharedQuery(client, connectionHealthAccountsQueryKey(workspaceId), loadAccounts, {
+      fresh: true,
+    }).catch(() => undefined);
+    if (sessionId)
+      void fetchSharedQuery(
+        client,
+        connectCardSessionQueryKey(workspaceId, sessionId),
+        async () => await client.getSession(workspaceId, sessionId, { fresh: true }),
+        { fresh: true },
+      ).catch(() => undefined);
   }
 
   async function addHere() {

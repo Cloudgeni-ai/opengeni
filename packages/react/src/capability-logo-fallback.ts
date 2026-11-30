@@ -1,12 +1,13 @@
 import type { CapabilityCatalogItem } from "@opengeni/sdk";
 import { capabilityDomainIcon } from "./capability-domain-icon";
 import { bundledServiceLogo } from "./connection-service-presentation";
+import { contentHosting } from "./lib/content-hosting";
 
 type LogoFallbackItem = Pick<CapabilityCatalogItem, "id"> &
   Partial<
     Pick<
       CapabilityCatalogItem,
-      "metadata" | "mcpUrl" | "endpointUrl" | "providerDomain" | "logoAssetPath"
+      "metadata" | "mcpUrl" | "endpointUrl" | "providerDomain" | "logoAssetPath" | "source"
     >
   >;
 
@@ -33,14 +34,21 @@ export function capabilityCatalogLogo(
 /**
  * Passive catalogue identity, shared by embedded and console surfaces: the
  * catalogue's own mark, else the service's site icon (see
- * capability-domain-icon), so a well-known service never reads as two letters.
- * A row with a stored logo asset keeps that asset as its only image source,
- * and a curated row with no logo source stays a monogram.
+ * capabilitySiteIcon), so a well-known service never reads as two letters.
  */
 export function capabilityLogoFallback(item: LogoFallbackItem): string | null {
-  const own = capabilityCatalogLogo(item);
-  if (own) return own;
+  return capabilityCatalogLogo(item) ?? capabilitySiteIcon(item);
+}
+
+/**
+ * The service's site icon for a row the catalog has no mark for. Only where
+ * the page loads remote images through its image proxy: without one the
+ * viewer's browser would contact every listed vendor itself. Never for a row
+ * with a stored logo asset or a curated row without a logo.
+ */
+export function capabilitySiteIcon(item: LogoFallbackItem): string | null {
   if (item.logoAssetPath || curatedWithoutLogo(item)) return null;
+  if (!contentHosting().imageProxy) return null;
   return capabilityDomainIcon(item);
 }
 

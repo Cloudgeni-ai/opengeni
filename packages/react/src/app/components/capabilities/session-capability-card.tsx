@@ -196,7 +196,7 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
   // a quiet card with no action, rather than a card that reads everything
   // again on its own and may offer a step that isn't needed.
   if (capability && context.workspaceMcpCatalogReady === false)
-    return <CheckingCapabilityCard name={capability.name} />;
+    return <CheckingCapabilityCard name={capability.name} connection={capability.kind === "mcp"} />;
   const resolved = context.workspaceCapabilityCatalog.find((entry) => entry.id === capability?.id);
   const grant = context.accessContext?.workspaceGrants.find(
     (entry) => entry.workspaceId === props.workspaceId,
@@ -277,15 +277,19 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
 
 const ignore = () => undefined;
 
-/** A connection card whose state isn't known yet: its name and a quiet line, no action. */
-function CheckingCapabilityCard({ name }: { name: string }) {
+/** A card whose state isn't known yet: its name and a quiet line, no action. */
+function CheckingCapabilityCard({ name, connection }: { name: string; connection: boolean }) {
   return (
     <SessionCapabilityFrame
       name={name}
       subtitle=""
       logo={null}
       typeLabel=""
-      description={t("sessionMcpCapabilityCard.checkingConnection")}
+      description={
+        connection
+          ? t("sessionMcpCapabilityCard.checkingConnection")
+          : t("sessionCapabilityFrame.checking")
+      }
       skill={false}
       expanded={false}
       complete={false}
