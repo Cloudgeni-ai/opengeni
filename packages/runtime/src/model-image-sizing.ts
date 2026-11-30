@@ -35,7 +35,38 @@ export function sniffModelImageType(bytes: Uint8Array): string | null {
   return null;
 }
 
-/** A bounded cache. Image count never changes an image's projection. */
+/**
+ * One bounded, process-wide cache serves every sizer. Each turn attempt builds
+ * new model objects, so a cache owned by one sizer would start empty and decode
+ * and re-encode every image in the history again before the attempt's first
+ * request: seconds for a few phone photos, paid again on every attempt.
+ * Sizing is deterministic for the same bytes and settings, so a hit is exactly
+ * what a fresh computation would return and the request stays byte-identical.
+ */
+const SIZED_IMAGE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const SIZED_IMAGE_CACHE_MAX_ENTRIES = 512;
+const sizedImages = new Map<string, SizedImage>();
+/** A computation in progress: concurrent requests for one image share it. */
+const sizingImages = new Map<string, Promise<SizedImage>>();
+let sizedImageBytes = 0;
+
+function rememberSizedImage(key: string, image: SizedImage) {
+  const size = image.data.length;
+  if (size > SIZED_IMAGE_CACHE_MAX_BYTES || sizedImages.has(key)) return;
+  while (
+    sizedImages.size &&
+    (sizedImageBytes + size > SIZED_IMAGE_CACHE_MAX_BYTES ||
+      sizedImages.size >= SIZED_IMAGE_CACHE_MAX_ENTRIES)
+  ) {
+    const oldest = sizedImages.keys().next().value!;
+    sizedImageBytes -= sizedImages.get(oldest)!.data.length;
+    sizedImages.delete(oldest);
+  }
+  sizedImages.set(key, image);
+  sizedImageBytes += size;
+}
+
+/** Image count never changes an image's projection. */
 export function createModelImageSizer(
   maxDimension: number,
   maxEncodedBytes = 10 * 1024 * 1024,
@@ -54,13 +85,8 @@ export function createModelImageSizer(
   ) {
     throw new RangeError("Model image JPEG quality must be an integer from 1 to 100.");
   }
-  const cache = new Map<string, SizedImage>();
-  let cacheBytes = 0;
-  const maxCacheBytes = 32 * 1024 * 1024;
-  return async (data: string, mediaType: string): Promise<SizedImage> => {
-    const key = createHash("sha256").update(mediaType).update(data).digest("hex");
-    const prior = cache.get(key);
-    if (prior) return prior;
+  const settings = `${maxDimension}:${maxEncodedBytes}:${jpegQuality ?? ""}`;
+  const size = async (data: string): Promise<SizedImage> => {
     try {
       if (data.length > Math.ceil((64 * 1024 * 1024) / 3) * 4) throw new Error();
       const bytes = Buffer.from(data, "base64");
@@ -139,19 +165,35 @@ export function createModelImageSizer(
           height: resized.info.height,
         };
       }
-      const size = result.data.length;
-      if (size <= maxCacheBytes) {
-        while (cache.size && (cacheBytes + size > maxCacheBytes || cache.size >= 256)) {
-          const oldest = cache.keys().next().value!;
-          cacheBytes -= cache.get(oldest)!.data.length;
-          cache.delete(oldest);
-        }
-        cache.set(key, result);
-        cacheBytes += size;
-      }
       return result;
     } catch {
       throw new Error("Model image could not be decoded within the image sizing limit.");
     }
+  };
+  return async (data: string, mediaType: string): Promise<SizedImage> => {
+    const key = createHash("sha256")
+      .update(settings)
+      .update("\0")
+      .update(mediaType)
+      .update("\0")
+      .update(data)
+      .digest("hex");
+    const prior = sizedImages.get(key);
+    if (prior) {
+      // Most recently used last, so the images a long chat keeps sending stay.
+      sizedImages.delete(key);
+      sizedImages.set(key, prior);
+      return prior;
+    }
+    const pending = sizingImages.get(key);
+    if (pending) return await pending;
+    const sizing = size(data)
+      .then((image) => {
+        rememberSizedImage(key, image);
+        return image;
+      })
+      .finally(() => sizingImages.delete(key));
+    sizingImages.set(key, sizing);
+    return await sizing;
   };
 }
