@@ -467,6 +467,10 @@ export function useMcpCapabilityConnect({
       // Only needed for an account; its failure is decided below.
       fetchSharedQuery(client, connectionHealthAccountsQueryKey(workspaceId), loadAccounts, {
         fresh,
+        // A reconnect card exists because an account just stopped working:
+        // never take a finished earlier read as its answer. A read already
+        // in flight is still shared, so several such cards make one request.
+        staleTimeMs: reconnectConnectionId ? 0 : undefined,
       }).catch((failure: unknown) => ({ failure })),
       sessionId
         ? fetchSharedQuery(

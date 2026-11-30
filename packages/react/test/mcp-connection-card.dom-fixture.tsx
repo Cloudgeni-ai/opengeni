@@ -2473,3 +2473,48 @@ test("a card that opens its setup at once never stays checking when its reads fa
     await view.unmount();
   }
 });
+
+test("a reconnect card reads the accounts again, never the earlier read from before the account lapsed", async () => {
+  const { retainSharedQueries } = await import("../src/hooks/shared-query");
+  const h = slowChatClient(["eleven"]);
+  const stopRetaining = retainSharedQueries(h.client);
+  try {
+    // The chat opened and read the accounts while the account still worked.
+    const first = await renderComponent(
+      <McpConnectionCard
+        client={h.client}
+        workspaceId="workspace"
+        sessionId="session"
+        capabilityId="eleven"
+        name="Service eleven"
+        returnUrl="https://host.example/"
+      />,
+    );
+    await h.release();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    await first.unmount();
+    // Moments later the account stops working and the agent asks to reconnect it.
+    h.signOut();
+    const reconnect = await renderComponent(
+      <McpConnectionCard
+        client={h.client}
+        workspaceId="workspace"
+        sessionId="session"
+        capabilityId="eleven"
+        name="Service eleven"
+        reconnectConnectionId="account-eleven"
+        returnUrl="https://host.example/"
+      />,
+    );
+    try {
+      await h.release();
+      expect(document.querySelector('[data-state="complete"]')).toBeNull();
+      expect(connectCardButtons()).toEqual(["Reconnect Service eleven"]);
+      expect(h.counts.listOwnConnectionAccounts).toBe(2);
+    } finally {
+      await reconnect.unmount();
+    }
+  } finally {
+    stopRetaining();
+  }
+});
