@@ -32,6 +32,7 @@ import {
   sitePreviewGeneration,
   storedSitePreview,
 } from "@/site-preview-store";
+import { sitePreviewShell } from "@/site-preview-frame";
 
 export type ArtifactThumbnailClient = Pick<
   ChatClient<OpenGeniClient>,
@@ -152,7 +153,7 @@ function useSitePreviewSlot(): { granted: boolean; release: () => void } {
 /**
  * A Site's page drawn at a desktop width and scaled into the tile, in an
  * isolated web view (`@opengeni/sdk/site-preview`: no bridge, no calls, no
- * shared cookies on iOS). Once the page reports it painted, the tile is
+ * shared cookies on iOS), inside a sandboxed frame that can't open dialogs. Once the page reports it painted, the tile is
  * captured and `onCaptured` gets the picture; a page that stays blank calls
  * `onBlank`. If capturing fails the live page stays (`onLive`).
  */
@@ -179,7 +180,11 @@ function SiteRender({
   const { granted: slotGranted, release: releaseSlot } = useSitePreviewSlot();
   const settledRef = useRef(false);
   const generation = useMemo(() => sitePreviewGeneration(), []);
-  const document = useMemo(() => sitePreviewDocument(html, { theme: scheme }), [html, scheme]);
+  // The page runs in a frame with no dialogs (`sitePreviewShell`).
+  const document = useMemo(
+    () => sitePreviewShell(sitePreviewDocument(html, { theme: scheme })),
+    [html, scheme],
+  );
   const settle = useCallback(
     (painted: boolean, reported = true) => {
       if (settledRef.current) return;

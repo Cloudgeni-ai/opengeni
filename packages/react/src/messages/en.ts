@@ -3894,12 +3894,16 @@ export const englishMessages = {
   "native.timeline.composer.stopAndTranscribe": "Stop and transcribe",
   "native.timeline.decisions.approve": "Approve",
   "native.timeline.decisions.approved": "Approved",
+  "native.timeline.decisions.hideRequest": "Hide request",
   "native.timeline.decisions.otherAnswerForLabel": "Other answer for {label}",
   "native.timeline.decisions.positionOfCurrent": "{position} of {current}",
   "native.timeline.decisions.reject": "Reject",
   "native.timeline.decisions.rejected": "Rejected",
+  "native.timeline.decisions.showRequest": "Shows the whole request",
   /** A summary of a waiting action failed to load; the standard card and a Try again button follow. */
   "native.timeline.decisions.summaryUnavailable": "Couldn't load the summary of this action.",
+  /** The folded approval bar when several requests wait. */
+  "native.timeline.decisions.waitingCount": "{count} waiting",
   "native.timeline.feedback.commentOptional": "Comment (optional)",
   "native.timeline.feedback.couldnTSendFeedbackDetail": "Couldn't send feedback.{detail}",
   "native.timeline.feedback.tryAgain": "Try again.",

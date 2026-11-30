@@ -131,7 +131,7 @@ for (const [path, stand] of [
     "../src/timeline/annotations.tsx",
     { AnnotationsChip: () => null, AnnotationsSheet: () => null },
   ],
-  ["../src/timeline/composer.tsx", { SessionComposer: () => null }],
+  ["../src/timeline/composer.tsx", { SessionComposer: () => null, composerRestingBottom: () => 0 }],
   ["../src/timeline/message-attachments.tsx", { NativeMessageAttachments: () => null }],
 ] as const) {
   mock.module(new URL(path, import.meta.url).pathname, () => stand);

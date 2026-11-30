@@ -53,7 +53,12 @@ export type { NativeTimelineMessages } from "./messages";
 export { ComposerPill, SessionComposer } from "./composer";
 export { ModelPickerSheet } from "./model-picker";
 export { ModelLevelControl } from "./model-level-control";
-export { BottomSheet } from "./sheet";
+export { BottomSheet, BottomSheetScrollView } from "./sheet";
+export {
+  NativeKeyboardFrameProvider,
+  useNativeKeyboardFrame,
+  type NativeKeyboardFrame,
+} from "./keyboard-frame";
 export { AnnotationsChip, AnnotationsSheet } from "./annotations";
 export type { AnnotationReveal, NativeAnnotationLike } from "./annotations";
 export { SessionActionsButton } from "./session-actions";
@@ -61,7 +66,12 @@ export type { SessionAction, SessionActionsClient, SessionActionsProps } from ".
 export type { ModelPickerSheetProps } from "./model-picker";
 export type { ModelLevel, ModelLevelControlProps, ModelLevelFeedback } from "./model-level-control";
 export type { ComposerCall, SessionComposerProps } from "./composer";
-export { ApprovalStrip, defaultApprovalStripMessages, HumanInputCard } from "./decisions";
+export {
+  ApprovalStrip,
+  defaultApprovalStripMessages,
+  HumanInputCard,
+  useApprovalStripCollapse,
+} from "./decisions";
 export type { ApprovalStripMessages, ApprovalStripProps, HumanInputCardProps } from "./decisions";
 export type { ApprovalReviewLoader } from "./approval-reviews";
 export { Button, IconButton } from "./controls";

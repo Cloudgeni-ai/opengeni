@@ -30,7 +30,15 @@ import {
   type ComponentRef,
   type ReactNode,
 } from "react";
-import { ActivityIndicator, Alert, Pressable, Text, View, type TextInput } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  Text,
+  View,
+  type TextInput,
+} from "react-native";
 import { annotationHasNote } from "@opengeni/react/timeline-model";
 import {
   defaultChatComposerMessages,
@@ -45,12 +53,14 @@ import {
   useNativeComposerAttachments,
   type NativeComposerAttachment,
 } from "../stored-file-image";
-import { SessionComposer, type SessionComposerProps } from "./composer";
+import { composerRestingBottom, SessionComposer, type SessionComposerProps } from "./composer";
+import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
 import {
   ApprovalStrip,
   HumanInputCard,
+  useApprovalStripCollapse,
   type ApprovalStripProps,
   type HumanInputCardProps,
 } from "./decisions";
@@ -306,6 +316,10 @@ function SessionScreenBody({
   const m = useNativeTimelineMessages();
   const signals = resolveAgentSignals(agentSignals);
   const { composer, queue, humanInput, approvals, control, attachments } = controller;
+  // A pinned approval arrives unfolded and folds once the reader scrolls the
+  // conversation, so the history it covers can be read; its bar stays until
+  // it is answered.
+  const [approvalsFolded, setApprovalsFolded] = useApprovalStripCollapse(approvals);
   // With the full client, each approval card reads the server's saved review
   // of its action after any review of the host's own: a Code Mode request
   // carries no inline arguments, so without it the card can't say what it does.
@@ -341,6 +355,10 @@ function SessionScreenBody({
   const followLatest = useCallback(() => setFollowLatestSignal((value) => value + 1), []);
   // The composer floats over the conversation; its occupied height insets the timeline.
   const [composerHeight, setComposerHeight] = useState(120);
+  // iOS lifts the whole room with the host's live keyboard frame; Android
+  // keeps the composer's own lift, measured against the resized window.
+  const keyboardFrame = useNativeKeyboardFrame();
+  const liftFrame = Platform.OS === "android" ? null : keyboardFrame;
   const conversation = useMemo(
     () => conversationTimeline(controller.timeline, queue, composer),
     [controller.timeline, queue, composer],
@@ -434,8 +452,16 @@ function SessionScreenBody({
     <View style={{ flex: 1, backgroundColor: theme.colors.bg }}>
       {topBar}
       {/* The conversation and its floating composer share the room under the
-          host's top bar, which bounds how tall the composer's cards may grow. */}
-      <View style={{ flex: 1 }}>
+          host's top bar, which bounds how tall the composer's cards may grow.
+          With a live keyboard frame from the host, the room itself ends at the
+          keyboard, so both follow it frame by frame (an interactive dismissal
+          included) without re-measuring the composer. */}
+      <KeyboardLiftColumn
+        frame={liftFrame}
+        restingBottom={composerRestingBottom({ floating: true, ios: true, bottomInset })}
+        keyboardBottomOffset={keyboardBottomOffset ?? 0}
+        style={{ flex: 1 }}
+      >
         <MessageTimeline
           onAnnotate={composer.addAnnotation}
           draftAnnotations={composer.annotations}
@@ -443,6 +469,10 @@ function SessionScreenBody({
           annotationRevealRef={annotationReveal}
           followLatestSignal={followLatestSignal}
           {...timelineProps}
+          onReaderScrollStart={() => {
+            timelineProps.onReaderScrollStart?.();
+            if (approvals.length > 0) setApprovalsFolded(true);
+          }}
           agentSignals={agentSignals}
           hasOlder={controller.hasOlder}
           loadingOlder={controller.loadingOlder}
@@ -515,6 +545,8 @@ function SessionScreenBody({
         />
         {(renderComposer ?? renderSharedComposer)({
           floating: true,
+          // The lifted room already clears the keyboard.
+          ...(liftFrame ? { liftWithKeyboard: false } : {}),
           onHeightChange: (height) => setComposerHeight(Math.round(height)),
           onActionFeedback: composerSlots?.onActionFeedback,
           value: composer.value,
@@ -657,6 +689,8 @@ function SessionScreenBody({
               {approvals.length > 0 && approvalsDecidable(status) ? (
                 <ApprovalStrip
                   approvals={approvals}
+                  collapsed={approvalsFolded}
+                  onCollapsedChange={setApprovalsFolded}
                   messages={approvalMessages}
                   loadReview={approvalReviews}
                   onDecide={(id, decision, answer) =>
@@ -670,7 +704,7 @@ function SessionScreenBody({
             </>
           ),
         })}
-      </View>
+      </KeyboardLiftColumn>
       <AnnotationsSheet
         open={reviewOpen}
         onClose={closeReview}

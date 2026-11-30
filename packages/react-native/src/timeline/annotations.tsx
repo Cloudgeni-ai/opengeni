@@ -35,7 +35,7 @@ import {
 } from "react-native";
 import { Icon } from "./icon";
 import { withAlpha } from "./primitives";
-import { BottomSheet } from "./sheet";
+import { BottomSheet, BottomSheetScrollView } from "./sheet";
 import {
   annotationSourceTestId,
   measureQuoteAnchors,
@@ -769,7 +769,7 @@ export function AnnotationsSheet({
           </Text>
         </Pressable>
       </View>
-      <ScrollView
+      <BottomSheetScrollView
         ref={scroll}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12, gap: 18 }}
@@ -878,7 +878,7 @@ export function AnnotationsSheet({
             {t("composerMessages.addANoteToEach")}
           </Text>
         ) : null}
-      </ScrollView>
+      </BottomSheetScrollView>
     </BottomSheet>
   );
 }

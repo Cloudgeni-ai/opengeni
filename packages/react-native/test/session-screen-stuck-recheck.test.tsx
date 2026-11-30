@@ -129,7 +129,7 @@ mock.module(annotationsPath, () => ({
 }));
 
 const composerPath = new URL("../src/timeline/composer.tsx", import.meta.url).pathname;
-mock.module(composerPath, () => ({ SessionComposer: () => null }));
+mock.module(composerPath, () => ({ SessionComposer: () => null, composerRestingBottom: () => 0 }));
 const attachmentsPath = new URL("../src/timeline/message-attachments.tsx", import.meta.url)
   .pathname;
 mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));

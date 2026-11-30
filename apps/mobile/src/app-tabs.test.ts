@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
 import {
   APP_TABS,
-  EDGE_SWIPE_DISTANCE,
-  edgeSwipeOpensDrawer,
   tabBarBottomGap,
   tabBarHeight,
   tabBadge,
@@ -39,23 +37,6 @@ test("switching places never grows the stack", () => {
     path: "/artifacts",
   });
   expect(tabNavigation(null, "chats")).toEqual({ kind: "home" });
-});
-
-test("a swipe right from the left edge opens the chats menu", () => {
-  expect(edgeSwipeOpensDrawer({ startX: 4, dx: EDGE_SWIPE_DISTANCE, dy: 6, vx: 100 })).toBe(true);
-  // Short but fast.
-  expect(edgeSwipeOpensDrawer({ startX: 10, dx: 20, dy: 2, vx: 900 })).toBe(true);
-});
-
-test("other swipes don't open it", () => {
-  // Started away from the edge.
-  expect(edgeSwipeOpensDrawer({ startX: 80, dx: 200, dy: 0, vx: 1000 })).toBe(false);
-  // Leftwards.
-  expect(edgeSwipeOpensDrawer({ startX: 4, dx: -120, dy: 0, vx: -900 })).toBe(false);
-  // Mostly a scroll.
-  expect(edgeSwipeOpensDrawer({ startX: 4, dx: 70, dy: 140, vx: 300 })).toBe(false);
-  // Too short and slow.
-  expect(edgeSwipeOpensDrawer({ startX: 4, dx: 30, dy: 0, vx: 100 })).toBe(false);
 });
 
 test("the pill sits just above the home indicator, with the content ending above it", () => {

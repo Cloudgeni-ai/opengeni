@@ -15,10 +15,10 @@ import {
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { Icon, type NativeIconName } from "./icon";
 import { ModelMark } from "./session-list";
-import { BottomSheet } from "./sheet";
+import { BottomSheet, BottomSheetScrollView } from "./sheet";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import { LabelText } from "./label-text";
 import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
@@ -176,7 +176,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
           {props.error}
         </Text>
       ) : null}
-      <ScrollView
+      <BottomSheetScrollView
         style={{ flexGrow: 0 }}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -330,7 +330,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
             </Text>
           </View>
         )}
-      </ScrollView>
+      </BottomSheetScrollView>
       {view.anySelectable && view.selected && (view.unsupportedAttachments || thinking) ? (
         <View
           style={{

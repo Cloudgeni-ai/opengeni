@@ -7,13 +7,12 @@ import {
 } from "@opengeni/react-native/timeline";
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { GestureDetector } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   EDGE_SWIPE_WIDTH,
-  edgeSwipeOpensDrawer,
   TAB_BAR_HEIGHT,
   TAB_BAR_GAP,
   TAB_BAR_SIDE,
@@ -27,6 +26,7 @@ import {
 import { useAppInbox } from "@/inbox-store";
 import { isCapturing, useMeetingRecorder } from "@/meetings";
 import { dismissToHome } from "@/navigation";
+import { drawerEdgeSwipe, openSessionsDrawer } from "@/sessions-drawer";
 import { useSidebarHiddenEntries } from "@/use-sidebar-layout";
 
 /** Go to one of the bar's places from `from` (null: from the side menu or a chat). */
@@ -50,36 +50,18 @@ export function openTab(from: AppTab | null, to: AppTab): void {
   }
 }
 
-const openChatsMenu = () => router.push("/sessions");
+const openChatsMenu = () => openSessionsDrawer();
 
 /**
  * One of the bar's places: its content, the pill bar under it, and a swipe
- * right from the left edge that opens the chats menu. The content is laid out
+ * right from the left edge that drags the chats menu open. The content is laid out
  * above the bar, so nothing scrolls or sits under it.
  */
 export function TabScreen({ tab, children }: { tab: AppTab; children: ReactNode }) {
   // The pan may only start at the left edge and must move sideways first, so
-  // taps and vertical scrolls everywhere else go to the screen as before.
-  const edgeSwipe = Gesture.Pan()
-    // iOS only: on Android the system's back gesture owns the left edge.
-    .enabled(Platform.OS === "ios")
-    .runOnJS(true)
-    .hitSlop({ left: 0, width: EDGE_SWIPE_WIDTH })
-    .activeOffsetX(12)
-    .failOffsetY([-16, 16])
-    .onEnd((event) => {
-      if (
-        edgeSwipeOpensDrawer({
-          startX: event.absoluteX - event.translationX,
-          dx: event.translationX,
-          dy: event.translationY,
-          vx: event.velocityX,
-        })
-      ) {
-        void Haptics.selectionAsync();
-        openChatsMenu();
-      }
-    });
+  // taps and vertical scrolls everywhere else go to the screen as before. The
+  // chats menu comes out under the finger and settles where it is let go.
+  const edgeSwipe = useMemo(() => drawerEdgeSwipe(EDGE_SWIPE_WIDTH), []);
   return (
     <GestureDetector gesture={edgeSwipe}>
       <View style={{ flex: 1 }} collapsable={false}>
