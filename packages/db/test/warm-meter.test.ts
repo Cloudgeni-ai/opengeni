@@ -1541,6 +1541,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
       holderAlive: true,
       leaseExtended: true,
       fence: null,
+      renewed: expect.objectContaining({ liveness: "warm", leaseEpoch: turnEpoch }),
     });
   }, 60_000);
 

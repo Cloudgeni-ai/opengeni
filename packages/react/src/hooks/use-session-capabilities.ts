@@ -456,12 +456,19 @@ export function useSessionCapabilities(
             // un-redacted pixel plane (which carries the consent gate); a
             // terminal-only attach (`desktop:false`) warms the box + mints the
             // pty-ws terminal cell WITHOUT tripping the desktop consent 409.
-            const holder = await client.attachViewer(workspaceId, sessionId, {
-              desktop: wantDesktopAttach,
-              terminal: wantTerminalAttach,
-              files: wantFilesAttach,
-              lastInteractionAgeMs: Math.max(0, Date.now() - lastInteractionRef.current),
-            });
+            // Switching chats or closing the panel aborts the attach, so an
+            // attach still waiting on a starting box frees its viewer at once.
+            const holder = await client.attachViewer(
+              workspaceId,
+              sessionId,
+              {
+                desktop: wantDesktopAttach,
+                terminal: wantTerminalAttach,
+                files: wantFilesAttach,
+                lastInteractionAgeMs: Math.max(0, Date.now() - lastInteractionRef.current),
+              },
+              { signal: requestAbort.signal },
+            );
             if (cancelled) {
               // The attach crossed an identity/unmount boundary after the server
               // had already minted a holder. It is too late to publish the result,
