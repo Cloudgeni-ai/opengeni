@@ -2357,8 +2357,7 @@ test("a finished card follows the shared reads when its account stops working el
   }
 });
 
-test("a card whose first check fails never offers Connect, and recovers from the shared reads", async () => {
-  const h = slowChatClient(["eleven"], { failAccounts: 1 });
+async function failedCheckCard(h: ReturnType<typeof slowChatClient>) {
   const offered: string[] = [];
   const observer = new MutationObserver(() => offered.push(...connectCardButtons()));
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
@@ -2372,9 +2371,57 @@ test("a card whose first check fails never offers Connect, and recovers from the
       returnUrl="https://host.example/"
     />,
   );
+  // Both the shared accounts read and the card's own read fail.
+  for (let round = 0; round < 4; round++) await h.release();
+  const retry = () =>
+    [...document.querySelectorAll("button")].find((node) => node.textContent === "Retry") ?? null;
+  return { offered, observer, view, retry };
+}
+
+test("a card whose first check fails offers Retry, never Connect, and recovers from the shared reads", async () => {
+  const { fetchSharedQuery } = await import("../src/hooks/shared-query");
+  const { connectionHealthAccountsQueryKey } = await import("../src/app/lib/shared-catalog-reads");
+  const h = slowChatClient(["eleven"], { failAccounts: 2 });
+  const { offered, observer, view, retry } = await failedCheckCard(h);
   try {
-    // The first accounts read fails; the card says it couldn't check (with a
-    // Retry), and the chat's next read of the same accounts settles it.
+    expect(h.counts.listOwnConnectionAccounts).toBe(2);
+    expect(retry()).not.toBeNull();
+    const card = document.querySelector("section.og-session-capability-shell")!;
+    expect(card.querySelector('[role="status"]')?.textContent).toContain("Couldn");
+    // Nothing to authorize on a card that only retries.
+    expect(card.textContent).not.toContain("You choose what to authorize");
+    expect(document.querySelector('[data-state="complete"]')).toBeNull();
+    // The chat reads the same accounts again: the card rechecks from it.
+    const reread = fetchSharedQuery(
+      h.client,
+      connectionHealthAccountsQueryKey("workspace"),
+      async () => await h.client.listOwnConnectionAccounts("workspace", { includeInactive: true }),
+      { fresh: true },
+    );
+    for (let round = 0; round < 4; round++) await h.release();
+    await reread;
+    await flush();
+    expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
+    expect(retry()).toBeNull();
+    observer.takeRecords();
+    expect(offered).toEqual([]);
+  } finally {
+    observer.disconnect();
+    await view.unmount();
+  }
+});
+
+test("a card whose first check fails recovers on Retry, and a failed Retry still says it couldn't check", async () => {
+  const h = slowChatClient(["eleven"], { failAccounts: 3 });
+  const { offered, observer, view, retry } = await failedCheckCard(h);
+  try {
+    expect(retry()).not.toBeNull();
+    // The Retry fails too: still the same plain line and Retry, no setup error.
+    await actRun(() => retry()!.click());
+    for (let round = 0; round < 4; round++) await h.release();
+    expect(retry()).not.toBeNull();
+    expect(document.body.textContent).not.toContain("Connection setup could not finish");
+    await actRun(() => retry()!.click());
     for (let round = 0; round < 4; round++) await h.release();
     expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
     observer.takeRecords();

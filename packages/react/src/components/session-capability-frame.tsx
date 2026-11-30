@@ -77,6 +77,11 @@ export type SessionCapabilityFrameProps = {
    * no action, so the card never offers a step it may not need.
    */
   pending?: boolean | undefined;
+  /**
+   * The card couldn't check its state: the description is the announced
+   * problem and the action only retries, so there is nothing to authorize.
+   */
+  problem?: boolean | undefined;
 };
 
 const MARK_ICONS: Readonly<Record<IntegrationExperienceIcon, LucideIcon>> = {
@@ -159,6 +164,7 @@ export function SessionCapabilityFrame({
   details,
   inlineSetup,
   pending = false,
+  problem = false,
 }: SessionCapabilityFrameProps) {
   const t = useOpenGeniText();
   const localOpener = useRef<HTMLButtonElement>(null);
@@ -208,6 +214,7 @@ export function SessionCapabilityFrame({
         ) : (
           <>
             <p
+              role={problem ? "status" : undefined}
               className="og-session-capability-copy"
               data-clamp={clampDescription ? "" : undefined}
               title={clampDescription ? description : undefined}
@@ -225,12 +232,14 @@ export function SessionCapabilityFrame({
               </div>
             ) : (
               <div className="og-session-capability-actions">
-                <span>
-                  <ShieldCheckIcon size={13} aria-hidden />
-                  {skill
-                    ? t("sessionCapabilityFrame.guidanceOnlyNoAccountAccess")
-                    : t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
-                </span>
+                {problem ? null : (
+                  <span>
+                    <ShieldCheckIcon size={13} aria-hidden />
+                    {skill
+                      ? t("sessionCapabilityFrame.guidanceOnlyNoAccountAccess")
+                      : t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
+                  </span>
+                )}
                 <button
                   ref={buttonRef}
                   type="button"

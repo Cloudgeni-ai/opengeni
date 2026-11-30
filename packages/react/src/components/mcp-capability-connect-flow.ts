@@ -427,6 +427,11 @@ export function useMcpCapabilityConnect({
   // still in flight from before an action can't finish after it with old data:
   // the action's own fresh read replaces it (see shared-query's readInto).
   const actedAt = useRef(0);
+  // When the card's last check failed: shared reads that finish after it
+  // recheck the card (through `load`), so it recovers without a click.
+  const failedAt = useRef(0);
+  // Mirrors `checkFailed` so a successful `load` clears it without a render.
+  const checkFailedRef = useRef(false);
   const startKey = useRef(crypto.randomUUID());
   const advanceKey = useRef(crypto.randomUUID());
   const startInput = useRef<string | null>(null);
@@ -521,6 +526,11 @@ export function useMcpCapabilityConnect({
     setOwnLogin(reading.ownLogin);
     setComplete(reading.complete);
     setSettled(true);
+    if (checkFailedRef.current) {
+      checkFailedRef.current = false;
+      setCheckFailed(false);
+      setError(null);
+    }
     return resolved;
   }
 
@@ -537,12 +547,13 @@ export function useMcpCapabilityConnect({
       await recoverSavedAttempt();
     })()
       .catch((failure) => {
-        if (!abort.signal.aborted) {
+        // An action that already finished owns the card's state.
+        if (!abort.signal.aborted && actedAt.current === 0) {
           // A card that couldn't check says so; it never waits forever.
           setSettled(true);
           // A definitive answer (not an OAuth server, unknown sign-in) stays
           // the card's error; a failed read is only "couldn't check".
-          if (!(failure instanceof ConnectCardMessage)) setCheckFailed(true);
+          if (!(failure instanceof ConnectCardMessage)) markCheckFailed();
           setError(
             failure instanceof ConnectCardMessage
               ? failure.message
@@ -568,13 +579,20 @@ export function useMcpCapabilityConnect({
   // last action.
   useEffect(() => {
     if (!sessionId || !settled) return;
-    // A card whose first check failed recovers from the shared reads; any
-    // other error is the card's answer until the person acts.
-    if (error && !checkFailed) return;
     // Live setup is open, running or waiting; a finished sign-in is not.
     if (dialogOnly || expanded || busy || waiting || reconciling) return;
     if (operation.current) return;
     const stamps = [accountsRead.updatedAt, sessionRead.updatedAt];
+    // A card whose check failed rechecks once newer shared reads succeed;
+    // `load` applies the same first-read defaults as on mount.
+    if (checkFailed) {
+      if (stamps.some((stamp) => stamp === null)) return;
+      if (!stamps.some((stamp) => stamp! > failedAt.current)) return;
+      void recheck({ fresh: false });
+      return;
+    }
+    // Any other error is the card's answer until the person acts.
+    if (error) return;
     if (stamps.some((stamp) => stamp === null || stamp < actedAt.current)) return;
     const latest = catalogRead.data?.items.find((entry) => entry.id === capabilityId);
     // Keep an authentication kind this card discovered from the server.
@@ -589,10 +607,6 @@ export function useMcpCapabilityConnect({
       reconnectConnectionId,
     );
     if (!reading) return;
-    if (checkFailed) {
-      setCheckFailed(false);
-      setError(null);
-    }
     setItem(resolved);
     setConnected(reading.connected);
     setOwnLogin(reading.ownLogin);
@@ -819,11 +833,41 @@ export function useMcpCapabilityConnect({
     else setStepUp({ ...asked, opened: true });
   }
 
-  async function recheck() {
-    await run(async (active) => {
-      await load(active);
-      if (active()) setCheckFailed(false);
-    });
+  function markCheckFailed() {
+    failedAt.current = Date.now();
+    checkFailedRef.current = true;
+    setCheckFailed(true);
+  }
+
+  /**
+   * Check again after a failed check. Its own errors stay a check's errors:
+   * a failed read is "couldn't load", a definitive answer ends the retrying.
+   */
+  async function recheck(options: { fresh?: boolean } = {}) {
+    if (operation.current || !current()) return;
+    const pending = new AbortController();
+    operation.current = pending;
+    const active = () => current() && operation.current === pending && !pending.signal.aborted;
+    setBusy(true);
+    try {
+      await load(active, options);
+    } catch (failure) {
+      if (active()) {
+        if (failure instanceof ConnectCardMessage) {
+          checkFailedRef.current = false;
+          setCheckFailed(false);
+          setError(failure.message);
+        } else {
+          markCheckFailed();
+          setError(t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails"));
+        }
+      }
+    } finally {
+      if (operation.current === pending) {
+        operation.current = null;
+        if (current()) setBusy(false);
+      }
+    }
   }
 
   async function open() {
@@ -1148,7 +1192,7 @@ export function useMcpCapabilityConnect({
     item,
     settled,
     checkFailed,
-    recheck,
+    recheck: () => recheck(),
     personalOnly,
     expanded,
     complete,

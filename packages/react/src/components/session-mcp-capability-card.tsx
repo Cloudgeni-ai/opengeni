@@ -262,6 +262,7 @@ function ScopedCard({
       typeLabel={dialogSubtitle ?? (technical ? t("sessionMcpCapabilityCard.mcpServer") : "")}
       badge={technical ? t("sessionMcpCapabilityCard.mcpServer") : undefined}
       pending={pending}
+      problem={checkFailed && !pending}
       description={
         pending
           ? t("sessionMcpCapabilityCard.checkingConnection")
