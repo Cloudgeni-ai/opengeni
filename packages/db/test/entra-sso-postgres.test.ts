@@ -317,7 +317,22 @@ test("the daily check claims due people once, and a pause ends sessions and MCP 
 
   await shared!.admin`update entra_sso_users set next_check_at = now() - interval '1 minute'
     where auth_user_id = ${person}`;
-  expect(await due()).toEqual([{ authUserId: person, accountId: org.accountId, tenantId: tid }]);
+  const [claim] = await due();
+  expect(claim).toMatchObject({ authUserId: person, accountId: org.accountId, tenantId: tid });
+  // A sign-in during the check wins over its late refusal.
+  await recordEntraSsoSignIn(client!.db, {
+    authUserId: person,
+    accountId: org.accountId,
+    tenantId: tid,
+    objectId,
+  });
+  const fresh = await session(person, "microsoft", tid);
+  expect(await pauseEntraSsoUser(client!.db, person, claim!.generation)).toBe(0);
+  expect(await sessionExists(fresh)).toBe(true);
+  expect(await isEntraSsoAccessPaused(client!.db, person)).toBe(false);
+  await shared!.admin`update entra_sso_users set next_check_at = now() - interval '1 minute'
+    where auth_user_id = ${person}`;
+  expect((await due()).map((row) => row.generation)).toEqual([claim!.generation + 1]);
   // Claimed: not due again within the lease.
   expect(await due()).toEqual([]);
   await settleEntraSsoCheck(client!.db, person, "allowed");
@@ -326,7 +341,7 @@ test("the daily check claims due people once, and a pause ends sessions and MCP 
   expect(allowed).toMatchObject({ later: true, failure_count: 0 });
 
   const sessionId = await session(person, "microsoft", tid);
-  expect(await pauseEntraSsoUser(client!.db, person)).toBe(1);
+  expect(await pauseEntraSsoUser(client!.db, person)).toBe(2);
   expect(await sessionExists(sessionId)).toBe(false);
   expect(await isEntraSsoAccessPaused(client!.db, person)).toBe(true);
   await shared!.admin`update entra_sso_users set next_check_at = now() - interval '1 minute'

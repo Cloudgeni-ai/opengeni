@@ -93,6 +93,9 @@ CREATE TABLE entra_sso_users (
   last_checked_at timestamptz,
   failure_count integer NOT NULL DEFAULT 0,
   access_paused_at timestamptz,
+  -- Advances on every SSO sign-in, so a check that started earlier can't
+  -- settle (or pause) over it.
+  generation integer NOT NULL DEFAULT 1 CHECK (generation > 0),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX entra_sso_users_due_idx ON entra_sso_users (next_check_at)

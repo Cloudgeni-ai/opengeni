@@ -20,26 +20,43 @@ import {
  * redeeming their refresh token in their tenant. When Microsoft refuses (the
  * user was disabled, deleted, or their sessions were revoked), every session
  * of theirs ends and their personal API keys pause until they sign in with
- * Microsoft again. A Microsoft outage or a network error retries with
- * backoff; after three days without a confirmation the person is paused too.
+ * Microsoft again. Conditional Access asking for the person counts as
+ * confirmed (the account is active). A Microsoft outage or a network error
+ * retries with backoff; after three days without a confirmation the person
+ * is paused too.
  */
 
 const PERIOD_MS = 5 * 60_000;
 const BATCH = 25;
 const SCOPE = "openid profile email User.Read offline_access";
-/** Token errors where Microsoft refuses the person, not a transient failure. */
-const REFUSALS = new Set(["invalid_grant", "interaction_required", "consent_required"]);
 /**
- * AADSTS codes that refuse whatever the OAuth error: the tenant deleted or
- * disabled the app (700016, 7000112), the user is disabled (50057) or gone
- * (50034), or their sign-in sessions were revoked (50173, 70043, 700082).
+ * AADSTS codes that refuse the person: the tenant deleted or disabled the app
+ * (700016, 7000112), the user is disabled (50057), deleted (50034) or locked
+ * (50053), or their sign-in sessions were revoked or expired (50173, 70043,
+ * 70008, 700082).
  */
-const REFUSAL_CODES = new Set([700016, 7000112, 50057, 50034, 50173, 70043, 700082]);
+const REFUSAL_CODES = new Set([700016, 7000112, 50057, 50034, 50053, 50173, 70043, 70008, 700082]);
+/**
+ * Conditional Access or MFA wants the person present (50072, 50074, 50076,
+ * 50079, 50158, 53000, 53001, 53003). Microsoft checks the account before
+ * that, so the account is still active; a policy evaluated from Opengeni's
+ * servers, without the person's device or location, isn't a refusal. It
+ * applies at their next interactive sign-in.
+ */
+const CONDITIONAL_ACCESS_CODES = new Set([50072, 50074, 50076, 50079, 50158, 53000, 53001, 53003]);
 
-function refused(status: number, body: { error?: string; error_codes?: unknown }): boolean {
-  if (status < 400 || status >= 500) return false;
-  const codes = Array.isArray(body.error_codes) ? body.error_codes : [];
-  return REFUSALS.has(body.error ?? "") || codes.some((code) => REFUSAL_CODES.has(Number(code)));
+function classify(
+  status: number,
+  body: { error?: string; error_codes?: unknown },
+): "allowed" | "refused" | "retry" {
+  if (status < 400 || status >= 500) return "retry";
+  const codes = (Array.isArray(body.error_codes) ? body.error_codes : []).map(Number);
+  if (codes.some((code) => REFUSAL_CODES.has(code))) return "refused";
+  if (codes.some((code) => CONDITIONAL_ACCESS_CODES.has(code))) return "allowed";
+  // invalid_grant: the refresh token is no longer valid (revoked, or the
+  // password changed). consent_required: the tenant withdrew consent.
+  if (body.error === "invalid_grant" || body.error === "consent_required") return "refused";
+  return "retry";
 }
 
 export type EntraSsoCheckOutcome = "allowed" | "refused" | "retry" | "not_linked";
@@ -78,7 +95,7 @@ export async function checkEntraSsoUser(
     }
     return "allowed";
   }
-  return refused(response.status, response.body) ? "refused" : "retry";
+  return classify(response.status, response.body);
 }
 
 export async function runEntraSsoChecks(
@@ -97,15 +114,17 @@ export async function runEntraSsoChecks(
         user,
         fetchImpl,
       );
-      if (outcome === "allowed") await settleEntraSsoCheck(deps.db, user.authUserId, "allowed");
-      else if (outcome === "retry") await retry(deps, user);
+      if (outcome === "allowed") {
+        await settleEntraSsoCheck(deps.db, user.authUserId, "allowed", user.generation);
+      } else if (outcome === "retry") await retry(deps, user);
       else if (outcome === "not_linked") {
         // They disconnected Microsoft from their sign-in; stop checking.
         await deps.db.execute(
-          sql`delete from entra_sso_users where auth_user_id = ${user.authUserId}`,
+          sql`delete from entra_sso_users
+            where auth_user_id = ${user.authUserId} and generation = ${user.generation}`,
         );
       } else {
-        const ended = await pauseEntraSsoUser(deps.db, user.authUserId);
+        const ended = await pauseEntraSsoUser(deps.db, user.authUserId, user.generation);
         deps.observability?.warn("Entra SSO check: Microsoft refused a person; access paused", {
           organizationId: user.accountId,
           endedSessions: ended,
@@ -127,8 +146,12 @@ async function retry(
   deps: Pick<ApiRouteDeps, "db" | "observability">,
   user: DueEntraSsoUser,
 ): Promise<void> {
-  if ((await settleEntraSsoCheck(deps.db, user.authUserId, "retry")) !== "expired") return;
-  const ended = await pauseEntraSsoUser(deps.db, user.authUserId);
+  if (
+    (await settleEntraSsoCheck(deps.db, user.authUserId, "retry", user.generation)) !== "expired"
+  ) {
+    return;
+  }
+  const ended = await pauseEntraSsoUser(deps.db, user.authUserId, user.generation);
   deps.observability?.warn("Entra SSO check: Microsoft unconfirmed for too long; access paused", {
     organizationId: user.accountId,
     endedSessions: ended,

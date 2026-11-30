@@ -9,7 +9,7 @@ const credentials: MicrosoftCredentials = {
   clientId: "client",
   auth: { kind: "secret", clientSecret: "secret" },
 };
-const user = { authUserId: "u1", accountId: "a1", tenantId };
+const user = { authUserId: "u1", accountId: "a1", tenantId, generation: 1 };
 
 function fakeAuth(
   accounts: Array<{
@@ -58,11 +58,12 @@ test("Microsoft accepting the refresh token keeps access and stores the rotated 
   expect(updates).toEqual([{ id: "acc", refreshToken: "r2" }]);
 });
 
-test("only Microsoft refusing the person pauses them; outages and odd errors retry", async () => {
+test("only Microsoft refusing the person pauses them; Conditional Access counts as active; outages and odd errors retry", async () => {
   for (const body of [
     { error: "invalid_grant" },
-    { error: "interaction_required" },
     { error: "consent_required" },
+    // Disabled in Entra, whatever the OAuth error says.
+    { error: "interaction_required", error_codes: [50057] },
     // The tenant deleted or disabled the app.
     { error: "unauthorized_client", error_codes: [700016] },
     { error: "unauthorized_client", error_codes: [7000112] },
@@ -75,6 +76,7 @@ test("only Microsoft refusing the person pauses them; outages and odd errors ret
   for (const [status, body] of [
     [400, { error: "invalid_client" }],
     [400, { error: "unauthorized_client" }],
+    [400, { error: "interaction_required" }],
     [500, { error: "server_error" }],
     [503, {}],
     [200, {}],
@@ -82,6 +84,13 @@ test("only Microsoft refusing the person pauses them; outages and odd errors ret
     const { fetchImpl } = respond(status, body);
     expect(await checkEntraSsoUser(db, fakeAuth(linked).auth, credentials, user, fetchImpl)).toBe(
       "retry",
+    );
+  }
+  // Conditional Access asking for the person: the account is active.
+  for (const code of [50076, 53000, 53003]) {
+    const { fetchImpl } = respond(400, { error: "interaction_required", error_codes: [code] });
+    expect(await checkEntraSsoUser(db, fakeAuth(linked).auth, credentials, user, fetchImpl)).toBe(
+      "allowed",
     );
   }
   const throwing = (async () => {

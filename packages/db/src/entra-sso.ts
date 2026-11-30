@@ -432,7 +432,8 @@ export async function recordEntraSsoSignIn(
       next_check_at = excluded.next_check_at,
       last_checked_at = excluded.last_checked_at,
       failure_count = 0,
-      access_paused_at = null
+      access_paused_at = null,
+      generation = entra_sso_users.generation + 1
   `);
 }
 
@@ -454,7 +455,13 @@ export async function getEntraSsoUserTenant(
   return row ? { tenantId: row.tenant_id, paused: row.paused } : null;
 }
 
-export type DueEntraSsoUser = { authUserId: string; accountId: string; tenantId: string };
+export type DueEntraSsoUser = {
+  authUserId: string;
+  accountId: string;
+  tenantId: string;
+  /** Settling applies only while no SSO sign-in happened since the claim. */
+  generation: number;
+};
 
 /**
  * Claims people whose daily check is due. The claim moves their next check
@@ -466,7 +473,12 @@ export async function claimDueEntraSsoUsers(
   db: Database,
   limit: number,
 ): Promise<DueEntraSsoUser[]> {
-  const rows = await rawRows<{ auth_user_id: string; account_id: string; tenant_id: string }>(
+  const rows = await rawRows<{
+    auth_user_id: string;
+    account_id: string;
+    tenant_id: string;
+    generation: number;
+  }>(
     db,
     sql`update entra_sso_users u set next_check_at = clock_timestamp() + interval '1 hour'
         where u.auth_user_id in (
@@ -481,13 +493,21 @@ export async function claimDueEntraSsoUsers(
           limit ${limit}
         )
         and u.access_paused_at is null and u.next_check_at <= clock_timestamp()
-        returning u.auth_user_id, u.account_id, u.tenant_id`,
+        returning u.auth_user_id, u.account_id, u.tenant_id, u.generation`,
   );
   return rows.map((row) => ({
     authUserId: row.auth_user_id,
     accountId: row.account_id,
     tenantId: row.tenant_id,
+    generation: Number(row.generation),
   }));
+}
+
+/** Matches the person's row, and only the claimed generation when one is given. */
+function claimed(authUserId: string, generation: number | undefined) {
+  return generation === undefined
+    ? sql`auth_user_id = ${authUserId}`
+    : sql`auth_user_id = ${authUserId} and generation = ${generation}`;
 }
 
 /** How long a person keeps access while Microsoft can't be asked (an outage, say). */
@@ -503,11 +523,12 @@ export async function settleEntraSsoCheck(
   db: Database,
   authUserId: string,
   outcome: "allowed" | "retry",
+  generation?: number,
 ): Promise<"settled" | "expired"> {
   if (outcome === "allowed") {
     await db.execute(sql`update entra_sso_users set next_check_at = clock_timestamp() + interval '1 day',
         last_checked_at = clock_timestamp(), failure_count = 0
-      where auth_user_id = ${authUserId}`);
+      where ${claimed(authUserId, generation)}`);
     return "settled";
   }
   const [row] = await rawRows<{ expired: boolean }>(
@@ -515,7 +536,7 @@ export async function settleEntraSsoCheck(
     sql`update entra_sso_users set failure_count = failure_count + 1,
         next_check_at = clock_timestamp()
           + least(interval '12 hours', interval '1 hour' * power(2, least(failure_count, 4)))
-      where auth_user_id = ${authUserId}
+      where ${claimed(authUserId, generation)}
       returning coalesce(last_checked_at, created_at)
         < clock_timestamp() - make_interval(hours => ${ENTRA_SSO_UNCONFIRMED_LIMIT_HOURS}) as expired`,
   );
@@ -524,16 +545,24 @@ export async function settleEntraSsoCheck(
 
 /**
  * Microsoft refused: end every session of the person, revoke the agents they
- * connected over MCP OAuth, and pause their personal API keys.
+ * connected over MCP OAuth, and pause their personal API keys. With the
+ * claimed generation, nothing happens if they signed in with SSO since.
  */
-export async function pauseEntraSsoUser(db: Database, authUserId: string): Promise<number> {
+export async function pauseEntraSsoUser(
+  db: Database,
+  authUserId: string,
+  generation?: number,
+): Promise<number> {
   return await db.transaction(async (tx) => {
     const txDb = tx as unknown as Database;
     const subjectId = `user:${authUserId}`;
-    await txDb.execute(sql`
-      update entra_sso_users set access_paused_at = clock_timestamp()
-      where auth_user_id = ${authUserId}
-    `);
+    const paused = await rawRows<{ auth_user_id: string }>(
+      txDb,
+      sql`update entra_sso_users set access_paused_at = clock_timestamp()
+        where ${claimed(authUserId, generation)}
+        returning auth_user_id`,
+    );
+    if (paused.length === 0) return 0;
     await txDb.execute(sql`update mcp_oauth_refresh_tokens
       set revoked_at = coalesce(revoked_at, clock_timestamp())
       where subject_id = ${subjectId} and revoked_at is null`);

@@ -72,18 +72,24 @@ connecting a different tenant is refused.
 The daily check (`apps/api/src/auth/entra-sso-recheck.ts`) runs in the API every
 five minutes over due people (25 per pass, taking turns across tenants, with a
 one-hour lease). It redeems the person's stored refresh token in their tenant.
-`invalid_grant`, `interaction_required`, `consent_required`, or an AADSTS code
-for a deleted or disabled app or user (700016, 7000112, 50057, 50034) or
-revoked sessions pauses them: their sessions are deleted, MCP OAuth tokens
-revoked, and personal API keys refused with 403 until a Microsoft sign-in
-clears the pause. Any other error retries with backoff (1 to 12 hours); after
-72 hours without a confirmation the person is paused too.
+`invalid_grant`, `consent_required`, or an AADSTS code for a deleted or
+disabled app or user (700016, 7000112, 50057, 50034, 50053) or revoked
+sessions pauses them. Conditional Access or MFA asking for the person (for
+example 50076, 53000, 53003) counts as confirmed: the account is active and
+the policy applies at their next interactive sign-in. A pause deletes their
+sessions, revokes their MCP OAuth tokens and refuses their personal API keys
+with 403 until a Microsoft sign-in clears it. Any other error retries with backoff (1 to 12 hours); after
+72 hours without a confirmation the person is paused too. Each check is
+fenced by a generation that every SSO sign-in advances, so a late refusal
+never pauses someone who signed in meanwhile.
 
 ## Choices to revisit
 
 Kept isolated so they can change without touching the rest:
 
 - Enterprise-only: `entraSsoOfferedToOrganization`.
+- Conditional Access at the daily check counts as confirmed (`classify` in
+  `entra-sso-recheck.ts`).
 - Require SSO scope is the whole email domain (`findEntraSsoPolicyForEmail`).
 - Emergency access is the owner who turned Require SSO on, with password or
   passkey (`admitEntraSsoSession`).
