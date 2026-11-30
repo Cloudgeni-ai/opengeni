@@ -79,6 +79,9 @@ export function RetainedArtifactRoute({
   );
 }
 
+/** Posted to the phone app's web view once the file view has mounted. */
+export const NATIVE_FILE_VIEW_READY = "opengeni.native-file-view.ready";
+
 /**
  * The file alone, filling its window, for the phone app's in-app viewer (the
  * app draws its own header, with Share and Download). An HTML file shows as
@@ -122,6 +125,13 @@ export function RetainedFileView({
       current = false;
     };
   }, [key, client, workspaceId, artifactId, retry]);
+  // Tells the phone app's web view this server has the page (an older one
+  // shows its not-found page, and the app then offers the file instead).
+  useEffect(() => {
+    const native = (window as { ReactNativeWebView?: { postMessage(message: string): void } })
+      .ReactNativeWebView;
+    native?.postMessage(JSON.stringify({ type: NATIVE_FILE_VIEW_READY }));
+  }, []);
   const loaded = state?.key === key && state.client === client ? state : null;
   if (!loaded)
     return (

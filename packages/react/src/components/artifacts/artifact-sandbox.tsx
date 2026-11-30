@@ -109,6 +109,11 @@ export type ArtifactSandboxProps = {
    * screen controls. Full screen always shows it, for its Back button.
    */
   showToolbar?: boolean | undefined;
+  /**
+   * Offer the frame's own Full screen; default true. A host that already
+   * fills the window (a phone's in-app viewer) turns it off.
+   */
+  showFullScreen?: boolean | undefined;
   /** Reload the Site whenever this changes, from a host-drawn reload control. */
   reloadToken?: number | undefined;
   /**
@@ -332,7 +337,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
           >
             <RefreshCwIcon className="size-3.5" />
           </ArtifactButton>
-          {!focused ? (
+          {!focused && props.showFullScreen !== false ? (
             <ArtifactButton
               variant="ghost"
               size="icon"

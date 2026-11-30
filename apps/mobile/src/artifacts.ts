@@ -136,6 +136,22 @@ export function nativeViewPath(
   return null;
 }
 
+/**
+ * What the web app's file view posts to the web view once it has mounted
+ * (`NATIVE_FILE_VIEW_READY` in @opengeni/react's retained-artifact route). A
+ * server from before that page shows its not-found page and never posts it.
+ */
+export const NATIVE_FILE_VIEW_READY = "opengeni.native-file-view.ready";
+
+/** Whether a web view message is the file view's readiness. */
+export function isNativeFileViewReady(data: string): boolean {
+  try {
+    return (JSON.parse(data) as { type?: unknown } | null)?.type === NATIVE_FILE_VIEW_READY;
+  } catch {
+    return false;
+  }
+}
+
 /** An HTML page, by its type or, for an untyped file, its name. */
 export function isHtmlFile(
   contentType: string | null | undefined,
@@ -143,9 +159,8 @@ export function isHtmlFile(
 ): boolean {
   const essence = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
   if (essence === "text/html") return true;
-  return (
-    (essence === "" || essence === "application/octet-stream") && /\.html?$/iu.test(filename ?? "")
-  );
+  // As the web viewer classifies it (retainedPreviewKind).
+  return essence === "application/octet-stream" && /\.html?$/iu.test(filename ?? "");
 }
 
 /** Inside the viewer's web page: same-origin pages stay; other addresses open outside. */

@@ -49,7 +49,7 @@ function mediaTypeEssence(contentType: string): string {
 export function retainedPreviewKind(contentType: string, filename?: string) {
   // Older sandbox publications predate media MIME classification. Use only the
   // saved filename, never chat labels, and leave the integrity receipt unchanged.
-  if (contentType === "application/octet-stream" && filename) {
+  if (mediaTypeEssence(contentType) === "application/octet-stream" && filename) {
     const extension = filename.split(".").pop()?.toLowerCase();
     if (["mp4", "webm", "ogv"].includes(extension ?? "")) return "video";
     if (["mp3", "m4a", "ogg", "wav", "flac"].includes(extension ?? "")) return "audio";
@@ -393,7 +393,8 @@ function InlineArtifactBody({
         // Legacy binary publications need their authorized saved filename, not
         // model-authored alt text, to share the panel's media classification.
         const file =
-          artifact.kind === "file" && artifact.contentType === "application/octet-stream"
+          artifact.kind === "file" &&
+          mediaTypeEssence(artifact.contentType) === "application/octet-stream"
             ? await client.getFile(workspaceId, artifactId).catch(() => null)
             : null;
         if (active)

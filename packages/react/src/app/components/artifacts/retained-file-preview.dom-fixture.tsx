@@ -26,10 +26,16 @@ const client = {
   createVideoArtifactPlaybackSource: mock(async () => ({
     url: "https://media.example/generated.mp4",
   })),
-  downloadRetainedArtifact: mock(async () => ({
-    bytes: new Uint8Array([37, 80, 68, 70]),
-    artifact,
-  })),
+  downloadRetainedArtifact: mock(
+    async (
+      _workspace: string,
+      _artifact: RetainedArtifactReference,
+      _options?: { signal?: AbortSignal },
+    ): Promise<{ bytes: Uint8Array; artifact: RetainedArtifactReference }> => ({
+      bytes: new Uint8Array([37, 80, 68, 70]),
+      artifact,
+    }),
+  ),
 };
 let activeClient = client;
 mock.module("../../app-context", () => ({
@@ -220,12 +226,127 @@ test("an HTML file opens as its page in the apps' sandboxed frame, its source on
     );
   await act(async () => button("View source")!.click());
   await waitForPreview(() => expect(container.textContent).toContain("<h1>Entra SSO</h1>"));
-  expect(container.querySelector("iframe")).toBeNull();
   expect(container.querySelector("script,h1")).toBeNull();
+  // The page stays loaded under the source, so a deck keeps its slide.
+  expect(container.querySelector("iframe")).toBe(frame);
+  expect(frame.closest("[hidden]")).not.toBeNull();
   await act(async () => button("View page")!.click());
-  expectSandboxedPage(container.querySelector("iframe"));
+  expect(container.querySelector("iframe")).toBe(frame);
+  expect(frame.closest("[hidden]")).toBeNull();
+  expect(container.textContent).not.toContain("<h1>Entra SSO</h1>");
   // One read: switching views reuses the bytes.
   expect(client.downloadRetainedArtifact).toHaveBeenCalledTimes(1);
+});
+
+test("a page shows its name in full screen and its source even past the highlighting limits", async () => {
+  // Over the highlighted view's 5,000 lines: the source still shows, plainly.
+  const long = `${DECK}${"\n<p>line</p>".repeat(6000)}`;
+  artifact = { ...artifact, contentType: "text/html", originalBytes: long.length };
+  client.downloadRetainedArtifact.mockImplementation(async () => ({
+    artifact,
+    bytes: new TextEncoder().encode(long),
+  }));
+  await act(async () =>
+    root.render(
+      <RetainedFilePreview
+        workspaceId={workspaceId}
+        artifact={artifact}
+        title="long-deck.html"
+        filename="long-deck.html"
+        fullSize
+      />,
+    ),
+  );
+  await waitForPreview(() => expect(container.querySelector("iframe")).not.toBeNull());
+  const toolbar = () => container.querySelector("[data-artifact-toolbar]")!;
+  // Inline, the toolbar does not repeat the page header's name.
+  expect(toolbar().textContent).not.toContain("long-deck.html");
+  const fullScreen = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Open page full screen"]',
+  );
+  expect(fullScreen).not.toBeNull();
+  expect(container.querySelector('button[aria-label="Reload page"]')).not.toBeNull();
+  await act(async () => fullScreen!.click());
+  // Full screen names the file, so a page can't pass for the console.
+  expect(toolbar().textContent).toContain("long-deck.html");
+  const back = Array.from(container.querySelectorAll("button")).find((each) =>
+    each.textContent?.includes("Back"),
+  );
+  await act(async () => back!.click());
+  const source = Array.from(container.querySelectorAll("button")).find((each) =>
+    each.textContent?.includes("View source"),
+  );
+  await act(async () => source!.click());
+  await waitForPreview(() =>
+    expect(container.querySelector('pre[aria-label="File contents"]')?.textContent).toContain(
+      "<h1>Entra SSO</h1>",
+    ),
+  );
+  expect(container.textContent).not.toContain("too large");
+});
+
+test("a page decodes with its declared charset", async () => {
+  // "Ærlig" in ISO-8859-1: Æ is one byte, 0xC6, not valid UTF-8 on its own.
+  const latin1 = new Uint8Array([0x3c, 0x68, 0x31, 0x3e, 0xc6, 0x72, 0x6c, 0x69, 0x67]);
+  const { decodeHtmlPage } = await import("./retained-html-preview");
+  expect(decodeHtmlPage(latin1, "text/html; charset=ISO-8859-1")).toBe("<h1>Ærlig");
+  expect(decodeHtmlPage(latin1, 'text/html; charset="nonsense"')).toBe("<h1>\ufffdrlig");
+  expect(decodeHtmlPage(new TextEncoder().encode("<p>å</p>"), "text/html")).toBe("<p>å</p>");
+  const utf16 = new Uint8Array([0xff, 0xfe, 0x3c, 0x00, 0x70, 0x00, 0x3e, 0x00]);
+  expect(decodeHtmlPage(utf16, "text/html; charset=utf-8")).toBe("<p>");
+});
+
+test("a page over the size limit is offered as a download without being read", async () => {
+  artifact = { ...artifact, contentType: "text/html", originalBytes: 16 * 1024 * 1024 + 1 };
+  await act(async () =>
+    root.render(
+      <RetainedFilePreview workspaceId={workspaceId} artifact={artifact} title="Huge" fullSize />,
+    ),
+  );
+  await waitForPreview(() => expect(container.textContent).toContain("too large"));
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(client.downloadRetainedArtifact).not.toHaveBeenCalled();
+});
+
+test("a failed page read retries, and leaving aborts the read", async () => {
+  artifact = { ...artifact, contentType: "text/html", originalBytes: DECK.length };
+  client.downloadRetainedArtifact.mockRejectedValueOnce(new Error("network"));
+  client.downloadRetainedArtifact.mockImplementation(async () => ({
+    artifact,
+    bytes: new TextEncoder().encode(DECK),
+  }));
+  await act(async () =>
+    root.render(
+      <RetainedFilePreview workspaceId={workspaceId} artifact={artifact} title="Deck" fullSize />,
+    ),
+  );
+  await waitForPreview(() => expect(container.textContent).toContain("Retry preview"));
+  const retry = Array.from(container.querySelectorAll("button")).find((each) =>
+    each.textContent?.includes("Retry preview"),
+  );
+  await act(async () => retry!.click());
+  await waitForPreview(() => expect(container.querySelector("iframe")).not.toBeNull());
+  expect(client.downloadRetainedArtifact).toHaveBeenCalledTimes(2);
+  let signal: AbortSignal | undefined;
+  client.downloadRetainedArtifact.mockImplementation(
+    (
+      _workspace: string,
+      _artifact: RetainedArtifactReference,
+      options?: { signal?: AbortSignal },
+    ) => {
+      signal = options?.signal;
+      return new Promise(() => undefined);
+    },
+  );
+  artifact = { ...artifact, sha256: "b".repeat(64) };
+  await act(async () =>
+    root.render(
+      <RetainedFilePreview workspaceId={workspaceId} artifact={artifact} title="Deck" fullSize />,
+    ),
+  );
+  await waitForPreview(() => expect(signal).toBeDefined());
+  await act(async () => root.render(<></>));
+  expect(signal!.aborted).toBe(true);
 });
 
 test("an HTML file embedded in chat renders its page inline", async () => {
@@ -431,6 +552,7 @@ test("filename fallback stays limited to generic media and pages, never explicit
   expect(retainedPreviewKind("application/octet-stream", "full-recording.mp4")).toBe("video");
   expect(retainedPreviewKind("application/octet-stream", "recording.wav")).toBe("audio");
   expect(retainedPreviewKind("application/octet-stream", "page.HTML")).toBe("html");
+  expect(retainedPreviewKind("application/octet-stream; x=1", "page.htm")).toBe("html");
   for (const filename of ["source.zip", "drawing.svg", "movie.mp4.exe", "page.html.exe"]) {
     expect(retainedPreviewKind("application/octet-stream", filename)).toBeNull();
   }
@@ -658,4 +780,50 @@ test("chat images open by click without an Artifacts link; other files keep it",
   );
   await act(async () => container.querySelector("button")?.click());
   await waitForPreview(() => expect(container.textContent).toContain("Open Demo in Artifacts"));
+});
+
+test("the phone's file view fills its window with the page, says it is there, and retries", async () => {
+  const { RetainedFileView, NATIVE_FILE_VIEW_READY } =
+    await import("../../routes/retained-artifact");
+  const posted: string[] = [];
+  (window as { ReactNativeWebView?: unknown }).ReactNativeWebView = {
+    postMessage: (message: string) => posted.push(message),
+  };
+  try {
+    artifact = { ...artifact, contentType: "text/html", originalBytes: DECK.length };
+    client.downloadRetainedArtifact.mockImplementation(async () => ({
+      artifact,
+      bytes: new TextEncoder().encode(DECK),
+    }));
+    client.getRetainedArtifact.mockRejectedValueOnce(new Error("offline"));
+    // Another workspace's file record never names this one.
+    client.getFile.mockImplementation(async () => ({
+      id,
+      workspaceId: "99999999-9999-4999-8999-999999999999",
+      filename: "spoofed.html",
+    }));
+    await act(async () =>
+      root.render(<RetainedFileView workspaceId={workspaceId} artifactId={id} />),
+    );
+    expect(posted.map((message) => JSON.parse(message).type)).toEqual([NATIVE_FILE_VIEW_READY]);
+    await waitForPreview(() => expect(container.textContent).toContain("couldn't load"));
+    const retry = Array.from(container.querySelectorAll("button")).find((each) =>
+      each.textContent?.includes("Retry"),
+    );
+    await act(async () => retry!.click());
+    await waitForPreview(() => expect(container.querySelector("iframe")).not.toBeNull());
+    const frame = expectSandboxedPage(container.querySelector("iframe"));
+    expect(frame.getAttribute("title")).toBe("File");
+    // It fills the window: no fixed height, and no Full screen inside a full window.
+    expect(frame.getAttribute("style") ?? "").not.toContain("height");
+    expect(container.querySelector('button[aria-label="Open page full screen"]')).toBeNull();
+    expect(container.querySelector("dialog")?.className).toContain("h-full");
+  } finally {
+    delete (window as { ReactNativeWebView?: unknown }).ReactNativeWebView;
+    client.getFile.mockImplementation(async () => ({
+      id,
+      workspaceId,
+      filename: "recording.mp4",
+    }));
+  }
 });

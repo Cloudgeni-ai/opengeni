@@ -10,6 +10,7 @@ import {
   editedLabel,
   emptyListWords,
   fileOpensInline,
+  isNativeFileViewReady,
   nativeViewPath,
   sitePreviewFileName,
   sitePreviewFilePrefix,
@@ -211,8 +212,29 @@ test("Sites and editors show in the web app's chromeless pages; images and files
       filename: "a.html",
     }),
   ).toBeNull();
+  // Untyped means application/octet-stream, as on the web; parameters are allowed.
+  expect(
+    nativeViewPath("work", {
+      kind: "file",
+      id: "f1",
+      contentType: "application/octet-stream; charset=binary",
+      filename: "deck.html",
+    }),
+  ).toBe("/native-view/workspaces/work/artifacts/files/f1");
+  expect(
+    nativeViewPath("work", { kind: "file", id: "f1", contentType: "", filename: "a.html" }),
+  ).toBeNull();
   expect(viewerMode("presentation")).toBe("editable");
   expect(viewerMode("image")).toBe("image");
+});
+
+test("the web file view's readiness message is recognised, nothing else is", () => {
+  expect(isNativeFileViewReady(JSON.stringify({ type: "opengeni.native-file-view.ready" }))).toBe(
+    true,
+  );
+  expect(isNativeFileViewReady(JSON.stringify({ type: "opengeni.site.ready" }))).toBe(false);
+  expect(isNativeFileViewReady("null")).toBe(false);
+  expect(isNativeFileViewReady("not json")).toBe(false);
 });
 
 test("the viewer's page stays on the deployment; other addresses open outside", () => {
