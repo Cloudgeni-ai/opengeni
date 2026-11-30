@@ -15,7 +15,12 @@ export default defineConfig({
     watch: { ignored: ["**/*"] },
   },
   optimizeDeps: {
+    // Also scan the demo index: the scroll test loads "/", whose demo app
+    // imports dependencies the fixtures do not. Without it Vite found them
+    // only while serving the test and re-ran its optimizer under the page
+    // ("error loading dynamically imported module .vite/deps/...").
     entries: [
+      resolve(demoRoot, "index.html"),
       resolve(demoRoot, "artifact-spreadsheet-scroll-fixture.tsx"),
       resolve(demoRoot, "artifact-spreadsheet-ux-fixture.tsx"),
       resolve(demoRoot, "artifact-document-newline-fixture.tsx"),
