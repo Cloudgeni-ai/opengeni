@@ -794,12 +794,13 @@ export class AttachedChromeCdpConnection implements BrowserCdpConnection {
             // Only an attachment still current after them is forgotten here.
             // The tab is as it was; the next use attaches again. A refusal
             // for an attachment that has since been replaced leaves the new
-            // one be.
-            if (attachment === undefined || this.tabAttachments.get(tabId) === attachment) {
-              if (attachment !== undefined) await this.flushEvents();
-              if (attachment === undefined || this.tabAttachments.get(tabId) === attachment)
-                this.forgetReleasedAttachment(tabId);
-            }
+            // one be. Without fencing (an older extension), a detach taken in
+            // while this command counts as pending input would leave the tab
+            // uncertain, so the session is forgotten at once, as before.
+            if (attachment !== undefined && this.tabAttachments.get(tabId) === attachment)
+              await this.flushEvents();
+            if (attachment === undefined || this.tabAttachments.get(tabId) === attachment)
+              this.forgetReleasedAttachment(tabId);
             throw error;
           }
           // Chrome refuses, before sending it anywhere, a command for a tab it

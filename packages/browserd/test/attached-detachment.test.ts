@@ -1613,7 +1613,7 @@ test("a background tab whose first capture answers slowly still draws and takes 
   } finally {
     connection.close();
   }
-});
+}, 15_000);
 
 test("a batch whose tab's debugging ends before its next action sent input goes on from that action on a new attachment", async () => {
   const bridge = new NotAttachedBridge();

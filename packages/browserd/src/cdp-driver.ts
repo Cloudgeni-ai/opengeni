@@ -5622,8 +5622,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     timeoutMs = FRAME_CAPTURE_TIMEOUT_MS,
   ): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
-    const metrics = await this.layoutMetrics(state, timeoutMs).catch(() => null);
-    if (!metrics) return false;
+    const metrics = await this.layoutMetrics(
+      state,
+      Math.min(timeoutMs, FRAME_CAPTURE_TIMEOUT_MS),
+    ).catch(() => null);
+    // A capture sent with no time left would only hold up the next one.
+    const remaining = deadline - Date.now();
+    if (!metrics || remaining <= 0) return false;
     return await this.sendCapture(
       state,
       {
@@ -5633,7 +5638,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         captureBeyondViewport: false,
         clip: { x: metrics.viewport.x, y: metrics.viewport.y, width: 1, height: 1, scale: 1 },
       },
-      Math.max(0, deadline - Date.now()),
+      remaining,
     ).then(
       () => true,
       () => false,
