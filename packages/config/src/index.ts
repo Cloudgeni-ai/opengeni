@@ -2664,6 +2664,10 @@ const SettingsSchema = z.object({
   managedAuthAppleKeyId: z.string().optional(),
   managedAuthApplePrivateKey: z.string().optional(),
   managedAuthAppleAppBundleIdentifier: z.string().optional(),
+  managedAuthMicrosoftClientId: z.string().optional(),
+  managedAuthMicrosoftPrivateKey: z.string().optional(),
+  managedAuthMicrosoftCertificateThumbprint: z.string().optional(),
+  managedAuthMicrosoftClientSecret: z.string().optional(),
   // Rolling browser login-slot compatibility. Repository/deployment default is
   // deliberately legacy; changing to broker is an operator-authorized rollout.
   allowedUserEmails: z
@@ -7227,6 +7231,12 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     managedAuthAppleAppBundleIdentifier: optional(
       "OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER",
     ),
+    managedAuthMicrosoftClientId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID"),
+    managedAuthMicrosoftPrivateKey: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY"),
+    managedAuthMicrosoftCertificateThumbprint: optional(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
+    ),
+    managedAuthMicrosoftClientSecret: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET"),
     allowedUserEmails:
       source.OPENGENI_ALLOWED_USER_EMAILS === undefined
         ? undefined
@@ -14303,8 +14313,33 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID, OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID, OPENGENI_MANAGED_AUTH_APPLE_KEY_ID, and OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY must be configured together",
     );
   }
+  const microsoftCertificate = Boolean(
+    settings.managedAuthMicrosoftPrivateKey || settings.managedAuthMicrosoftCertificateThumbprint,
+  );
+  const microsoftConfigured =
+    Boolean(settings.managedAuthMicrosoftClientId) &&
+    (microsoftCertificate
+      ? Boolean(
+          settings.managedAuthMicrosoftPrivateKey &&
+          settings.managedAuthMicrosoftCertificateThumbprint &&
+          !settings.managedAuthMicrosoftClientSecret,
+        )
+      : Boolean(settings.managedAuthMicrosoftClientSecret));
+  if (
+    !microsoftConfigured &&
+    (settings.managedAuthMicrosoftClientId ||
+      microsoftCertificate ||
+      settings.managedAuthMicrosoftClientSecret)
+  ) {
+    throw new Error(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY with OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT, or OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET (not both)",
+    );
+  }
   const managedSocialAuthConfigured = Boolean(
-    settings.managedAuthGoogleClientId || settings.managedAuthGithubClientId || appleConfigured,
+    settings.managedAuthGoogleClientId ||
+    settings.managedAuthGithubClientId ||
+    appleConfigured ||
+    microsoftConfigured,
   );
   if (managedSocialAuthConfigured) {
     if (settings.productAccessMode !== "managed") {

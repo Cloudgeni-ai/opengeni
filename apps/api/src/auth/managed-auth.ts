@@ -32,6 +32,7 @@ import type {
 import {
   databasePasswordFileOptions,
   ensureManagedAccessForUser,
+  entraSsoCoversDomain,
   logDatabaseCredentialEvent,
   observeDatabaseCredentialEvents,
   rotatingDatabasePasswordFor,
@@ -61,6 +62,8 @@ import {
 } from "./managed-auth-rate-limits";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
 import { managedAppleProviderOptions } from "./apple-sign-in";
+import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
+import { admitEntraSsoSession, completeEntraSsoSignIn } from "./entra-sso-sign-in";
 import {
   createManagedAuthNewSignupsGate,
   type ManagedAuthNewSignupsGate,
@@ -492,6 +495,9 @@ export function createManagedAuth(
   // switch is checked per user create in the hook below.
   const newSignupsSocialProviderOptions = managedAuthSocialSignupOptions(settings);
   const apple = managedAppleProviderOptions(settings, newSignupsSocialProviderOptions);
+  const microsoft = managedMicrosoftProviderOptions(settings, newSignupsSocialProviderOptions, {
+    ssoCoversEmail: (tenantId, email) => entraSsoCoversDomain(db, tenantId, email),
+  });
   const newSignupsGate =
     options.newSignupsGate ??
     createManagedAuthNewSignupsGate({ db, settings, observability: options.observability });
@@ -676,6 +682,13 @@ export function createManagedAuth(
           input: false,
           returned: false,
         },
+        microsoftTenantId: {
+          type: "string",
+          fieldName: "microsoft_tenant_id",
+          input: false,
+          returned: false,
+          required: false,
+        },
       },
     },
     account: {
@@ -711,6 +724,7 @@ export function createManagedAuth(
     },
     socialProviders: {
       ...(apple ? { apple } : {}),
+      ...(microsoft ? { microsoft } : {}),
       ...(settings.managedAuthGoogleClientId && settings.managedAuthGoogleClientSecret
         ? {
             google: {
@@ -882,6 +896,22 @@ export function createManagedAuth(
               if (!user?.email_verified) return false;
             }
             const providerId = currentManagedAuthProviderId();
+            // Entra SSO: Require SSO and a paused person (docs/entra-sso.md).
+            // A discarded provider session never becomes a sign-in.
+            let sso: { microsoftTenantId?: string } = {};
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              try {
+                const admitted = await admitEntraSsoSession(db, {
+                  authUserId: session.userId,
+                  providerId,
+                });
+                if (admitted.microsoftTenantId) {
+                  sso = { microsoftTenantId: admitted.microsoftTenantId };
+                }
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
             await ensureCanonicalHumanIdentityForAuthUser(db, session.userId);
             const preflightProjection = await getCanonicalHumanIdentityProjection(
               db,
@@ -927,6 +957,7 @@ export function createManagedAuth(
                   loginBindingId: recoveryBinding!.id,
                   loginBindingRevision: recoveryBinding!.revision,
                   managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                  ...sso,
                 },
               };
             }
@@ -967,13 +998,23 @@ export function createManagedAuth(
                 loginBindingId: exactBinding.id,
                 loginBindingRevision: exactBinding.revision,
                 managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                ...sso,
               },
             };
           },
           after: async (session) => {
             funnel?.recordSignIn();
             recordCurrentManagedAuthSession(session.id);
-            if (!shouldDiscardCurrentManagedAuthProviderSession()) return;
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              if (currentManagedAuthProviderId() === "microsoft") {
+                await completeEntraSsoSignIn(
+                  db,
+                  { authUserId: session.userId, name: null },
+                  (message, attributes) => options.observability?.warn(message, attributes),
+                );
+              }
+              return;
+            }
             await db.execute(sql`delete from auth_sessions where id = ${session.id}`);
           },
         },

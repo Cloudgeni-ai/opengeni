@@ -22643,8 +22643,8 @@ export const ClientAuthConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       session: z.literal("cookie"),
       emailVerificationRequired: primitives.boolean.default(true),
       socialProviders: z
-        .array(z.enum(["google", "github", "apple"]))
-        .max(3)
+        .array(z.enum(["google", "github", "apple", "microsoft"]))
+        .max(4)
         .default([]),
       // False while the deployment has paused new account creation (launch-load
       // safety switch). Sign-in for existing accounts stays available.

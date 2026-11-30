@@ -34,6 +34,8 @@ import {
   SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUPS_PAUSED_MESSAGE,
+  SSO_REQUIRED_CODE,
+  SSO_REQUIRED_MESSAGE,
 } from "@/lib/signups-paused";
 import {
   browserSupportsPasskeys,
@@ -66,6 +68,9 @@ export function passkeyFailure(
   }
   if (error instanceof AuthApiError && error.code === MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE) {
     return { message: SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE, switchTo: null };
+  }
+  if (error instanceof AuthApiError && error.code === SSO_REQUIRED_CODE) {
+    return { message: SSO_REQUIRED_MESSAGE, switchTo: null };
   }
   if (error instanceof AuthApiError && error.code?.startsWith("PASSKEY_")) {
     return { message: error.message, switchTo: null };

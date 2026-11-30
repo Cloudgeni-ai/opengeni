@@ -893,6 +893,45 @@ describe("managed auth social providers", () => {
     ).toThrow(/MANAGED_AUTH_APPLE_.*must be configured together/);
     expect(() => withEnv(apple, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
   });
+  test("Microsoft takes a certificate or a client secret, in managed mode", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    const certificate = {
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY: "fixture-private-key",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: "ab".repeat(32),
+    };
+    expect(withEnv({ ...managed, ...certificate }, () => getSettings())).toMatchObject({
+      managedAuthMicrosoftClientId: "microsoft-client",
+      managedAuthMicrosoftPrivateKey: "fixture-private-key",
+      managedAuthMicrosoftCertificateThumbprint: "ab".repeat(32),
+    });
+    expect(
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+          OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "microsoft-secret",
+        },
+        () => getSettings(),
+      ),
+    ).toMatchObject({ managedAuthMicrosoftClientSecret: "microsoft-secret" });
+    for (const broken of [
+      { ...certificate, OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: undefined },
+      { ...certificate, OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "both" },
+      { OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client" },
+    ]) {
+      expect(() => withEnv({ ...managed, ...broken }, () => getSettings())).toThrow(
+        /MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either/,
+      );
+    }
+    expect(() => withEnv(certificate, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(

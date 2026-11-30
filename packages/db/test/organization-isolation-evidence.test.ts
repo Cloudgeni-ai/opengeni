@@ -80,6 +80,9 @@ const ORGANIZATION_AUTHORITY_TABLES = [
  */
 const REVIEWED_UNPROTECTED_ACCOUNT_TABLES = [
   "auth_identities",
+  "entra_sso_connections",
+  "entra_sso_domains",
+  "entra_sso_users",
   "event_ingress_routes",
   "mcp_oauth_access_tokens",
   "mcp_oauth_authorization_codes",

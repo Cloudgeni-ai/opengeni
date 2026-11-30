@@ -1,0 +1,104 @@
+import { expect, test } from "bun:test";
+import type { ManagedAuth } from "@opengeni/core";
+import type { Database } from "@opengeni/db";
+import { checkEntraSsoUser } from "./entra-sso-recheck";
+import type { MicrosoftCredentials } from "./auth/microsoft-sign-in";
+
+const tenantId = "017dcee4-abab-4d45-9546-a26f65d15431";
+const credentials: MicrosoftCredentials = {
+  clientId: "client",
+  auth: { kind: "secret", clientSecret: "secret" },
+};
+const user = { authUserId: "u1", accountId: "a1", tenantId };
+
+function fakeAuth(
+  accounts: Array<{
+    id: string;
+    providerId: string;
+    accountId: string;
+    refreshToken?: string | null;
+  }>,
+) {
+  const updates: Array<{ id: string; refreshToken: string }> = [];
+  const auth = {
+    $context: Promise.resolve({
+      options: { account: { encryptOAuthTokens: false } },
+      internalAdapter: {
+        findAccounts: async () => accounts,
+        updateAccount: async (id: string, data: { refreshToken: string }) => {
+          updates.push({ id, ...data });
+        },
+      },
+    }),
+  } as unknown as ManagedAuth;
+  return { auth, updates };
+}
+
+const linked = [
+  { id: "acc", providerId: "microsoft", accountId: `${tenantId}:oid`, refreshToken: "r1" },
+];
+
+function respond(status: number, body: object) {
+  const requests: string[] = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    requests.push(`${url} ${String(init?.body)}`);
+    return new Response(JSON.stringify(body), { status });
+  }) as unknown as typeof fetch;
+  return { fetchImpl, requests };
+}
+
+const db = {} as Database;
+
+test("Microsoft accepting the refresh token keeps access and stores the rotated token", async () => {
+  const { auth, updates } = fakeAuth(linked);
+  const { fetchImpl, requests } = respond(200, { access_token: "a", refresh_token: "r2" });
+  expect(await checkEntraSsoUser(db, auth, credentials, user, fetchImpl)).toBe("allowed");
+  expect(requests[0]).toContain(`https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`);
+  expect(requests[0]).toContain("refresh_token=r1");
+  expect(updates).toEqual([{ id: "acc", refreshToken: "r2" }]);
+});
+
+test("only Microsoft refusing the person pauses them; outages and odd errors retry", async () => {
+  for (const error of ["invalid_grant", "interaction_required", "consent_required"]) {
+    const { fetchImpl } = respond(400, { error });
+    expect(await checkEntraSsoUser(db, fakeAuth(linked).auth, credentials, user, fetchImpl)).toBe(
+      "refused",
+    );
+  }
+  for (const [status, body] of [
+    [400, { error: "invalid_client" }],
+    [500, { error: "server_error" }],
+    [503, {}],
+    [200, {}],
+  ] as const) {
+    const { fetchImpl } = respond(status, body);
+    expect(await checkEntraSsoUser(db, fakeAuth(linked).auth, credentials, user, fetchImpl)).toBe(
+      "retry",
+    );
+  }
+  const throwing = (async () => {
+    throw new Error("network");
+  }) as unknown as typeof fetch;
+  expect(await checkEntraSsoUser(db, fakeAuth(linked).auth, credentials, user, throwing)).toBe(
+    "retry",
+  );
+});
+
+test("a person without the tenant's Microsoft account is no longer checked; one without a refresh token is refused", async () => {
+  const other = [
+    { id: "acc", providerId: "microsoft", accountId: "other-tenant:oid", refreshToken: "r" },
+  ];
+  const { fetchImpl } = respond(200, { access_token: "a" });
+  expect(await checkEntraSsoUser(db, fakeAuth(other).auth, credentials, user, fetchImpl)).toBe(
+    "not_linked",
+  );
+  expect(
+    await checkEntraSsoUser(
+      db,
+      fakeAuth([{ ...linked[0]!, refreshToken: null }]).auth,
+      credentials,
+      user,
+      fetchImpl,
+    ),
+  ).toBe("refused");
+});

@@ -25002,7 +25002,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"apple\\\"\",\"\\\"github\\\"\",\"\\\"google\\\"\"]"
+        "$": "enum=[\"\\\"apple\\\"\",\"\\\"github\\\"\",\"\\\"google\\\"\",\"\\\"microsoft\\\"\"]"
       }
     },
     "ManagedUserResourceGrantMode": {
