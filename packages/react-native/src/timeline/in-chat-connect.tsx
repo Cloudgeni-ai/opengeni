@@ -1261,7 +1261,7 @@ export function NativeMcpCapabilityCard({
         // The first check failed: say so and retry it, never Connect or Reconnect.
         <View style={{ gap: 12 }}>
           <Line role="status" icon="circle-alert">
-            {flow.error ?? t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails")}
+            {t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails")}
           </Line>
           <PrimaryAction
             label={t("sessionMcpCapabilityCard.retry")}

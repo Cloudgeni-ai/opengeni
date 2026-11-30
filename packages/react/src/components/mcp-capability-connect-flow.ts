@@ -558,8 +558,12 @@ export function useMcpCapabilityConnect({
         // A definitive answer (not an OAuth server, unknown sign-in) stays
         // the card's error; a failed read is only "couldn't check".
         if (!(failure instanceof ConnectCardMessage) && !checkedOnce.current) markCheckFailed();
-        // An action that already finished owns the card's error.
-        if (actedAt.current === 0) {
+        // An action that already finished owns the card's error; a card that
+        // already showed a checked state keeps following the shared reads.
+        if (
+          actedAt.current === 0 &&
+          (failure instanceof ConnectCardMessage || !checkedOnce.current)
+        ) {
           setError(
             failure instanceof ConnectCardMessage
               ? failure.message
