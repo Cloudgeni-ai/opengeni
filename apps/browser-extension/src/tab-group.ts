@@ -380,6 +380,11 @@ export class TabGroup {
       } else {
         this.indicated.delete(tabId);
         this.declined.add(tabId);
+        this.changed();
+        // Its last controlled tab gone, the group goes, with tabs opened from
+        // it or dragged into it.
+        await this.dissolveIfUnused(entry.groupId);
+        return;
       }
       this.changed();
     });
@@ -470,7 +475,13 @@ export class TabGroup {
     const tab = await this.chrome.tabs.get(tabId).catch(() => null);
     if (!tab || tab.groupId !== entry.groupId) return;
     const restoreGroupId = entry.restoreGroupId;
-    if (restoreGroupId !== null && (await this.exists(restoreGroupId))) {
+    // A record from before groups of this indicator's were never restore
+    // groups may name one.
+    if (
+      restoreGroupId !== null &&
+      !(await this.isOurs(restoreGroupId)) &&
+      (await this.exists(restoreGroupId))
+    ) {
       await this.edit(() => this.chrome.tabs.group({ groupId: restoreGroupId, tabIds: [tabId] }));
       return;
     }

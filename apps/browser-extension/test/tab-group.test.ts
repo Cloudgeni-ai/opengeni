@@ -928,6 +928,21 @@ describe("the controlled tabs' group", () => {
     expect(strip.groups.size).toBe(0);
   });
 
+  test("the person dragging out its last controlled tab dissolves the group", async () => {
+    const strip = new TabStrip([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    const { indicator: tabs, elapse } = indicator(strip);
+    await tabs.show(1);
+    const group = strip.groupOf(1)!.id;
+    // Opened from tab 1 into the group, and a tab the person dragged in.
+    strip.move(2, group);
+    strip.move(3, group);
+    strip.move(1, -1);
+    await tabs.groupChanged(1);
+    await elapse();
+    expect(strip.groups.size).toBe(0);
+    expect(tabs.state().declined).toEqual([1]);
+  });
+
   test("parses only well-formed recorded state", () => {
     expect(parseTabGroupState(null)).toBeNull();
     expect(
