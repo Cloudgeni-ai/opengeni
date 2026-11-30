@@ -843,6 +843,7 @@ describe("dispatch", () => {
       start: [],
       throttleNotice: null,
       chainLimitNotice: null,
+      ownerOnlyNotice: null,
     });
     const occurrence = await getEventOccurrenceForRun(client.db, space.workspaceId, occurrenceId);
     expect(occurrence?.eventCount).toBe(2);
@@ -1079,6 +1080,7 @@ describe("dispatch", () => {
       start: [],
       throttleNotice: null,
       chainLimitNotice: null,
+      ownerOnlyNotice: null,
     });
     expect(await inboxStatuses(space, automation.id)).toEqual(["skipped"]);
   });
@@ -1573,7 +1575,12 @@ describe("Opengeni's own events (migration 1105)", () => {
     await markEventOccurrenceStarted(client.db, space.workspaceId, limited.start[0]!.id);
     await deliver(space, source.id, [event("loop again", { chainDepth: 5 })]);
     const again = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
-    expect(again).toEqual({ start: [], throttleNotice: null, chainLimitNotice: null });
+    expect(again).toEqual({
+      start: [],
+      throttleNotice: null,
+      chainLimitNotice: null,
+      ownerOnlyNotice: null,
+    });
     expect((await inboxStatuses(space, automation.id)).sort()).toEqual([
       "batched",
       "batched",
