@@ -6,9 +6,14 @@ import type {
   SessionTurn,
   SessionModelAccountChoiceResponse,
 } from "@opengeni/sdk";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useOpenGeni, type ClientOverride } from "../session-context";
-import { usePolledValue, useSessionEventTrigger, type SessionEventFeedOptions } from "./internal";
+import {
+  projectionReadThrough,
+  usePolledValue,
+  useSessionEventTrigger,
+  type SessionEventFeedOptions,
+} from "./internal";
 
 /** Refresh when a turn actually admits — not on composer picker / queue-only changes. */
 export function isLastStartedTurnPolicyEvent(event: Pick<SessionEvent, "type">): boolean {
@@ -93,6 +98,10 @@ export function useLastStartedTurnPolicy(
     pollIntervalMs: options.pollIntervalMs,
     enabled,
   });
+  const policyRef = useRef(data);
+  useLayoutEffect(() => {
+    policyRef.current = data;
+  }, [data]);
 
   useEffect(() => {
     if (!sessionId || !enabled) return;
@@ -103,6 +112,9 @@ export function useLastStartedTurnPolicy(
   // must not open a second SSE. Without `events`, rely on the initial fetch +
   // optional poll / reconciler. Pause/resume controls do not change the last
   // admitted turn; its own turn.started event supplies that invalidation.
+  // The feed's historical tail arrives while the first read is in flight: it
+  // waits for that read, and a turn.started for the turn the read already
+  // shows as newest changes nothing, so it does not read again.
   useSessionEventTrigger(
     client,
     workspaceId,
@@ -112,10 +124,20 @@ export function useLastStartedTurnPolicy(
       (includeServingModel &&
         (event.type === "subscription.account.selected" ||
           event.type === "subscription.account.switched")),
-    () => void refresh(),
+    (event) => {
+      if (
+        isLastStartedTurnPolicyEvent(event) &&
+        event.turnId &&
+        event.turnId === policyRef.current?.turnId
+      ) {
+        return;
+      }
+      void refresh();
+    },
     {
       events: options.events,
       enabled: enabled && options.events !== undefined,
+      readThrough: projectionReadThrough(data, loading),
     },
   );
 
