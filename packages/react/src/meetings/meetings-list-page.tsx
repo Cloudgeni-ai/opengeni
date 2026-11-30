@@ -71,6 +71,22 @@ function useNarrow(): boolean {
   return narrow;
 }
 
+/** What `renderEmpty` on {@link MeetingsListPage} gets. */
+export type MeetingsListPageEmptyState = {
+  /** The search the person typed; null when the list isn't searched. */
+  query: string | null;
+  /** The recorder isn't shown here (`recordingOff`), so the list can't suggest recording one. */
+  recordingOff: boolean;
+};
+
+/** What `renderError` on {@link MeetingsListPage} gets. */
+export type MeetingsListPageErrorState = {
+  /** Why the list couldn't load. */
+  error: Error;
+  /** Load the list again. */
+  retry: () => Promise<void>;
+};
+
 function MeetingsListPageContent({
   workspaceId,
   liveTranscriptDefault,
@@ -84,6 +100,8 @@ function MeetingsListPageContent({
   header = true,
   recordingOff = null,
   viewerName = null,
+  renderEmpty,
+  renderError,
 }: {
   workspaceId: string;
   /**
@@ -119,6 +137,18 @@ function MeetingsListPageContent({
   recordingOff?: ReactNode;
   /** The person recording's name, for their microphone's live text beside computer or tab audio. */
   viewerName?: string | null;
+  /**
+   * Shown instead of the page's own empty state when there are no meetings, or
+   * none match the search, for example your app's empty state. Return null to
+   * show nothing.
+   */
+  renderEmpty?: (state: MeetingsListPageEmptyState) => ReactNode;
+  /**
+   * Shown instead of the page's own error when the meetings couldn't load and
+   * none are shown, for example your app's error state. Return null to show
+   * nothing. Once some meetings have loaded, a later failed refresh keeps showing them.
+   */
+  renderError?: (state: MeetingsListPageErrorState) => ReactNode;
 }) {
   const msg = useOpenGeniText();
   const columns: RowListColumn[] = [
@@ -254,26 +284,32 @@ function MeetingsListPageContent({
               <ListRowSkeleton count={4} />
             </RowList>
           ) : list.error && list.recordings.length === 0 ? (
-            <ErrorMessage
-              align="center"
-              title={msg("meetings.listPage.couldnTLoadMeetings")}
-              details={[{ label: msg("meetings.listPage.error"), value: list.error.message }]}
-              action={
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void list.refresh()}
-                  className="pointer-coarse:h-11"
-                >
-                  {msg("meetings.listPage.tryAgain")}
-                </Button>
-              }
-            >
-              {msg("meetings.listPage.checkYourConnectionThenTry")}
-            </ErrorMessage>
+            renderError ? (
+              renderError({ error: list.error, retry: list.refresh })
+            ) : (
+              <ErrorMessage
+                align="center"
+                title={msg("meetings.listPage.couldnTLoadMeetings")}
+                details={[{ label: msg("meetings.listPage.error"), value: list.error.message }]}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void list.refresh()}
+                    className="pointer-coarse:h-11"
+                  >
+                    {msg("meetings.listPage.tryAgain")}
+                  </Button>
+                }
+              >
+                {msg("meetings.listPage.checkYourConnectionThenTry")}
+              </ErrorMessage>
+            )
           ) : empty ? (
-            query ? (
+            renderEmpty ? (
+              renderEmpty({ query: query || null, recordingOff: !showRecorder })
+            ) : query ? (
               <EmptyState
                 variant="inline"
                 title={msg("meetings.listPage.noMeetingsMatchQuery", { query: query })}
