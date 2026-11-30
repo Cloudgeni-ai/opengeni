@@ -1,5 +1,143 @@
 # @opengeni/react
 
+## 6.43.0
+
+### Minor Changes
+
+- bc56bf0: App packages can carry Skills (`skills`, SKILL.md folders) and automations (`automations`, added switched off), and a `packageVersion`. Install adds the Skills as workspace Skills linked to the app; upgrades plan and update them (`plan.skills`, `plan.automations`, `plan.packageVersion`) and warn about changes made here (`plan.localChanges`). `AppPackageUpgradeRequest` takes `previous: true` instead of `package` to go back to the app's state before its last upgrade. `listAppPackageStatus` lists installed apps with their version, Modified, Skills, automations, a previous version and any ready-made update. The artifact catalog takes `excludeKind`. The console gets an Apps page (installed and ready-made apps, Update available, Restore previous version); Artifacts no longer lists apps, and its old Apps tab links open the Apps page.
+- b9a1fd6: Agents can link a recorded meeting as `[its title](meeting:<recordingId>)`, and a new `meeting_update` tool renames a meeting, shares it with the workspace or makes it Only me, and names its speakers, as the person could on the meeting page. `meetings_search` and `meeting_read` results carry each meeting's `link`. `parseOpenGeniLink` returns a `meeting` target (`parseMeetingReference` reads one href) and `openGeniConsolePath` maps it to the workspace's meeting page; the web console opens it in place, and a host that doesn't resolve it shows just its title.
+
+  Who can open a meeting is decided in one place, `meetingSharingTargets` and `meetingSharingDecision` from `@opengeni/contracts`, which the meeting page's Share menu and `meeting_update` both use, so they send the same request and refuse the same choices.
+
+- 279c829: A new chat's first message shows on the next frame after Send, as in a running chat, instead of waiting in a disabled composer until the server has created the session. `useNewConversation` now returns `pendingPrompt` (`{ text, sentAt, resources }`) from the frame Send starts, including a prepared `creation.composer.send(text)`, until `onCreated` or a failure, and `CreatedConversation` includes the sent `resources`. `useSessionConversation` follows the `pendingPrompt` you pass while the session id is `null` and keeps it once the id arrives, so a host that keeps one controller mounted across chats shows each new chat's own first message (before, only the first prompt after mount was read). `OpenGeniChat` shows the conversation with the message, its attachments and the startup row from Send, and returns to the new-chat composer with the draft, the reason and Retry if creation fails.
+- 6f063e3: Opengeni object links (`artifact:`, `sandbox:`, `session:`, `meeting:`) now reach a host's `renderLink` too, after `resolveLink`, with `target` (what the link names, such as `{ kind: "meeting", recordingId }`) and `resolution` (how the resolvers would open it, or `null`), so a host can draw a meeting or chat as its own chip. Returning `undefined` keeps Opengeni's drawing. A renderer that draws every link it is given now also draws object links: return `undefined` when `link.target` is set to keep the old behaviour.
+
+  `meeting_update` is all or nothing: a refused speaker (such as an unknown `personId`) no longer leaves a new title or sharing saved.
+
+- 78df5ae: The organization administration overview works for organizations of any size. `GET /v1/organizations/:organizationId/overview` now returns `workspaceCount` and one page of shared workspaces (at most 200, `nextCursor` for the next page, `query` to search by name, `limit: 0` for the summary only), each with `memberCount` and one page of its access roster (`memberLimit`, `membersNextCursor`). The new `GET /v1/organizations/:organizationId/workspaces/:workspaceId` (SDK `getOrganizationWorkspace`) reads one shared workspace and pages its roster. Members list entries add `sharedWorkspaceCount` and preview at most 50 workspaces. Previously an organization with more than 500 shared workspaces got a 500 from the overview and from every route that checks organization administration; a size refusal that remains is a classified 422. The Workspaces and People pages page through workspaces, search them on the server, and open any workspace by id. `deleteOrganizationWorkspaceWithReconciliation` now confirms a deletion by reading the workspace itself, so its client needs `getOrganizationWorkspace`.
+- 214dec3: Meetings can be imported from a text transcript: `POST /v1/workspaces/:workspaceId/recordings/import-transcript` (`ImportRecordingTranscriptRequest`, and `importRecordingTranscript` on `OpenGeniRecordingsClient`) makes a ready meeting with no audio, its speakers named as given, and the same built-in notes a recorded meeting gets. Its transcript version has `providerId: "import"` and `model: "text"` (`recordingTranscriptImported`); transcribing it again answers 409 `no_audio`. The web and phone meeting pages show "Imported transcript" where the model's name would be, and no player, audio notice or Transcribe again for it.
+- a85a7d4: `OpenGeniProvider` takes `toolRows="static"` to keep every tool-call row in the chat, stock or custom, a single line that never opens. A row that shows a failure still opens, since its body is where the error is. The default, `"expandable"`, is unchanged.
+
+### Patch Changes
+
+- a014445: Toggles that swap a list (Agents All/Yours, an agent's Recent work, an app's Active/Archived chats) keep the old list, dimmed, until the new one loads, then fade it in; the new `ui/content-swap` module does this and respects reduced motion. On an agent's page, When it works no longer runs into the header, the Learns Memory list shows the five newest entries with "See all N in Knowledge", and a ready-made agent is offered only its own suggested triggers.
+- c115159: `AppsRoute` takes an optional `onChooseReadyMade(templateKey)`. When it's set, choosing a ready-made app on the Apps page calls it (the Opengeni app opens the app's Enable page, the one place a ready-made app is added) instead of opening the install dialog. Without it the dialog stays. Each ready-made app's tile now gets its own hue from its package, and an installed app from that package keeps it (`ArtifactItemExtras.seed`).
+- a014445: The Apps page lists the ready-made apps to add above the installed ones, so they stay in view however many apps a workspace has. A new app's chat starts with "Create an app: " instead of "Create a workspace site: ".
+
+  The section is called Ready-made, as on Capabilities and Agents. It sits under the search bar, which filters it too, above a "Your apps" heading, as one row that scrolls sideways (See all shows the rest), and keeps its place while loading so the list below doesn't shift.
+
+- 240a57e: Artifact cards show what each artifact looks like. An app's card renders the page with its own scripts at a desktop width, scaled down, in an opaque-origin frame that can run scripts and load public scripts, styles, fonts and images, but can't call for data or reach workspace tools or credentials; a page that draws nothing keeps its type glyph instead of a blank tile, and a frame runs only while its card is near the viewport. Documents, spreadsheets and presentations show a picture of their first page, sheet or slide, from the new `GET /v1/workspaces/:workspaceId/editable-artifacts/:artifactId/preview` (`client.getEditableArtifactPreview`). `@opengeni/sdk/site-preview` builds the app preview document.
+- c6b17d6: The window bar's section crumb and the Artifacts back link now return to the list's last search instead of the plain list.
+- 661c6c0: Polish the browser viewer and make its live view recover on its own.
+
+  - The live view keeps retrying with backoff (250 ms up to 15 s) after the
+    browser's machine or control channel drops out, retries at once when the
+    device comes back online, and stops only when the server refuses the view or
+    the browser moves elsewhere. Failures surface as a typed `failure` instead of
+    server text.
+  - Errors are shown as calm, localized messages mapped from failure codes;
+    server and transport message text is never rendered.
+  - Real tabs (tablist semantics, visible active state, stable close buttons),
+    a compact address pill with icon navigation buttons, an inline connection
+    badge in place of the status footer, and proper loading, sleeping and
+    disconnected states.
+  - Tab switches select optimistically and show the tab's last picture while the
+    new frame arrives; navigations keep the previous picture dimmed instead of
+    blanking the canvas.
+  - New `toolbarEnd` and `pageHint` props let hosts place their own actions in the
+    tab row and show a quiet take-over hint over the page.
+  - Viewer roots now carry `og-root`, so compiled styles apply in host apps.
+
+- 78525b5: The browser viewer's tab strip no longer jumps between two orders. A page update used to re-sort the tabs by when the controller first saw them, while each tab-list refresh showed them in the browser's own order, so tabs flipped back and forth. Tabs now keep one order: the person's own Chrome shows its tab-strip order, and a managed browser shows its tabs in the order they opened, instead of Chrome's most-recently-used order, which changed whenever a tab came to the front.
+- a5caeaa: Relative time labels are exact and follow one rule everywhere.
+
+  - Under a minute reads "Just now"; then whole minutes, whole hours, and
+    calendar days in the viewer's time zone ("Yesterday", "3 days ago",
+    "Tomorrow", "In 5 days") up to 6 days. From a week away the label is the
+    date ("14 Aug", or "3 Jan 2027" in another year). Labels never round to
+    weeks, months or years, so 13 days no longer reads "1 week ago" and 59 days
+    no longer reads "1 month ago". The tooltip still shows the exact time.
+  - The compact labels in chat rows, the timeline and machine cards ("now",
+    "7m", "3h", "2d", then the date) share the same rule, and no longer show
+    seconds. The native timeline age, the native inbox, the machine chip,
+    machine "updated" times, secret expiry and the web app's sign-in age and
+    invitation expiry do too.
+  - New `relativeTimeSpan` (and `RelativeTimeSpan`, `RELATIVE_DAYS_LIMIT`) gives
+    the unit and count a relative label shows, and `@opengeni/react/time-format`
+    exports the pure time formatters without React. `formatNativeRelativeTime`
+    takes an optional `text` for the date's month names; `relativeSeconds` is no
+    longer shown.
+  - Removed the unused `time.weeksAgo`, `time.inWeeks`, `time.monthsAgo`,
+    `time.inMonths`, `time.yearsAgo`, `time.inYears` and `lib.format.seconds`
+    messages, and the inbox and machine "ago" messages the shared formatter
+    replaces. `machineCard.updatedSampledagoAgo` is now `machineCard.updatedWhen`.
+
+- f4898c1: Admitting a scheduled agent run reads only the target chat's recent turns. Since the effective-settings check (1567) it walked every turn start after the settings boundary and probed each one through all of the chat's turns: 10M buffers and 3.5 s per admission on a chat that runs every 10 minutes. It now walks the latest starts first, as the app's own check does, with the same answer.
+
+  Settling a lost or ended sandbox finds the sessions to lock through the request's attempt or its process owner as two exact lookups, instead of one join on either that read every attempt of the workspace through its row policies (184k buffers per call). A partial index serves a lease's open requests.
+
+  Opening a chat reads its lineage and the inbox once. `useSessionLineage` takes a `viewer` key: readers of one viewer's session that are mounted together take the latest read another of them started (joining it in flight) for their first read, and nothing is kept once the last of them unmounts. The chat page, the session rail and the mobile header pass the app's viewer. Marking the chat's replies read on opening reads through the rail's inbox store, so a deep link's two inbox reads are one request. Refreshes, polls, reopening and leaving the chat still read anew.
+
+- 8f3f365: A list's search, filters and tab now survive opening something from its results and coming back. The new `app/lib/list-search` module keeps them in the address (typing replaces it, so it adds no history entries), remembers each list's last search for in-app back links (`returnToList`), and brings back the scroll position with it. Apps uses it, so Enable's "← Apps" returns to the search a ready-made app was set up from.
+- 27f1ee2: With `toolRows="static"`, `OpenGeniNativeSessionView` now opens a completed command that exited non-zero, so its error stays readable, and applies the setting to rows its `renderTool` callback draws. On the web and native alike, a failed custom row passed `expandable={false}` has no error body to show, so it now stays a static line too, even when its line is cut off.
+- 41949e8: `OpenGeniReactNativeProvider` takes `toolRows="static"`, the same option as `OpenGeniProvider` on the web: every tool-call row in the native timeline (and in `OpenGeniNativeSessionView`) stays a single line that never opens, except a row that shows a failure or one that opens on its result. The default, `"expandable"`, is unchanged. `@opengeni/react/timeline-model` now exports the shared rule, `isStaticToolRow`, and the `ToolRows` type.
+- b72bfbe: Ready-made apps now offer only Work summary: Issue tracker, Incident log, Feedback board and Decision log were removed (copies already added keep working, and saved links to their setup page open that copy or say the app is no longer offered). The Ready-made row's tiles fill the row when only one or two are offered.
+- 53967dd: Fix the remaining layout problems at the largest accessibility text sizes in the native chat.
+
+  - Model level control: the level marks scale with the text, the current level's name is
+    drawn on the first frame instead of appearing once every name has been measured, and the
+    "hold for" hint floats above the strip so it no longer widens the toolbar into the send
+    button on a narrow phone.
+  - Work group header: at accessibility sizes the status, facets and failure summary wrap as
+    one sentence instead of shrinking the failure to dots, and the open group's header scrolls
+    away instead of staying pinned over the conversation. The live-mark and rolling-activity
+    boxes grow with the text, so their glyphs are no longer clipped.
+  - Work rows: when a row's title wraps at accessibility sizes, its chevron and icon sit on the
+    title's first line instead of centring beside the second, and the rolling activity ticker
+    keeps its one line (truncated) instead of wrapping into its one-line frame.
+  - A number keeps the unit or word after it on its line: message interpolation turns the space
+    right after a numeric value into a no-break space, so "40 s" or "3 files" never wraps between
+    the number and its unit, in English and in host translations. Tests that match such text
+    exactly should expect the no-break space (U+00A0) or normalise whitespace.
+  - Text whose layout flips between a row and wrapped lines remounts when the text size crosses
+    into or out of the accessibility sizes, so a live text-size change no longer leaves a stale
+    layout until reload.
+  - Reply prose sets its line-break strategy explicitly on both platforms: words break between
+    words, never hyphenated, and are split only when one word alone is wider than the line.
+  - A failed or cancelled work row puts its chip (and media) under the title at accessibility
+    sizes, so the title keeps the row's width instead of wrapping one letter per line.
+  - Dragging on the pinned work header copy or on the jump-button lane scrolls the conversation,
+    as dragging the content beneath would, instead of being taken as a tap on the header.
+  - The composer field never takes more than a third of the window, so at accessibility sizes it
+    scrolls sooner instead of filling most of a small phone. Ordinary text sizes are unchanged.
+  - A model off the levels wraps between its whole name and effort at accessibility sizes, with no
+    stray separator, and a screen reader reads it as "name, effort". `ModelLevelsView` gains
+    `customParts`; the unused `modelLevelPicker.outsideLevels` message is removed.
+  - A message's footer (copy, host actions, time) wraps inside its column instead of pushing the
+    time past the screen's edge.
+  - On iOS a composer that mounts while the keyboard is already up lifts above it at once, instead
+    of leaving Send under the keyboard until the keyboard's next event.
+
+- 2e7f085: A message spoken in a realtime voice call now shows "Voice request" (or "Voice handoff" when a call ends) with the audio icon in the shared web and React Native timelines, with the context the call sent behind a closed "Context sent to agent" disclosure. Before, only the Opengeni web app drew it, so products embedding `MessageTimeline` showed spoken messages as if they were typed. The marker sits outside the message text, so a custom `renderMessageText` keeps it. The new `messageTimeline.voiceContextSent` key translates the disclosure label.
+- a85a7d4: With `toolRows="static"`, a tool-call row its renderer opens by default (a generated image, a published file and its download) keeps showing its result, and other static rows stay closed even when a timeline search or screenshot tooling would open them, so their header keeps its preview, thumbnail and chip.
+- 991baf0: The "Your computer" card in a computer's browser now leads through getting the desktop app one step at a time: a first line says why the app is needed, then "Step 1 of 3" shows only the download, step 2 says where the downloaded file is and what to press on Windows, macOS or Linux (with an "It's installed" button), and step 3 opens this chat in the app and says what to answer there. Each step has Back, and "Copy a note for a colleague" copies the download link with a short request. The new `stepKey` prop keeps the step through a reload; the conversation passes the request's id.
+- d00f60c: The This computer card's install and open steps name what the operating system actually shows: on Windows, the “Windows protected your PC” warning with “More info” and then “Run anyway”; on a Mac, the request to see the screen and use the mouse and keyboard (screen recording and accessibility), not files.
+- 43e27d6: A skill row shows the skill's title whenever the timeline already holds it. A reference read (`paths` without `SKILL.md`) and a running read used to show the skill's folder name instead, so one skill could read as two. They now take the title from that skill's `SKILL.md` read elsewhere in the timeline, and a reference read also names the file it opened ("Working safely · site-plan.md"). `@opengeni/react/timeline-model` exports the shared `knownSkillTitles`.
+- 510af3b: An approval card in `SessionConversation` is now as tall as its review, up to all the room above the composer. Before, the approvals, questions and session chrome above the composer were capped at 40% of the conversation column and scrolled as one block, so on a laptop window a five-row card hid its buttons while the chat above it was nearly empty. Now the conversation gives way first. When the card still doesn't fit, only its facts scroll, and its title, buttons and the pager for several approvals stay in view. `ApprovalSurface` fits its card to the height its container gives it the same way.
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [2d054b6]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [3b59865]
+- Updated dependencies [047fd2a]
+  - @opengeni/contracts@6.43.0
+  - @opengeni/sdk@6.43.0
+  - @opengeni/connect@6.43.0
+
 ## 6.42.1
 
 ### Patch Changes
