@@ -380,7 +380,8 @@ function ScopedSessionCapabilityCard({
             ? "Skill content is reviewed separately from permission to use any integration."
             : apiKey
               ? "Add credentials in the protected form, not in a chat message."
-              : "Review access before signing in. You'll return to this conversation after authorization."
+              : // The card already says "You choose what to authorize"; say only what's next.
+                "You'll return to this conversation after signing in."
       }
       onOpen={() => setExpanded(true)}
       onClose={close}

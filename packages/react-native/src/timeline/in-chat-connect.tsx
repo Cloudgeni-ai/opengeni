@@ -478,7 +478,7 @@ function CapabilityFrame({
         </View>
         {complete ? (
           <Line tone="body" role="status">
-            {completeLabel ?? t("sessionCapabilityFrame.connectedAvailableInThisConversation")}
+            {completeLabel ?? t("sessionCapabilityFrame.connected")}
           </Line>
         ) : description ? (
           <Line tone="body" lines={clampDescription ? 2 : undefined}>
@@ -1241,7 +1241,9 @@ export function NativeMcpCapabilityCard({
       description={rationale || item?.description || undefined}
       clampDescription={Boolean(rationale)}
       complete={flow.complete}
-      note={ownLoginQuestion ?? t("sessionMcpCapabilityCard.reviewAccessBeforeSigningIn")}
+      note={
+        ownLoginQuestion ?? t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn")
+      }
     >
       {flow.complete ? null : !flow.expanded && useOwnLoginHere ? (
         <PrimaryAction

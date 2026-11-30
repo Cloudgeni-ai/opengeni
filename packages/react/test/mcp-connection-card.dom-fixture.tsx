@@ -1640,15 +1640,21 @@ test("a reviewed catalog service reads as the service; a hand-added server keeps
     await flush();
     const header = document.querySelector(".og-session-capability-header");
     const result = {
-      badge: header?.querySelector(".og-session-capability-type")?.textContent ?? null,
+      // The kind label shares the quiet line under the name; no pill beside it.
+      badge: header?.querySelector(".og-session-capability-identity span")?.textContent ?? null,
+      pills: header?.querySelectorAll(".og-session-capability-type").length ?? 0,
       provider: header?.textContent?.includes("service.example") ?? false,
     };
     await view.unmount();
     return result;
   };
   // A reviewed service shows no host on the card; a hand-added one keeps it.
-  expect(await render("library")).toEqual({ badge: null, provider: false });
-  expect(await render("manual")).toEqual({ badge: "MCP server", provider: true });
+  expect(await render("library")).toEqual({ badge: null, pills: 0, provider: false });
+  expect(await render("manual")).toEqual({
+    badge: "MCP server · service.example",
+    pills: 0,
+    provider: true,
+  });
 });
 
 test("the card asks who can use a connection only when someone else could", async () => {

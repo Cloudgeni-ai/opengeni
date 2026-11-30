@@ -275,8 +275,8 @@ function ScopedCard({
       note={
         ownLoginQuestion ??
         (sessionId
-          ? t("sessionMcpCapabilityCard.reviewAccessBeforeSigningIn")
-          : t("sessionMcpCapabilityCard.reviewAccessBeforeSigningIn2"))
+          ? t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn")
+          : t("sessionMcpCapabilityCard.returnHereAfterSigningIn"))
       }
       onOpen={useOwnLoginHere ? flow.useHere : flow.open}
       opensDialog={!useOwnLoginHere}

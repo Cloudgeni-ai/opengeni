@@ -2,7 +2,7 @@ import type { CapabilityCatalogItem, OpenGeniClient } from "@opengeni/sdk";
 import type { ChatClient } from "@opengeni/sdk";
 import { useEffect, useState } from "react";
 import { ConnectionLogo } from "./connection-logo";
-import { capabilityLogoFallback } from "./capability-logo-fallback";
+import { capabilityCatalogLogo, capabilityLogoFallback } from "./capability-logo-fallback";
 
 /** The same passive logo loading path for discovery and connected accounts. */
 export function ConnectionServiceLogo({
@@ -49,7 +49,12 @@ export function ConnectionServiceLogo({
       loading={loading}
       src={
         current?.url ??
-        (loading ? null : ((item ? capabilityLogoFallback(item) : null) ?? fallback))
+        (loading
+          ? null
+          : // The host's own mark wins over a site icon guessed from the domain.
+            ((item ? capabilityCatalogLogo(item) : null) ??
+            fallback ??
+            (item ? capabilityLogoFallback(item) : null)))
       }
     />
   );

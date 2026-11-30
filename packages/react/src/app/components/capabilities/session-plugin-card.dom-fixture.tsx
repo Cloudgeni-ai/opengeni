@@ -166,7 +166,9 @@ describe("plugin card", () => {
     expect(continueAfterCapabilitySetup).toHaveBeenCalledWith("workspace", "session", {
       capabilityId: PLUGIN_ID,
     });
-    expect(card.text()).toContain("Installed in this workspace.");
+    expect(card.text()).toContain("Installed");
+    // One short status; the note already says it is for the whole workspace.
+    expect(card.text()).not.toContain("Installed in this workspace");
     card.unmount();
   });
 
@@ -174,7 +176,7 @@ describe("plugin card", () => {
     installedKeys = ["marketplace/anthropic/sentry"];
     const card = await render();
     await card.settle();
-    expect(card.text()).toContain("Installed in this workspace.");
+    expect(card.text()).toContain("Installed");
     expect(installPlugin).not.toHaveBeenCalled();
     card.unmount();
   });

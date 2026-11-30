@@ -28,13 +28,14 @@ export const FIRST_PARTY_CAPABILITY_LOGOS: Readonly<Record<string, string>> = {
 
 export function capabilityLogoSource(
   item: Pick<CapabilityCatalogItem, "id" | "logoAssetPath"> &
-    Partial<Pick<CapabilityCatalogItem, "metadata">>,
+    Partial<Pick<CapabilityCatalogItem, "metadata" | "mcpUrl" | "endpointUrl" | "providerDomain">>,
   catalogAssetUrl: (path: string | null) => string | null,
 ): string | null {
   const localLogo = FIRST_PARTY_CAPABILITY_LOGOS[item.id] ?? catalogAssetUrl(item.logoAssetPath);
   if (localLogo) return localLogo;
 
   // Imports retain the upstream URL after applying our curated overrides,
-  // including explicit nulls that suppress a provider's logo.
+  // including explicit nulls that suppress a provider's logo. Without one, the
+  // service's own site icon comes before the monogram.
   return capabilityLogoFallback(item);
 }

@@ -1,0 +1,80 @@
+import { describe, expect, test } from "bun:test";
+import { capabilityDomainIcon, serviceIconSite } from "../src/capability-domain-icon";
+import { capabilityLogoFallback } from "../src/capability-logo-fallback";
+
+describe("a service's site icon", () => {
+  test("comes from the registrable domain of the server or provider", () => {
+    expect(capabilityDomainIcon({ endpointUrl: "https://api.elevenlabs.io/mcp" })).toBe(
+      "https://elevenlabs.io/favicon.ico",
+    );
+    expect(capabilityDomainIcon({ mcpUrl: "https://mcp.linear.app/sse" })).toBe(
+      "https://linear.app/favicon.ico",
+    );
+    // The provider's own domain wins over its server host.
+    expect(
+      capabilityDomainIcon({ providerDomain: "notion.so", mcpUrl: "https://mcp.notion.com/mcp" }),
+    ).toBe("https://notion.so/favicon.ico");
+    expect(serviceIconSite("shop.example.co.uk")).toBe("example.co.uk");
+    expect(serviceIconSite("mcp.vendor.com.au")).toBe("vendor.com.au");
+    expect(serviceIconSite("WWW.Vendor.IO.")).toBe("vendor.io");
+  });
+
+  test("uses a tenant's own host on shared hosting, never the host's brand", () => {
+    expect(serviceIconSite("tickets-mcp.acme.workers.dev")).toBe("tickets-mcp.acme.workers.dev");
+    expect(serviceIconSite("acme.vercel.app")).toBe("acme.vercel.app");
+    expect(serviceIconSite("workers.dev")).toBeNull();
+  });
+
+  test("is never derived for private, reserved or malformed addresses", () => {
+    for (const host of [
+      "localhost",
+      "intranet",
+      "10.0.0.5",
+      "169.254.169.254",
+      "[::1]",
+      "mcp.corp.internal",
+      "printer.local",
+      "api.example.com",
+      "service.example",
+      "bad_host.com",
+      "",
+    ])
+      expect(serviceIconSite(host)).toBeNull();
+    expect(capabilityDomainIcon({ endpointUrl: "https://10.1.2.3/mcp" })).toBeNull();
+    expect(capabilityDomainIcon({ endpointUrl: "not a url" })).toBeNull();
+    expect(capabilityDomainIcon({ providerDomain: "nango:gmail" })).toBeNull();
+    expect(capabilityDomainIcon({})).toBeNull();
+  });
+});
+
+describe("capability logo fallback", () => {
+  test("prefers the catalog's own mark, then the site icon", () => {
+    expect(
+      capabilityLogoFallback({
+        id: "mcp:registry",
+        providerDomain: "vendor.io",
+        metadata: { originalLogoUrl: "https://integrations.sh/logo/vendor.io" },
+      }),
+    ).toBe("https://integrations.sh/logo/vendor.io");
+    expect(
+      capabilityLogoFallback({
+        id: "mcp:elevenlabs",
+        endpointUrl: "https://api.elevenlabs.io/mcp",
+      }),
+    ).toBe("https://elevenlabs.io/favicon.ico");
+    // Gmail ships its own reviewed mark.
+    expect(
+      capabilityLogoFallback({ id: "x", mcpUrl: "https://gmailmcp.googleapis.com/mcp/v1" }),
+    ).toContain("gmail");
+  });
+
+  test("a row with a stored logo asset never guesses another image", () => {
+    expect(
+      capabilityLogoFallback({
+        id: "mcp:asset",
+        providerDomain: "vendor.io",
+        logoAssetPath: "catalog-assets/logos/vendor.svg",
+      }),
+    ).toBeNull();
+  });
+});
