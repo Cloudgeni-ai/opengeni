@@ -232,6 +232,12 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
    */
   followLatestSignal?: number | undefined;
   /**
+   * Called when the reader starts dragging the conversation. The session
+   * screen folds a pinned approval card here so the history it covered can
+   * be read.
+   */
+  onReaderScrollStart?: (() => void) | undefined;
+  /**
    * Add note on selected message text (iOS): receives the quote as a draft
    * annotation, as the web timeline's selection popover does.
    */
@@ -743,6 +749,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       // times a second, and snapping to the end on each pass would undo
                       // the drag before it got far. Follow is re-decided when it ends.
                       following.current = false;
+                      props.onReaderScrollStart?.();
                     }}
                     onScrollEndDrag={onScrollEnd}
                     onMomentumScrollEnd={(event) => {

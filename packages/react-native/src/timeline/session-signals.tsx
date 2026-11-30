@@ -15,7 +15,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View, type TextStyle } 
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { SessionRow } from "./session-list";
-import { BottomSheet } from "./sheet";
+import { BottomSheet, BottomSheetScrollView } from "./sheet";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { sessionArchived } from "@opengeni/react/timeline-model";
@@ -103,7 +103,7 @@ export function SessionSignals(props: {
       </BottomSheet>
       <BottomSheet open={open === "agents"} onClose={close} accessibilityLabel={m.agents}>
         <SheetTitle>{m.agents}</SheetTitle>
-        <ScrollView style={{ paddingHorizontal: 12 }}>
+        <BottomSheetScrollView style={{ paddingHorizontal: 12 }}>
           {/* Newest first, as the server lists them and the sidebar orders chats. */}
           {props.agents.map((node) => (
             <AgentNode
@@ -116,7 +116,7 @@ export function SessionSignals(props: {
               }}
             />
           ))}
-        </ScrollView>
+        </BottomSheetScrollView>
       </BottomSheet>
       <BottomSheet open={open === "commands"} onClose={close} accessibilityLabel={m.commands}>
         <SheetTitle>{m.commands}</SheetTitle>
@@ -275,7 +275,9 @@ function GoalPanel({ goal, readOnly }: { goal: UseGoalResult; readOnly?: boolean
   const body = { ...fontStyle(theme, 400), fontSize: 15, lineHeight: 22, color: c.fg };
   const label = { ...fontStyle(theme, 600), fontSize: 12, color: c["fg-subtle"] };
   return (
-    <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12, gap: 14 }}>
+    <BottomSheetScrollView
+      contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12, gap: 14 }}
+    >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text style={{ ...fontStyle(theme, 600), fontSize: 17, color: c.fg }}>{m.goal}</Text>
         <Text style={{ ...fontStyle(theme, 500), fontSize: 13, color: c["fg-muted"] }}>
@@ -331,7 +333,7 @@ function GoalPanel({ goal, readOnly }: { goal: UseGoalResult; readOnly?: boolean
       {goal.mutationError ? (
         <Text style={{ ...body, color: c["status-failed"] }}>{goal.mutationError.message}</Text>
       ) : null}
-    </ScrollView>
+    </BottomSheetScrollView>
   );
 }
 
@@ -358,7 +360,9 @@ export function SessionCommandsList({
     );
   }
   return (
-    <ScrollView contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 12 }}>
+    <BottomSheetScrollView
+      contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 12 }}
+    >
       {commands.commands.map((command) => {
         const running = command.state === "running";
         return (
@@ -396,7 +400,7 @@ export function SessionCommandsList({
           </View>
         );
       })}
-    </ScrollView>
+    </BottomSheetScrollView>
   );
 }
 

@@ -52,6 +52,11 @@ import { useNativeTimelineMessages, type NativeTimelineMessages } from "./messag
 import { useComposerImagePaste } from "./paste";
 import { composerFieldSize } from "./composer-field-size";
 import { composerAlternateSend, composerTrailingMode } from "./composer-state";
+import {
+  keyboardLiftPadding,
+  useNativeKeyboardFrame,
+  type NativeKeyboardFrame,
+} from "./keyboard-frame";
 
 /* ----------------------------------------------------------------------------
    The session composer, designed for each platform rather than copied from
@@ -244,13 +249,7 @@ export function SessionComposer(props: SessionComposerProps) {
   // (Android, older iOS) sits on an opaque band down to the screen edge.
   const glass = useLiquidGlass();
   const seeThrough = floating && glass;
-  // Floating: iOS tucks the glass toward the home indicator like system bars;
-  // Android keeps clear of the gesture handle.
-  const restingBottom = floating
-    ? ios
-      ? Math.max(10, (props.bottomInset ?? 0) - 4)
-      : (props.bottomInset ?? 0) + 8
-    : Math.max(16, (props.bottomInset ?? 0) + 4);
+  const restingBottom = composerRestingBottom({ floating, ios, bottomInset: props.bottomInset });
   const Dock = Platform.OS === "android" ? AndroidComposerDock : AnimatedComposerDock;
   const t = useOpenGeniText();
   const messages = { ...defaultChatComposerMessages(t), ...props.messages };
@@ -466,6 +465,21 @@ export function SessionComposer(props: SessionComposerProps) {
   );
 }
 
+/**
+ * The composer's padding below its surface with the keyboard down: a floating
+ * iOS composer tucks toward the home indicator like the system bars; Android
+ * keeps clear of the gesture handle.
+ */
+export function composerRestingBottom(input: {
+  floating: boolean;
+  ios: boolean;
+  bottomInset: number | undefined;
+}): number {
+  const inset = input.bottomInset ?? 0;
+  if (!input.floating) return Math.max(16, inset + 4);
+  return input.ios ? Math.max(10, inset - 4) : inset + 8;
+}
+
 type ComposerDockProps = ViewProps & {
   restingBottom: number;
   keyboardBottomOffset: number;
@@ -474,7 +488,40 @@ type ComposerDockProps = ViewProps & {
   windowHeight: number;
 };
 
-function AnimatedComposerDock({
+function AnimatedComposerDock({ ...props }: ComposerDockProps) {
+  // A host's live keyboard frame follows an interactive dismissal; Reanimated's
+  // own observer is the fallback.
+  const frame = useNativeKeyboardFrame();
+  return frame ? (
+    <FrameComposerDock {...props} frame={frame} />
+  ) : (
+    <ReanimatedComposerDock {...props} />
+  );
+}
+
+function FrameComposerDock({
+  frame,
+  restingBottom,
+  keyboardBottomOffset,
+  liftWithKeyboard,
+  keyboardTop: _keyboardTop,
+  windowHeight: _windowHeight,
+  style,
+  ...viewProps
+}: ComposerDockProps & { frame: NativeKeyboardFrame }) {
+  const lift = useAnimatedStyle(() => ({
+    paddingBottom: liftWithKeyboard
+      ? keyboardLiftPadding({
+          keyboardHeight: frame.height.value,
+          keyboardBottomOffset,
+          restingBottom,
+        })
+      : restingBottom,
+  }));
+  return <Animated.View {...viewProps} style={[style, lift]} />;
+}
+
+function ReanimatedComposerDock({
   restingBottom,
   keyboardBottomOffset,
   liftWithKeyboard,

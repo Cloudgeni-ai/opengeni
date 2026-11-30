@@ -42,6 +42,7 @@ import {
 } from "react";
 import { createOpenGeniText, useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
 import {
+  PanResponder,
   Pressable,
   ScrollView,
   Text,
@@ -58,7 +59,7 @@ import {
   DecisionMark,
   DecisionMeta,
 } from "./decision-card";
-import { Icon } from "./icon";
+import { Icon, type NativeIconName } from "./icon";
 import type { NativeMarkdownRenderer } from "./message-timeline";
 import { withAlpha } from "./primitives";
 import { SecretQuestionField } from "./secret-field";
@@ -82,6 +83,7 @@ import {
   type McpQuestionDraft,
 } from "./mcp-question";
 import { LabelText } from "./label-text";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    Decision surfaces: the web HumanInputForm (one question at a time, choice
@@ -860,6 +862,15 @@ export const defaultApprovalStripMessages = (t: OpenGeniText): ApprovalStripMess
 export interface ApprovalStripProps {
   approvals: PendingApproval[];
   /**
+   * Folded into a one-line bar (title, status and a chevron) so the
+   * conversation behind it can be read; a tap or an upward drag unfolds it.
+   * The bar stays until every request is answered. Without it the strip
+   * folds itself (`useApprovalStripCollapse`): a request not seen before
+   * always arrives unfolded.
+   */
+  collapsed?: boolean | undefined;
+  onCollapsedChange?: ((collapsed: boolean) => void) | undefined;
+  /**
    * `answer` is present when approving answers its MCP server's question
    * (`approval.elicitation`): the answers and the round they answer. Send
    * both with the decision.
@@ -946,17 +957,170 @@ function StripFrame({ single, children }: { single: boolean; children: ReactNode
   );
 }
 
+/**
+ * Whether the approval strip is folded. It starts unfolded, and a request the
+ * person has not seen yet unfolds it again, so nothing new arrives hidden.
+ */
+export function useApprovalStripCollapse(
+  approvals: readonly { id: string }[],
+): readonly [boolean, (collapsed: boolean) => void] {
+  const [collapsed, setCollapsed] = useState(false);
+  const seen = useRef(new Set<string>());
+  const ids = approvals.map((approval) => approval.id).join("\n");
+  useEffect(() => {
+    let fresh = false;
+    for (const id of ids ? ids.split("\n") : []) {
+      if (seen.current.has(id)) continue;
+      seen.current.add(id);
+      fresh = true;
+    }
+    if (fresh) setCollapsed(false);
+  }, [ids]);
+  return [collapsed, setCollapsed] as const;
+}
+
+/** A vertical drag past this many points folds or unfolds the strip. */
+const FOLD_DRAG_PX = 24;
+
+/**
+ * Touch handlers that fold (`down`) or unfold (`up`) on a vertical drag in
+ * that direction, taken in the capture phase so the drag can start on a
+ * button without pressing it.
+ */
+function useFoldDrag(direction: "up" | "down", onFold: () => void) {
+  const latest = useRef(onFold);
+  latest.current = onFold;
+  return useMemo(() => {
+    const sign = direction === "down" ? 1 : -1;
+    return PanResponder.create({
+      onMoveShouldSetPanResponderCapture: (_event, gesture) =>
+        sign * gesture.dy > 8 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+      onPanResponderRelease: (_event, gesture) => {
+        if (sign * gesture.dy > FOLD_DRAG_PX || sign * gesture.vy > 0.3) latest.current();
+      },
+    }).panHandlers;
+  }, [direction]);
+}
+
+/** The folded strip: one line that says what waits, and unfolds on a tap or an upward drag. */
+function FoldedDecisionBar(props: {
+  icon: NativeIconName;
+  title: string;
+  status: string;
+  onExpand: () => void;
+}) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const drag = useFoldDrag("up", props.onExpand);
+  return (
+    <DecisionCard>
+      <View {...drag}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${props.title}, ${props.status}`}
+          accessibilityHint={t("native.timeline.decisions.showRequest")}
+          accessibilityState={{ expanded: false }}
+          onPress={props.onExpand}
+          style={({ pressed }) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            minHeight: 48,
+            paddingLeft: 14,
+            paddingRight: 12,
+            paddingVertical: 8,
+            opacity: pressed ? 0.7 : 1,
+          })}
+        >
+          <Icon scaleWithText name={props.icon} size={16} color={c["fg-muted"]} />
+          <Text
+            numberOfLines={1}
+            style={{
+              ...fontStyle(theme, 600),
+              flexShrink: 1,
+              fontSize: theme.size.base,
+              lineHeight: 20,
+              color: c.fg,
+            }}
+          >
+            {props.title}
+          </Text>
+          <View
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: c["status-waiting"],
+            }}
+          />
+          <Text
+            numberOfLines={1}
+            style={{
+              ...fontStyle(theme),
+              flex: 1,
+              fontSize: theme.size.sm,
+              lineHeight: 18,
+              color: c["fg-muted"],
+            }}
+          >
+            {props.status}
+          </Text>
+          <Icon scaleWithText name="chevron-up" size={16} color={c["fg-muted"]} />
+        </Pressable>
+      </View>
+    </DecisionCard>
+  );
+}
+
+/** Folds an unfolded card: a chevron beside its title, and a downward drag on its header. */
+function FoldButton({ onFold }: { onFold: () => void }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("native.timeline.decisions.hideRequest")}
+      accessibilityState={{ expanded: true }}
+      hitSlop={TEXT_CONTROL_SLOP}
+      onPress={onFold}
+      style={({ pressed }) => ({
+        width: 30,
+        height: 30,
+        marginTop: -2,
+        marginRight: -6,
+        borderRadius: 15,
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: pressed ? withAlpha(theme.colors.fg, 0.08) : "transparent",
+      })}
+    >
+      <Icon scaleWithText name="chevron-down" size={18} color={theme.colors["fg-muted"]} />
+    </Pressable>
+  );
+}
+
 export function ApprovalStrip({
   approvals,
   onDecide,
   messages: overrides,
   loadReview,
+  collapsed: collapsedProp,
+  onCollapsedChange,
 }: ApprovalStripProps) {
   const t = useOpenGeniText();
   const messages = { ...defaultApprovalStripMessages(t), ...overrides };
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const reviews = useApprovalReviews(approvals, loadReview);
+  const [ownCollapsed, setOwnCollapsed] = useApprovalStripCollapse(approvals);
+  const collapsed = collapsedProp ?? ownCollapsed;
+  const setCollapsed = (next: boolean) => {
+    if (collapsedProp === undefined) setOwnCollapsed(next);
+    onCollapsedChange?.(next);
+  };
+  const fold = () => setCollapsed(true);
+  const foldDrag = useFoldDrag("down", fold);
   const [pending, setPending] = useState<Record<string, "approve" | "reject">>({});
   const [settled, setSettled] = useState<Record<string, "approve" | "reject">>({});
   const [details, setDetails] = useState<Record<string, boolean>>({});
@@ -1013,6 +1177,31 @@ export function ApprovalStrip({
   // The composer bounds the strip by the space under the chat header,
   // keyboard included (see `SessionComposer`), rather than a share of the
   // window: a card is as tall as its review until it would not fit.
+  if (collapsed) {
+    const first = approvals[0]!;
+    const read = reviews.state(first);
+    const title =
+      read.status === "loaded"
+        ? read.review.title
+        : pendingApprovalReview(first, {
+            formatToolName: messages.formatToolName,
+            approveLabel: messages.approve,
+          }).title;
+    return (
+      <FoldedDecisionBar
+        icon={first.elicitation ? "message-circle-question" : "shield-check"}
+        title={title}
+        status={
+          approvals.length > 1
+            ? t("native.timeline.decisions.waitingCount", { count: approvals.length })
+            : first.elicitation
+              ? t("approvalSurface.serverAsks", { server: first.elicitation.server })
+              : t("toolActionReview.approvalNeeded")
+        }
+        onExpand={() => setCollapsed(false)}
+      />
+    );
+  }
   const single = approvals.length === 1;
   return (
     <StripFrame single={single}>
@@ -1093,6 +1282,7 @@ export function ApprovalStrip({
           >
             <View style={{ padding: 16, gap: 12, ...(single ? SHRINK : null) }}>
               <View
+                {...foldDrag}
                 style={{
                   flexDirection: "row",
                   alignItems: "flex-start",
@@ -1122,6 +1312,7 @@ export function ApprovalStrip({
                     ]}
                   />
                 </View>
+                <FoldButton onFold={fold} />
               </View>
               {/* The title and the buttons stay pinned; a long review scrolls
                   between them so the buttons are never pushed off screen. */}

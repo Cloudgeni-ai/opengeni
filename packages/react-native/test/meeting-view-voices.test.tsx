@@ -62,6 +62,7 @@ mock.module("react-native", () => ({
     View: host("div"),
     Value: AnimatedValue,
     add: (value: unknown) => value,
+    multiply: (value: unknown) => value,
     timing: () => ({
       start: (done?: (result: { finished: boolean }) => void) => done?.({ finished: true }),
     }),

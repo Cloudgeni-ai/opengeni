@@ -175,6 +175,8 @@ mock.module("react-native-reanimated", () => ({
 registerDom();
 
 const { SessionComposer } = await import("../src/timeline/composer");
+const { KeyboardLiftColumn, NativeKeyboardFrameProvider, keyboardLiftPadding } =
+  await import("../src/timeline/keyboard-frame");
 
 async function fieldStyle(value: string): Promise<FieldStyle> {
   fieldStyles.length = 0;
@@ -416,5 +418,89 @@ test("iOS lifts a composer that mounts under a keyboard that is already up", asy
   } finally {
     await resting.unmount();
     animatedState = 2;
+  }
+});
+
+/*
+ * Bendik (30 Nov 2026, IMG_9277): swiping the keyboard away left the composer
+ * floating mid-screen. On iOS 26 Reanimated's keyboard observer reports only
+ * where the keyboard ends up, so during an interactive dismissal its height
+ * stays at the open keyboard's. With a host's live frame (keyboard-controller
+ * in the app), the dock and the conversation's room follow every frame.
+ */
+test("iOS follows a host's live keyboard frame through an interactive dismissal", async () => {
+  platform = "ios";
+  // What Reanimated keeps reporting while the keyboard is dragged down.
+  animatedState = 2;
+  animatedHeight = 336;
+  const frame = { height: { value: 336 } };
+  try {
+    // The keyboard follows the finger down, frame by frame, then is gone.
+    for (const [height, expected] of [
+      [336, 344],
+      [250, 258],
+      [120, 128],
+      [0, 20],
+    ] as const) {
+      frame.height.value = height;
+      const view = await renderComponent(
+        <NativeKeyboardFrameProvider value={frame as never}>{dock()}</NativeKeyboardFrameProvider>,
+      );
+      try {
+        expect(padding(view)).toBe(expected);
+      } finally {
+        await view.unmount();
+      }
+    }
+  } finally {
+    animatedHeight = 0;
+  }
+});
+
+test("the conversation's room ends at the live keyboard, less what the composer already clears", async () => {
+  expect(
+    keyboardLiftPadding({ keyboardHeight: 0, keyboardBottomOffset: 0, restingBottom: 20 }),
+  ).toBe(20);
+  expect(
+    keyboardLiftPadding({ keyboardHeight: 336, keyboardBottomOffset: 0, restingBottom: 20 }),
+  ).toBe(344);
+  // A keyboard that stays below a tab bar the container already clears lifts nothing.
+  expect(
+    keyboardLiftPadding({ keyboardHeight: 40, keyboardBottomOffset: 83, restingBottom: 20 }),
+  ).toBe(20);
+  const frame = { height: { value: 336 } };
+  for (const [height, expected] of [
+    [336, 324],
+    [180, 168],
+    [0, 0],
+  ] as const) {
+    frame.height.value = height;
+    const view = await renderComponent(
+      createElement(KeyboardLiftColumn, {
+        frame: frame as never,
+        restingBottom: 20,
+        keyboardBottomOffset: 0,
+        style: { flex: 1 },
+      }),
+    );
+    try {
+      expect(padding(view)).toBe(expected);
+    } finally {
+      await view.unmount();
+    }
+  }
+  // Without a live frame the room is a plain view, as before.
+  const plain = await renderComponent(
+    createElement(KeyboardLiftColumn, {
+      frame: null,
+      restingBottom: 20,
+      keyboardBottomOffset: 0,
+      style: { flex: 1 },
+    }),
+  );
+  try {
+    expect(padding(plain)).toBeNaN();
+  } finally {
+    await plain.unmount();
   }
 });
