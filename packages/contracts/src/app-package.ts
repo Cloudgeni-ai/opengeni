@@ -144,6 +144,35 @@ export const AppPackageSidebarItem = /* @__PURE__ */ defineSchema(() =>
 );
 export type AppPackageSidebarItem = z.infer<typeof AppPackageSidebarItem>;
 
+/** Duties a package can declare (see docs/app-packages.md#duties). */
+export const APP_PACKAGE_DUTIES_MAX = 5;
+/** A duty's start or finish note, at most this many characters (kept short on purpose). */
+export const APP_PACKAGE_DUTY_NOTE_MAX_CHARS = 400;
+
+/**
+ * How the working agent keeps this app current: when it starts work and when
+ * a turn that did work finishes, it puts one record by `key` in `collection`
+ * with the fields `start` or `finish` name. `key` may use `{rootSessionId}`
+ * and `{sessionId}`, so each chat keeps one record that later turns update.
+ */
+export const AppPackageDuty = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      id: primitives.string.regex(/^[a-z0-9][a-z0-9-]{0,62}$/u),
+      collection: Name,
+      key: primitives.string
+        .min(1)
+        .max(200)
+        .regex(/^(?:[A-Za-z0-9._:-]|\{rootSessionId\}|\{sessionId\})+$/u),
+      start: primitives.string.trim().min(1).max(APP_PACKAGE_DUTY_NOTE_MAX_CHARS).optional(),
+      finish: primitives.string.trim().min(1).max(APP_PACKAGE_DUTY_NOTE_MAX_CHARS).optional(),
+    })
+    .refine((duty) => duty.start !== undefined || duty.finish !== undefined, {
+      message: "A duty needs a start or finish note",
+    }),
+);
+export type AppPackageDuty = z.infer<typeof AppPackageDuty>;
+
 export const AppPackageDemoRecord = /* @__PURE__ */ defineSchema(() =>
   z.object({
     key: primitives.string.min(1).max(512).nullable().optional(),
@@ -222,6 +251,8 @@ export type AppPackage = {
   skills?: AppPackageSkill[] | undefined;
   /** Automations (scheduled agent runs) that come with the app, added switched off. */
   automations?: AppPackageAutomation[] | undefined;
+  /** How working agents keep the app current inside their own turn. Absent in older packages. */
+  duties?: AppPackageDuty[] | undefined;
   /** Present only when the author chose to include demo data. */
   demoData?:
     | {
@@ -248,6 +279,7 @@ export type AppPackageProblem = {
     | "sidebar"
     | "skill"
     | "automation"
+    | "duty"
     | "demo_data";
   name?: string | undefined;
   reason: string;
@@ -682,6 +714,15 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
     automations.length = APP_PACKAGE_AUTOMATIONS_MAX;
   }
 
+  const duties = list(root.duties, AppPackageDuty, "duty", "duties");
+  if (duties.length > APP_PACKAGE_DUTIES_MAX) {
+    problems.push({
+      part: "duty",
+      reason: `Only the first ${APP_PACKAGE_DUTIES_MAX} duties were read`,
+    });
+    duties.length = APP_PACKAGE_DUTIES_MAX;
+  }
+
   let demoData: AppPackage["demoData"];
   const demo = record(root.demoData);
   if (demo) {
@@ -761,6 +802,7 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       ...(sidebar.length > 0 ? { sidebar } : {}),
       ...(skills.length > 0 ? { skills } : {}),
       ...(automations.length > 0 ? { automations } : {}),
+      ...(duties.length > 0 ? { duties } : {}),
       ...(demoData ? { demoData } : {}),
     },
     problems,

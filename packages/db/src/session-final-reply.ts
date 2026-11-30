@@ -77,3 +77,53 @@ export async function sessionTurnHasFinalReplyNudge(
     return rows.length > 0;
   });
 }
+
+/**
+ * Package-duty facts for one turn from its retained history, including
+ * inactive rows after compaction, so a replacement attempt neither repeats a
+ * note nor forgets work an earlier attempt did: whether the start note
+ * already follows a tool result, whether the finish note was already
+ * appended, and whether the turn changed something (a patch, a commit or
+ * push, a pull request).
+ */
+export async function sessionTurnPackageDutyFacts(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    startMarker: string;
+    finishMarker: string;
+  },
+): Promise<{ startDelivered: boolean; finishDelivered: boolean; changed: boolean }> {
+  return withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    const item = schema.sessionHistoryItems.item;
+    const startLike = `%${input.startMarker.replace(/[\\%_]/g, "\\$&")}%`;
+    const finishPrefix = `${input.finishMarker.replace(/[\\%_]/g, "\\$&")}%`;
+    const rows = await scoped
+      .select({
+        startDelivered: sql<boolean>`coalesce(bool_or(
+          ${item}->>'type' in ('function_call_result', 'apply_patch_call_output')
+          and ${item}::text like ${startLike}), false)`,
+        finishDelivered: sql<boolean>`coalesce(bool_or(
+          ${item}->>'role' = 'developer'
+          and ${item}->'content'->0->>'text' like ${finishPrefix}), false)`,
+        changed: sql<boolean>`coalesce(bool_or(
+          ${item}->>'type' = 'apply_patch_call'
+          or (${item}->>'type' = 'function_call' and (
+            ${item}->>'name' = 'apply_patch'
+            or ${item}->>'name' ~ '(^|__)(create_pull_request|merge_pull_request|push_files|create_or_update_file)$'
+            or (${item}->>'name' = 'exec_command'
+              and ${item}->>'arguments' ~ 'git\\s+(-C\\s+\\S+\\s+)?(commit|push)|gh\\s+pr\\s+(create|merge)')))), false)`,
+      })
+      .from(schema.sessionHistoryItems)
+      .where(
+        and(
+          eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+          eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          eq(schema.sessionHistoryItems.turnId, input.turnId),
+        ),
+      );
+    return rows[0] ?? { startDelivered: false, finishDelivered: false, changed: false };
+  });
+}

@@ -20,6 +20,7 @@ import type {
   InputWaitRequest,
   InteractionRequestTargetReader,
   OpenGeniRuntime,
+  PackageDutyDelivery,
   RunCredentialCommandSession,
   SelfhostedSession,
   TurnToolCancellationFence,
@@ -232,6 +233,8 @@ export type EventingState = {
    * Absent means nothing was appended.
    */
   commandCompletionNotices?: Set<string> | undefined;
+  /** This attempt's package duties (package-duties.ts); null or absent: none. */
+  packageDuties?: PackageDutyDelivery | null | undefined;
 };
 
 /** Rig telemetry: set once the session loads; empty string for a rig-less

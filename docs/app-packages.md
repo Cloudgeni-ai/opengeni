@@ -273,6 +273,47 @@ are matched by the name they came with, so renaming one here doesn't add it
 again. Archiving the app leaves its automations as they are; switch them off
 on the Automations page if they shouldn't run.
 
+## Duties
+
+Experiment, off by default. A package can declare `duties`: how the agent
+doing the work keeps the app current, inside its own turn and without a Skill
+or schedule. Each duty names a `collection`, a record `key` (`{rootSessionId}`
+and `{sessionId}` are filled in, so each chat keeps one record that later
+turns update) and a short `start` and/or `finish` note (at most 400
+characters each, up to 5 duties per package):
+
+```json
+"duties": [
+  { "id": "show-work", "collection": "posts", "key": "s-{rootSessionId}",
+    "start": "kind work, status working, title (the task in a few words), summary (what you are about to do), chatUrl, updatedAt",
+    "finish": "kind work, status done or blocked, title, summary (what you did), chatUrl, prs, files, updatedAt" }
+]
+```
+
+Install and upgrade keep the package's duties with the app
+(`app_package_installs.duties`). A workspace turns delivery on with the
+workspace setting `packageDuties: "injection"` (`"off"` or absent delivers
+nothing). With it on, in a top-level chat whose owner can see the app:
+
+- start: right after the first call that starts work (a new goal, or the
+  first change in a turn without an active goal: a patch, a commit or push, a
+  pull request), the start note follows that call's result, so the model
+  reads it before its next step and earlier history (the prompt-cache
+  prefix) is unchanged;
+- finish: when a turn that did real work (a change or a completed goal) is
+  about to end with a final answer and no goal is still running, the runtime
+  appends one message with the finish note and the facts it saw (changed
+  files, pull request links, chat link, date) and lets the model take one more
+  step, like a coding agent's Stop hook. The turn's output stays the answer it
+  gave before that step. A `goal_complete` keeps the turn open instead and the
+  note follows its result.
+
+Questions, status turns, maintenance turns and worker chats get nothing; each
+point fires at most once per turn, also across attempt retries. The agent
+writes with `app_data_write` put by key under its own permissions. See
+`packages/runtime/src/package-duties.ts` and
+`apps/worker/src/activities/agent-turn/package-duties.ts`.
+
 ## Updates and going back
 
 `GET /v1/workspaces/:workspaceId/app-packages/status` (`artifacts:read`;

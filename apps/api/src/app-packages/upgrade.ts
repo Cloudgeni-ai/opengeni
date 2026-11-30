@@ -840,6 +840,8 @@ export async function upgradeAppFromPackage(
     versionId: after.currentVersion?.id ?? null,
     skills: skillLinks,
     automations,
+    // The package's duties replace the app's (none when it declares none).
+    duties: pkg.duties ?? [],
   });
   if (input.snapshotId)
     await consumeAppPackageSnapshot(deps.db, grant.workspaceId, {

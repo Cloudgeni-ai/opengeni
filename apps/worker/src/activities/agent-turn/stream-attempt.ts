@@ -10,6 +10,7 @@ import {
 } from "@opengeni/observability";
 import {
   appendSessionHistoryItems,
+  getSessionGoal,
   sessionTurnFinalReplyFacts,
   sessionTurnHasFinalReplyNudge,
   getSessionEvent,
@@ -248,6 +249,7 @@ import {
 import { waitForTurnOperation } from "./sandbox-provision";
 import { createEagerOwnedSandboxSetup, type EagerOwnedSandboxSetup } from "./owned-sandbox-setup";
 import { finalReplyNudge, needsFinalReply } from "./final-reply";
+import { needsPackageDutyFinish, packageDutyFinishMessage } from "./package-duties";
 
 import type { CompactionSummarizer } from "../context-compaction";
 import type {
@@ -945,6 +947,9 @@ export async function runTurnStreamAttempt(
   let workerPreparationTotalRecorded = false;
   let toolsExecuted = false;
   let finalReplyNudged = false;
+  // The answer a turn gave before its package-duty finish step: the turn's
+  // output stays this answer, whatever short line follows the record.
+  let packageDutyAnswer: string | null = null;
   // A Steer reaches every ordinary turn within moments and cuts nothing off.
   // The Steer watch notices it: a model request still generating ends early
   // with what had completed, and long tool waits return their live handles.
@@ -1033,7 +1038,9 @@ export async function runTurnStreamAttempt(
   };
   const runStreamAttempt = async (options: {
     requireTerminalModelResponse: boolean;
-  }): Promise<RunAgentTurnResult | "reply_nudge" | "resume_after_withdrawn_handover"> => {
+  }): Promise<
+    RunAgentTurnResult | "reply_nudge" | "duty_nudge" | "resume_after_withdrawn_handover"
+  > => {
     if (!runInput) {
       throw new Error("Run input was not prepared");
     }
@@ -1557,6 +1564,11 @@ export async function runTurnStreamAttempt(
             ),
           });
           if (typeof decision === "string") goalCompleteReplyRefusals += 1;
+          // A package duty still due keeps the turn open: its finish note
+          // follows the completion's result and the model records first.
+          if (decision === null && eventing.packageDuties?.finishDueOnGoalComplete()) {
+            return { endTurn: false } as const;
+          }
           return decision;
         }
         const refusal = await inputWaitReplyRefusal({
@@ -2992,7 +3004,8 @@ export async function runTurnStreamAttempt(
     let emptyFinalReply = false;
     if (
       needsFinalReply({
-        output: finalOutput,
+        // After a package-duty finish step the earlier answer still stands.
+        output: packageDutyAnswer ?? finalOutput,
         inputWaitYielded:
           inputWaitYielded || eventing.preparedTools?.inputWaitYield?.requested === true,
         interrupted: false, // interruption settlement returned above
@@ -3041,6 +3054,47 @@ export async function runTurnStreamAttempt(
         return "reply_nudge";
       }
     }
+    if (
+      completionReply === null &&
+      packageDutyAnswer === null &&
+      needsPackageDutyFinish({
+        delivery: eventing.packageDuties,
+        finalOutput,
+        inputWaitYielded:
+          inputWaitYielded || eventing.preparedTools?.inputWaitYield?.requested === true,
+        maintenance: turn.source === "compaction",
+        goalStillActive:
+          (await getSessionGoal(db, input.workspaceId, input.sessionId))?.status === "active",
+      })
+    ) {
+      // Like a Stop hook: one runtime message, one more model step.
+      const note = eventing.packageDuties!.finishNote()!;
+      await historySink.reconcileConversationTruth({ requireDurable: true });
+      await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
+      const appended = await appendSessionHistoryItems(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        expectedExecutionGeneration: attempt.executionGeneration,
+        expectedAttemptId: input.attemptId,
+        items: [
+          {
+            position: await nextSessionHistoryPosition(db, input.workspaceId, input.sessionId),
+            item: packageDutyFinishMessage(note),
+          },
+        ],
+      });
+      if (!appended) throw new TurnAttemptFencedError("turn ended before package duty finish");
+      eventing.packageDuties!.markFinishDelivered();
+      packageDutyAnswer = finalOutput;
+      observability.info("package duty finish step", {
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+      });
+      await prepareRunAttemptInput();
+      return "duty_nudge";
+    }
     await eventing.preparedTools?.inputWaitYield?.sealForSettlement(runtimeCancellationSignal);
     // The final output is the newest message this stream completed, already
     // durable with its provider identity and phase. A phase-less settlement
@@ -3084,7 +3138,9 @@ export async function runTurnStreamAttempt(
     if (
       !(await eventing.settle!({
         events: [
-          ...(inputWaitYielded || finalOutputAlreadyCompleted
+          ...(inputWaitYielded ||
+          finalOutputAlreadyCompleted ||
+          (packageDutyAnswer !== null && finalOutput.trim().length === 0)
             ? []
             : [
                 {
@@ -3101,7 +3157,9 @@ export async function runTurnStreamAttempt(
           {
             type: "turn.completed",
             payload: {
-              output: finalOutput,
+              // The turn's answer is the one it gave before a package-duty
+              // finish step, not the short line after the record.
+              output: packageDutyAnswer ?? finalOutput,
               ...(reply === null ? {} : { reply }),
               ...(emptyFinalReply ? { emptyFinalReply: true } : {}),
             },
@@ -3377,7 +3435,12 @@ export async function runTurnStreamAttempt(
         const result = await runStreamAttempt({
           requireTerminalModelResponse: retriedAfterCompaction,
         });
-        if (result === "reply_nudge" || result === "resume_after_withdrawn_handover") continue;
+        if (
+          result === "reply_nudge" ||
+          result === "duty_nudge" ||
+          result === "resume_after_withdrawn_handover"
+        )
+          continue;
         if (retriedAfterCompaction) {
           observability.info("context compaction recovery succeeded after in-activity retry", {
             sessionId: input.sessionId,

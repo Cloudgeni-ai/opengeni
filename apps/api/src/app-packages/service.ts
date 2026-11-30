@@ -922,6 +922,8 @@ export async function installAppPackage(
     versionId: before?.versionId ?? app.currentVersion?.id ?? null,
     skills: skillLinks,
     automations,
+    // The package's duties replace the app's (none when it declares none).
+    duties: pkg.duties ?? [],
   });
 
   // 7. Demo data, only into collections, tables and file lists that are

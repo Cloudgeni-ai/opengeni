@@ -55,6 +55,7 @@ import { recordTurnStartupPhase } from "../../observability-metrics";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import { preparePackageDutyDelivery } from "./package-duties";
 import {
   executeGatewayImageGeneration,
   GatewayImageApiError,
@@ -287,6 +288,22 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     input.workspaceId,
     session,
   );
+
+  // Package duties (experiment, per workspace): the start note follows the
+  // call that starts work; stream-attempt gives the finish note.
+  eventing.packageDuties = await preparePackageDutyDelivery({
+    db,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    rootSessionId: session.rootSessionId,
+    turnId: turn.id,
+    turnSource: turn.source,
+    viewerSubjectId: fileAuthoritySubjectId ?? null,
+    webBaseUrl: eventing.modelRunSettings.webBaseUrl,
+    onDelivered: (appended) => {
+      (eventing.commandCompletionNotices ??= new Set()).add(appended);
+    },
+  });
 
   const missingSessionTitleHint = preparationIndependentToolNames.includes(
     SESSION_TITLE_MODEL_TOOL_NAME,
@@ -1038,6 +1055,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         onSandboxSetupNoticeDelivered: (appended: string) => {
           (eventing.commandCompletionNotices ??= new Set()).add(appended);
         },
+        ...(eventing.packageDuties ? { packageDutyDelivery: eventing.packageDuties } : {}),
         onToolCancellationFence: (fence) => {
           eventing.toolCancellationFenceRef.current = fence;
         },

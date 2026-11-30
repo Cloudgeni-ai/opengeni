@@ -5,7 +5,9 @@ import {
   AppPackageUpgradeRequest,
   compareAppPackageVersions,
   parseAppPackage,
+  resolveWorkspacePackageDutiesMode,
   siteSqlDestructiveChanges,
+  WorkspaceSettingsSchema,
 } from "../src";
 
 describe("destructive SQL in a new migration", () => {
@@ -165,5 +167,43 @@ describe("package versions, Skills and automations", () => {
       false,
     );
     expect(AppPackageUpgradeRequest.safeParse({}).success).toBe(false);
+  });
+});
+
+describe("app package duties", () => {
+  const base = {
+    format: APP_PACKAGE_FORMAT,
+    version: 1,
+    app: { title: "Board", html: "<h1>Board</h1>" },
+  };
+
+  test("reads valid duties and reports the rest", () => {
+    const { package: pkg, problems } = parseAppPackage({
+      ...base,
+      duties: [
+        { id: "show-work", collection: "posts", key: "s-{rootSessionId}", start: "status working" },
+        { id: "no-note", collection: "posts", key: "s-{rootSessionId}" },
+        { id: "bad-key", collection: "posts", key: "s-{other}", finish: "x" },
+        { id: "long", collection: "posts", key: "k", finish: "x".repeat(401) },
+      ],
+    });
+    expect(pkg.duties).toEqual([
+      { id: "show-work", collection: "posts", key: "s-{rootSessionId}", start: "status working" },
+    ]);
+    expect(problems.filter((problem) => problem.part === "duty")).toHaveLength(3);
+  });
+
+  test("older packages have no duties", () => {
+    expect(parseAppPackage(base).package.duties).toBeUndefined();
+  });
+
+  test("the workspace switch reads leniently and defaults to off", () => {
+    expect(resolveWorkspacePackageDutiesMode({ packageDuties: "injection" })).toBe("injection");
+    expect(resolveWorkspacePackageDutiesMode({ packageDuties: "off" })).toBe("off");
+    expect(resolveWorkspacePackageDutiesMode({ packageDuties: "recorder" })).toBe("off");
+    expect(resolveWorkspacePackageDutiesMode(null)).toBe("off");
+    expect(
+      WorkspaceSettingsSchema.parse({ packageDuties: "nonsense" }).packageDuties,
+    ).toBeUndefined();
   });
 });

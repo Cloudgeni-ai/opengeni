@@ -19,6 +19,14 @@ export type AppPackageInstallSkill = {
   pendingRevisionId?: string | null | undefined;
 };
 export type AppPackageInstallAutomation = { taskId: string; name: string };
+/** A duty the package declared (see the app package format). */
+export type AppPackageInstallDuty = {
+  id: string;
+  collection: string;
+  key: string;
+  start?: string | undefined;
+  finish?: string | undefined;
+};
 
 export type AppPackageInstall = {
   packageVersion: string | null;
@@ -26,6 +34,8 @@ export type AppPackageInstall = {
   versionId: string | null;
   skills: AppPackageInstallSkill[];
   automations: AppPackageInstallAutomation[];
+  /** Absent: leave the stored duties as they are (older callers). */
+  duties?: AppPackageInstallDuty[] | undefined;
 };
 
 type InstallRow = {
@@ -33,6 +43,7 @@ type InstallRow = {
   version_id: string | null;
   skills: AppPackageInstallSkill[];
   automations: AppPackageInstallAutomation[];
+  duties?: AppPackageInstallDuty[] | null;
 };
 
 const fromRow = (row: InstallRow): AppPackageInstall => ({
@@ -40,6 +51,7 @@ const fromRow = (row: InstallRow): AppPackageInstall => ({
   versionId: row.version_id,
   skills: Array.isArray(row.skills) ? row.skills : [],
   automations: Array.isArray(row.automations) ? row.automations : [],
+  duties: Array.isArray(row.duties) ? row.duties : [],
 });
 
 export async function getAppPackageInstall(
@@ -50,7 +62,7 @@ export async function getAppPackageInstall(
   return await withWorkspaceRls(db, workspaceId, async (tx) => {
     const [row] = await rawRows<InstallRow>(
       tx,
-      sql`select package_version, version_id, skills, automations from app_package_installs
+      sql`select package_version, version_id, skills, automations, duties from app_package_installs
         where workspace_id = ${workspaceId}::uuid and artifact_id = ${appId}::uuid`,
     );
     return row ? fromRow(row) : null;
@@ -65,13 +77,17 @@ export async function putAppPackageInstall(
   await withWorkspaceRls(db, input.workspaceId, async (tx) => {
     await tx.execute(
       sql`insert into app_package_installs
-          (account_id, workspace_id, artifact_id, package_version, version_id, skills, automations)
+          (account_id, workspace_id, artifact_id, package_version, version_id, skills, automations, duties)
         values (${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.appId}::uuid,
           ${input.packageVersion}, ${input.versionId}::uuid,
-          ${JSON.stringify(input.skills)}::jsonb, ${JSON.stringify(input.automations)}::jsonb)
+          ${JSON.stringify(input.skills)}::jsonb, ${JSON.stringify(input.automations)}::jsonb,
+          ${JSON.stringify(input.duties ?? [])}::jsonb)
         on conflict (artifact_id) do update set
           package_version = excluded.package_version, version_id = excluded.version_id,
-          skills = excluded.skills, automations = excluded.automations, updated_at = now()`,
+          skills = excluded.skills, automations = excluded.automations,
+          duties = case when ${input.duties === undefined}::boolean then app_package_installs.duties
+            else excluded.duties end,
+          updated_at = now()`,
     );
   });
 }
@@ -337,5 +353,43 @@ export async function consumeAppPackageSnapshot(
         where workspace_id = ${workspaceId}::uuid and id = ${input.snapshotId}::uuid
           and consumed_at is null`,
     );
+  });
+}
+
+/** An active installed app with the duties its package declared. */
+export type InstalledAppDuties = {
+  appId: string;
+  title: string;
+  duties: AppPackageInstallDuty[];
+};
+
+/**
+ * Active apps the session's owner can see (every workspace app plus their own
+ * Only me ones) whose package declared duties. At most 20, oldest install first,
+ * so the order (and the duty text built from it) is stable across turns.
+ */
+export async function listInstalledAppDuties(
+  db: Database,
+  workspaceId: string,
+  viewer: { subjectId: string | null },
+): Promise<InstalledAppDuties[]> {
+  return await withWorkspaceRls(db, workspaceId, async (tx) => {
+    const rows = await rawRows<{ artifact_id: string; title: string; duties: unknown }>(
+      tx,
+      sql`select a.id as artifact_id, a.title, i.duties
+        from app_package_installs i
+        join workspace_artifacts a on a.id = i.artifact_id and a.workspace_id = i.workspace_id
+        where i.workspace_id = ${workspaceId}::uuid and a.status = 'active'
+          and jsonb_array_length(i.duties) > 0
+          and (a.visibility = 'workspace_shared'
+            or (${viewer.subjectId}::text is not null and a.owner_subject_id = ${viewer.subjectId}::text))
+        order by a.created_at, a.id
+        limit 20`,
+    );
+    return rows.map((row) => ({
+      appId: row.artifact_id,
+      title: row.title,
+      duties: Array.isArray(row.duties) ? (row.duties as AppPackageInstallDuty[]) : [],
+    }));
   });
 }

@@ -3337,6 +3337,25 @@ export function organizationModelCompactionThreshold(
  * message after the current turn; `steer` has the agent read it at its next
  * model step, after the current step's tool calls finish.
  */
+/**
+ * Package duties (experiment): "off" (absent) delivers none; "injection" has
+ * the working agent keep installed apps current inside its own turn (see
+ * packages/runtime/src/package-duties.ts).
+ */
+export const WorkspacePackageDutiesMode = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["off", "injection"]),
+);
+export type WorkspacePackageDutiesMode = z.infer<typeof WorkspacePackageDutiesMode>;
+
+/** The workspace's package-duties mode; absent or invalid is `off`. */
+export function resolveWorkspacePackageDutiesMode(settings: unknown): WorkspacePackageDutiesMode {
+  const value =
+    settings && typeof settings === "object"
+      ? (settings as { packageDuties?: unknown }).packageDuties
+      : undefined;
+  return value === "injection" ? "injection" : "off";
+}
+
 export const WorkspaceBusySend = /* @__PURE__ */ defineSchema(() => z.enum(["queue", "steer"]));
 export type WorkspaceBusySend = z.infer<typeof WorkspaceBusySend>;
 
@@ -3653,6 +3672,8 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       // working: "queue" (absent) runs it after the current turn, "steer" has
       // the agent read it at its next model step. Read leniently.
       busySend: WorkspaceBusySend.optional().catch(undefined),
+      // Package duties experiment: "off" (absent) or "injection". Read leniently.
+      packageDuties: WorkspacePackageDutiesMode.optional().catch(undefined),
       // Realtime voice settings by realtime model id. Read leniently per model
       // through resolveWorkspaceRealtimeVoiceSettings.
       realtimeVoice: z.record(primitives.string, z.unknown()).optional().catch(undefined),
@@ -3859,6 +3880,7 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       // False blocks every model billed in Opengeni credits in this workspace.
       allowCreditModels: primitives.optionalBoolean,
       busySend: WorkspaceBusySend.optional(),
+      packageDuties: WorkspacePackageDutiesMode.optional(),
       // Voice settings by realtime model id, merged per model; null removes one.
       realtimeVoice: WorkspaceRealtimeVoicePatch.optional(),
       // Default realtime voice model; null follows the organization again.

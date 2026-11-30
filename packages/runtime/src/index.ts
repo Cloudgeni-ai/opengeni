@@ -49,6 +49,17 @@ import {
   dropSandboxSetupNotices,
 } from "./sandbox-setup-notices";
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
+import { installPackageDutyDelivery, type PackageDutyDelivery } from "./package-duties";
+export {
+  classifyWorkCall,
+  PACKAGE_DUTY_FINISH_MARKER,
+  PACKAGE_DUTY_START_MARKER,
+  PackageDutyDelivery,
+  renderPackageDutyNote,
+  type PackageDuty,
+  type PackageDutyApp,
+  type PackageDutyContext,
+} from "./package-duties";
 import {
   isRetryableSetupFileWriteFailure,
   SOFT_SETUP_FAILURE_NOTICE_PREFIX,
@@ -3198,6 +3209,11 @@ export type BuildAgentOptions = {
    * (sandbox-setup-notices.ts), so audit views can show the tool's own output.
    */
   onSandboxSetupNoticeDelivered?: (appended: string) => void;
+  /**
+   * Installed package duties delivered in this turn (package-duties.ts): the
+   * start note follows the call that starts work. Absent: no duties.
+   */
+  packageDutyDelivery?: PackageDutyDelivery | null;
 };
 
 /** @deprecated Persistent display metadata is no longer model-visible. */
@@ -4486,6 +4502,9 @@ export function buildOpenGeniAgent(
         ? { onDelivered: options.onSandboxSetupNoticeDelivered }
         : {}),
     });
+    if (options.packageDutyDelivery) {
+      installPackageDutyDelivery(agent, options.packageDutyDelivery);
+    }
     return agent;
   }
 
@@ -4653,6 +4672,9 @@ export function buildOpenGeniAgent(
       ? { onDelivered: options.onSandboxSetupNoticeDelivered }
       : {}),
   });
+  if (options.packageDutyDelivery) {
+    installPackageDutyDelivery(agent, options.packageDutyDelivery);
+  }
   return agent;
 }
 
