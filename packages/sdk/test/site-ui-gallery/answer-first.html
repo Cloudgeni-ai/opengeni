@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cloud savings</title>
+    <link rel="stylesheet" href="/__opengeni/ui.css" />
+    <script src="/__opengeni/charts.js"></script>
+  </head>
+  <!-- The dashboard shape the sites Skill teaches (references/dashboards.md):
+       numbers before words, label headings, one question per chart. Example data. -->
+  <body class="og-app">
+    <main class="og-page og-page-wide og-stack" style="gap: 28px">
+      <header>
+        <h1 class="og-title">Cloud savings</h1>
+        <p class="og-muted">Jan–Nov 2026 · example data</p>
+      </header>
+      <p class="og-lede">Four changes save $3,020 a month; the bill is 13% lower.</p>
+      <div id="kpis"></div>
+      <div class="og-grid">
+        <section>
+          <h2 class="og-heading">Bill by month</h2>
+          <div id="bill"></div>
+        </section>
+        <section>
+          <h2 class="og-heading">Saved by change</h2>
+          <div id="changes"></div>
+        </section>
+      </div>
+      <section>
+        <h2 class="og-heading">Resources</h2>
+        <div id="resources"></div>
+      </section>
+      <details class="og-details">
+        <summary>Method</summary>
+        <p>Each change counts from the month it took effect, at its estimated monthly saving.</p>
+      </details>
+    </main>
+    <script>
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov"];
+      const bill = [12900, 12750, 12880, 12740, 12610, 12320, 11210, 11050, 11120, 11190, 11186];
+      const without = [12900, 12750, 12880, 12740, 12810, 12920, 13020, 13310, 13560, 13900, 14206];
+      const saved = bill.map((b, i) => without[i] - b);
+      og.kpis("#kpis", [
+        {
+          label: "Saved this year",
+          value: 12640,
+          format: "money",
+          trend: saved.map((s, i) => saved.slice(0, i + 1).reduce((a, b) => a + b, 0)),
+        },
+        {
+          label: "Saved per month",
+          value: 3020,
+          format: "money",
+          delta: 51,
+          deltaLabel: "vs June",
+        },
+        {
+          label: "Monthly bill",
+          value: 11186,
+          format: "money",
+          delta: -12.7,
+          better: "lower",
+          deltaLabel: "vs Jan–Apr",
+          trend: bill,
+        },
+        { label: "Planned", value: 1020, format: "money", note: "2 changes in December" },
+      ]);
+      og.line("#bill", {
+        data: months.map((m, i) => ({ month: m, bill: bill[i], without: without[i] })),
+        x: "month",
+        series: [
+          { key: "bill", label: "Bill" },
+          { key: "without", label: "Without changes", dash: true },
+        ],
+        format: "money",
+        highlight: "bill",
+      });
+      og.bars("#changes", {
+        data: [
+          { change: "Rightsized compute", saved: 7400 },
+          { change: "Smaller database", saved: 3030 },
+          { change: "Archive storage tier", saved: 1610 },
+          { change: "Shorter log retention", saved: 600 },
+        ],
+        label: "change",
+        value: "saved",
+        format: "money",
+      });
+      const kinds = ["VM", "Database", "Storage", "Cache", "Queue"];
+      og.table("#resources", {
+        rows: Array.from({ length: 40 }, (_, i) => ({
+          name: `resource-${String(i + 1).padStart(2, "0")}`,
+          kind: kinds[i % kinds.length],
+          cost: 4000 - i * 90,
+          change: ((i * 37) % 21) - 10,
+        })),
+        columns: [
+          { key: "name", label: "Resource" },
+          { key: "kind", label: "Kind" },
+          { key: "cost", label: "Cost per month", format: "money", bar: true },
+          { key: "change", label: "Change", format: "pct", better: "lower" },
+        ],
+        sort: { key: "cost" },
+      });
+    </script>
+  </body>
+</html>

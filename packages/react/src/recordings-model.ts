@@ -18,6 +18,9 @@ import { createOpenGeniText, type OpenGeniText } from "./messages/runtime";
 
 const defaultText = createOpenGeniText();
 
+/** Whether a version is a transcript imported as text: the meeting has no audio. */
+export { recordingTranscriptImported } from "@opengeni/contracts";
+
 /** "4:07", "1:02:09". Never negative; rounds down to the second. */
 export function formatClock(milliseconds: number): string {
   const total = Math.max(0, Math.floor(milliseconds / 1000));
@@ -260,10 +263,15 @@ export function transcriptErrorText(
     funding?: string | undefined;
     pinned?: boolean | undefined;
   } | null,
+  showPurchasePrompts = true,
 ): string {
   switch (code) {
     case "subscription_plan_required":
-      return msg("lib.format.subscriptionUpgradeRequiredHeadline");
+      return msg(
+        showPurchasePrompts
+          ? "lib.format.subscriptionUpgradeRequiredHeadline"
+          : "lib.format.subscriptionUnavailableOnPlan",
+      );
     case "subscription_api_unavailable":
       return msg("meetings.recordings.errorSubscriptionApiUnavailable");
     case "missing_provider_key": {
@@ -296,6 +304,7 @@ export function transcriptErrorText(
     case "region_restricted":
       return msg("inferenceRegion.notSupportedInEu");
     case "insufficient_credits":
+      if (!showPurchasePrompts) return msg("lib.format.modelCreditsUnavailable");
       return model
         ? msg("meetings.recordings.errorInsufficientCreditsFor", { modelName: model.modelName })
         : msg("meetings.recordings.errorInsufficientCredits");
@@ -928,4 +937,42 @@ export function tidyLiveText(pieces: readonly string[]): string {
 /** Words still being heard, without the provider's "still listening" ellipsis. */
 export function tidyPartialText(text: string): string {
   return tidyLiveText([text]).replace(/\s*(?:…|\.{3})$/, "");
+}
+
+/**
+ * A microphone level at or below this is digital silence. Recorders report
+ * levels as RMS x 4, on the web and on phones. A working microphone's own
+ * noise stays well above it (about -112 dBFS) even in a quiet room between
+ * sentences; a muted, blocked or broken one, or one the system has switched
+ * off, delivers exact zeros.
+ */
+export const SILENT_MICROPHONE_LEVEL = 0.00001;
+
+/**
+ * How long a microphone may deliver only digital silence before the recorder
+ * says so. A working microphone is never that silent even for a moment, and
+ * someone who sees nothing happen gives up within seconds.
+ */
+export const SILENT_MICROPHONE_AFTER_MS = 2_500;
+
+/** Where a microphone stands since it started recording. */
+export type MicrophoneSilence = "listening" | "silent" | "heard";
+
+/**
+ * Follows one microphone's levels from `startedAt`, when it started (or
+ * resumed) recording: `silent` once it has delivered nothing but digital
+ * silence for {@link SILENT_MICROPHONE_AFTER_MS}, `heard` from the first level
+ * above {@link SILENT_MICROPHONE_LEVEL} on (it is working, so it is never
+ * called silent again), and `listening` until then. A level not known yet
+ * counts as silence.
+ */
+export function microphoneSilenceWatch(
+  startedAt: number,
+): (level: number | null | undefined, now: number) => MicrophoneSilence {
+  let heard = false;
+  return (level, now) => {
+    if ((level ?? 0) > SILENT_MICROPHONE_LEVEL) heard = true;
+    if (heard) return "heard";
+    return now - startedAt >= SILENT_MICROPHONE_AFTER_MS ? "silent" : "listening";
+  };
 }

@@ -86,6 +86,14 @@ export type SessionProxyResolution = (
    */
   membership?: ExternalActorStatedMembership | undefined;
   /**
+   * Name Console shows for the user, for example "Ada Lovelace", forwarded as
+   * `asUser(user, { displayName })`. Display only; the latest sent wins and
+   * omitting it keeps the stored one.
+   */
+  displayName?: string | undefined;
+  /** Email Console shows for the user, as given (not verified). Same rules as `displayName`. */
+  email?: string | undefined;
+  /**
    * The user is an anonymous visitor your product has not signed in, for
    * example a website visitor keyed by a cookie. Visitors cannot upload
    * files unless the handler sets `visitorUploads: true`; everything else is
@@ -307,7 +315,9 @@ export type SessionProxyHandlerOptions = {
    * active sandbox and Codex account, forks, and `chat/completions`.
    *
    * Without it, the browser creates chats with Opengeni's own create request,
-   * limited by the user's permissions.
+   * limited by the user's permissions. An organization agent is named only
+   * here: a browser-sent `agent` key or `{ ref }` and `agentOverrides` are
+   * dropped.
    */
   createSession?:
     | ((
@@ -376,6 +386,10 @@ export type SessionProxyHandlerOptions = {
   toolServer?: SessionProxyToolServer | undefined;
   /** Mount prefix, e.g. `/api/opengeni`. Defaults to everything before the first `/v1/`. */
   basePath?: string | undefined;
+  /** Exact origin hosting the browser/computer viewers, e.g. `https://app.example.com`.
+   * Attachment requests must come from this origin, which the Opengeni API
+   * must also list in `OPENGENI_INTERACTION_VIEWER_ORIGINS`. */
+  interactionViewerOrigin?: string | undefined;
   /** Maximum JSON body for the requests the relay reads (create and messages). Defaults to 1 MiB. */
   maxBodyBytes?: number | undefined;
   /**
@@ -550,6 +564,10 @@ export function createSessionProxyHandler(
   // One rejected-key notice per handler (each handler holds one server key).
   const rejectedKeyNotice = { sent: false };
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const viewerOrigin = options.interactionViewerOrigin;
+  if (viewerOrigin !== undefined && !isExactHttpOrigin(viewerOrigin)) {
+    throw new TypeError("interactionViewerOrigin must be an exact http(s) origin without a path.");
+  }
   // Null when the relay client has no absolute API URL and none is given:
   // the artifact viewer is then off.
   const editableLiveUrl = optionalLiveSocketUrl(
@@ -628,6 +646,8 @@ export function createSessionProxyHandler(
       const client = service.asUser(resolved.user, {
         source,
         ...(resolved.membership ? { membership: resolved.membership } : {}),
+        ...(resolved.displayName ? { displayName: resolved.displayName } : {}),
+        ...(resolved.email ? { email: resolved.email } : {}),
       });
       const context: SessionProxyContext = {
         request,
@@ -783,14 +803,27 @@ export function createSessionProxyHandler(
         if (refused) return notAllowed();
       }
 
+      const attachmentOrigin =
+        method === "POST" &&
+        route.length === 3 &&
+        (route[0] === "browser-sessions" || route[0] === "computer-sessions") &&
+        route[2] === "attachments"
+          ? viewerOrigin
+          : undefined;
+      if (attachmentOrigin && request.headers.get("origin") !== attachmentOrigin) {
+        return errorJson(403, "mutation_denied", "Interaction viewer origin is not allowed.");
+      }
+
       const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}${
         route.length > 0 ? `/${route.map(encodeURIComponent).join("/")}` : ""
       }`;
       const forward = async (body?: Record<string, unknown>): Promise<Response> => {
+        const headers = forwardedHeaders(request, body !== undefined);
+        if (attachmentOrigin) headers.set("x-opengeni-interaction-viewer-origin", attachmentOrigin);
         const send = async () =>
           await client.fetchApi(client.apiUrl(`${path}${url.search}`), {
             method,
-            headers: forwardedHeaders(request, body !== undefined),
+            headers,
             ...(body !== undefined
               ? { body: JSON.stringify(body) }
               : reading || request.body === null
@@ -937,6 +970,7 @@ export function createSessionProxyHandler(
           // Opengeni's own create request, as the user, with the server's additions.
           const { modelContext: sent, ...created } = browserPayload(body) as CreateSessionRequest;
           if (!modelSelection) for (const field of MODEL_FIELDS) delete created[field];
+          withoutBrowserOrgAgent(created as Record<string, unknown>);
           const browser = withBrowserContext(sent);
           const extras = await messageExtras({
             delivery: "create",
@@ -1263,6 +1297,19 @@ function defaultMutationPolicy(request: Request): boolean {
 
 function isChatCompletions(route: readonly string[]): boolean {
   return route.length === 2 && route[0] === "chat" && route[1] === "completions";
+}
+
+function isExactHttpOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.hostname.includes("*") &&
+      url.origin === value
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** The browser's neutral request headers. */
@@ -2059,6 +2106,26 @@ async function clearSentNewSessionDraft(
   } catch (error) {
     if (!(error instanceof OpenGeniApiError)) throw error;
   }
+}
+
+/**
+ * A browser create cannot pick an organization agent (an `agent` key or id,
+ * or an object with `ref`) or `agentOverrides`; the host names one from its
+ * `createSession` hook. They are dropped, like a locked model. Today's agent
+ * object passes through unchanged.
+ */
+function withoutBrowserOrgAgent(created: Record<string, unknown>): void {
+  const agent = created.agent;
+  if (
+    typeof agent === "string" ||
+    (agent !== null &&
+      typeof agent === "object" &&
+      !Array.isArray(agent) &&
+      Object.hasOwn(agent, "ref"))
+  ) {
+    delete created.agent;
+  }
+  delete created.agentOverrides;
 }
 
 /** Browser payloads cannot supply server-owned credential rotations. */

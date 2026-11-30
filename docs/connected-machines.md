@@ -50,10 +50,16 @@ cannot recover work by impersonating the original process.
 The API/worker uses its shared NATS connection for control RPC, operation frames,
 and acknowledgements. The broker's five-minute credential bounds established
 access after enrollment revocation; fresh admission checks enrollment authority.
+The agent uses each socket's broker-reported remaining lifetime to authenticate
+and subscribe a replacement pair before the earlier expiry. NATS authenticates
+at connect, so it cannot renew the JWT in place. The brief subscription overlap
+shares an RPC queue; a request goes to only one socket. The serving loop hands
+over to the ready pair under the same runner identity.
 Ordinary enrollment-token renewal updates the next-dial bearer and the
 relay's future registrations in place, leaving accepted operations and healthy
 sockets untouched. Authority, consent, endpoint or authentication-state changes
-still replace the link.
+can replace the link, but a settings change that keeps the same runner scope
+does not announce its retirement.
 
 The native supervisor treats either control- or bulk-lane loss as a
 transport-generation change: it reconnects, authenticates again, resubscribes, and
@@ -211,13 +217,13 @@ connection:
   unavailable, and a lost one is ended. Output Opengeni has not stored is never
   ended: the API keeps it and collects it while the agent is talking, and
   collecting releases it in the same exchange.
-- An operation without a command (foreground work, or a command deleted with
-  its chat) is ended when it started under an earlier generation than the
-  current one, because its requester can no longer address it. Otherwise it is
-  kept, running or completed, however long ago it completed: no durable record
-  shows that a foreground requester finished with its output, and age never
-  shows it either, so the agent's own retention bound limits what it keeps. One
-  an older Opengeni started carries generation 0 and is kept.
+- A Connected Machine operation without a command record can still have a
+  foreground requester. Even if the generation advanced while the exact runner
+  was away, that requester can reattach when the runner reclaims its own address.
+  Neither generation nor age proves it gave up, so existing runner retention
+  applies. Compute keeps its generation fence for operations without a command
+  record: an operation from an earlier generation is ended, except one with
+  generation 0 (unknown).
 
 The agent cancels what it runs and drops what it retains; none of it runs again
 or writes into a settled record. So a process that comes back after another
@@ -383,6 +389,17 @@ redirect large output to a file and read only needed ranges.
 It reaches the same journal/executor as model MCP; the machine
 still owns every ordinary credential and ambient environment.
 
+A process keeps the bearer it was started with, so one that outlives its turn
+(a script that calls the client in a loop) gets 403
+`agent_attempt_caller_stale`, and 401 once the bearer expires. Neither can
+clear for that bearer. The native client and `ogtool` therefore remember such
+a refusal across processes and fail later calls with the same bearer locally,
+with the same error, without contacting the API; a renewed bearer is sent
+normally. The memory is a private (0700) per-user directory
+`opengeni-codemode-refused-<uid>` in the temporary directory, holding only the
+refusal's status, code and message under a hash of the API base and bearer.
+Markers expire after 24 hours, the longest a bearer can live.
+
 Native `codemode call` accepts inline JSON (default `{}`), `-` to read one UTF-8
 JSON object from stdin through EOF, or `@path` to read it from a local file.
 Use stdin or a file for large arguments so the operating system's argv limit
@@ -483,7 +500,8 @@ that host-side restriction. Store uploads omit the development-only manifest
 
 A product built on Opengeni can ship its own branded build of the extension
 (see `apps/browser-extension/README.md`) as its own Chrome Web Store item. The
-agent then also accepts that item's origin: the desktop kit's
+agent registers a separate `ai.opengeni.browser.<extension-id>` host that only
+accepts that item's origin. Configure the ID with the desktop kit's
 `browserExtensionIds`, or `OPENGENI_AGENT_BROWSER_EXTENSION_IDS` (comma-separated
 IDs) when running `opengeni-agent service install`. On the server,
 `OPENGENI_BROWSER_EXTENSION_NAME` and `OPENGENI_BROWSER_EXTENSION_INSTALL_URL`
@@ -491,14 +509,19 @@ make agents, the chat's machine card and `/v1/config/client` name and link that
 extension instead of Opengeni Browser.
 
 Where the browser finds the native host depends on the platform. On macOS and
-Linux the agent writes `ai.opengeni.browser.json` into each Chromium-family
-browser's per-user `NativeMessagingHosts` directory. On Windows, browsers look
-the host up in the per-user registry instead: the agent writes the one manifest
-to `%LOCALAPPDATA%\Opengeni\NativeMessagingHosts\ai.opengeni.browser.json` and
-sets the default value of
-`HKCU\Software\Google\Chrome\NativeMessagingHosts\ai.opengeni.browser` (and the
-matching keys for Chromium, Edge and Brave when those browsers are present) to
-that path. Removal deletes only keys that still name this agent's manifest.
+Linux the agent writes `<host-name>.json` into each Chromium-family browser's
+per-user `NativeMessagingHosts` directory. On Windows, browsers look the host up
+in the per-user registry instead: the agent writes the manifest to
+`%LOCALAPPDATA%\Opengeni\NativeMessagingHosts\<host-name>.json` and sets the default
+value of `HKCU\Software\Google\Chrome\NativeMessagingHosts\<host-name>` (and the
+matching keys for Chromium, Edge and Brave when present) to that path. Removal
+leaves registrations that belong to another executable alone.
+For an app-hosted agent, installation also records its config directory for
+the executable named in the manifest. The native host uses that directory even
+though Chrome does not inherit the desktop app's environment. Standalone service
+installs keep their normal config discovery. If an older branded app overwrote
+the standalone registration, run `opengeni-agent service install` using the
+standalone executable to restore it after updating the branded app.
 When the extension cannot reach the agent, its popup says why: no agent is set
 up on this computer, the agent is too old for the extension, or it is not
 running.
@@ -828,7 +851,7 @@ becoming the chat's next turn:
   cannot interrupt the owner's running turn) and does not count as pending
   work, so the chat stays idle or keeps running the owner's turn. The send
   result reports `waitsForMachineOwner: true`, and the operator
-  `session_send_message` tool returns a warning saying so.
+  `session_queue_message` tool returns a warning saying so.
 - The owner's next own turn takes the waiting messages in, oldest first, as
   history ahead of the owner's prompt, each with a short note that it waited
   for the owner. The agent sees what the other person wrote, and the owner's
@@ -1228,6 +1251,20 @@ affects future operations only. A connection blip detaches the stream without
 killing the command; replay or exact-instance reconciliation collects its
 terminal result after reconnect.
 
+**Background commands survive machine switches.** A command the session has
+adopted keeps running on the machine that started it when the session switches
+to another machine, switches back, or starts a later turn; only Stop, Pause and
+terminal Cancel end it. Its output stays readable from the session throughout:
+`command_read` and `command_wait` in any later attempt read it from the machine
+the command's ledger names (its frozen enrollment, connection instance and op
+ID), never from the session's current machine, and the reconciler's looks at a
+running command do the same. Each look follows its attachment until it holds
+everything the runner had retained when it attached, so it stores the output
+produced since the previous one, and it never wakes a sleeping sandbox. Its
+terminal status is always reconciled the same way: the pushed exit, or the
+reconciler's query, settles it `exited` with its exit code once its output is
+stored, or `lost` when the runner no longer has it.
+
 The runner pushes an `OperationCompleted` event after exit and pipe drain,
 independently of the output consumer and its credit. API ingestion uses the
 authenticated control-workspace/enrollment/connection subject and operation ID
@@ -1250,8 +1287,13 @@ Completion collectors have independent ingestion capacity, so even a saturated
 collection queue cannot delay machine heartbeats. A collector follows one output attachment
 until the exit frame arrives, however slowly the link delivers it, and yields to
 reconciliation before its existing claim lease expires; attaching again would
-only queue the same frames once more behind those in flight. This never cancels
-or time-limits the command. A failed collection logs a closed `reason` code
+only queue the same frames once more behind those in flight. The runner's output
+lane never drops a frame for want of room: when it is full, the operation holds
+its next frame and sends it once the lane drains, so a replay of a large retained
+backlog arrives whole and at the lane's speed. A collector stores the replayed
+frames a batch per transaction, and frames an earlier collector already stored
+cost only an existence check, so each retry gets further than the one before.
+This never cancels or time-limits the command. A failed collection logs a closed `reason` code
 (`claim_deadline`, `exit_frontier_not_reached`, `control_<code>`,
 `database_<sqlstate>`, …), since telemetry does not export error text.
 
@@ -1694,7 +1736,7 @@ on menu changes the machine, not the folder. Historical attachments are not
 restaged automatically; retrieve them explicitly through Files or attach them
 to a new message when needed.
 
-While a machine still reports `/` (an older agent without a usable home), staging an attachment, spilled tool result or generated
+While a machine still reports `/` (an older agent without a usable home), staging an attachment, stored tool result copy or generated
 image into it usually still fails. When the turn's effective backend is a
 Connected Machine and its working directory is `/`, any failed staging command
 gets a reason that says the filesystem root is often not writable (read-only on
@@ -2139,10 +2181,25 @@ tools, attempt resolution and direct attaches all check where the machine works
 on every call, so a workspace it no longer works in simply stops seeing it.
 
 `PUT /v1/workspaces/:ws/machines/:enrollmentId/reach` with
-`{ allowedWorkspaceIds: string[] | null, allowPersonalWorkspaces: boolean }`
+`{ allowedWorkspaceIds: string[] | null, allowPersonalWorkspaces: boolean, allowManagedWorkspaces?: boolean }`
 sets it (`null` means every shared workspace) and answers `{ reach }`, the same
 shape the machine list reports as `reach` for organization machines
-(`homeWorkspaceId`, `allowedWorkspaceIds`, `allowPersonalWorkspaces`). It needs
+(`homeWorkspaceId`, `allowedWorkspaceIds`, `allowPersonalWorkspaces`,
+`allowManagedWorkspaces`). `allowManagedWorkspaces` (**All product-managed
+workspaces** in the picker, migration 1512) adds every workspace the
+organization's product manages (`organization_managed_workspaces`), including
+ones it creates later, without listing them; omitted keeps the current value.
+So a client that predates the setting (an older SDK or UI) leaves it on when
+it narrows the list: switch it off explicitly to take those workspaces away.
+Every chat in a managed workspace can use the machine, including your end
+customers' chats, not only organization agent chats. Only the managed option
+reaches the Console test workspace, where Console Editors run test chats on it;
+every shared workspace or a list never does. Only an account-level context can mark or
+unmark a managed workspace (Console, or a workspace an organization API key
+creates); runtime code acting inside a workspace can't.
+[Console agents](agents.md#runs-on) that run on an organization machine need
+it, because their chats run in those workspaces.
+It needs
 `enrollments:manage`, and the caller is the organization's owner or an admin
 signed in as themselves (or a credential holding `account:admin`), the same
 rule as changing the machine. The connecting workspace is dropped

@@ -1,4 +1,6 @@
 import {
+  AgentSkillRef,
+  AgentToolPermissionRule,
   SessionAvatar,
   slackAgentHandle,
   slackAgentNameKey,
@@ -30,7 +32,10 @@ import { scheduledTaskViewerSubjectForGrant } from "./scheduled-task-audience";
  * also use from chat integrations; choosing it needs an organization admin,
  * decided by the caller from the request. Whoever made an agent and the admins
  * of its workspace may change it (a workspace-level caller without a person
- * may too, as with bot templates).
+ * may too, as with bot templates); a shared agent whose "Who can edit" is
+ * everyone in the workspace may be edited by anyone there who can start
+ * chats. Who can use or edit it, and deleting it, stay with its creator and
+ * admins.
  */
 
 /**
@@ -59,8 +64,11 @@ export function agentVisibleTo(
   );
 }
 
-/** Whether the viewer may change or delete the agent: its creator or an admin. */
-export function agentEditableBy(
+/**
+ * Whether the viewer may change who can use or edit the agent, or delete it:
+ * its creator, its Only me owner, an admin, or a workspace-level caller.
+ */
+export function agentManageableBy(
   viewer: AgentViewer,
   agent: Pick<AgentRecord, "visibility" | "ownerSubjectId" | "createdBySubjectId">,
 ): boolean {
@@ -74,6 +82,26 @@ export function agentEditableBy(
 }
 
 /**
+ * Whether the viewer may edit the agent (its name, Instructions, Memory, Can
+ * use, Skills, triggers): whoever may manage it, and on a shared agent whose
+ * "Who can edit" is everyone, anyone in its workspace who can start chats.
+ */
+export function agentEditableBy(
+  viewer: AgentViewer,
+  agent: Pick<AgentRecord, "visibility" | "ownerSubjectId" | "createdBySubjectId"> & {
+    editAccess?: AgentRecord["editAccess"];
+  },
+): boolean {
+  if (agentManageableBy(viewer, agent)) return true;
+  return (
+    agentVisibleTo(viewer, agent) &&
+    viewer.contributor &&
+    agent.visibility === "workspace" &&
+    agent.editAccess === "everyone"
+  );
+}
+
+/**
  * Whether the viewer may make the agent Only me. It then belongs to the
  * person who made it, so only they or an admin may take a shared one away
  * from everyone; an agent no person made has nobody to keep it.
@@ -82,7 +110,7 @@ export function agentViewerCanMakePrivate(
   viewer: AgentViewer,
   agent: Pick<AgentRecord, "visibility" | "ownerSubjectId" | "createdBySubjectId">,
 ): boolean {
-  if (agent.visibility === "private") return agentEditableBy(viewer, agent);
+  if (agent.visibility === "private") return agentManageableBy(viewer, agent);
   if (
     agent.createdBySubjectId === null ||
     agent.createdBySubjectId.startsWith("slack-agent:") ||
@@ -90,7 +118,7 @@ export function agentViewerCanMakePrivate(
   ) {
     return false;
   }
-  if (!agentEditableBy(viewer, agent)) return false;
+  if (!agentManageableBy(viewer, agent)) return false;
   return viewer.admin || viewer.subjectId === agent.createdBySubjectId;
 }
 
@@ -139,9 +167,8 @@ function slackAvailability(
       slackAgentNameKey(agent.name) === install.nameKey
         ? slackAgentHandle(agent.name)
         : install.nameKey,
-    // Anyone in the organization is the agent's own setting now
-    // (`organizationAccess`, which its Slack installations decide while the
-    // previous release may still write them).
+    // Anyone in the organization is the agent's own setting
+    // (`agents.organization_access`); installations no longer decide it.
     open: agent.organizationAccess,
     enabledBySubjectId: install.enabledBySubjectId,
     version: install.version,
@@ -158,6 +185,62 @@ export function agentSlackAvailabilityView(
   return slackAvailability(agent, install, teamNames);
 }
 
+/**
+ * An agent's stored Can use rules, each read through the contract. A rule a
+ * later release wrote in a shape this one cannot read is skipped.
+ */
+export function agentToolPermissionsOf(agent: Pick<AgentRecord, "toolPermissions">) {
+  return agent.toolPermissions.flatMap((rule) => {
+    const parsed = AgentToolPermissionRule.safeParse(rule);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/**
+ * The rule sets a chat enforces for one agent, each applied on its own with
+ * the strictest decision across sets winning. A rule this release can't read
+ * fully (for example a permission a later release added) still asks first
+ * rather than being ignored: it keeps its connector and tool when readable,
+ * else covers every tool of its connector, or of every connector. Those
+ * fallbacks form a separate set, so they can only make a call stricter and
+ * never outrank a readable Block.
+ */
+export function agentToolPermissionSetsForEnforcement(
+  agent: Pick<AgentRecord, "toolPermissions">,
+): AgentToolPermissionRule[][] {
+  const readable: AgentToolPermissionRule[] = [];
+  const fallbacks: AgentToolPermissionRule[] = [];
+  for (const rule of agent.toolPermissions) {
+    const parsed = AgentToolPermissionRule.safeParse(rule);
+    if (parsed.success) {
+      readable.push(parsed.data);
+      continue;
+    }
+    const raw = rule && typeof rule === "object" ? (rule as Record<string, unknown>) : {};
+    const fallback = AgentToolPermissionRule.safeParse({ ...raw, permission: "ask" });
+    if (fallback.success) {
+      fallbacks.push(fallback.data);
+      continue;
+    }
+    const connector = AgentToolPermissionRule.safeParse({
+      connector: raw.connector,
+      tool: "*",
+      permission: "ask",
+    });
+    fallbacks.push(
+      connector.success ? connector.data : { connector: "*", tool: "*", permission: "ask" },
+    );
+  }
+  return fallbacks.length > 0 ? [readable, fallbacks] : [readable];
+}
+
+function agentSkillsOf(agent: Pick<AgentRecord, "skills">) {
+  return agent.skills.flatMap((skill) => {
+    const parsed = AgentSkillRef.safeParse(skill);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
 /** An agent as lists show it. */
 export function agentSummaryView(agent: AgentRecord, context: AgentViewContext): AgentSummary {
   const avatar = SessionAvatar.safeParse(agent.avatar);
@@ -170,22 +253,27 @@ export function agentSummaryView(agent: AgentRecord, context: AgentViewContext):
     avatar: avatar.success ? avatar.data : null,
     visibility: agentVisibilityValue(agent),
     ownerSubjectId: agent.ownerSubjectId,
+    editAccess: agent.editAccess,
     origin: agent.origin,
     sourceSessionId: agent.sourceSessionId,
     createdBySubjectId: agent.createdBySubjectId,
     revision: agent.currentRevision,
-    hasFirstMessage: agent.hasFirstMessage,
+    hasFirstMessage: false,
     memory: {
       enabled: agent.memoryEnabled,
       collectionId: agent.memoryCollectionId,
       scope: agent.visibility === "private" ? "personal" : "workspace",
       reviewFirst: context.memoryReviewFirst,
     },
+    toolPermissions: agentToolPermissionsOf(agent),
+    skills: agentSkillsOf(agent),
+    templateKey: agent.templateKey,
     slack: context.installs
       .filter((install) => install.agentId === agent.id)
       .map((install) => slackAvailability(agent, install, context.slackTeamNames)),
     viewer: {
       canEdit,
+      canManage: agentManageableBy(context.viewer, agent),
       canManageSlack: context.viewer.admin && agent.visibility === "workspace",
       canOpenInSlack:
         context.viewer.admin &&
@@ -198,12 +286,12 @@ export function agentSummaryView(agent: AgentRecord, context: AgentViewContext):
   };
 }
 
-/** One agent with its current Instructions and First message. */
+/** One agent with its current Instructions (its First message fields are always empty). */
 export function agentView(agent: AgentRecord, context: AgentViewContext): Agent {
   return {
     ...agentSummaryView(agent, context),
     instructions: agent.content?.instructions ?? "",
-    firstMessage: agent.content?.firstMessage ?? "",
+    firstMessage: "",
     revisionCreatedBySubjectId: agent.content?.createdBySubjectId ?? null,
     revisionCreatedAt: (agent.content?.createdAt ?? agent.updatedAt).toISOString(),
   };
@@ -215,7 +303,7 @@ export function agentRevisionView(revision: AgentRevisionRecord): AgentRevision 
     name: revision.name,
     description: revision.description,
     instructions: revision.instructions,
-    firstMessage: revision.firstMessage,
+    firstMessage: "",
     createdBySubjectId: revision.createdBySubjectId,
     createdAt: revision.createdAt.toISOString(),
   };

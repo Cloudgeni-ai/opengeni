@@ -141,12 +141,18 @@ const RULES: Rule[] = [
     method: "GET",
     pattern: /\/(codex|claude)\/accounts\/:accountId\/usage$/,
     text: ({ provider }) =>
-      `Read live usage for one ${provider} account: usage-limit windows (5-hour, weekly), when they reset, extra-credit balance and, for Codex, available usage-limit resets.`,
+      `Read live usage for one ${provider} account: usage-limit windows (5-hour, weekly), when they reset, extra-credit balance and available usage-limit resets (for Claude, limitResets: each reset's grantId, the limits it clears, how many are left, its expiry and whether it is usable now).`,
   },
   {
     method: "POST",
     pattern: /\/(claude)\/accounts\/:accountId\/usage\/refresh$/,
     text: ({ provider }) => `Fetch fresh usage for one ${provider} account from the provider.`,
+  },
+  {
+    method: "POST",
+    pattern: /\/claude\/accounts\/:accountId\/limit-resets\/claim$/,
+    text: () =>
+      "Use one Claude limit reset on a Claude account: the grantId of a reset the account's usage lists as usable now, and a new requestId. It clears the limits the reset names right away and uses it up, so only do it when the person asked for it. If the answer is retryable, send the same requestId again, never a new one for the same reset. Returns Claude's answer and the account's usage right after.",
   },
   {
     method: "PATCH",
@@ -428,21 +434,15 @@ const RULES: Rule[] = [
   },
   {
     method: "POST",
-    pattern: /\/codex\/accounts\/:accountId\/reset-credits\/prepare$/,
-    text: () =>
-      "Prepare redeeming one ChatGPT usage-limit reset for a Codex account, with a new attemptId and the reset's creditId from the account's overview. Returns a confirmation token for redeem. A workspace's own account is redeemed by the person who connected it; an organization account by an organization owner or admin, even if no workspace uses it. Redeeming is irreversible and uses up the reset: only do it when the person asked for it.",
-  },
-  {
-    method: "POST",
     pattern: /\/codex\/accounts\/:accountId\/reset-credits\/redeem$/,
     text: () =>
-      "Redeem a prepared ChatGPT usage-limit reset: the same attemptId and creditId, the confirmationToken from prepare, and confirmation set to REDEEM_USAGE_LIMIT_RESET. Irreversible: only when the person asked for it. If the outcome is unknown, prepare and redeem again with the same attemptId; never start a new attempt for the same reset.",
+      "Redeem one ChatGPT usage-limit reset for a Codex account, in one call: body { attemptId: a new UUID, creditId: the reset's id from the account's overview }. A workspace's own account is redeemed by the person who connected it; an organization account by an organization owner or admin, even if no workspace uses it. Irreversible and uses up the reset: only when the person asked for it. If the outcome is unknown, call it again with the same attemptId; never start a new attempt for the same reset.",
   },
   {
     method: "GET",
     pattern: /\/organizations\/:organizationId\/codex\/accounts\/:accountId\/overview$/,
     text: () =>
-      "Read one organization Codex (ChatGPT) account's live usage and its usage-limit resets (each with its expiry), even when no workspace uses the account. Redeem one with reset-credits/prepare and then redeem.",
+      "Read one organization Codex (ChatGPT) account's live usage and its usage-limit resets (each with its expiry), even when no workspace uses the account. Redeem one with reset-credits/redeem.",
   },
   {
     method: "GET",
@@ -500,7 +500,7 @@ const RULES: Rule[] = [
     method: "PATCH",
     pattern: /\/capabilities\/:capabilityId\/tool-permissions$/,
     text: () =>
-      'Change an integration\'s tool approvals: let tools run without asking (Allow), ask first (Ask) or block them (Block), for named tools (target "tools"), one action of a tool (target "action" with toolName and actionName) or the default for tools without their own approval (target "default"); permission null clears that approval. In Opengeni a Site\'s tool call set to Ask asks the viewer to confirm; on a published Site address it can\'t ask, so it fails there until it is set to Allow.',
+      'Change an integration\'s tool approvals: let tools run without asking (Allow), ask first (Ask) or block them (Block), for named tools (target "tools"), one action of a tool (target "action" with toolName and actionName) or the default for tools without their own approval (target "default"); permission null clears that approval. In Opengeni an app\'s tool call set to Ask asks the viewer to confirm; on a published app address it can\'t ask, so it fails there until it is set to Allow.',
   },
   {
     method: "GET",

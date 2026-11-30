@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, Text, View, type ViewStyle } from "react-
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    One card language for every moment the agent waits on the person, as on
@@ -175,10 +176,9 @@ export function DecisionButton({
       {busy ? (
         <ActivityIndicator size="small" color={palette.fg} />
       ) : icon ? (
-        <Icon name={icon} size={15} color={palette.fg} />
+        <Icon scaleWithText name={icon} size={15} color={palette.fg} />
       ) : null}
-      <Text
-        numberOfLines={1}
+      <LabelText
         style={{
           ...fontStyle(theme, 500),
           fontSize: theme.size.base,
@@ -187,7 +187,7 @@ export function DecisionButton({
         }}
       >
         {label}
-      </Text>
+      </LabelText>
     </Pressable>
   );
 }

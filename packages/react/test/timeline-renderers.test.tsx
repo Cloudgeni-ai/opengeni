@@ -14,7 +14,7 @@ import type {
   ToolRegistry,
   TimelineItem,
 } from "../src/timeline";
-import { createOpenGeniText } from "../src/messages/runtime";
+import { createOpenGeniText, OpenGeniMessagesProvider } from "../src/messages/runtime";
 
 const englishText = createOpenGeniText();
 
@@ -50,6 +50,104 @@ const { defaultToolRegistry, ActivityRail, TimelineComputeLabelProvider } =
   await import("../src/timeline");
 const { MessageTimeline } = await import("../src");
 const { TimelineRow } = await import("../src/components/message-timeline");
+
+test("chat rows use the authored Skill title and only preview provider reasoning in English", async () => {
+  const reasoning = "Checking the document";
+  const skillTitle = "Dokumentgjennomgang";
+  const events = [
+    timelineEvent("user.message", { text: "Review the document" }),
+    timelineEvent("agent.reasoning.delta", { text: `**${reasoning}**` }),
+    timelineEvent("agent.toolCall.created", {
+      id: "read-guide",
+      name: "skill_read",
+      arguments: { skill: "document-review" },
+    }),
+    timelineEvent("agent.toolCall.output", {
+      id: "read-guide",
+      output: {
+        files: [
+          { path: "notes.md", content: "# Reference only" },
+          {
+            path: "SKILL.md",
+            content: `---\nname: document-review\ndescription: Review a document.\n---\n# ${skillTitle}`,
+          },
+        ],
+      },
+    }),
+  ];
+  const render = (locale?: string) => (
+    <OpenGeniMessagesProvider
+      locale={locale}
+      messages={
+        locale === "nb"
+          ? {
+              "timeline.platformActivityRow.thought": "Tenkte",
+              "timeline.toolStep.readGuide.done": "Leste en veiledning",
+            }
+          : undefined
+      }
+    >
+      <MessageTimeline events={events} status="running" />
+    </OpenGeniMessagesProvider>
+  );
+  const view = await renderComponent(render("nb"));
+  try {
+    await flush();
+    expect(view.container.textContent).toContain("Leste en veiledning");
+    expect(view.container.textContent).toContain(skillTitle);
+    expect(view.container.textContent).not.toContain("Document review");
+    expect(view.container.textContent).not.toContain("Reference only");
+    const thought = [...view.container.querySelectorAll<HTMLElement>('[role="button"]')].find(
+      (node) => node.textContent?.includes("Tenkte"),
+    );
+    expect(thought?.textContent?.trim()).toBe("Tenkte");
+    expect(view.container.textContent).not.toContain(reasoning);
+    await act(async () => thought!.click());
+    await flush();
+    expect(view.container.textContent).toContain(reasoning);
+    await act(async () => thought!.click());
+    for (const locale of ["en-GB", undefined]) {
+      await view.rerender(render(locale));
+      await flush();
+      expect(view.container.querySelector(".og-reasoning-preview")?.textContent).toBe(reasoning);
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("assistant links render and copy with clean destinations and bare labels", async () => {
+  const r = await renderComponent(
+    <MessageTimeline
+      events={[
+        timelineEvent("agent.message.completed", {
+          phase: "final_answer",
+          text: "[Guide](https://example.com/guide?page=2&amp;utm_campaign=launch#steps)\n\nhttps://example.com/page?utm_medium=search",
+        }),
+      ]}
+    />,
+  );
+  try {
+    await flush();
+    expect(
+      [...r.container.querySelectorAll('a[href^="https://example.com/"]')].map((link) => [
+        link.getAttribute("href"),
+        link.textContent,
+      ]),
+    ).toEqual([
+      ["https://example.com/guide?page=2#steps", "Guide"],
+      ["https://example.com/page", "https://example.com/page"],
+    ]);
+    const copy = r.container.querySelector<HTMLButtonElement>('button[aria-label="Copy message"]');
+    expect(copy).not.toBeNull();
+    await act(async () => copy!.click());
+    expect(await navigator.clipboard.readText()).toBe(
+      "[Guide](https://example.com/guide?page=2#steps)\n\nhttps://example.com/page",
+    );
+  } finally {
+    await r.unmount();
+  }
+});
 
 test("account-qualified native and Codemode calls render persisted labels after replay", async () => {
   for (const origin of ["native", "codemode"]) {
@@ -262,7 +360,7 @@ describe("context compaction rendering", () => {
     );
     await flush();
     expect(r.container.textContent).toContain(
-      "Conversation history compacted · ~59,471 → ~2,858 estimated history tokens",
+      "Conversation history compacted · ~59,471\u00a0→ ~2,858\u00a0estimated history tokens",
     );
     await r.unmount();
   });
@@ -1077,7 +1175,7 @@ describe("durable machine-input timeline", () => {
       />,
     );
     await flush();
-    expect(r.container.textContent).toContain("3 agent results received");
+    expect(r.container.textContent).toContain("3\u00a0agent results received");
     expect(r.container.textContent).not.toContain("agents finished");
     const links = [
       ...r.container.querySelectorAll<HTMLButtonElement>('button[aria-label="Open agent session"]'),
@@ -1122,7 +1220,9 @@ describe("durable machine-input timeline", () => {
       />,
     );
     await flush();
-    expect(r.container.textContent).toContain("2 updates · Agent update, Agent result received");
+    expect(r.container.textContent).toContain(
+      "2\u00a0updates · Agent update, Agent result received",
+    );
     expect(r.container.textContent).not.toContain("updates joined this turn");
     expect(r.container.textContent).not.toContain("Input batch");
     expect(r.container.textContent).not.toContain('"sourceId"');
@@ -1198,7 +1298,7 @@ describe("durable machine-input timeline", () => {
     );
     await flush();
     const batch = r.container.querySelector("details[data-og-machine-input-batch]")!;
-    expect(batch.querySelector("summary")?.textContent).toBe("3 updates from Checkout flake");
+    expect(batch.querySelector("summary")?.textContent).toBe("3\u00a0updates from Checkout flake");
     const rows = batch.querySelectorAll("[data-og-agent-row]");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.textContent).toContain("Progress from Checkout flake");
@@ -1230,7 +1330,7 @@ describe("durable machine-input timeline", () => {
           }),
           timelineEvent("agent.toolCall.created", {
             id: "call-message",
-            name: "opengeni__session_send_message",
+            name: "opengeni__session_queue_message",
             arguments: { sessionId: agentId, text: "Include webhooks too." },
           }),
           timelineEvent("agent.toolCall.output", {
@@ -1275,7 +1375,7 @@ describe("durable machine-input timeline", () => {
       />,
     );
     await flush();
-    expect(r.container.textContent).toContain("15 agent results received");
+    expect(r.container.textContent).toContain("15\u00a0agent results received");
     expect(r.container.textContent).not.toContain("updates joined this turn");
     expect(
       (
@@ -2255,7 +2355,7 @@ describe("FleetDecisionRow", () => {
     expect(text).toContain("Selected c00");
     expect(text).toContain("Selected c01");
     expect(text).toContain("Borrowed for standard work");
-    expect(text).toContain("1 eligible candidate");
+    expect(text).toContain("1\u00a0eligible candidate");
     expect(text).toContain("temporary and local to this event");
     expect(text).toContain("3 additional candidates were excluded");
     expect(text).not.toContain("different_candidate");
@@ -3444,7 +3544,7 @@ describe("ApplyPatchRenderer — multi-file with one malformed op", () => {
 
     // The title "Edited 2 files" must be present — not "Edited 1 files".
     const titleText = r.container.textContent ?? "";
-    expect(titleText).toContain("2 files");
+    expect(titleText).toContain("2\u00a0files");
     expect(titleText).not.toContain("Edited 1 files");
 
     await r.unmount();
@@ -3727,7 +3827,7 @@ describe("ToolSearchRenderer", () => {
     await flush();
 
     expect(r.container.textContent).toContain("Looked up tools");
-    expect(r.container.textContent).toContain("2 tools");
+    expect(r.container.textContent).toContain("2\u00a0tools");
 
     const trigger = r.container.querySelector('[role="button"]') as HTMLElement | null;
     await act(async () => {
@@ -3787,7 +3887,7 @@ describe("ToolSearchRenderer", () => {
     const r = await renderComponent(<Renderer item={item} />);
     await flush();
 
-    expect(r.container.textContent).toContain("2 tools");
+    expect(r.container.textContent).toContain("2\u00a0tools");
 
     const trigger = r.container.querySelector('[role="button"]') as HTMLElement | null;
     await act(async () => {
@@ -4726,7 +4826,7 @@ describe("turn fold — memory facet", () => {
       }),
       timelineEvent("turn.completed", {}),
     ]);
-    expect(trigger?.textContent).toContain("1 memory saved");
+    expect(trigger?.textContent).toContain("1\u00a0memory saved");
     expect(trigger?.textContent).not.toContain("memories saved");
     await r.unmount();
   });
@@ -4739,7 +4839,7 @@ describe("turn fold — memory facet", () => {
       timelineEvent("memory.saved", { memoryId: "mem-2", kind: "semantic", preview: "Two." }),
       timelineEvent("turn.completed", {}),
     ]);
-    expect(trigger?.textContent).toContain("2 memories saved");
+    expect(trigger?.textContent).toContain("2\u00a0memories saved");
     await r.unmount();
   });
 
@@ -4755,7 +4855,7 @@ describe("turn fold — memory facet", () => {
       }),
       timelineEvent("turn.completed", {}),
     ]);
-    expect(trigger?.textContent).toContain("1 memory updated");
+    expect(trigger?.textContent).toContain("1\u00a0memory updated");
     await r.unmount();
   });
 });

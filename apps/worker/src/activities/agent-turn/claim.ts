@@ -3,7 +3,11 @@ import { recordSettledTurnFailureOrigin } from "./failure-attribution";
 import { assertTurnServingPolicyMatchesConfigV1 } from "@opengeni/config";
 import { claimServingAttempt, type ServingAttempt } from "./subscription-serving-claim";
 import { servingTurnProviders } from "./subscription-serving-providers";
-import { AGENT_INSTRUCTIONS_PROTOCOL, FILESYSTEM_DISCONTINUITY_PROTOCOL } from "./recovery-warning";
+import {
+  AGENT_INSTRUCTIONS_PROTOCOL,
+  FILESYSTEM_DISCONTINUITY_PROTOCOL,
+  ORG_AGENT_PROTOCOL,
+} from "./recovery-warning";
 import { measureClaimDatabaseScopes } from "./claim-database-timing";
 import { readSubscriptionLeaseBusyChain } from "./codex-core-claim";
 import {
@@ -23,6 +27,7 @@ import {
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced, publishDurableSessionEvents } from "@opengeni/events";
 import { linkCurrentSpanToAdmission, turnExecutionTelemetryKey } from "@opengeni/observability";
+import { SLOW_TURN_SETTLEMENT_MS } from "./phase-timer";
 import { deliverChildRequiresActionToParent } from "../parent-wake";
 import {
   assertTurnExecutionPolicyMatchesConfigV1,
@@ -280,6 +285,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         claimSessionWorkForAttempt(db, input.workspaceId, {
           filesystemDiscontinuityProtocol: FILESYSTEM_DISCONTINUITY_PROTOCOL,
           agentInstructionsProtocol: AGENT_INSTRUCTIONS_PROTOCOL,
+          orgAgentProtocol: ORG_AGENT_PROTOCOL,
           sessionId: input.sessionId,
           workflowId: input.workflowId,
           workflowRunId: input.workflowRunId,
@@ -604,6 +610,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     const attached = await claimSessionWorkForAttempt(db, input.workspaceId, {
       filesystemDiscontinuityProtocol: FILESYSTEM_DISCONTINUITY_PROTOCOL,
       agentInstructionsProtocol: AGENT_INSTRUCTIONS_PROTOCOL,
+      orgAgentProtocol: ORG_AGENT_PROTOCOL,
       sessionId: input.sessionId,
       workflowId: input.workflowId,
       workflowRunId: input.workflowRunId,
@@ -806,29 +813,45 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           ),
         }
       : undefined;
-    const result = await applySessionTurnSettlement(db, input.workspaceId, {
-      sessionId: input.sessionId,
-      turnId: attempt.turnId!,
-      triggerEventId: attempt.triggerEventId!,
-      attemptId: input.attemptId,
-      turnStatus: inputSettlement.turnStatus,
-      sessionStatus: inputSettlement.sessionStatus,
-      activeTurnId: inputSettlement.activeTurnId,
-      ...(inputSettlement.suppressGoalContinuation !== undefined
-        ? { suppressGoalContinuation: inputSettlement.suppressGoalContinuation }
-        : {}),
-      ...(inputSettlement.allowanceGoalPause
-        ? { allowanceGoalPause: inputSettlement.allowanceGoalPause }
-        : {}),
-      events: inputs,
-      ...(runState ? { runState } : {}),
-      ...(compactionRequestFailure ? { compactionRequestFailure } : {}),
-      ...(dropProactiveCompactionRequest ? { dropProactiveCompactionRequest } : {}),
-      ...(inputSettlement.notStartedToolCallIds?.length
-        ? { notStartedToolCallIds: inputSettlement.notStartedToolCallIds }
-        : {}),
-      ...(inputSettlement.requirePendingSteer ? { requirePendingSteer: true } : {}),
-    });
+    const result = await applySessionTurnSettlement(
+      db,
+      input.workspaceId,
+      {
+        sessionId: input.sessionId,
+        turnId: attempt.turnId!,
+        triggerEventId: attempt.triggerEventId!,
+        attemptId: input.attemptId,
+        turnStatus: inputSettlement.turnStatus,
+        sessionStatus: inputSettlement.sessionStatus,
+        activeTurnId: inputSettlement.activeTurnId,
+        ...(inputSettlement.suppressGoalContinuation !== undefined
+          ? { suppressGoalContinuation: inputSettlement.suppressGoalContinuation }
+          : {}),
+        ...(inputSettlement.allowanceGoalPause
+          ? { allowanceGoalPause: inputSettlement.allowanceGoalPause }
+          : {}),
+        events: inputs,
+        ...(runState ? { runState } : {}),
+        ...(compactionRequestFailure ? { compactionRequestFailure } : {}),
+        ...(dropProactiveCompactionRequest ? { dropProactiveCompactionRequest } : {}),
+        ...(inputSettlement.notStartedToolCallIds?.length
+          ? { notStartedToolCallIds: inputSettlement.notStartedToolCallIds }
+          : {}),
+        ...(inputSettlement.requirePendingSteer ? { requirePendingSteer: true } : {}),
+      },
+      {
+        onTiming: (timing) => {
+          if (timing.totalMs < SLOW_TURN_SETTLEMENT_MS) return;
+          observability.warn("slow turn settlement", {
+            sessionId: input.sessionId,
+            turnId: attempt.turnId,
+            attemptId: input.attemptId,
+            turnStatus: inputSettlement.turnStatus,
+            ...timing,
+          });
+        },
+      },
+    );
     if (result.action === "pending_steer_withdrawn") return "pending_steer_withdrawn";
     if (result.action === "stale") {
       // The terminal write can lose to a control transaction before the

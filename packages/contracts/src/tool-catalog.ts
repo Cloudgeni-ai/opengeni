@@ -119,6 +119,14 @@ export type McpAccountRouteLabel = {
   /** Present only when the connector has several accounts in the turn. */
   account?: string | undefined;
   /**
+   * The model label of the connector's default account, when the turn has
+   * several accounts of the connector and exactly one is the person's own.
+   * Set on every route of that connector, so a route that is not the default
+   * still names the one that is. Absent when no account is a clear default
+   * (several of the person's own, or only shared ones).
+   */
+  defaultAccount?: string | undefined;
+  /**
    * The kind of need the connector serves, its catalog category
    * ("communication", "files"), when one is known. Never model-facing.
    */
@@ -146,6 +154,19 @@ export const AttemptToolCatalogEntry = /* @__PURE__ */ defineSchema(() =>
       icons: z.array(AttemptToolCatalogIcon).max(16).optional(),
       source: z.enum(["opengeni", "files", "docs", "mcp", "codex_apps", "interaction"]),
       approval: z.enum(["none", "human", "policy"]),
+      /**
+       * The effective tool permission from the person's and workspace's tool
+       * settings, for a connection-backed tool (`approval: "policy"` or a
+       * setting that asks). `fromSetting` is false when no setting names the
+       * tool and the provider's recommendation applies. Absent elsewhere.
+       */
+      permission: z
+        .object({
+          decision: z.enum(["allow", "ask", "block"]),
+          fromSetting: z.boolean(),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
 );
@@ -221,6 +242,15 @@ export type ToolGatewayCaller = z.infer<typeof ToolGatewayCaller>;
  * `model`; a Codemode script may keep the output to itself.
  */
 export const FIRST_PARTY_MCP_CALLER_META_KEY = "opengeniCaller";
+
+/**
+ * MCP request `_meta` key carrying the model's own id for a direct model tool
+ * call to the first-party server: the `callId` of the function call and of the
+ * result item that conversation history stores for it. Like
+ * `FIRST_PARTY_MCP_CALLER_META_KEY`, only the worker's tool gateway sets it, and
+ * only for a `model` call to the first-party server.
+ */
+export const FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY = "opengeniModelCallId";
 
 /**
  * MCP request `_meta` key the worker's tool discovery sets (to `true`) when a
@@ -577,7 +607,7 @@ export const ToolGatewayTargetApprovalRequest = /* @__PURE__ */ defineSchema(() 
         ctx.addIssue({
           code: "custom",
           path: ["rememberForSite"],
-          message: "rememberForSite requires a Site context",
+          message: "rememberForSite requires an app context",
         });
     }),
 );
@@ -683,6 +713,206 @@ export const ToolGatewaySiteConsentResponse = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ToolGatewaySiteConsentResponse = z.infer<typeof ToolGatewaySiteConsentResponse>;
+
+/** As many targets as a Site version may declare (`WORKSPACE_ARTIFACT_REQUESTED_TOOLS_MAX`). */
+const SITE_READINESS_TARGETS_MAX = 128;
+/**
+ * What the viewer of a pinned Site can do with its declared tools, asked
+ * before anything runs, so a Site can show "Connect Gmail" or a disabled
+ * button instead of failing on click. Advisory only: it never prepares a
+ * call or contacts a provider, and every call is still checked in full.
+ */
+export const ToolGatewaySiteReadinessRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      targets: z.array(ToolGatewayTarget).min(1).max(SITE_READINESS_TARGETS_MAX),
+      siteArtifactId: primitives.uuid,
+      siteVersionId: primitives.uuid,
+    })
+    .strict(),
+);
+/** What a published page sends; its host supplies the Site and version. */
+export const ToolGatewaySiteReadinessTargets = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      targets: z.array(ToolGatewayTarget).min(1).max(SITE_READINESS_TARGETS_MAX),
+    })
+    .strict(),
+);
+export type ToolGatewaySiteReadinessTargets = z.infer<typeof ToolGatewaySiteReadinessTargets>;
+export type ToolGatewaySiteReadinessRequest = z.infer<typeof ToolGatewaySiteReadinessRequest>;
+export const ToolGatewaySiteReadinessState = /* @__PURE__ */ defineSchema(() =>
+  z.enum([
+    // It runs when called (it may still ask, see `confirm`).
+    "ready",
+    // It runs after the viewer confirms in the Opengeni frame.
+    "confirm",
+    // The viewer has several accounts for it and picks one in the frame.
+    "choose_account",
+    // The viewer has no account for it yet; the frame offers Connect.
+    "connect",
+    // The viewer's account for it must sign in again.
+    "reconnect",
+    // The viewer's account must allow more access first (see `scopes`).
+    "grant",
+    // Its tool permissions block it on this account.
+    "blocked",
+    // It needs the viewer in Opengeni (a published address has no frame).
+    "open_in_opengeni",
+    // It can't run for this viewer on this Site.
+    "unavailable",
+  ]),
+);
+export type ToolGatewaySiteReadinessState = z.infer<typeof ToolGatewaySiteReadinessState>;
+export const ToolGatewaySiteReadinessTool = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** The target as it was asked for. */
+      target: ToolGatewayTarget,
+      state: ToolGatewaySiteReadinessState,
+      /**
+       * Whether a call asks first: `never`, `always`, `remembered` (the viewer
+       * chose "Always allow" for it on this Site) or `maybe` (it depends on
+       * the call or on the provider).
+       */
+      confirm: z.enum(["never", "always", "remembered", "maybe"]),
+      /** The account it runs as, when one is known. */
+      runsAs: z
+        .object({
+          connector: primitives.string.max(200),
+          account: primitives.string.max(320),
+          /** Shared with the workspace rather than the viewer's own. */
+          shared: z.boolean(),
+        })
+        .strict()
+        .nullable(),
+      /** The connector it uses ("Gmail"), when it uses one. */
+      connector: primitives.string.max(200).nullable(),
+      /** The access a `grant` asks the account for. */
+      scopes: z.array(primitives.string.max(512)).max(32).optional(),
+      /**
+       * Why it is `unavailable` when that is the account: `account` means the
+       * connected account can't run it (its access is fixed), so no sign-in
+       * changes that.
+       */
+      unavailableReason: z.enum(["account"]).optional(),
+    })
+    .strict(),
+);
+export type ToolGatewaySiteReadinessTool = z.infer<typeof ToolGatewaySiteReadinessTool>;
+export const ToolGatewaySiteReadinessResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      version: z.literal(1),
+      /** One entry per requested target, in order. */
+      tools: z.array(ToolGatewaySiteReadinessTool).max(SITE_READINESS_TARGETS_MAX),
+    })
+    .strict(),
+);
+export type ToolGatewaySiteReadinessResponse = z.infer<typeof ToolGatewaySiteReadinessResponse>;
+
+/**
+ * The connect card for a pinned App (Site) version: the connected tools its
+ * declared tools use that this viewer still has to connect or reconnect,
+ * one item per connector or account. Built by the platform from the
+ * version's own declarations and the same readiness checks a call uses.
+ * Advisory only: it never prepares a call or contacts a provider.
+ */
+export const ToolGatewaySiteSetupRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      siteArtifactId: primitives.uuid,
+      siteVersionId: primitives.uuid,
+    })
+    .strict(),
+);
+export type ToolGatewaySiteSetupRequest = z.infer<typeof ToolGatewaySiteSetupRequest>;
+export const ToolGatewaySiteSetupAction = /* @__PURE__ */ defineSchema(() =>
+  z.enum([
+    // The viewer has no account for the connector yet.
+    "connect",
+    // The viewer's account must sign in again, or allow more access.
+    "reconnect",
+  ]),
+);
+export type ToolGatewaySiteSetupAction = z.infer<typeof ToolGatewaySiteSetupAction>;
+export const ToolGatewaySiteSetupSharedKey = /* @__PURE__ */ defineSchema(() =>
+  z.enum([
+    // The viewer is a workspace admin: they add one shared key from a vault.
+    "add",
+    // Someone else: a workspace admin has to add the key.
+    "ask_admin",
+  ]),
+);
+export type ToolGatewaySiteSetupSharedKey = z.infer<typeof ToolGatewaySiteSetupSharedKey>;
+export const ToolGatewaySiteSetupItem = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Stable for this viewer, connector and account: the card's dismissal key. */
+      key: primitives.string.max(512),
+      action: ToolGatewaySiteSetupAction,
+      /** The connector ("Gmail"). */
+      connector: primitives.string.max(200),
+      /** The catalog capability that connects it, when the catalog has one. */
+      capabilityId: primitives.string.max(512).nullable(),
+      /** The account to sign in again, for `reconnect`. */
+      connectionId: primitives.string.max(512).nullable(),
+      /** The account's name, for `reconnect`. */
+      account: primitives.string.max(320).nullable(),
+      /** The account is shared with the workspace rather than the viewer's own. */
+      shared: z.boolean(),
+      /**
+       * Set on the extra `connect` item for a connector that takes an API key
+       * when the app's shared syncs wait on it: the workspace connects it
+       * once, with a shared key from a vault (a shared service connection).
+       * Each person's own use keeps its ordinary `connect` item.
+       */
+      sharedKey: ToolGatewaySiteSetupSharedKey.optional(),
+      /** The declared tools that wait on it. */
+      tools: z.array(ToolGatewayIdentity).max(SITE_READINESS_TARGETS_MAX),
+      /**
+       * Where a published App sends the viewer to finish this in Opengeni (the
+       * App in the console, its connect dialog open); null in the console.
+       */
+      openUrl: primitives.string.max(4096).nullable(),
+    })
+    .strict(),
+);
+export type ToolGatewaySiteSetupItem = z.infer<typeof ToolGatewaySiteSetupItem>;
+export const ToolGatewaySiteSetupResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      version: z.literal(1),
+      /** Empty when everything the App uses is ready (or nothing can be connected here). */
+      items: z.array(ToolGatewaySiteSetupItem).max(SITE_READINESS_TARGETS_MAX),
+    })
+    .strict(),
+);
+export type ToolGatewaySiteSetupResponse = z.infer<typeof ToolGatewaySiteSetupResponse>;
+
+/** Remove every "Always allow for this Site" choice the caller made on one Site. */
+export const ToolGatewaySiteAllowancesResetRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      siteArtifactId: primitives.uuid,
+      siteVersionId: primitives.uuid,
+    })
+    .strict(),
+);
+export type ToolGatewaySiteAllowancesResetRequest = z.infer<
+  typeof ToolGatewaySiteAllowancesResetRequest
+>;
+export const ToolGatewaySiteAllowancesResetResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      version: z.literal(1),
+      removed: primitives.nonnegativeInteger,
+    })
+    .strict(),
+);
+export type ToolGatewaySiteAllowancesResetResponse = z.infer<
+  typeof ToolGatewaySiteAllowancesResetResponse
+>;
 
 /** Bounded compatibility manifest, not workspace discovery. */
 export const ToolGatewayManifestRequest = /* @__PURE__ */ defineSchema(() =>

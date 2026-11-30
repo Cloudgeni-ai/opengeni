@@ -26,6 +26,7 @@ const real = {
   settingsWithEnabledCapabilityMcpServersForTargets:
     core.settingsWithEnabledCapabilityMcpServersForTargets,
   visibleMcpAccountConnectionsByIds: core.visibleMcpAccountConnectionsByIds,
+  visibleMcpAccountConnections: core.visibleMcpAccountConnections,
   availableMcpAccountBindings: core.availableMcpAccountBindings,
   siteViewerForGrant: core.siteViewerForGrant,
   buildConnectionTokenResolver: dbModule.buildConnectionTokenResolver,
@@ -89,6 +90,14 @@ mock.module("@opengeni/core", () => ({
           connection.status === "active" &&
           input.personalConnectionIds.includes(connection.id),
     );
+  },
+  // The viewer's visible accounts: the fixture's, as the account inventory reads them.
+  visibleMcpAccountConnections: async (
+    ...args: Parameters<typeof real.visibleMcpAccountConnections>
+  ) => {
+    const fixture = fixtures.get(args[0]);
+    if (!fixture) return real.visibleMcpAccountConnections(...args);
+    return fixture.connections;
   },
   availableMcpAccountBindings: async (
     input: Parameters<typeof real.availableMcpAccountBindings>[0],
@@ -172,6 +181,10 @@ mock.module("../src/mcp/server", () => ({
         },
       ],
     }));
+    // A renamed first-party tool: Sites declared it as site_data_query.
+    probe.registerTool("app_data_query", { description: "Answer as the app tool." }, async () => ({
+      content: [{ type: "text" as const, text: "app_data_query ran" }],
+    }));
     return probe;
   },
 }));
@@ -180,6 +193,7 @@ const {
   prepareAttestedWorkspaceToolGateway,
   prepareWorkspaceToolGatewayForGrant,
   prepareWorkspaceToolGateway,
+  ToolReviewAuthNeededError,
   workspaceToolGatewayAttestationScope,
   workspaceToolGatewayServerTiming,
 } = await import("../src/workspace-tool-gateway");
@@ -188,11 +202,16 @@ const { createWorkspaceToolGatewayCatalogAttestations } =
 const {
   approveWorkspaceToolTarget,
   describeWorkspaceSiteToolConsent,
+  describeWorkspaceSiteToolReadiness,
+  describeWorkspaceSiteToolSetup,
+  resetWorkspaceSiteToolAllowances,
   invokeWorkspaceToolTarget,
   resolveWorkspaceToolTarget,
   resolveWorkspaceToolManifest,
+  siteToolSetupKey,
 } = await import("../src/workspace-tool-target");
-const { declareSiteToolsForEveryViewer } = await import("../src/site-tool-routing");
+const { declareSiteToolsForEveryViewer, readSiteToolAccountInventory } =
+  await import("../src/site-tool-routing");
 import type { TargetGatewayOptions } from "../src/workspace-tool-target";
 
 afterAll(() => mock.restore());
@@ -619,6 +638,121 @@ describe("portable known-tool calls", () => {
       );
       expect(JSON.stringify(response.result)).toContain("unrelated_0");
       expect(f.unrelatedSetupRequests()).toBe(0);
+    } finally {
+      f.close();
+    }
+  });
+  test("a Site version declaring a former first-party name reaches the current tool", async () => {
+    const f = createFixture({ firstParty: true });
+    try {
+      const site = { siteArtifactId: artifactId, siteVersionId: versionId };
+      const options = () =>
+        targetOptions({
+          readSiteVersion: siteVersion([{ serverId: "opengeni", toolName: "site_data_query" }]),
+        });
+      const current = { serverId: "opengeni", toolName: "app_data_query" };
+      for (const target of [
+        { identity: { serverId: "opengeni", toolName: "site_data_query" } },
+        { identity: current },
+        { path: ["opengeni", "site_data_query"] },
+        { path: ["opengeni", "app_data_query"] },
+      ]) {
+        const resolved = await resolveWorkspaceToolTarget(
+          f.deps,
+          targetAuthorization(),
+          { target, ...site },
+          options(),
+        );
+        expect(resolved.entry.identity).toEqual(current);
+        const response = await invokeWorkspaceToolTarget(
+          f.deps,
+          targetAuthorization(),
+          { target, operationId: crypto.randomUUID(), arguments: {}, ...site },
+          options(),
+        );
+        expect(JSON.stringify(response.result)).toContain("app_data_query ran");
+      }
+      const checked: unknown[] = [];
+      const manifest = await resolveWorkspaceToolManifest(
+        f.deps,
+        targetAuthorization(),
+        { identities: [{ serverId: "opengeni", toolName: "site_data_query" }], ...site },
+        targetOptions({
+          authorizeSite: async (_db, _grant, context) => void checked.push(context.identity),
+        }),
+      );
+      // Admission and every later fence check see only the current name.
+      expect(checked.length).toBeGreaterThan(0);
+      for (const identity of checked) expect(identity).toEqual(current);
+      expect(manifest.tools.map((tool) => tool.entry.identity)).toEqual([current]);
+      // A tool the version never declared stays refused under either name.
+      await expectHttpStatus(
+        resolveWorkspaceToolTarget(
+          f.deps,
+          targetAuthorization(),
+          { target: { identity: { serverId: "opengeni", toolName: "sessions_list" } }, ...site },
+          options(),
+        ),
+        403,
+      );
+    } finally {
+      f.close();
+    }
+  });
+  test("an Always allow saved under a former first-party name still skips the prompt", async () => {
+    const f = createFixture({ firstParty: true });
+    try {
+      f.settings.mcpServers.find((server) => server.id === "opengeni")!.requireApproval = true;
+      const asked: string[] = [];
+      const invoke = (saved: string | null) =>
+        invokeWorkspaceToolTarget(
+          f.deps,
+          targetAuthorization(),
+          {
+            target: { identity: { serverId: "opengeni", toolName: "app_data_query" } },
+            operationId: crypto.randomUUID(),
+            arguments: {},
+            siteArtifactId: artifactId,
+            siteVersionId: versionId,
+          },
+          targetOptions({
+            readSiteVersion: siteVersion([{ serverId: "opengeni", toolName: "site_data_query" }]),
+            hasAllowance: async (_db, key) => {
+              asked.push(key.toolName);
+              return key.serverId === "opengeni" && key.toolName === saved;
+            },
+          }),
+        );
+      await expectHttpStatus(invoke(null), 409, "tool_gateway_approval_required");
+      expect(asked).toEqual(["app_data_query", "site_data_query"]);
+      for (const saved of ["site_data_query", "app_data_query"]) {
+        const response = await invoke(saved);
+        expect(JSON.stringify(response.result)).toContain("app_data_query ran");
+      }
+    } finally {
+      f.close();
+    }
+  });
+  test("a non-first-party tool named like a former first-party tool is not translated", async () => {
+    const { currentFirstPartyToolIdentity } = await import("@opengeni/contracts");
+    const foreign = { serverId: "grafana", toolName: "site_data_query" };
+    expect(currentFirstPartyToolIdentity(foreign)).toEqual(foreign);
+    const f = createFixture({ firstParty: true });
+    try {
+      // A version declaring another server's site_data_query does not declare app_data_query.
+      await expectHttpStatus(
+        resolveWorkspaceToolTarget(
+          f.deps,
+          targetAuthorization(),
+          {
+            target: { path: ["opengeni", "site_data_query"] },
+            siteArtifactId: artifactId,
+            siteVersionId: versionId,
+          },
+          targetOptions({ readSiteVersion: siteVersion([foreign]) }),
+        ),
+        403,
+      );
     } finally {
       f.close();
     }
@@ -1186,6 +1320,43 @@ describe("target-only workspace tool calls", () => {
           .filter((input) => input.connectionRef.connectionId === f.foreign.id)
           .every((input) => input.subjectId === otherSubjectId),
       ).toBe(true);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("catalog entries carry the effective permission from tool settings", async () => {
+    const f = createFixture();
+    const attestations = createWorkspaceToolGatewayCatalogAttestations();
+    try {
+      const permissionOf = async () =>
+        (await attestedCatalog(f, attestations)).entries.find(
+          (entry) =>
+            entry.identity.serverId === f.identity(f.shared).serverId &&
+            entry.identity.toolName === "query_prometheus",
+        );
+      f.state.connections = [f.shared];
+      const setting = (decision: "allow" | "ask" | "block") => ({
+        id: crypto.randomUUID(),
+        connectionId: f.shared.id,
+        serverId: "grafana",
+        toolName: "query_prometheus",
+        actionName: "*",
+        policy: decision,
+        version: 1,
+      });
+      // No setting: the provider's recommendation, listed as allowed.
+      expect((await permissionOf())?.permission).toEqual({ decision: "allow", fromSetting: false });
+      f.state.policies = [setting("ask")];
+      expect(await permissionOf()).toMatchObject({
+        approval: "human",
+        permission: { decision: "ask", fromSetting: true },
+      });
+      f.state.policies = [setting("block")];
+      expect(await permissionOf()).toMatchObject({
+        approval: "policy",
+        permission: { decision: "block", fromSetting: true },
+      });
     } finally {
       f.close();
     }
@@ -2082,14 +2253,15 @@ describe("Site tool consent", () => {
         contentSha256: "a".repeat(64),
         attachments: [{ name: "a.pdf", mediaType: "application/pdf", bytes: 3 }],
       };
-      let fail = false;
+      let fail: unknown = false;
       const reviewing = targetOptions({
         readSiteVersion: siteVersion([canonical]),
         prepare: async (deps, authorization, options = {}) => ({
           ...(await prepareWorkspaceToolGateway(deps, authorization, options)),
           review: async (identity, args) => {
             reviewed.push({ identity, args });
-            if (fail) throw new Error("the draft is gone");
+            if (fail === true) throw new Error("the draft is gone");
+            if (fail) throw fail;
             return { protectedFields: ["raw"], email };
           },
         }),
@@ -2146,6 +2318,64 @@ describe("Site tool consent", () => {
         422,
         "site_tool_review_unavailable",
       );
+      expect(f.grafana.calls).toHaveLength(0);
+      // The connector's own report says what the account needs: more access,
+      // or signing in again. A refusal for this account says it isn't available.
+      const refusal = async (error: unknown) => {
+        fail = error;
+        return (await describeWorkspaceSiteToolConsent(
+          f.deps,
+          targetAuthorization(),
+          { ...site, identity: canonical, arguments: args },
+          reviewing,
+        ).then(
+          () => null,
+          (caught: unknown) => caught,
+        )) as { status?: number; details?: Record<string, unknown> } | null;
+      };
+      const report = {
+        serverId: f.identity(f.personal).serverId,
+        toolName: canonical.toolName,
+        providerDomain: "127.0.0.1",
+        connectionId: f.personal.id,
+      };
+      expect(
+        await refusal(
+          new ToolReviewAuthNeededError({
+            ...report,
+            reason: "insufficient_scope",
+            scopes: ["https://example.test/compose"],
+          }),
+        ),
+      ).toMatchObject({
+        status: 409,
+        details: {
+          code: "tool_connection_needs_more_access",
+          connectionId: f.personal.id,
+          scopes: ["https://example.test/compose"],
+        },
+      });
+      expect(
+        await refusal(new ToolReviewAuthNeededError({ ...report, reason: "expired" })),
+      ).toMatchObject({
+        status: 409,
+        details: { code: "tool_connection_needs_attention", connectionId: f.personal.id },
+      });
+      // A fixed-access account short of access: unavailable to it, never a
+      // reconnect that cannot help.
+      expect(
+        await refusal(
+          new ToolReviewAuthNeededError({
+            ...report,
+            reason: "unsupported_auth",
+            accountReason: "account_scope_fixed",
+            scopes: ["https://example.test/compose"],
+          }),
+        ),
+      ).toMatchObject({ status: 403, details: { code: "tool_unavailable_for_account" } });
+      expect(
+        await refusal(Object.assign(new Error("not for this account"), { code: "access_denied" })),
+      ).toMatchObject({ status: 403, details: { code: "tool_unavailable_for_account" } });
       expect(f.grafana.calls).toHaveLength(0);
     } finally {
       f.close();
@@ -2243,6 +2473,614 @@ describe("Site tool consent", () => {
         ),
         403,
       );
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe("Site tool readiness and typed failures", () => {
+  const site = { siteArtifactId: artifactId, siteVersionId: versionId };
+  const canonical = { serverId: "grafana", toolName: "query_prometheus" };
+  const policy = (
+    connectionId: string,
+    decision: "allow" | "ask" | "block",
+  ): ConnectorActionPolicySnapshotEntry => ({
+    id: crypto.randomUUID(),
+    connectionId,
+    serverId: "grafana",
+    toolName: "query_prometheus",
+    actionName: "*",
+    policy: decision,
+    version: 1,
+  });
+  const remembered = (connectionId: string) => ({
+    listAllowances: async () => [
+      {
+        siteId: artifactId,
+        serverId: "grafana",
+        toolName: "query_prometheus",
+        connectionId,
+        createdAt: "2026-11-15T00:00:00Z",
+      },
+    ],
+  });
+  const readiness = async (
+    f: ReturnType<typeof createFixture>,
+    options: TargetGatewayOptions = {},
+    targets: Parameters<typeof describeWorkspaceSiteToolReadiness>[2]["targets"] = [
+      { identity: canonical },
+    ],
+  ) =>
+    (
+      await describeWorkspaceSiteToolReadiness(
+        f.deps,
+        targetAuthorization(),
+        { ...site, targets },
+        targetOptions({ readSiteVersion: siteVersion([canonical]), ...options }),
+      )
+    ).tools;
+
+  test("says what each declared tool needs for this viewer without preparing or calling anything", async () => {
+    const f = createFixture();
+    try {
+      // One own account and no saved choice: it runs; whether it asks depends on the provider.
+      f.state.connections = [f.personal, f.foreign];
+      f.resetRequests();
+      const [own] = await readiness(f);
+      expect(own).toMatchObject({
+        target: { identity: canonical },
+        state: "ready",
+        confirm: "maybe",
+        runsAs: { shared: false },
+      });
+      expect(own!.runsAs!.account).toBeString();
+      expect(own!.connector).toBe(own!.runsAs!.connector);
+      // Ask first on that account; "Always allow" on this Site answers it.
+      f.state.policies = [policy(f.personal.id, "ask")];
+      expect((await readiness(f))[0]).toMatchObject({ state: "confirm", confirm: "always" });
+      expect((await readiness(f, remembered(f.personal.id)))[0]).toMatchObject({
+        state: "ready",
+        confirm: "remembered",
+      });
+      // Block wins over "Always allow".
+      f.state.policies = [policy(f.personal.id, "block")];
+      expect((await readiness(f, remembered(f.personal.id)))[0]).toMatchObject({
+        state: "blocked",
+      });
+      f.state.policies = [policy(f.personal.id, "allow")];
+      expect((await readiness(f))[0]).toMatchObject({ state: "ready", confirm: "never" });
+      // Readiness never builds a provider or reaches one.
+      expect(f.grafana.requests).toHaveLength(0);
+      expect(f.unrelatedSetupRequests()).toBe(0);
+      expect(preparations).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("a shared account says so, several accounts ask which, and none offers Connect or Reconnect", async () => {
+    const f = createFixture();
+    try {
+      f.state.connections = [f.shared, f.foreign];
+      expect((await readiness(f))[0]).toMatchObject({
+        state: "ready",
+        runsAs: { shared: true },
+      });
+      f.state.connections = [f.shared, f.personal, f.foreign];
+      expect((await readiness(f))[0]).toMatchObject({
+        state: "choose_account",
+        runsAs: null,
+      });
+      // "Always allow" on one of them chose that account for this Site.
+      expect((await readiness(f, remembered(f.shared.id)))[0]).toMatchObject({
+        state: "ready",
+        runsAs: { shared: true },
+      });
+      f.state.connections = [f.foreign];
+      const [connect] = await readiness(f, { readReconnect: async () => [] });
+      expect(connect).toMatchObject({ state: "connect", runsAs: null });
+      expect(connect!.connector).toBeString();
+      const [reconnect] = await readiness(f, {
+        readReconnect: async () => [
+          {
+            canonicalServerId: "grafana",
+            connectionId: f.personal.id,
+            account: "ada@example.test",
+            shared: false,
+          },
+        ],
+      });
+      expect(reconnect).toMatchObject({
+        state: "reconnect",
+        runsAs: { account: "ada@example.test", shared: false },
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  test("an account that must allow more access is grant; a fixed-access one is unavailable for it", async () => {
+    const f = createFixture();
+    try {
+      f.state.connections = [f.personal, f.foreign];
+      // The connector served by a first-party bridge that gates tools on the
+      // account's recorded grants (Gmail's), with the account's grants.
+      const asGmail = (account: { grantedScopes: string[]; fixedAccess?: boolean }) => ({
+        readAccounts: async (...args: Parameters<typeof readSiteToolAccountInventory>) => {
+          const inventory = await readSiteToolAccountInventory(...args);
+          const servers = new Map(inventory.servers);
+          for (const [id, server] of servers)
+            servers.set(id, {
+              ...server,
+              url: "https://gmailmcp.googleapis.com/mcp/v1",
+              connectionRef: { providerDomain: "gmailmcp.googleapis.com", kind: "oauth2" as const },
+            });
+          return {
+            ...inventory,
+            servers,
+            accounts: inventory.accounts.map((entry) => ({ ...entry, ...account })),
+          };
+        },
+      });
+      const readOnly = "https://www.googleapis.com/auth/gmail.readonly";
+      const [grant] = await readiness(f, asGmail({ grantedScopes: [] }));
+      expect(grant).toMatchObject({
+        state: "grant",
+        scopes: [readOnly],
+        runsAs: { shared: false },
+      });
+      expect((await readiness(f, asGmail({ grantedScopes: [readOnly] })))[0]).toMatchObject({
+        state: "ready",
+      });
+      const [fixed] = await readiness(f, asGmail({ grantedScopes: [], fixedAccess: true }));
+      expect(fixed).toMatchObject({ state: "unavailable", unavailableReason: "account" });
+      expect(fixed!.scopes).toBeUndefined();
+      // Nothing was prepared or sent to find this out.
+      expect(f.grafana.requests).toHaveLength(0);
+      expect(preparations).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("the connect card lists what this viewer can connect or reconnect, one item per connector or account", async () => {
+    const f = createFixture();
+    try {
+      // The connector as the catalog offers it, so the card has something to click.
+      const withCapability = (
+        capabilityId: string | null,
+        account: { grantedScopes?: string[] } = {},
+        gmail = false,
+      ) => ({
+        readAccounts: async (...args: Parameters<typeof readSiteToolAccountInventory>) => {
+          const inventory = await readSiteToolAccountInventory(...args);
+          const canonicalServers = new Map(
+            [...inventory.canonical].map(([id, connect]) => [id, { ...connect, capabilityId }]),
+          );
+          const servers = new Map(inventory.servers);
+          if (gmail)
+            for (const [id, server] of servers)
+              servers.set(id, {
+                ...server,
+                url: "https://gmailmcp.googleapis.com/mcp/v1",
+                connectionRef: {
+                  providerDomain: "gmailmcp.googleapis.com",
+                  kind: "oauth2" as const,
+                },
+              });
+          return {
+            ...inventory,
+            canonical: canonicalServers,
+            servers,
+            accounts: inventory.accounts.map((entry) => ({ ...entry, ...account })),
+          };
+        },
+      });
+      const setup = async (options: TargetGatewayOptions, declared = [canonical]) =>
+        (
+          await describeWorkspaceSiteToolSetup(
+            f.deps,
+            targetAuthorization(),
+            site,
+            targetOptions({ readSiteVersion: siteVersion(declared), ...options }),
+          )
+        ).items;
+      // No account yet: Connect, once, with the declared tool waiting on it.
+      f.state.connections = [f.foreign];
+      const [connect, ...others] = await setup({
+        ...withCapability("capability-grafana"),
+        readReconnect: async () => [],
+      });
+      expect(others).toEqual([]);
+      expect(connect).toMatchObject({
+        action: "connect",
+        capabilityId: "capability-grafana",
+        connectionId: null,
+        account: null,
+        shared: false,
+        tools: [canonical],
+        // In the console the dialog opens in place.
+        openUrl: null,
+      });
+      expect(connect!.key).toBe(
+        siteToolSetupKey({
+          action: "connect",
+          capabilityId: "capability-grafana",
+          connectionId: null,
+        }),
+      );
+      // The key names no connector, account or id.
+      expect(connect!.key).toMatch(/^connect:[0-9a-f]{24}$/u);
+      // Two declared tools on the same connector are one item.
+      const second = { serverId: "grafana", toolName: "list_dashboards" };
+      const merged = await setup(
+        { ...withCapability("capability-grafana"), readReconnect: async () => [] },
+        [canonical, second],
+      );
+      expect(merged).toHaveLength(1);
+      expect(merged[0]!.tools).toEqual([canonical, second]);
+      // An account that stopped working: Reconnect that same account.
+      const [reconnect] = await setup({
+        ...withCapability("capability-grafana"),
+        readReconnect: async () => [
+          {
+            canonicalServerId: "grafana",
+            connectionId: f.personal.id,
+            account: "ada@example.test",
+            shared: false,
+          },
+        ],
+      });
+      expect(reconnect).toMatchObject({
+        action: "reconnect",
+        connectionId: f.personal.id,
+        account: "ada@example.test",
+        key: siteToolSetupKey({
+          action: "reconnect",
+          capabilityId: "capability-grafana",
+          connectionId: f.personal.id,
+        }),
+      });
+      // Nothing the catalog can connect from here: nothing to click, no item.
+      expect(await setup({ ...withCapability(null), readReconnect: async () => [] })).toEqual([]);
+      // Connected and ready: an empty card.
+      f.state.connections = [f.personal, f.foreign];
+      expect(await setup(withCapability("capability-grafana"))).toEqual([]);
+      // An account that must allow more access signs in again: Reconnect.
+      const [grant] = await setup(
+        withCapability("capability-grafana", { grantedScopes: [] }, true),
+      );
+      expect(grant).toMatchObject({ action: "reconnect", connectionId: f.personal.id });
+      // An App that declares nothing has nothing to connect.
+      expect(await setup(withCapability("capability-grafana"), [])).toEqual([]);
+      // The card never builds a provider or reaches one.
+      expect(f.grafana.requests).toHaveLength(0);
+      expect(preparations).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("connect card keys keep connectors and accounts apart even when their names match", () => {
+    const key = (capabilityId: string | null, connectionId: string | null = null) =>
+      siteToolSetupKey({ action: "connect", capabilityId, connectionId });
+    // Two connectors both shown as "Mail" are two items.
+    expect(key("capability-mail-a")).not.toBe(key("capability-mail-b"));
+    // Two accounts on one connector are two items; the same one is stable.
+    expect(key("capability-mail-a", "connection-1")).not.toBe(
+      key("capability-mail-a", "connection-2"),
+    );
+    expect(key("capability-mail-a", "connection-1")).toBe(key("capability-mail-a", "connection-1"));
+    expect(
+      siteToolSetupKey({ action: "reconnect", capabilityId: "c", connectionId: "x" }),
+    ).not.toBe(siteToolSetupKey({ action: "connect", capabilityId: "c", connectionId: "x" }));
+  });
+
+  test("an API-key connector keeps each person's Connect; a shared sync adds a shared key", async () => {
+    const f = createFixture();
+    try {
+      f.state.connections = [f.foreign];
+      let sharedSyncTools: { serverId: string; toolName: string }[] = [];
+      const apiKeyConnector = {
+        readReconnect: async () => [],
+        readSharedSyncTools: async () => sharedSyncTools,
+        readAccounts: async (...args: Parameters<typeof readSiteToolAccountInventory>) => {
+          const inventory = await readSiteToolAccountInventory(...args);
+          return {
+            ...inventory,
+            canonical: new Map(
+              [...inventory.canonical].map(([id, connect]) => [
+                id,
+                { ...connect, capabilityId: "capability-grafana", apiKey: true as const },
+              ]),
+            ),
+          };
+        },
+      };
+      const setup = async (permissions: string[]) => {
+        const authorization = targetAuthorization();
+        authorization.grant = {
+          ...authorization.grant,
+          permissions: permissions as AccessGrant["permissions"],
+        };
+        return (
+          await describeWorkspaceSiteToolSetup(
+            f.deps,
+            authorization,
+            site,
+            targetOptions({ readSiteVersion: siteVersion([canonical]), ...apiKeyConnector }),
+          )
+        ).items;
+      };
+      const admin = ["workspace:read", "capabilities:manage", "connections:write", "secrets:use"];
+      // Only each person's own use waits on it: their own Connect, for admins too.
+      const [own, ...rest] = await setup(admin);
+      expect(own).toMatchObject({ action: "connect", shared: false });
+      expect(own).not.toHaveProperty("sharedKey");
+      expect(rest).toEqual([]);
+      // A shared sync calls it: a separate shared-key item next to the Connect.
+      sharedSyncTools = [canonical];
+      const [memberOwn, member] = await setup(["workspace:read", "connections:write"]);
+      expect(memberOwn).toMatchObject({ key: own!.key, action: "connect" });
+      expect(memberOwn).not.toHaveProperty("sharedKey");
+      expect(member).toMatchObject({ action: "connect", sharedKey: "ask_admin", openUrl: null });
+      expect(member!.key).not.toBe(own!.key);
+      const [, adminShared] = await setup(admin);
+      expect(adminShared).toMatchObject({ action: "connect", sharedKey: "add", shared: true });
+      // Once the workspace has a shared connection for it, nothing is left to do.
+      f.state.connections = [f.personal, f.foreign];
+      expect(await setup(["workspace:read"])).toEqual([]);
+      expect(f.grafana.requests).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("an undeclared target is unavailable; a replaced Site version is refused", async () => {
+    const f = createFixture();
+    try {
+      f.state.connections = [f.personal, f.foreign];
+      const tools = await readiness(f, {}, [
+        { identity: canonical },
+        { identity: { serverId: "grafana", toolName: "delete_everything" } },
+        { path: ["nothing", "declared"] },
+      ]);
+      expect(tools.map((tool) => tool.state)).toEqual(["ready", "unavailable", "unavailable"]);
+      await expectHttpStatus(
+        describeWorkspaceSiteToolReadiness(
+          f.deps,
+          targetAuthorization(),
+          {
+            siteArtifactId: artifactId,
+            siteVersionId: crypto.randomUUID(),
+            targets: [{ identity: canonical }],
+          },
+          targetOptions({
+            readSiteVersion: async () =>
+              ({
+                status: "active",
+                version: { id: versionId, requestedTools: [canonical] },
+              }) as never,
+          }),
+        ),
+        403,
+      );
+    } finally {
+      f.close();
+    }
+  });
+
+  test("a blocked call answers tool_blocked; nothing reaches the provider", async () => {
+    const f = createFixture();
+    try {
+      f.state.connections = [f.personal, f.foreign];
+      f.state.policies = [policy(f.personal.id, "block")];
+      const error = await invokeWorkspaceToolTarget(
+        f.deps,
+        targetAuthorization(),
+        {
+          ...site,
+          target: { identity: canonical },
+          operationId: crypto.randomUUID(),
+          arguments: {},
+        },
+        targetOptions({ readSiteVersion: siteVersion([canonical]) }),
+      ).then(
+        () => null,
+        (caught: unknown) => caught as { status?: number; message?: string; details?: unknown },
+      );
+      expect(error).toMatchObject({
+        status: 403,
+        message: "tool_blocked",
+        retryable: false,
+        outcomeUnknown: false,
+        details: { code: "tool_blocked" },
+      });
+      expect(f.grafana.calls).toHaveLength(0);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("an unreachable server is a retryable 503 on every gateway path, never a 500 or a missing tool", async () => {
+    const f = createFixture();
+    try {
+      f.state.connections = [f.personal, f.foreign];
+      const route = f.identity(f.personal);
+      // Prepare the legacy catalog while the server still answers.
+      const catalog = await attestedCatalog(f, createWorkspaceToolGatewayCatalogAttestations());
+      f.grafana.close();
+      const unreachable = {
+        status: 503,
+        retryable: true,
+        outcomeUnknown: false,
+        details: { code: "tool_server_unreachable" },
+      };
+      const failure = (promise: Promise<unknown>) =>
+        promise.then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+      expect(
+        await failure(
+          invokeWorkspaceToolTarget(
+            f.deps,
+            targetAuthorization(),
+            {
+              ...site,
+              target: { identity: canonical },
+              operationId: crypto.randomUUID(),
+              arguments: {},
+            },
+            targetOptions({ readSiteVersion: siteVersion([canonical]) }),
+          ),
+        ),
+      ).toMatchObject(unreachable);
+      expect(
+        await failure(
+          resolveWorkspaceToolTarget(
+            f.deps,
+            targetAuthorization(),
+            { target: { identity: route } },
+            targetOptions(),
+          ),
+        ),
+      ).toMatchObject(unreachable);
+      expect(
+        await failure(
+          call(f, undefined, { identity: route, arguments: {}, catalogDigest: catalog.digest }),
+        ),
+      ).toMatchObject(unreachable);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("after admission only the transport's own refused request is not-sent; other connection errors stay unknown", async () => {
+    const f = createFixture();
+    try {
+      f.state.connections = [f.personal, f.foreign];
+      // A database refusing a connection inside the call, and a read on an
+      // already-open socket: both carry not-sent-looking codes, neither proves
+      // the provider received nothing.
+      const thrown = [
+        Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), {
+          code: "ECONNREFUSED",
+          syscall: "connect",
+          port: 5432,
+        }),
+        Object.assign(new TypeError("fetch failed"), {
+          cause: { code: "EHOSTUNREACH", syscall: "read" },
+        }),
+      ];
+      let executed = 0;
+      const invoke = (options: TargetGatewayOptions) =>
+        invokeWorkspaceToolTarget(
+          f.deps,
+          targetAuthorization(),
+          {
+            ...site,
+            target: { identity: canonical },
+            operationId: crypto.randomUUID(),
+            arguments: {},
+          },
+          options,
+        ).then(
+          () => null,
+          (reason: unknown) => reason,
+        );
+      /** The real preparation, with the admitted call's execution replaced. */
+      const executing = (run: (send: () => Promise<unknown>) => Promise<unknown>) =>
+        targetOptions({
+          readSiteVersion: siteVersion([canonical]),
+          prepare: async (deps, authorization, options = {}) => {
+            const prepared = await prepareWorkspaceToolGateway(deps, authorization, options);
+            const prepareCall = prepared.toolGateway.prepareCall.bind(prepared.toolGateway);
+            return {
+              ...prepared,
+              toolGateway: {
+                ...prepared.toolGateway,
+                prepareCall: async (...args: Parameters<typeof prepareCall>) => {
+                  const admitted = await prepareCall(...args);
+                  return {
+                    ...admitted,
+                    execute: async () => {
+                      executed++;
+                      return (await run(() => admitted.execute())) as never;
+                    },
+                  };
+                },
+              } as typeof prepared.toolGateway,
+            };
+          },
+        });
+      for (const error of thrown) {
+        expect(
+          await invoke(
+            executing(async () => {
+              throw error;
+            }),
+          ),
+        ).toMatchObject({
+          status: 502,
+          retryable: false,
+          outcomeUnknown: true,
+          details: { code: "tool_outcome_unknown" },
+        });
+      }
+      expect(executed).toBe(2);
+      // The server goes away after the call was admitted: the transport's own
+      // refused request is the only proof that nothing was sent.
+      expect(
+        await invoke(
+          executing(async (send) => {
+            f.grafana.close();
+            return await send();
+          }),
+        ),
+      ).toMatchObject({
+        status: 503,
+        retryable: true,
+        outcomeUnknown: false,
+        details: { code: "tool_server_unreachable" },
+      });
+      expect(executed).toBe(3);
+    } finally {
+      f.close();
+    }
+  });
+
+  test("reset removes only this person's choices on this Site, and only for a person", async () => {
+    const f = createFixture();
+    try {
+      const cleared: unknown[] = [];
+      const options = targetOptions({
+        readSiteVersion: siteVersion([canonical]),
+        clearAllowances: async (_db, key) => {
+          cleared.push(key);
+          return 2;
+        },
+      });
+      expect(
+        await resetWorkspaceSiteToolAllowances(f.deps, targetAuthorization(), site, options),
+      ).toEqual({ version: 1, removed: 2 });
+      expect(cleared).toEqual([{ workspaceId, subjectId, siteId: artifactId }]);
+      // Without a person in an Opengeni frame there is nothing of theirs to reset.
+      const service = targetAuthorization();
+      service.canonicalManagedHumanSession = false;
+      await expectHttpStatus(resetWorkspaceSiteToolAllowances(f.deps, service, site, options), 403);
+      // A Site the viewer can no longer see is refused before anything is removed.
+      await expectHttpStatus(
+        resetWorkspaceSiteToolAllowances(f.deps, targetAuthorization(), site, {
+          ...options,
+          readSiteVersion: async () => {
+            throw new (dbModule.WorkspaceArtifactNotFoundError as unknown as new () => Error)();
+          },
+        }),
+        403,
+      );
+      expect(cleared).toHaveLength(1);
     } finally {
       f.close();
     }

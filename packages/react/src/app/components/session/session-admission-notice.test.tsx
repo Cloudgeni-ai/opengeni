@@ -635,7 +635,7 @@ describe("waiting updates from other people's work", () => {
       machineAccess: access(true, [{ name: "Sam", isYou: false, results: 3 }]),
       onContinueWaitingWork: onContinue,
     });
-    expect(container.textContent).toContain("3 updates from Sam’s agents are waiting for you");
+    expect(container.textContent).toContain("3\u00a0updates from Sam’s agents are waiting for you");
     expect(container.textContent).toContain("your personal machine “Alex Mac”");
     expect(container.textContent).not.toContain("Permission needed");
     expect(container.querySelectorAll("[role=alert]")).toHaveLength(0);
@@ -677,7 +677,7 @@ describe("waiting updates from other people's work", () => {
       machineAccess: access(false, [{ name: "Sam", isYou: true, results: 2 }]),
       onContinueWaitingWork: async () => {},
     });
-    expect(container.textContent).toContain("2 updates from your agents are waiting for Alex");
+    expect(container.textContent).toContain("2\u00a0updates from your agents are waiting for Alex");
     expect(container.textContent).toContain("Alex can continue with them from this chat");
     // They act from the composer's notice; nothing here they cannot do.
     expect(container.querySelectorAll("button")).toHaveLength(0);
@@ -691,7 +691,7 @@ describe("waiting updates from other people's work", () => {
       ]),
     });
     expect(container.textContent).toContain(
-      "2 updates from Sam and Kim’s agents are waiting for Alex",
+      "2\u00a0updates from Sam and Kim’s agents are waiting for Alex",
     );
     expect(container.textContent).toContain("Only Alex can let the agent continue with them");
   });
@@ -725,7 +725,7 @@ describe("messages other people sent to a chat on a personal machine", () => {
       session: unblocked,
       machineAccess: access(true, [{ name: "Sam", isYou: false, messages: 2 }]),
     });
-    expect(container.textContent).toContain("2 messages from Sam are waiting for you");
+    expect(container.textContent).toContain("2\u00a0messages from Sam are waiting for you");
     expect(container.textContent).toContain("your personal machine “Alex Mac”");
     expect(container.textContent).toContain("Your next message brings them to the agent");
     expect(container.textContent).not.toContain("Permission needed");
@@ -755,7 +755,7 @@ describe("messages other people sent to a chat on a personal machine", () => {
       ]),
     });
     expect(container.textContent).toContain(
-      "2 messages from Sam and another member are waiting for Alex",
+      "2\u00a0messages from Sam and another member are waiting for Alex",
     );
     expect(container.textContent).toContain("Alex’s next message brings them to the agent");
   });

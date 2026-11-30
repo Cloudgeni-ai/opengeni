@@ -19,13 +19,20 @@ import { publishDurableSessionEvents } from "../session-event-fanout";
 import {
   warnRetainedProcessProofFailure,
   warnRetainedProcessObservationFailure,
+  warnRetainedProcessSettlementFailure,
+  warnSandboxDrainFailure,
 } from "../retained-process-diagnostics";
 import { retainedProcessDeadlineRetryMs } from "../retained-process-retry";
 
 import { createHash, randomUUID } from "node:crypto";
 import { requestRetainedProcessDeadlineCancellation } from "@opengeni/db/retained-provider-commands";
 import type { ProviderCommandPersistence, ProviderCommandSession } from "@opengeni/runtime";
-import { isProviderCommandObservationUnavailableError } from "@opengeni/runtime";
+import {
+  isProviderCommandObservationUnavailableError,
+  isTurnShellMarkerPath,
+  processGroupStopCommand,
+  PROCESS_GROUP_STOP_EXIT,
+} from "@opengeni/runtime";
 import { ApplicationFailure, Context } from "@temporalio/activity";
 import { OpLostReason, OpState, type OpStatus } from "@opengeni/agent-proto";
 import {
@@ -38,7 +45,6 @@ import {
   bindRetainedProcessProviderIdentity,
   claimWorkspaceArchiveCapture,
   computeSandboxNamed,
-  coldSandboxesOfArchivedChatsAvailable,
   endComputeGroupOfArchivedChats,
   forgetColdSandboxOfArchivedChats,
   listColdSandboxesOfArchivedChats,
@@ -61,7 +67,9 @@ import {
   deferRetainedProcessReconciliation,
   forceDrainOverLimitViewerOnlyBoxes,
   listCreditBalancesByAccount,
-  summarizeQueuedTurnsByHold,
+  checkCreditLedgerAccountTotals,
+  checkSessionTurnCreditTotals,
+  summarizeTurnHolds,
   countActiveUsers,
   readCreditGrantTotals,
   readManagedAuthNewSignupsSwitch,
@@ -70,6 +78,8 @@ import {
   listLiveModalSandboxLeaseAttributions,
   listPendingModalProviderCreates,
   claimModalProviderCreateRecovery,
+  modalProviderCreateOutlivedProvider,
+  settleExpiredModalProviderCreate,
   recordRecoveredModalProviderCreate,
   markWarmBillingStopCutoff,
   listMeterableWarmLeases,
@@ -115,6 +125,7 @@ import {
   claimConnectedMachineSessionBackgroundCommands,
   deferConnectedMachineBackgroundCommandReconciliation,
   connectedCommandReconciliationRetryMs,
+  getStoppingManagedCommandProcessGroupMarker,
   recordConnectedCommandOutputConsumption,
   settleConnectedCommandOutputReleaseClaim,
   settleConnectedCommandOutputRetry,
@@ -229,13 +240,23 @@ import { CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES } from "../concurrency";
 import { browserCheckpointPrerequisites } from "./browser-deadline-checkpoint";
 import { assertSandboxDrainInputTiming, sandboxDrainTiming } from "../sandbox-reaper-timeout";
 import type { ControlActivityServices as ActivityServices } from "./types";
+import { boundViewerOnlyWarmBoxes } from "./sandbox-viewer-only-bounds";
+import {
+  boundComputeBoundedWarmBoxes,
+  drainClosedComputeOrganizations,
+  observeUnpaidSandboxFleet,
+} from "./sandbox-compute-bounds";
 import { reconcilePendingParentSystemUpdates } from "./parent-wake";
 import {
   recordActiveUserGauges,
   recordCreditBalanceGauges,
+  recordCreditLedgerTotalsCheck,
+  recordSessionTurnCreditTotalsCheck,
+  sampleAccountIds,
   recordCreditGrantGauges,
   recordCreditMicros,
   recordExpiredDrainingSandboxLeaseGauges,
+  recordModalProviderCreateRecovery,
   recordSandboxDrainCaptureFailure,
   recordSandboxDrainCaptureFallback,
   recordSandboxWorkspaceSnapshotSize,
@@ -256,11 +277,13 @@ import {
   recordSandboxCommandContainment,
   recordSandboxIdleInteractionRelease,
   recordSandboxProviderMissingBeforeCapture,
+  recordSandboxProviderGoneAfterSave,
   recordSandboxDockerWorkspaceRelease,
   recordSandboxRecoveryObservationGauges,
   recordSandboxRotationBacklogGauges,
   recordSandboxCheckpointStalenessGauges,
   recordQueuedTurnHoldGauges,
+  recordCapacityWaitingTurnGauges,
   recordTurnsQueuedGauge,
   recordVerifiedSignupTrialDeploymentFlagGauge,
   recordManagedAuthNewSignupsSwitchGauge,
@@ -336,6 +359,15 @@ export type PersistArchiveFn = (
   archiveRevision?: string | null;
 }>;
 
+/** An earlier drain attempt already stamped the durable warm-billing stop
+ * cutoff (immediately before its provider stop request). */
+function leaseHasWarmBillingStopCutoff(lease: { resumeState?: unknown }): boolean {
+  const billing = (lease.resumeState as { opengeniWarmBilling?: { stopChargeAt?: unknown } } | null)
+    ?.opengeniWarmBilling;
+  const cutoff = billing?.stopChargeAt;
+  return typeof cutoff === "string" && Number.isFinite(Date.parse(cutoff));
+}
+
 export type ProviderTerminationOutcome = {
   /** false means an epoch/refcount CAS proved the box was re-armed, so it was
    *  deliberately left running and the cold commit must not execute. */
@@ -343,6 +375,12 @@ export type ProviderTerminationOutcome = {
   /** True only when a definitive provider NotFound proved the cloud box had
    *  already vanished before this drain could capture its workspace. */
   providerMissingBeforeCapture: boolean;
+  /** A definitive provider NotFound proved the box was already gone before
+   *  this drain stopped it, after its workspace was published (or discarded)
+   *  by an earlier attempt. Not a workspace loss. Nothing is stopped and no
+   *  new stop cutoff is stamped: an earlier attempt's cutoff still bounds the
+   *  final charge, and without one nothing after the last meter tick is charged. */
+  providerGoneBeforeStop?: boolean;
   /** The drain stopped the box itself after its snapshots kept failing, so
    *  the box's changes since its last save are lost (reported, with
    *  `providerMissingBeforeCapture`, as a loss before capture). */
@@ -469,6 +507,8 @@ export type RetainedProcessProbeFn = (
   ) => Promise<void>,
   providerPersistence?: ProviderCommandPersistence,
   drainBudget?: RetainedProcessDrainBudget,
+  /** Persisted turn shell marker of an unsupervised stopping command. */
+  processGroupMarker?: string | null,
 ) => Promise<RetainedProcessProbeResult>;
 
 /** Shared wall-clock bound on output draining within one reconciliation sweep. */
@@ -489,6 +529,12 @@ export const RETAINED_PROCESS_PROVIDER_PROBE_TIMEOUT_MS = 5_000;
  * escalation plus a margin. */
 export const RETAINED_PROCESS_STOP_SETTLE_WAIT_MS =
   SUPERVISED_STOP_KILL_AFTER_SECONDS * 1_000 + 2_000;
+/** TERM grace before KILL when the reconciler stops an unsupervised command's
+ * process group: the same as a supervised stop. The reconciler runs outside
+ * the in-turn control budget, which keeps its own grace short. */
+export const RETAINED_PROCESS_GROUP_TERM_GRACE_MS = SUPERVISED_STOP_KILL_AFTER_SECONDS * 1_000;
+/** Room for that grace, the KILL polls and the exec round trip. */
+const RETAINED_PROCESS_GROUP_STOP_YIELD_MS = RETAINED_PROCESS_GROUP_TERM_GRACE_MS + 3_000;
 /** Bounds on reading a command's output backlog: per claim, and across one
  * reconciliation sweep so the reaper activity stays well inside its timeout.
  * Each read returns up to one provider page per stream. */
@@ -1005,6 +1051,11 @@ export function createSandboxLeaseActivities(
       });
       recordSandboxDeadlineRotationsRequested(observability, rotationsRequested);
 
+      // Organizations review just held or denied: drain their boxes now so
+      // the inventory below dispatches them in this sweep. Bounded, and a
+      // failure leaves them to the maintenance pass.
+      await drainClosedComputeOrganizationsBounded({ db, settings, observability });
+
       // Keep the remaining dispatch-critical path to one bounded DB inventory.
       // Billing, reconciliation, provider-orphan cleanup, artifact GC, and gauges
       // run only after every drainable box has its own durable child.
@@ -1247,7 +1298,12 @@ export function createSandboxLeaseActivities(
             details,
           );
         } else {
-          observability.warn("sandbox reaper: per-sandbox drain failed", details);
+          warnSandboxDrainFailure(observability, error, {
+            workspaceId: row.workspaceId,
+            sandboxGroupId: row.sandboxGroupId,
+            leaseEpoch: row.leaseEpoch,
+            backend: details.backend,
+          });
         }
         // Turns waiting on the replacement of a box that could not start
         // programs stop with clear copy instead of waiting on saves that keep
@@ -1412,6 +1468,57 @@ export function createSandboxLeaseActivities(
         forceDrainWorkspaceIds,
         observability,
       );
+
+      // Boxes kept warm only by open session pages: drain the idle ones and
+      // hold each workspace and organization to its viewer-only box limits.
+      // Drained boxes get their provider child on a following sweep, as any
+      // other drain.
+      try {
+        const bounds = await boundViewerOnlyWarmBoxes(
+          { db, settings, observability },
+          meterResult.leases,
+          { concurrency: SANDBOX_MAINTENANCE_ITEM_CONCURRENCY },
+        );
+        forceDrained +=
+          bounds.drained.viewer_idle +
+          bounds.drained.viewer_workspace_limit +
+          bounds.drained.viewer_organization_limit;
+      } catch (error) {
+        observability.warn("sandbox reaper: viewer-only box bounds failed", {
+          error: errorMessage(error),
+        });
+      }
+
+      // The plan's free-compute bounds over every holder kind: a closed plan,
+      // a spent daily box-time budget, or (idleDrainAllHolders) a box no turn
+      // holds that nobody used for the idle window, or a box of a young
+      // unpaid organization that never started a turn (youngTurnlessBoxSeconds).
+      try {
+        const bounds = await boundComputeBoundedWarmBoxes(
+          { db, settings, observability },
+          meterResult.leases,
+          { concurrency: SANDBOX_MAINTENANCE_ITEM_CONCURRENCY },
+        );
+        forceDrained +=
+          bounds.drained.compute_closed +
+          bounds.drained.compute_daily_budget +
+          bounds.drained.compute_card_required +
+          bounds.drained.compute_idle +
+          bounds.drained.compute_turnless;
+      } catch (error) {
+        observability.warn("sandbox reaper: compute bounds failed", {
+          error: errorMessage(error),
+        });
+      }
+      // The unpaid fleet's pressure and box time (fleet limits), recorded for
+      // alerting; admission enforces them.
+      try {
+        await observeUnpaidSandboxFleet({ db, settings, observability });
+      } catch (error) {
+        observability.warn("sandbox reaper: unpaid fleet observation failed", {
+          error: errorMessage(error),
+        });
+      }
 
       // Terminal-owner process reconciliation is ancillary to lease dispatch.
       // Exact provider proof is durably checkpointed before settlement; every
@@ -1658,6 +1765,37 @@ const CHECKPOINT_TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const CHECKPOINT_TOMBSTONE_PRUNE_LIMIT = 500;
 const SANDBOX_MAINTENANCE_ITEM_CONCURRENCY = 8;
 
+/** The sweep's closed-organization drain may take this long before the
+ * inventory goes on without waiting for it (its drains still land). */
+export const SANDBOX_CLOSED_COMPUTE_DRAIN_BUDGET_MS = 15_000;
+
+async function drainClosedComputeOrganizationsBounded(
+  services: Parameters<typeof drainClosedComputeOrganizations>[0],
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pass = (async () => {
+    const leases = await listMeterableWarmLeases(services.db);
+    return await drainClosedComputeOrganizations(services, leases, {
+      concurrency: SANDBOX_MAINTENANCE_ITEM_CONCURRENCY,
+    });
+  })().catch((error: unknown) => {
+    services.observability.warn("sandbox reaper: closed compute drain failed", {
+      error: errorMessage(error),
+    });
+    return null;
+  });
+  try {
+    await Promise.race([
+      pass,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SANDBOX_CLOSED_COMPUTE_DRAIN_BUDGET_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 type ConnectedCommandReconciliationOutcome =
   | "claim_failed"
   | "provider_running"
@@ -1787,7 +1925,6 @@ export async function forgetColdSandboxesOfArchivedChats(
   options: { budgetMs?: number; pageSize?: number; now?: () => number } = {},
 ): Promise<{ examined: number; forgotten: number; failed: number }> {
   const result = { examined: 0, forgotten: 0, failed: 0 };
-  if (!(await coldSandboxesOfArchivedChatsAvailable(db))) return result;
   const now = options.now ?? Date.now;
   const deadline = now() + (options.budgetMs ?? ARCHIVED_CHAT_SANDBOX_SWEEP_BUDGET_MS);
   const pageSize = options.pageSize ?? ARCHIVED_CHAT_SANDBOX_SWEEP_PAGE;
@@ -2517,7 +2654,9 @@ export async function releaseClaimedConnectedCommandOutput(
       !(await settleConnectedCommandOutputReleaseClaim(db, {
         claim,
         outcome,
-        retryAfterMs: outcome === "published" ? settings.sandboxLeaseReaperPeriodMs : 0,
+        // A published final ACK is confirmed by a later look at the runner;
+        // one that keeps finding the op retained backs off like a failure.
+        retryAfterMs: outcome === "published" ? connectedOutputRetryMs(settings, claim) : 0,
       }))
     )
       throw new Error("Connected command output release no longer owns its exact claim");
@@ -3107,6 +3246,25 @@ async function reconcileTerminalRetainedProcesses(
               );
               supervisionMetric("cancellation_intent");
             }
+            // An unsupervised stopping command has no supervisor to cancel
+            // through. Its persisted wrapper marker lets the cancelling probe
+            // signal its process group, instead of only waiting for an exit
+            // that a command ignoring INT/TERM may never make.
+            const processGroupMarker =
+              !supervised && claim.ownerState === "background_stopping"
+                ? await getStoppingManagedCommandProcessGroupMarker(db, {
+                    accountId: process.accountId,
+                    workspaceId: process.workspaceId,
+                    sessionId: process.sessionId,
+                    retainedProcessId: process.id,
+                  }).catch((error: unknown) => {
+                    observability.warn(
+                      "sandbox reaper: stopping command process-group marker unavailable",
+                      { processId: process.id, error: errorMessage(error) },
+                    );
+                    return null;
+                  })
+                : null;
             const legacyDeadlineStop =
               lease!.rotationReason === "provider_deadline" &&
               !supervised &&
@@ -3143,6 +3301,7 @@ async function reconcileTerminalRetainedProcesses(
               },
               commandPersistence,
               drainBudget,
+              processGroupMarker,
             ).then(
               (value) => ({ ok: true as const, value }),
               (error: unknown) => ({ ok: false as const, error }),
@@ -3361,10 +3520,7 @@ async function reconcileTerminalRetainedProcesses(
       recordRetainedProcessReconciliation(observability, `settled_${proof.outcome}`);
     } catch (error) {
       recordRetainedProcessReconciliation(observability, "settlement_failed");
-      observability.warn("sandbox reaper: retained-process settlement failed", {
-        processId: process.id,
-        error: errorMessage(error),
-      });
+      warnRetainedProcessSettlementFailure(observability, error, process);
       await deferRetainedProcessClaim(
         db,
         settings,
@@ -3484,6 +3640,12 @@ type RetainedProcessProbeClient = {
 
 type RetainedProcessProbeSession = ProviderCommandSession & {
   acknowledgeCommandOutput?: (result: string) => Promise<void>;
+  execCommand?: (args: {
+    cmd: string;
+    tty?: boolean;
+    yieldTimeMs?: number;
+    maxOutputTokens?: number;
+  }) => Promise<unknown>;
   writeStdin?: (args: {
     sessionId: number;
     chars: string;
@@ -3614,6 +3776,7 @@ export async function probeRetainedProcessAtProvider(
   ) => Promise<void>,
   providerPersistence?: ProviderCommandPersistence,
   drainBudget?: RetainedProcessDrainBudget,
+  processGroupMarker?: string | null,
 ): Promise<RetainedProcessProbeResult> {
   if (
     lease.id !== process.leaseId ||
@@ -3798,21 +3961,13 @@ export async function probeRetainedProcessAtProvider(
 
   let result: unknown;
   try {
-    const supervisedCancelled =
-      mode === "cancel" || lease.rotationReason === "provider_deadline"
-        ? ((await session.cancelSupervisedCommand?.(
-            process.providerSessionId,
-            lease.rotationReason === "provider_deadline" ? "provider_deadline" : "explicit_stop",
-          )) ?? false)
-        : false;
-    // A stopped command takes up to the supervisor's KILL escalation to exit.
-    // Wait for it here, within the sweep's budget, so the stop settles now
-    // instead of after a backoff; the read returns as soon as it exits.
-    const readWaitMs =
-      supervisedCancelled &&
-      Date.now() + RETAINED_PROCESS_STOP_SETTLE_WAIT_MS < (drainBudget?.until ?? Infinity)
-        ? RETAINED_PROCESS_STOP_SETTLE_WAIT_MS
-        : 1_000;
+    const { supervisedCancelled, readWaitMs } = await stopRetainedProcessBeforeRead(session, {
+      mode,
+      providerSessionId: process.providerSessionId,
+      providerDeadline: lease.rotationReason === "provider_deadline",
+      processGroupMarker: processGroupMarker ?? null,
+      budgetUntil: drainBudget?.until ?? Infinity,
+    });
     result = await withRetainedProcessProbeTimeout(
       session.writeStdin({
         sessionId: process.providerSessionId,
@@ -3919,6 +4074,85 @@ export async function probeRetainedProcessAtProvider(
   return observation;
 }
 
+/**
+ * The stop a probe makes before its provider read, and how long that read may
+ * wait for the stopped command to exit. A supervised command is cancelled
+ * through its supervisor. An unsupervised one has no supervisor, and a non-PTY
+ * command no provider signal, so in `cancel` mode its process group is stopped
+ * in the box through the wrapper's persisted marker. Either stop is best
+ * effort: the following read remains the only exit proof.
+ */
+export async function stopRetainedProcessBeforeRead(
+  session: Pick<RetainedProcessProbeSession, "cancelSupervisedCommand" | "execCommand">,
+  input: {
+    mode: "observe" | "cancel";
+    providerSessionId: number;
+    providerDeadline: boolean;
+    processGroupMarker: string | null;
+    budgetUntil: number;
+  },
+): Promise<{ supervisedCancelled: boolean; groupStopped: boolean; readWaitMs: number }> {
+  const supervisedCancelled =
+    input.mode === "cancel" || input.providerDeadline
+      ? ((await session.cancelSupervisedCommand?.(
+          input.providerSessionId,
+          input.providerDeadline ? "provider_deadline" : "explicit_stop",
+        )) ?? false)
+      : false;
+  // The group stop can take its whole yield; skip it when that would overrun
+  // the sweep's budget. The command stays stopping and the next sweep retries.
+  const groupStopped =
+    input.mode === "cancel" &&
+    !supervisedCancelled &&
+    input.processGroupMarker &&
+    Date.now() + RETAINED_PROCESS_GROUP_STOP_YIELD_MS < input.budgetUntil
+      ? await stopRetainedProcessGroup(session, input.processGroupMarker)
+      : false;
+  // A stopped command takes up to the supervisor's KILL escalation to exit.
+  // Wait for it here, within the sweep's budget, so the stop settles now
+  // instead of after a backoff; the read returns as soon as it exits.
+  const readWaitMs =
+    (supervisedCancelled || groupStopped) &&
+    Date.now() + RETAINED_PROCESS_STOP_SETTLE_WAIT_MS < input.budgetUntil
+      ? RETAINED_PROCESS_STOP_SETTLE_WAIT_MS
+      : 1_000;
+  return { supervisedCancelled, groupStopped, readWaitMs };
+}
+
+/**
+ * Run the turn shell's token/PGID-guarded TERM/KILL helper for an unsupervised
+ * command's process group, as a separate exec on the same box, with the same
+ * TERM grace as a supervised stop. True only when the helper proves the group
+ * absent (exit 0). A missing marker (the wrapper already exited, or never
+ * recorded its group) is not a stop. Never exit proof: a malformed marker, a
+ * missing exec surface, a timeout or any failure returns false, and the
+ * caller's provider read still decides settlement.
+ */
+export async function stopRetainedProcessGroup(
+  session: Pick<RetainedProcessProbeSession, "execCommand">,
+  processGroupMarker: string,
+): Promise<boolean> {
+  if (!isTurnShellMarkerPath(processGroupMarker) || typeof session.execCommand !== "function")
+    return false;
+  try {
+    const result = await withRetainedProcessProbeTimeout(
+      session.execCommand({
+        cmd: processGroupStopCommand(processGroupMarker, {
+          termGraceMs: RETAINED_PROCESS_GROUP_TERM_GRACE_MS,
+        }),
+        tty: false,
+        yieldTimeMs: RETAINED_PROCESS_GROUP_STOP_YIELD_MS,
+        maxOutputTokens: 128,
+      }),
+      RETAINED_PROCESS_GROUP_STOP_YIELD_MS,
+    );
+    const exitCode = typeof result === "string" ? parseExecBannerExitCode(result) : null;
+    return exitCode === PROCESS_GROUP_STOP_EXIT.stopped;
+  } catch {
+    return false;
+  }
+}
+
 /** Classify only exact SDK control banners. Arbitrary output, malformed text,
  * and a running marker are observations to retry; none is physical exit proof. */
 export function classifyRetainedProcessPollResult(
@@ -3966,7 +4200,11 @@ async function accrueWarmTick(
   db: ActivityServices["db"],
   settings: ActivityServices["settings"],
   observability: ActivityServices["observability"],
-): Promise<{ accrued: number; workspaceIds: Set<string> }> {
+): Promise<{
+  accrued: number;
+  workspaceIds: Set<string>;
+  leases: MeterableWarmLease[];
+}> {
   const workspaceIds = new Set<string>();
   let accrued = 0;
   let leases: MeterableWarmLease[] = [];
@@ -3976,7 +4214,7 @@ async function accrueWarmTick(
     observability.warn("sandbox reaper: warm-lease read failed", {
       error: errorMessage(error),
     });
-    return { accrued, workspaceIds };
+    return { accrued, workspaceIds, leases };
   }
   for (const lease of leases) {
     workspaceIds.add(lease.workspaceId);
@@ -4010,7 +4248,7 @@ async function accrueWarmTick(
       });
     }
   });
-  return { accrued, workspaceIds };
+  return { accrued, workspaceIds, leases };
 }
 
 /**
@@ -4079,7 +4317,11 @@ async function refreshQueueLeaseAndCreditGauges(
     })(),
     (async () => {
       try {
-        recordQueuedTurnHoldGauges(observability, await summarizeQueuedTurnsByHold(db));
+        // One summary: the queued-turn hold split and the turns parked
+        // waiting for subscription capacity (1485).
+        const holds = await summarizeTurnHolds(db);
+        recordQueuedTurnHoldGauges(observability, holds.queued);
+        recordCapacityWaitingTurnGauges(observability, holds.capacityWaiting);
       } catch (error) {
         observability.warn("sandbox reaper: queued-turn hold gauge refresh failed", {
           error: error instanceof Error ? error.message : String(error),
@@ -4177,10 +4419,39 @@ async function refreshQueueLeaseAndCreditGauges(
         ]
       : []),
     (async () => {
+      let accountIds: string[] = [];
       try {
-        recordCreditBalanceGauges(observability, await listCreditBalancesByAccount(db));
+        const balances = await listCreditBalancesByAccount(db);
+        recordCreditBalanceGauges(observability, balances);
+        accountIds = balances.map((balance) => balance.accountId);
       } catch (error) {
         observability.warn("sandbox reaper: credit-balance gauge refresh failed", {
+          error: errorMessage(error),
+        });
+      }
+      if (accountIds.length === 0) return;
+      try {
+        // A few random accounts per refresh: their kept ledger totals against
+        // a recount, so drift shows up without reading the whole ledger.
+        recordCreditLedgerTotalsCheck(
+          observability,
+          await checkCreditLedgerAccountTotals(db, sampleAccountIds(accountIds, 8)),
+        );
+      } catch (error) {
+        observability.warn("sandbox reaper: credit ledger totals check failed", {
+          error: errorMessage(error),
+        });
+      }
+      try {
+        // Likewise one bounded turn of a few random accounts: its kept turn
+        // credit totals against the terminal trigger's full sum.
+        recordSessionTurnCreditTotalsCheck(
+          observability,
+          await checkSessionTurnCreditTotals(db, sampleAccountIds(accountIds, 4)),
+        );
+      } catch (error) {
+        recordSessionTurnCreditTotalsCheck(observability, null);
+        observability.warn("sandbox reaper: session turn credit totals check failed", {
           error: errorMessage(error),
         });
       }
@@ -4311,9 +4582,27 @@ export async function reconcileModalProviderCreates(
       const identity = { ...candidate, accountId };
       const attempt = await claimModalProviderCreateRecovery(db, identity);
       if (!attempt) return;
+      // Past the provider's maximum sandbox lifetime nothing from this create
+      // can be running, so there is nothing left to discover.
+      if (modalProviderCreateOutlivedProvider(attempt)) {
+        const settled = await settleExpiredModalProviderCreate(db, { ...identity, attempt });
+        if (settled) {
+          recordModalProviderCreateRecovery(observability, "settled_expired");
+          observability.warn(
+            "sandbox reaper: settled a Modal create whose outcome stayed unknown past the provider's maximum sandbox lifetime",
+            { ...candidate, operationId: attempt.operationId, startedAt: attempt.startedAt },
+          );
+        }
+        return;
+      }
       const instanceId = await discover(settings, attempt);
-      if (!instanceId) return; // Absence never settles an unknown dispatch.
+      if (!instanceId) {
+        // Absence never settles an unknown dispatch; only the lifetime above does.
+        recordModalProviderCreateRecovery(observability, "unresolved");
+        return;
+      }
       if (await recordRecoveredModalProviderCreate(db, { ...identity, attempt, instanceId })) {
+        recordModalProviderCreateRecovery(observability, "recovered");
         observability.info("sandbox reaper: recovered Modal create receipt", {
           ...candidate,
           operationId: attempt.operationId,
@@ -4321,6 +4610,7 @@ export async function reconcileModalProviderCreates(
         });
       }
     } catch (error) {
+      recordModalProviderCreateRecovery(observability, "unresolved");
       observability.warn("sandbox reaper: Modal create remains fenced pending discovery", {
         ...candidate,
         error: errorMessage(error),
@@ -5269,12 +5559,21 @@ async function terminateDrainableBox(
   // finish their usage at logical detach without touching customer compute.
   // A managed instance that was stopped without its callback must fail closed.
   // A box the drain stopped itself after failed saves ran until that stop.
+  // A box already gone before an attempt resuming a published (or discarded)
+  // teardown was never stopped by it. An earlier attempt usually stamped the
+  // stop cutoff right before its unconfirmed stop: charge up to that cutoff,
+  // like any stop. Without one, like a loss before capture, its unknown end is
+  // not charged. Requiring this attempt's own cutoff threw on every reaper
+  // tick and kept the lease draining for good.
+  const providerGoneBeforeStop =
+    typeof termination !== "boolean" && termination.providerGoneBeforeStop === true;
+  const goneWithRecordedCutoff = providerGoneBeforeStop && leaseHasWarmBillingStopCutoff(lease);
   const providerMissingDuringStop =
     providerMissingBeforeCapture ||
     (typeof termination !== "boolean" &&
-      termination.providerMissingBeforeCapture &&
-      !captureAbandoned);
-  if (!stopCutoffMarked && !providerMissingDuringStop) {
+      ((termination.providerMissingBeforeCapture && !captureAbandoned) ||
+        (providerGoneBeforeStop && !goneWithRecordedCutoff)));
+  if (!stopCutoffMarked && !providerMissingDuringStop && !goneWithRecordedCutoff) {
     if (managedProvider && lease.instanceId) {
       throw new Error("managed sandbox stopped without a warm usage cutoff");
     }
@@ -5391,6 +5690,9 @@ async function terminateDrainableBox(
     { onError: wakeSignalWarning(observability, "contained command") },
   );
   if (wentCold) {
+    if (providerGoneBeforeStop) {
+      recordSandboxProviderGoneAfterSave(observability, backend);
+    }
     // Only the exact successful cold commit counts provider loss. A missing
     // probe, a stale capture, a failed commit, or a retried child is not another
     // observed loss. Keep this outside the best-effort session event writer.
@@ -5831,12 +6133,21 @@ export async function terminateProviderBox(
     }
   } catch (error) {
     if (isProviderSandboxNotFoundError(client.backendId, error)) {
-      observability.info("sandbox reaper: drainable box already gone before workspace capture", {
+      if (captureDisposition === "capture_required") {
+        observability.info("sandbox reaper: drainable box already gone before workspace capture", {
+          ...logIdentity,
+        });
+        return { terminated: true, providerMissingBeforeCapture: true };
+      }
+      // A published (or discarded) workspace is not lost with its box.
+      observability.info("sandbox reaper: drainable box already gone after its workspace save", {
         ...logIdentity,
+        captureDisposition,
       });
       return {
         terminated: true,
-        providerMissingBeforeCapture: captureDisposition === "capture_required",
+        providerMissingBeforeCapture: false,
+        providerGoneBeforeStop: true,
       };
     }
     // Re-throw a non-NotFound resume failure so the caller SKIPS (the lease stays

@@ -1,3 +1,4 @@
+import { heedeoSignupToken } from "@/lib/heedeo";
 import { teamsAuthReturnPath } from "@/lib/teams-connect";
 import type { ChatClient } from "@opengeni/sdk";
 // The console primarily uses `@opengeni/sdk`. Bootstrap, managed-session,
@@ -9,7 +10,11 @@ import {
   OPENGENI_API_CONTRACT_REVISION,
   OPENGENI_CORRELATION_HEADER,
 } from "@opengeni/sdk/browser";
-import { isSignInLostRejection, type OrganizationUserSetupPreview } from "@opengeni/contracts";
+import {
+  isSignInLostRejection,
+  OAUTH_SIGN_IN_TO_FINISH_PATH,
+  type OrganizationUserSetupPreview,
+} from "@opengeni/contracts";
 import { desktopAppHeaders } from "@opengeni/react/app/lib/desktop";
 import { userActivityHeaders } from "./lib/user-activity";
 
@@ -29,6 +34,10 @@ import { noteClientRequestFailure } from "@opengeni/react/app/lib/client-signals
 import { signupAttribution, signupReturnPath } from "./lib/signup-attribution";
 import { askForPasskey, createPasskey, type PasskeyCeremony } from "./lib/passkeys";
 import { PASSKEY_STEP_UP_HANDOFF_PATH } from "@opengeni/contracts/managed-sign-in-methods";
+import {
+  CONSOLE_SIGN_IN_API_PATH,
+  CONSOLE_SIGN_IN_APP_PATH,
+} from "@opengeni/contracts/console-sign-in";
 import { withAdminStepUp } from "./lib/admin-step-up";
 import { browserAccountBridgeBlockersSnapshot } from "@opengeni/react/app/lib/browser-account-bridge";
 import {
@@ -78,7 +87,7 @@ let managedActorForegroundIdle: Promise<void> | null = null;
 let resolveManagedActorForegroundIdle: (() => void) | null = null;
 const managedActorMutationListeners = new Set<() => void>();
 const managedActorInvalidationListeners = new Set<() => void>();
-const signInLostListeners = new Set<() => void>();
+const signInLostListeners = new Set<(reason: "signed_out" | "forbidden") => void>();
 let managedActorMutationCount = 0;
 const MANAGED_ACTOR_EPOCH_HEADER = "x-opengeni-actor-epoch";
 const MANAGED_ACTOR_STATE_HEADER = "x-opengeni-actor-state";
@@ -196,21 +205,30 @@ export function createOpenGeniClient(
 /**
  * Hear when an API request is refused because this page's sign-in is gone
  * (the server's 401 says the sign-in was missing or expired), so the app can
- * stop its background reads and sign in again instead of polling on.
+ * stop its background reads and sign in again instead of polling on. A 403
+ * reports `"forbidden"`: with one sign-in cookie per browser, another tab may
+ * have signed in a different person, so the app checks who is signed in.
  */
-export function subscribeSignInLost(listener: () => void): () => void {
+export function subscribeSignInLost(
+  listener: (reason: "signed_out" | "forbidden") => void,
+): () => void {
   signInLostListeners.add(listener);
   return () => signInLostListeners.delete(listener);
 }
 
 function noteSignInLost(response: Response): void {
-  if (response.status !== 401 || signInLostListeners.size === 0) return;
+  if (signInLostListeners.size === 0) return;
+  if (response.status === 403) {
+    for (const listener of [...signInLostListeners]) listener("forbidden");
+    return;
+  }
+  if (response.status !== 401) return;
   void response
     .clone()
     .json()
     .then((envelope: unknown) => {
       if (!isSignInLostRejection(envelope)) return;
-      for (const listener of [...signInLostListeners]) listener();
+      for (const listener of [...signInLostListeners]) listener("signed_out");
     })
     .catch(() => undefined);
 }
@@ -958,10 +976,12 @@ export async function signUpEmail(input: {
   password: string;
 }): Promise<unknown> {
   const attribution = signupAttribution();
+  const heedeoToken = await heedeoSignupToken();
   return await authRequest<unknown>("/sign-up/email", {
     method: "POST",
     body: JSON.stringify({
       ...input,
+      ...(heedeoToken ? { heedeoToken } : {}),
       // The verification link returns here with a one-shot marker and the
       // first-touch campaign parameters; no browser storage is involved.
       callbackURL: signupReturnPath(authReturnBase(), "email_verified"),
@@ -1058,6 +1078,7 @@ export async function signInEmail(input: {
   email: string;
   password: string;
   rememberMe?: boolean;
+  signupChallengeToken?: string;
 }): Promise<unknown> {
   return await authRequest<unknown>("/sign-in/email", {
     method: "POST",
@@ -1147,14 +1168,21 @@ export async function signUpPasskey(input: {
   name: string;
   signupChallengeToken?: string;
 }): Promise<unknown> {
+  // Identify alongside the ceremony so the passkey prompt never waits on it.
+  const heedeo = heedeoSignupToken();
   const ceremony = await authRequest<PasskeyCeremony>("/passkey/sign-up/options", {
     method: "POST",
     body: JSON.stringify(input),
   });
   const response = await createPasskey(ceremony);
+  const heedeoToken = await heedeo;
   return await authRequest<unknown>("/passkey/sign-up", {
     method: "POST",
-    body: JSON.stringify({ challengeId: ceremony.challengeId, response }),
+    body: JSON.stringify({
+      challengeId: ceremony.challengeId,
+      response,
+      ...(heedeoToken ? { heedeoToken } : {}),
+    }),
   });
 }
 
@@ -1174,14 +1202,16 @@ function authReturnBase(): string {
   if (organizationSecurity) return organizationSecurity;
   return window.location.pathname === "/connect-agent" ||
     window.location.pathname === "/native-sign-in" ||
+    window.location.pathname === CONSOLE_SIGN_IN_APP_PATH ||
     window.location.pathname === PASSKEY_STEP_UP_HANDOFF_PATH ||
-    window.location.pathname === "/site-auth/authorize"
+    window.location.pathname === "/site-auth/authorize" ||
+    window.location.pathname === OAUTH_SIGN_IN_TO_FINISH_PATH
     ? `${window.location.pathname}${window.location.search}`
     : "/";
 }
 
 export async function startManagedSocialSignIn(
-  provider: "google" | "github",
+  provider: "google" | "github" | "apple",
   signupChallengeToken?: string,
 ): Promise<void> {
   const reauthentication = window.location.pathname === "/settings/security";
@@ -1192,11 +1222,14 @@ export async function startManagedSocialSignIn(
       : signupReturnPath(authReturnBase(), `${provider}_signin`),
   );
   const attribution = reauthentication ? null : signupAttribution();
+  // A social sign-in may create an account, so each one identifies.
+  const heedeoToken = reauthentication ? undefined : await heedeoSignupToken();
   const response = await authRequest<{ url?: unknown }>("/sign-in/social", {
     method: "POST",
     body: JSON.stringify({
       provider,
       ...(signupChallengeToken ? { signupChallengeToken } : {}),
+      ...(heedeoToken ? { heedeoToken } : {}),
       callbackURL,
       errorCallbackURL: reauthentication
         ? callbackURL
@@ -1241,6 +1274,22 @@ async function managedBrowserMutation<T>(path: string, body: unknown): Promise<T
     throw apiErrorFromResponseBody(response.status, await response.text());
   }
   return (await response.json()) as T;
+}
+
+/**
+ * Opengeni Console's sign-in handoff, on the app host: a one-time code for the
+ * Console origin, returned as the Console callback to go to. Cookie-only, like
+ * every sign-in mutation.
+ */
+export async function authorizeConsoleSignIn(input: {
+  consoleOrigin: string;
+  returnPath: string;
+  codeChallenge: string;
+}): Promise<{ redirectUrl: string }> {
+  return await managedBrowserMutation<{ redirectUrl: string }>(
+    `${CONSOLE_SIGN_IN_API_PATH}/authorize`,
+    input,
+  );
 }
 
 export type CodexResetRedemptionPreparation = {

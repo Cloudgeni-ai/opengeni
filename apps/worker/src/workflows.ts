@@ -1,4 +1,5 @@
 export { knowledgeIndexingWorkflow } from "./workflows/knowledge-indexing";
+export { accountDeletionWorkflow } from "./workflows/account-deletion";
 export { documentIndexWorkflow, type DocumentIndexWorkflowInput } from "./workflows/document-index";
 export {
   transientObjectDeletionWorkflow,
@@ -27,6 +28,7 @@ export {
   sandboxReaperWorkflowV2,
 } from "./workflows/sandbox-reaper";
 export { fileUploadReaperWorkflow } from "./workflows/file-upload-reaper";
+export { orgAgentPublishMoveWorkflow } from "./workflows/org-agent-publish-move";
 export { sessionStorageMaintenanceWorkflow } from "./workflows/session-storage";
 export {
   sessionArchiveRequestWorkflow,
@@ -48,12 +50,15 @@ export {
   browserRecordingVideoWorkflowId,
   recordingDeletionWorkflow,
   recordingDeletionWorkflowId,
+  recordingImportedSummaryWorkflow,
+  recordingImportedSummaryWorkflowId,
   recordingSpeakerScanWorkflow,
   recordingSpeakerScanWorkflowId,
   recordingTranscriptWorkflow,
   recordingTranscriptWorkflowId,
   type BrowserRecordingVideoWorkflowInput,
   type RecordingDeletionWorkflowInput,
+  type RecordingImportedSummaryWorkflowInput,
   type RecordingTranscriptWorkflowInput,
 } from "./workflows/recordings";
 export {

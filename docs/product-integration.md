@@ -8,6 +8,46 @@ product owns its users, tenant admission, business data, navigation, and Skill
 catalog. Opengeni owns durable agent sessions, turns, events, approvals, files,
 tools, and execution.
 
+## Native app AI processing consent
+
+`GET /v1/me/ai-processing-consent` returns `{ required, disclosure, consent }`
+for a signed-in human (browser or native app). Render the server's `disclosure`
+as-is and ask explicitly; opening the screen is not consent. `POST` to the same
+path with `{ "version": "<disclosure.version>" }` grants permission. `DELETE`
+withdraws it. Both return the same state shape. A browser mutation must be
+same-origin. API keys, delegated callers and agents cannot use these routes.
+The SDK methods are `getAiProcessingConsent`, `grantAiProcessingConsent`, and
+`withdrawAiProcessingConsent`.
+
+The version is an opaque digest of the rendered title, body, provider names
+and privacy URL. The response contains only the current active grant or `null`.
+Granting a new version ends the previous grant and preserves the old receipt.
+The server keeps the rendered disclosure with each receipt. When `POST` returns
+409 with `error.details.code = "ai_processing_consent_version_mismatch"`,
+reload and show the new disclosure; do not accept it automatically.
+
+Requests from an iOS app session that start new model processing are refused with 403 and
+`error.details.code = "ai_processing_consent_required"` until the person grants
+the current version. This includes chat submission, realtime voice and
+dictation. Reading chats, pausing work and settling or stopping an existing
+call remain available. Finalizing already-recorded audio saves the capture,
+but without consent the transcript returns `state: "failed"` with
+`errorCode: "ai_processing_consent_required"` and can be retried after consent.
+Only iOS enforces consent initially. Other native clients, ordinary web, and
+API-key processing are unchanged. Withdrawal does not recall data from a
+provider or cancel work already admitted.
+
+Set `OPENGENI_AI_PROCESSING_CONSENT_PROVIDERS` to the comma-separated display
+names of the deployment's providers that receive data from AI features, and
+`OPENGENI_AI_PROCESSING_CONSENT_PRIVACY_URL` to an HTTPS privacy page (defaults
+to `OPENGENI_LEGAL_PRIVACY_POLICY_URL` if set). Configure the real names before
+distributing a native app; the generic upstream disclosure is not a deployment
+provider list. The disclosure also covers providers people or their organizations
+connect through a subscription or API key. Keep these settings consistent across
+API replicas.
+
+## Chat client response shape
+
 The console, mobile and packaged chat UI explicitly select `client.withSessionResponse("chat")`.
 These SDK clients send `Accept: application/json; opengeni-session=chat` on JSON requests. Session
 responses for chat reads, lists and mutations then omit `instructions`, `skills`
@@ -334,7 +374,7 @@ and switches single capabilities: `{ from: "none", webSearch: true }`.
 | `schedules` | create and manage scheduled tasks |
 | `knowledge` | search and save workspace Knowledge, task notes and instructions |
 | `workspaceFiles` | read files uploaded to the workspace |
-| `workspaceConnectors` | use the workspace's connected apps and integrations |
+| `workspaceConnectors` | use the workspace's connected apps and integrations, and show Connect cards for the person to connect one (or their own computer) |
 | `secrets` | use saved secrets by `{{secret:…}}` reference, save new ones and ask for them with a secure card |
 | `workspaceAdmin` | manage projects, rigs, machines and connector setup |
 
@@ -375,6 +415,20 @@ visuals) or `"markdown"` for any other UI; the chat facade defaults to
 workspace default or `"all"`. Sessions created before agent settings keep
 `agent: null` and their exact tools and prompt. See [Agent configuration](design/agent-configuration.md)
 for the design and enforcement details.
+
+### Console agents
+
+An organization can define its agents once instead of sending the full
+configuration on every create: in Console, or as YAML files in Git deployed
+with `npx opengeni agents deploy` (Console agents, off by default per
+organization). Name one with `agent: "<key>"` or `agent: { ref, ... }`; the
+other fields change settings for that chat only, and `instructions` are added
+after the agent's. A create that names no organization agent behaves exactly
+as above. With the session proxy, name it in `createSession`; the proxy drops
+an organization agent sent by the browser. Server-side administration and code
+deploys: `@opengeni/sdk/organization-agents`. See
+[agents.md, "Console agents"](agents.md#console-agents) and
+`docs-site/integrate/agents-as-code.mdx`.
 
 ### Choose who shares chats
 
@@ -1059,6 +1113,8 @@ by an explicit selection and does not grant tool permissions.
 `builtin:event-triggers` does the same for event triggers when the session also
 has `event_sources_list`. Leave `event_sources_list` and `events_get` out of a
 session's `firstPartyMcpTools` to keep its agent from setting event triggers.
+`builtin:agents` guides creating an agent from a plain description when the
+session has `bot_template_save`.
 
 For an embedded support bot, start the agent from `capabilities: "none"`, which
 already omits the bundled guides; for any other agent, put
@@ -1249,6 +1305,12 @@ workspace credential provider, workspace webhooks, and an allowlisted
 [`docs/workspace-integrations.md`](workspace-integrations.md) for the protocol,
 signature scheme, and SDK helpers.
 
+Each turn's terminal event, its webhook and the turns API carry the Opengeni
+credits the turn charged as `usage.creditsMicros`, and chat completions return
+`usage.cost`; read them with your server credentials to track cost per answer
+([what a turn cost](workspace-integrations.md#what-a-turn-cost)). Opengeni leaves
+both out of what the session proxy relays to the browser.
+
 ### Model and runtime behavior
 
 Use `settings.sessionDefaults` for a workspace's default model and reasoning,
@@ -1404,7 +1466,12 @@ rendered link text, and `standalone: true` when the link is the only content of
 its paragraph or list item, which lets you draw a card. That paragraph then
 renders as a block. Return `undefined` to keep the default: web links open in
 a new tab and unknown schemes show as unavailable. The `href` is not sanitized,
-so check it before navigating. Opengeni object links never reach `renderLink`.
+so check it before navigating. Opengeni object links (`artifact:`, `sandbox:`,
+`session:`, `meeting:`) reach `renderLink` too, after `resolveLink`, with
+`target` (what the link names, such as `{ kind: "meeting", recordingId }`) and
+`resolution` (how the resolvers would open it, or `null`). Draw them your own
+way, such as a chip for a meeting, or return `undefined` for any link with a
+`target` to keep Opengeni's drawing.
 
 A non-React frontend applies the same rule with `parseOpenGeniLink(href)` from
 `@opengeni/sdk`, which classifies an agent href into `file`, `sandbox-file`,
@@ -1421,6 +1488,51 @@ before any snapshot or version pin. Unsupported requests are refused with
 to share the live artifact link instead of promising a PDF or DOCX, so a host
 that needs file delivery of documents should plan on the artifact page rather
 than an export.
+
+## Live browser and computer viewers
+
+`BrowserViewer` and `ComputerViewer` from `@opengeni/react/interaction` use
+your product's session proxy to request an attachment and send user actions.
+The viewer opens the returned live frame endpoint directly.
+
+1. Set `interactionViewerOrigin: "https://app.example.com"` in
+   `createSessionProxyHandler` (or its framework adapter). Use the exact origin
+   where the viewer runs, with no trailing slash. Mount the proxy on the same origin.
+2. On the Opengeni API deployment, include that origin in
+   `OPENGENI_INTERACTION_VIEWER_ORIGINS` (comma-separated exact origins; in Helm,
+   set it in `api.extraEnv`). Do **not** add it to `OPENGENI_CORS_ALLOW_ORIGIN_REGEX`.
+3. The external user and organization key must have `stream:view` for live
+   frames and `sessions:control` for input, in addition to ordinary session
+   access. Connected Machine desktop input still requires screen-control consent.
+   The browser must be able to reach the returned frame endpoint; if your product
+   uses a Content Security Policy, allow that endpoint in `connect-src`.
+
+The proxy checks the browser's `Origin` on each attachment POST and asserts the
+configured value on the authenticated server-to-server request. It doesn't
+accept a browser-provided assertion. The origin is not a credential; Opengeni
+still checks the source session and issues the same expiring view grants.
+
+For a compact browser viewer, pass `showAdvancedControls={false}`. You can
+also render `InteractionInterventionBanner` independently from the same
+subpath.
+
+`BrowserViewer` scales the existing frame by default, including in the console.
+An embed can pass `fitViewport` to reflow a managed Chromium page to the space
+below its toolbar without cropping. This can change the page layout, screenshot
+size and pointer coordinates the agent sees. An explicit viewport change takes
+precedence on its tab until reset; only a viewer-fitted size can carry to new
+tabs. Attached Chrome, other engines and controllers that do not support the
+fit request keep scaling their existing frame.
+
+### Secret question display labels
+
+Use React message overrides such as `humanInputModel.username`,
+`humanInputModel.password`, `humanInputModel.oneTimeCode` and
+`humanInputModel.apiKey` for the form, and `humanInputModel.privateVaultName`,
+`humanInputModel.sharedVaultName` and `humanInputModel.taskVaultName` for the
+built-in vault names in the answer timeline. Custom field and vault names are
+shown as written. None of these overrides renames a stored field or vault, or
+changes a secret reference.
 
 ## Browser and React integration
 

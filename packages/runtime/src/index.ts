@@ -1,4 +1,9 @@
-export { isOfficialDriveMcpConfig, mergeDriveMcpTools } from "./drive-mcp";
+export {
+  isNangoDriveConfig,
+  isOfficialDriveMcpConfig,
+  mergeDriveMcpTools,
+  nangoDriveTools,
+} from "./drive-mcp";
 export {
   NANGO_PROXY_TRANSPORTS,
   sendWithCredential,
@@ -12,6 +17,7 @@ export {
 } from "./mcp-account-parameters";
 import type { SearchRecordForm } from "./hosted-search-evidence";
 import type { NangoIntegrationDefinition, NangoProxyTransport } from "@opengeni/contracts/nango";
+import type { DestinationPolicyReason } from "@opengeni/network";
 import { NANGO_TOOLS_MCP_BRIDGE_ADAPTER, type NangoToolsMcpBridgeContext } from "./nango-tools-mcp";
 import {
   NANGO_PROXY_TRANSPORTS as NANGO_PREFLIGHT_TRANSPORTS,
@@ -26,6 +32,10 @@ export {
   type BackgroundCommandCompletion,
   type CommandCompletionSource,
 } from "./command-completion-delivery";
+import {
+  installRepeatedToolCallGuard,
+  repeatGuardedToolResolver,
+} from "./repeated-tool-call-guard";
 import {
   commandCompletionModelCallFilter,
   commandCompletionToolResolver,
@@ -54,11 +64,12 @@ export {
 } from "./sandbox-setup-soft-failure";
 import { DRIVE_MCP_BRIDGE_ADAPTER, type DriveMcpBridgeContext } from "./drive-mcp";
 import { sharedKnowledgeGuidance } from "./agent-instructions/modules/knowledge";
+import { connectedMachineGuidance } from "./agent-instructions/modules/machines";
 import { measureMcpPhase } from "@opengeni/observability";
 import { interactionToolErrorOutput, type InteractionToolErrorResult } from "./interaction-tools";
 import { createMcpTransportLogger } from "./mcp-transport-logger";
 import { withCallingWorkspaceProof } from "./calling-workspace";
-import { mcpStreamableHttpClientOptions } from "./mcp-client";
+import { McpToolCallObservation, mcpStreamableHttpClientOptions } from "./mcp-client";
 import {
   repositoryRemovalCommand,
   repositoryRemovalPlan,
@@ -130,6 +141,7 @@ import {
 } from "@opengeni/contracts";
 export { RunMcpCredentials, RunMcpCredentialError } from "./mcp-run-credentials";
 export { AnthropicRequestError } from "./anthropic-request-error";
+export { startBedrockModelDiscovery, withBedrockCaller } from "./bedrock";
 export * from "./anthropic-request-size";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {
@@ -165,6 +177,7 @@ export {
 } from "./skill-catalog";
 import {
   createLocalMcpBridgeFromAdapters,
+  localMcpBridgeToolScopeNeed,
   DISPLAY_TITLE_META_KEY,
   IntegrationInvocationError,
   isLocalMcpBridgeServer,
@@ -210,11 +223,11 @@ import {
   INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
   RequestHumanInteractionToolInput,
   CAPABILITY_DESCRIPTORS,
-  DEFAULT_FILE_RESOURCE_MOUNT_ROOT,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
   EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS,
   FIRST_PARTY_MCP_CALLER_META_KEY,
+  FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY,
   FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY,
   assertUniqueResourceMountPaths,
   gitCredentialBindingIdForRepository,
@@ -239,6 +252,8 @@ import {
   type HumanInputQuestionFeatures,
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
+  rarelyUsedRuntimeToolsSearchable,
+  toolResultReaderInEveryRequest,
   type ResolvedAgentConfig,
   AttemptToolResult,
   type AttemptToolCatalog,
@@ -273,6 +288,7 @@ import {
   isSecretReferenceError,
   SECRET_USE_APPROVAL_QUESTION_PREFIX,
   type SecretResolver,
+  type AgentRenderer,
 } from "@opengeni/contracts";
 export { renderSessionGoalContext } from "@opengeni/contracts";
 export {
@@ -293,13 +309,17 @@ import {
   assertMcpServerSelectionWithinBounds,
   boundedParallelMap,
   cancelMcpResponseBody,
+  carryMcpRequestNotSentMark,
   describeMcpToolListDrops,
   fitMcpToolListWithinBounds,
   guardedMcpFetch,
   isMcpPayloadTooLargeError,
+  isMcpRequestNotSentMark,
+  mcpDestinationRefusal,
   mcpJsonRpcErrorPayloadForRequest,
   mcpOuterConnectTimeoutMs,
   mcpRequestReplayInfo,
+  mcpTransportRequestFailureDiagnostic,
   undiciFetch,
   type McpToolListDrop,
   type McpRequestReplayInfo,
@@ -315,9 +335,17 @@ import {
   type ConnectedToolAccount,
   type LazyToolTransport,
 } from "./lazy-tool-transport";
-import { legacyMcpToolDigest, prefixedMcpToolName } from "./mcp-model-tool-name";
+import {
+  firstPartyAliasModelToolName,
+  isFormerMcpToolName,
+  keepsServerPrefixedToolNames,
+  mcpServerNamespace,
+  mcpWireToolNames,
+  prefixedMcpToolName,
+  type McpToolReference,
+} from "./mcp-model-tool-name";
 import { uniqueListedMcpTools, withoutRedundantUuidPatterns } from "./mcp-listed-tools";
-export { prefixedMcpToolName } from "./mcp-model-tool-name";
+export { mcpToolWireName, prefixedMcpToolName } from "./mcp-model-tool-name";
 import { createToolSelector } from "./tool-discovery-decision";
 import { withAccountLine } from "./tool-discovery-ranking";
 import {
@@ -330,7 +358,6 @@ import {
   GMAIL_REST_MCP_BRIDGE_ADAPTER,
   gmailRestResultOutcome,
   isOfficialGmailMcpConfig,
-  type GmailRestMcpBridgeConfig,
   type GmailRestMcpBridgeContext,
 } from "./gmail-rest-mcp";
 import {
@@ -414,23 +441,29 @@ import {
   type ConnectorFileMaterializationRequest,
 } from "./connector-attachments";
 import {
+  installModelToolResultStore,
   modelToolTextBudgetBytes,
   wrapAttemptToolDefinitions,
   wrapAttemptToolExecute,
-  type SpillOversizedModelToolResult,
-} from "./tool-result-spill";
+  type ModelToolResultStore,
+} from "./model-tool-result-store";
 export {
+  installModelToolResultStore,
   modelToolResultFits,
-  modelToolResultOverflowError,
   modelToolTextBudgetBytes,
   projectAttemptToolResultForCaller,
-  spilledModelToolResult,
+  storeOversizedFunctionToolOutput,
+  storedToolResultView,
   wrapAttemptToolDefinitions,
   wrapAttemptToolExecute,
+  STORED_TOOL_RESULT_READER_NAME,
+  TOOL_RESULT_STORED_META_KEY,
+  type ModelToolResultStore,
   type ProjectModelToolResult,
-  type SpilledToolResultReaders,
-  type SpillOversizedModelToolResult,
-} from "./tool-result-spill";
+  type StoredToolResult,
+  type StoredToolResultKey,
+  type StoredToolResultReaders,
+} from "./model-tool-result-store";
 export {
   CONNECTOR_ATTACHMENT_PROVIDER_RESULT_MAX_BYTES,
   CONNECTOR_ATTACHMENT_SANITIZED_RESULT_MAX_BYTES,
@@ -503,11 +536,13 @@ import {
   defineToolInputGuardrail,
   type AgentInputItem,
   type CallModelInputFilter,
+  type FunctionTool,
   type MCPServer,
   type MCPToolErrorFunction,
   type Model,
   type ModelRequest,
   type ModelResponse,
+  type RunItem,
   type SerializedTool,
   type Tool,
 } from "@openai/agents";
@@ -523,6 +558,7 @@ import {
   gitRepo,
   inContainerMountStrategy,
   s3Mount,
+  renderManifestDescription,
   shell,
   type SandboxClient,
   type SandboxSessionLike,
@@ -550,7 +586,10 @@ import { z } from "zod";
 import { sanitizeHistoryItemsForModel } from "./history-sanitizer";
 import { recordStableSystemPromptPrefix } from "./system-prompt-cache-prefix";
 import { sandboxBaseInstructions } from "./sandbox-base-instructions";
-import { OPENGENI_OPERATIONAL_INSTRUCTIONS } from "./operational-instructions";
+import {
+  OPENGENI_OPERATIONAL_INSTRUCTIONS,
+  OPENGENI_OPERATIONAL_INSTRUCTIONS_WITHOUT_APPLY_PATCH_THEN,
+} from "./operational-instructions";
 import {
   agentSharesWorkspace,
   agentInstructionsLayerContent,
@@ -630,6 +669,7 @@ import {
   withRunCredentialsClient,
   withRunCredentialsSession,
   type RunCredentialSessionReady,
+  secretLedgerKeyFor,
 } from "./sandbox";
 import { SynchronousCommandOutcomeUnknownError } from "./sandbox/synchronous-command";
 import { runWithToolCallCorrelation } from "./sandbox/op-correlation";
@@ -721,7 +761,9 @@ import {
   type RetainableSessionImageOutputHook,
 } from "./retained-session-image";
 import { withCodexAddFileApplyPatchInput, withCodexAddFileEditor } from "./apply-patch-add-file";
-import type { McpToolCallOutcome, RuntimeMetricsHooks } from "./metrics";
+import { APPLY_PATCH_THEN_PARAMETER, linkApplyPatchThen } from "./apply-patch-then";
+import { linkApplyPatchRobust } from "./apply-patch-robust";
+import type { McpLifecycleOutcome, McpToolCallOutcome, RuntimeMetricsHooks } from "./metrics";
 import { mcpToolMetricLabel } from "./metrics";
 import {
   MultiProviderModelProvider,
@@ -958,6 +1000,9 @@ export {
 } from "./model-context-inspector";
 export {
   createTurnToolCancellationController,
+  isTurnShellMarkerPath,
+  processGroupStopCommand,
+  PROCESS_GROUP_STOP_EXIT,
   TurnSandboxCommandCancelledError,
 } from "./sandbox/turn-tool-cancellation";
 export type {
@@ -1206,6 +1251,12 @@ export type {
 
 ensureReadableStreamFrom();
 
+/** What every built-in bridge adapter matches a configured MCP server on. */
+export type BuiltInMcpBridgeConfig = {
+  readonly url: string;
+  readonly connectionRef?: McpServerConnectionRef;
+};
+
 type BuiltInMcpBridgeContext = GmailRestMcpBridgeContext &
   GoogleCalendarRestMcpBridgeContext &
   SlackRestMcpBridgeContext &
@@ -1215,7 +1266,7 @@ type BuiltInMcpBridgeContext = GmailRestMcpBridgeContext &
   DriveMcpBridgeContext &
   NangoToolsMcpBridgeContext;
 const BUILT_IN_MCP_BRIDGE_ADAPTERS: readonly LocalMcpBridgeAdapter<
-  GmailRestMcpBridgeConfig,
+  BuiltInMcpBridgeConfig,
   BuiltInMcpBridgeContext
 >[] = Object.freeze([
   GMAIL_REST_MCP_BRIDGE_ADAPTER,
@@ -1227,6 +1278,19 @@ const BUILT_IN_MCP_BRIDGE_ADAPTERS: readonly LocalMcpBridgeAdapter<
   DRIVE_MCP_BRIDGE_ADAPTER,
   NANGO_TOOLS_MCP_BRIDGE_ADAPTER,
 ]);
+
+/**
+ * The access a tool of a first-party bridge needs beyond the account's
+ * recorded grants, or null when nothing is missing or the server is not such
+ * a bridge. Never contacts the provider; the bridge still decides each call.
+ */
+export function mcpToolScopeNeed(
+  config: BuiltInMcpBridgeConfig,
+  toolName: string,
+  grantedScopes: readonly string[],
+): readonly string[] | null {
+  return localMcpBridgeToolScopeNeed(BUILT_IN_MCP_BRIDGE_ADAPTERS, config, toolName, grantedScopes);
+}
 const SANDBOX_LIFECYCLE_COMMAND_TIMEOUT_MS = 120_000;
 
 /**
@@ -1267,6 +1331,13 @@ export type ResolveConnectionCredentialResult =
       connectionId: string;
       authoritySource?: "host";
       authorizeProviderRequest?: () => Promise<boolean>;
+      /**
+       * Record a destination refusal against the exact native credential used
+       * for setup. A diagnostic only: the connection stays usable and retried.
+       */
+      reportMcpDestinationRefusal?: (reason: "blocked" | "unresolvable") => Promise<boolean>;
+      /** Clear that saved diagnostic once setup reached the address. */
+      clearMcpDestinationRefusal?: () => Promise<boolean>;
       /** Metadata-only immutable authority binding supplied by the trusted worker resolver. */
       operationAuthorityDigest?: string;
       expiresAt?: Date | null;
@@ -1328,6 +1399,8 @@ export type AgentSegmentInput =
       text?: string;
       /** Ephemeral platform context: system role, never conversation history. */
       internalContext?: string;
+      /** Last durable operational notice of this turn, supplied by history assembly. */
+      lastOperationalNotice?: string;
       // Canonical conversation truth. When omitted, this is a fresh first
       // message; ordinary messages never deserialize an SDK RunState.
       historyItems?: AgentInputItem[] | null;
@@ -1588,18 +1661,26 @@ function withoutInlineReasoning(text: string): string | null {
  * A response stopped by the output limit can end inside a word. Keep only
  * whole words before the shared automatic-title normalizer bounds the title.
  * SESSION_TITLE_NOT_YET (alone, possibly quoted or punctuated) is no title.
+ * A real title the model ends with a piece of it ("Files on the desktop_TITLE",
+ * "Files on the desktop NO_TITLE") keeps the title without the piece.
  */
 function normalizeGeneratedSessionTitle(
   text: string,
   stoppedAtOutputLimit: boolean,
 ): string | null {
-  const answer = withoutInlineReasoning(text);
-  if (answer === null) return null;
+  const raw = withoutInlineReasoning(text);
+  if (raw === null) return null;
+  if (raw.replace(/[^\p{L}\p{N}_]+/gu, "").toUpperCase() === SESSION_TITLE_NOT_YET) return null;
+  const answer = raw.replace(TRAILING_NOT_YET_FRAGMENT, "");
   if (answer.replace(/[^\p{L}\p{N}_]+/gu, "").toUpperCase() === SESSION_TITLE_NOT_YET) return null;
+  if (!/[\p{L}\p{N}]/u.test(answer)) return null;
   const complete =
     stoppedAtOutputLimit && !/\s$/u.test(answer) ? answer.replace(/\S+$/u, "") : answer;
   return normalizeAutomaticSessionTitle(complete);
 }
+
+/** A trailing "_TITLE", "NO_TITLE" or "_NO_TITLE" after a title, with any closing punctuation. */
+const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
 
 /**
  * Run the compaction summarizer as one plain, tool-less, non-streaming model
@@ -2530,12 +2611,40 @@ export type ConnectorActionToolCall = {
   defaultDecision?: "allow" | "ask";
   actionName?: string;
   /**
+   * Ask, or block, even when the connection's settings allow: an agent's Can
+   * use rule. Never loosens a decision; added by the worker's policy hooks.
+   */
+  minimumDecision?: "ask" | "block";
+  /**
+   * The agent and Can use rule that set `minimumDecision`, so its record and
+   * refusal name them. Absent when another floor set it.
+   */
+  minimumDecisionBy?: ConnectorActionAgentRule;
+  /**
    * This execution only tells the provider that the person declined the
    * question it asked mid-call (MCP elicitation); the ledger admits it once
    * after that rejection.
    */
   deliversDecline?: true;
 };
+
+/** An agent's Can use rule that made a connector call ask or blocked it. */
+export type ConnectorActionAgentRule = {
+  agentId: string;
+  agentName: string;
+  connector: string;
+  tool: string;
+  permission: "ask" | "block";
+};
+
+/** The refusal a model reads for a blocked connector call. */
+export function connectorActionBlockedMessage(agentRule?: ConnectorActionAgentRule | null): string {
+  if (!agentRule || agentRule.permission !== "block") {
+    return "Connector action was not executed: blocked";
+  }
+  const tool = agentRule.tool === "*" ? "all tools" : agentRule.tool;
+  return `Connector action was not executed: blocked by the agent "${agentRule.agentName}" (its Can use rule blocks ${tool} of ${agentRule.connector})`;
+}
 
 export type ConnectorActionPolicyPreparation =
   | { managed: false; decision: "unmanaged" }
@@ -2545,6 +2654,8 @@ export type ConnectorActionPolicyPreparation =
       requestId?: string;
       actionFingerprint?: string;
       approvalStatus?: string;
+      /** Set when an agent's Can use rule decided. */
+      agentRule?: ConnectorActionAgentRule;
     };
 
 export type ConnectorActionExecutionAdmission =
@@ -2561,6 +2672,8 @@ export type ConnectorActionExecutionAdmission =
         | "already_executed"
         | "uncertain_retry"
         | "not_executed";
+      /** With `blocked`, when an agent's Can use rule blocked it. */
+      agentRule?: ConnectorActionAgentRule;
     };
 
 /** Secret-free persistence boundary supplied by the worker for one attempt. */
@@ -2595,9 +2708,12 @@ export class ConnectorActionExecutionError extends Error {
   }
 }
 
-/** Exact private binding for one attempt-local model tool backed by a connector action. */
+/**
+ * Exact private binding for one attempt-local model tool backed by a connector
+ * action, keyed by the tool's stable identity rather than its model name.
+ */
 export type AttemptConnectorActionBinding = {
-  modelName: string;
+  identity: { serverId: string; toolName: string };
   call: (approvalId: string, arguments_: unknown) => ConnectorActionToolCall;
   /** Trusted in-process result classifier; remote connectors must not set this. */
   resultOutcome?: (output: unknown) => "not_executed" | "uncertain" | null;
@@ -2624,6 +2740,11 @@ export type BuildAgentOptions = {
   /** Admitted decision provider; caller owns its accounting and cancellation. */
   toolSearchDecisionModel?: import("@opengeni/decisions").DecisionModel | undefined;
   /**
+   * The probability above which a tool search loads a judged candidate, for
+   * `toolSearchDecisionModel`'s calibration. Unset keeps the built-in 0.5.
+   */
+  toolSearchLoadThreshold?: number | undefined;
+  /**
    * Called when a tool search's decision model fails or misses its deadline
    * and the search falls back to keywords: the search result says only that
    * it fell back.
@@ -2646,6 +2767,16 @@ export type BuildAgentOptions = {
    * expose it, so nothing becomes unreachable. Omitted keeps today's rule.
    */
   toolRouterExpected?: boolean;
+  /**
+   * The session's frozen first-request tools revision
+   * (`sessions.first_request_tools_revision`). From revision 1, `list_models`
+   * and `privacy_facts` are found through tool search on a turn that expects
+   * the search router anyway. From revision 2, `tool_result_read` is in every
+   * request instead of behind search. Omitted is revision 0: they stay in
+   * every request and the reader stays searchable, byte-identical to earlier
+   * requests.
+   */
+  firstRequestToolsRevision?: number;
   /** Live authority fence for intrinsic sandbox tools outside the MCP gateway. */
   authorizeAttemptExecution?: () => Promise<void> | void;
   /** Trusted attempt-local wait receipt shared with prepared tools. */
@@ -3056,6 +3187,13 @@ export type BuildAgentOptions = {
    */
   commandCompletionDelivery?: CommandCompletionDelivery | null;
   /**
+   * The attempt's store for function-tool output larger than the model's
+   * inline tool-output budget (model-tool-result-store.ts): the full text is
+   * kept and the model receives a view with the call that reads the rest.
+   * Attempt tools use the same store through `prepareAgentTools`.
+   */
+  modelToolResultStore?: ModelToolResultStore | null;
+  /**
    * Receives each sandbox setup notice appended to a tool result
    * (sandbox-setup-notices.ts), so audit views can show the tool's own output.
    */
@@ -3299,6 +3437,23 @@ function skillCatalogLayerApplies(
   return !(options.agentConfig && options.skillCatalog.length === 0);
 }
 
+/**
+ * The kind of compute the system prompt describes. While the turn has compute,
+ * this is the deployment's own sandbox backend rather than the active machine,
+ * so moving a session between a managed sandbox and a Connected Machine leaves
+ * the system prompt byte-identical (earlier requests already sent it). The
+ * workspace filesystem layout item describes the machine the session is on
+ * (`workspaceFilesystemLayout`). Whether the turn has compute at all still
+ * follows the turn.
+ */
+export function promptSandboxBackend(
+  settings: Pick<Settings, "sandboxBackend">,
+  activeSandboxBackend?: Settings["sandboxBackend"],
+): Settings["sandboxBackend"] {
+  const turn = activeSandboxBackend ?? settings.sandboxBackend;
+  return turn === "none" || settings.sandboxBackend === "none" ? turn : settings.sandboxBackend;
+}
+
 export function agentPromptResourcesFor(
   settings: Settings,
   resources: readonly ResourceRef[],
@@ -3316,7 +3471,7 @@ export function agentPromptResourcesFor(
     | "skillCatalog"
   >,
 ): AgentPromptResources {
-  const backend = options.activeSandboxBackend ?? settings.sandboxBackend;
+  const backend = promptSandboxBackend(settings, options.activeSandboxBackend);
   const connectedMachine = backend === "selfhosted";
   const managedSandbox = backend !== "none" && !connectedMachine;
   const gitTokenSeeds = Object.values(options.gitTokenSeeds ?? {}).filter(Boolean);
@@ -3392,9 +3547,22 @@ export function repositoryIdentitiesFor(
 export function agentPromptExperimentsFor(settings: Settings): {
   experiments?: AgentPromptExperiments;
 } {
-  return settings.experimentKnowledgeRetrievalGuidance
-    ? { experiments: { knowledgeRetrievalGuidance: true } }
-    : {};
+  const experiments: AgentPromptExperiments = {
+    ...(settings.experimentKnowledgeRetrievalGuidance ? { knowledgeRetrievalGuidance: true } : {}),
+    ...(settings.experimentApplyPatchThen ? { applyPatchThenGuidance: true } : {}),
+  };
+  return Object.keys(experiments).length > 0 ? { experiments } : {};
+}
+
+/**
+ * The legacy operational contract. Its file-editing paragraph suggests the
+ * apply_patch `then` argument; with that argument off (the same setting the
+ * modular `sandbox` module reads) the sentence is left out.
+ */
+function legacyOperationalInstructions(settings: Settings): string {
+  return agentPromptExperimentsFor(settings).experiments?.applyPatchThenGuidance === true
+    ? OPENGENI_OPERATIONAL_INSTRUCTIONS
+    : OPENGENI_OPERATIONAL_INSTRUCTIONS_WITHOUT_APPLY_PATCH_THEN;
 }
 
 function appendDeploymentAgentInstructions(content: string, settings: Settings): string {
@@ -3429,7 +3597,10 @@ function inspectModularAgentInstructions(
     ...(codemodeIsAvailable(options) ? { codemode: CODEMODE_PROGRAMMATIC_DIRECTIVE } : {}),
     ...(options.codeSearchAvailable ? { codeSearch: CODE_SEARCH_DIRECTIVE } : {}),
     ...(options.agentInstructions ? { agentInstructions: options.agentInstructions } : {}),
-    ...(gitBindingDiscoveryApplies(options.gitCredentialBindings, options.activeSandboxBackend)
+    ...(gitBindingDiscoveryApplies(
+      options.gitCredentialBindings,
+      promptSandboxBackend(settings, options.activeSandboxBackend),
+    )
       ? { gitBindings: GIT_BINDING_DISCOVERY_DIRECTIVE }
       : {}),
     ...(skillCatalogLayerApplies(options)
@@ -3452,6 +3623,7 @@ export function inspectPersistentAgentInstructions(
     return inspectModularAgentInstructions(settings, options.agentConfig, options);
   }
   const personaTemplate = options.instructionsTemplate ?? settings.agentInstructionsTemplate;
+  const operationalInstructions = legacyOperationalInstructions(settings);
   const personaAndCore = appendDeploymentAgentInstructions(
     composeAgentInstructions(
       personaTemplate,
@@ -3471,7 +3643,7 @@ export function inspectPersistentAgentInstructions(
     {
       id: "operational_contract",
       title: "Operational contract",
-      content: OPENGENI_OPERATIONAL_INSTRUCTIONS,
+      content: operationalInstructions,
     },
     { id: "persona_and_core", title: "Persona and CORE", content: personaAndCore },
   ];
@@ -3513,7 +3685,12 @@ export function inspectPersistentAgentInstructions(
       add({ id: "code_search", title: "Code search", content: CODE_SEARCH_DIRECTIVE });
     }
     pushAgentInstructions();
-    if (gitBindingDiscoveryApplies(options.gitCredentialBindings, options.activeSandboxBackend)) {
+    if (
+      gitBindingDiscoveryApplies(
+        options.gitCredentialBindings,
+        promptSandboxBackend(settings, options.activeSandboxBackend),
+      )
+    ) {
       add({
         id: "git_bindings",
         title: "Git credential bindings",
@@ -3542,7 +3719,12 @@ export function inspectPersistentAgentInstructions(
     if (options.codeSearchAvailable) {
       add({ id: "code_search", title: "Code search", content: CODE_SEARCH_DIRECTIVE });
     }
-    if (gitBindingDiscoveryApplies(options.gitCredentialBindings, options.activeSandboxBackend)) {
+    if (
+      gitBindingDiscoveryApplies(
+        options.gitCredentialBindings,
+        promptSandboxBackend(settings, options.activeSandboxBackend),
+      )
+    ) {
       add({
         id: "git_bindings",
         title: "Git credential bindings",
@@ -3557,8 +3739,8 @@ export function inspectPersistentAgentInstructions(
     // persona is not. An agent chat extends it through the agent's
     // instructions, which every chat of that agent shares.
     let stable = sharedPersona
-      ? `${OPENGENI_OPERATIONAL_INSTRUCTIONS}\n\n${personaAndCore}`
-      : OPENGENI_OPERATIONAL_INSTRUCTIONS;
+      ? `${operationalInstructions}\n\n${personaAndCore}`
+      : operationalInstructions;
     if (sharedPersona && agentLayer) {
       const through = layers.findIndex((layer) => layer.id === "agent_instructions");
       const directives = layers.slice(2, through);
@@ -4282,6 +4464,7 @@ export function buildOpenGeniAgent(
       approvedToolCallIdsOf(options),
       options.unattendedNow === true,
     );
+    installModelArgumentAdmission(agent as unknown as ApprovalCapableAgent);
     installModelMcpCallIdentity(agent as unknown as ApprovalCapableAgent);
     installRouteMoveOrdering(agent as unknown as ApprovalCapableAgent);
     if (options.unattendedNow) {
@@ -4291,6 +4474,10 @@ export function buildOpenGeniAgent(
       );
     }
     installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+    installRepeatedToolCallGuard(agent);
+    if (options.modelToolResultStore) {
+      installModelToolResultStore(agent, options.modelToolResultStore);
+    }
     if (options.commandCompletionDelivery && settings.experimentCutPolling) {
       installCommandCompletionDelivery(agent, options.commandCompletionDelivery);
     }
@@ -4302,9 +4489,6 @@ export function buildOpenGeniAgent(
     return agent;
   }
 
-  if (options.activeSandboxBackend === "selfhosted" && !options.sandboxWorkspaceRoot) {
-    throw new Error("A Connected Machine agent requires its reported workspace root");
-  }
   const repositorySkillsContext: RepositorySkillsContextState = { visible: null };
   const agent = new SandboxAgent({
     ...baseConfig,
@@ -4314,15 +4498,13 @@ export function buildOpenGeniAgent(
       resources,
       options.sandboxEnvironment,
       options.fileResourceDownloads,
-      options.activeSandboxBackend === "selfhosted"
-        ? {
-            root: options.sandboxWorkspaceRoot!,
-            includeResourceEntries: false,
-          }
-        : undefined,
+      options,
     ),
-    instructionManifest: (manifest: Manifest) =>
-      manifestWithoutFileResourceEntries(manifest, resources),
+    // The model reads the workspace from the layout history item
+    // (`workspaceFilesystemLayout`), never from the system prompt: the layout
+    // names the active machine's root, and per-turn file mounts are described
+    // by the turn's attachment notice.
+    manifestInstructions: false,
     capabilities: buildAgentCapabilitiesFromComposition(settings, skillComposition, {
       ...(options.sandboxEnvironment ? { sandboxEnvironment: options.sandboxEnvironment } : {}),
       ...(options.authorizeAttemptExecution
@@ -4449,6 +4631,7 @@ export function buildOpenGeniAgent(
     approvedToolCallIdsOf(options),
     options.unattendedNow === true,
   );
+  installModelArgumentAdmission(agent as unknown as ApprovalCapableAgent);
   installModelMcpCallIdentity(agent as unknown as ApprovalCapableAgent);
   installRouteMoveOrdering(agent as unknown as ApprovalCapableAgent);
   if (options.unattendedNow) {
@@ -4458,6 +4641,10 @@ export function buildOpenGeniAgent(
     );
   }
   installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+  installRepeatedToolCallGuard(agent);
+  if (options.modelToolResultStore) {
+    installModelToolResultStore(agent, options.modelToolResultStore);
+  }
   if (options.commandCompletionDelivery && settings.experimentCutPolling) {
     installCommandCompletionDelivery(agent, options.commandCompletionDelivery);
   }
@@ -4566,10 +4753,10 @@ function maybeInstallLazyToolTransport(
       return names;
     },
     options.toolSearchDecisionModel
-      ? createToolSelector(
-          options.toolSearchDecisionModel,
-          options.onToolSelectionError ? { onError: options.onToolSelectionError } : {},
-        )
+      ? createToolSelector(options.toolSearchDecisionModel, {
+          ...(options.onToolSelectionError ? { onError: options.onToolSelectionError } : {}),
+          loadThreshold: options.toolSearchLoadThreshold,
+        })
       : undefined,
     () => options.unavailableMcpServers ?? new Map(),
     harnessControlServer ? catalogConnectableIntegrationLookup(harnessControlServer) : undefined,
@@ -4584,10 +4771,15 @@ function maybeInstallLazyToolTransport(
         if (!route) continue;
         const account: ConnectedToolAccount = {
           source: server.registryId,
-          label: route.account ? `${route.connector} (${route.account})` : route.connector,
+          // The connector's default account says so, as its tools' account line does.
+          // A connector's only account is named by its model label's account.
+          label: route.account
+            ? `${route.connector} (${route.account}${route.defaultAccount === route.model ? ", the default" : ""})`
+            : `${route.connector} (${onlyAccountName(route)})`,
           connector: route.connector,
           ...(route.kind ? { kind: route.kind } : {}),
           ...(route.providerDomain ? { providerDomain: route.providerDomain } : {}),
+          ...(route.defaultAccount ? { isDefault: route.defaultAccount === route.model } : {}),
         };
         for (const name of server.modelToolNames()) accounts.set(name, account);
       }
@@ -4595,22 +4787,36 @@ function maybeInstallLazyToolTransport(
     },
     options.toolSearchMeaningRanker,
     () => {
-      // The decision model reads a shortened model name's full published name.
-      const published = new Map<string, string>();
+      // What reference names (`server.tool`) resolve by, by model name.
+      const references = new Map<string, McpToolReference>();
       for (const server of mcpServers) {
         if (!(server instanceof PrefixedMcpServer || server instanceof DeferredPreparedMcpServer))
           continue;
         for (const name of server.modelToolNames()) {
-          const toolName = server.toolDisplayMetadata(name)?.toolName;
-          if (toolName) published.set(name, toolName);
+          const reference = server.toolReference(name);
+          if (reference && !references.has(name)) references.set(name, reference);
         }
       }
-      return published;
+      return references;
     },
     options.toolRouterExpected !== false,
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
+    rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
+    toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
   );
+  const attemptTools = mcpServers.find(
+    (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,
+  );
+  if (attemptTools) {
+    lazyRuntime.callDisclosure = (toolName) => attemptTools.callDisclosure(toolName);
+  }
   if (options.openingToolNames?.length) lazyRuntime.loadAtOpening(options.openingToolNames);
+}
+
+/** "Gmail — alice@example.com · Yours" → "alice@example.com · Yours". */
+function onlyAccountName(route: McpAccountRouteLabel): string {
+  const prefix = `${route.connector} — `;
+  return route.model.startsWith(prefix) ? route.model.slice(prefix.length) : route.model;
 }
 
 function mcpServerRegistryId(server: MCPServer): string {
@@ -4845,6 +5051,15 @@ export function toolPreflightFailureOutput(error: unknown): {
   if (isMcpAccountParameterChoiceError(error)) {
     return { isError: true, content: [{ type: "text", text: error.message }] };
   }
+  // Rejected arguments and unusable schemas read exactly as when the call
+  // itself rejects them: nothing ran, and the model can correct the call.
+  if (
+    error instanceof ToolGatewayInputValidationError ||
+    error instanceof ToolGatewaySchemaCompilationError
+  ) {
+    const { isError, content } = mcpToolErrorOutput(error);
+    return { isError, content };
+  }
   const message = exactErrorMessage(error);
   const bounded =
     message.length > TOOL_PREFLIGHT_FAILURE_MESSAGE_MAX_CHARS
@@ -4927,6 +5142,117 @@ function installUnattendedApprovalRefusal(
     agent.clone = (config: unknown) => {
       const cloned = clone(config);
       installUnattendedApprovalRefusal(cloned, approvedToolCallIds);
+      return cloned;
+    };
+  }
+}
+
+/** An MCP server whose model calls run through the attempt tool gateway. */
+type ModelArgumentAdmittingServer = MCPServer & {
+  /**
+   * The arguments a call to `toolName` would run with, checked by the same
+   * gateway check the call itself gets. Undefined when this server does not
+   * check them here (no gateway bound, or not its tool): the call path then
+   * decides as before. Throws the gateway's own rejection otherwise.
+   */
+  admitModelArguments(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined>;
+  /** Whether this server listed `toolName` to the model. Reads no tool list. */
+  ownsModelTool(toolName: string): boolean;
+};
+
+function admitsModelArguments(server: MCPServer): server is ModelArgumentAdmittingServer {
+  return (
+    typeof (server as Partial<ModelArgumentAdmittingServer>).admitModelArguments === "function" &&
+    typeof (server as Partial<ModelArgumentAdmittingServer>).ownsModelTool === "function"
+  );
+}
+
+/**
+ * Run the gateway's argument check without calling the tool. Only the
+ * rejections the call itself would return to the model propagate; anything
+ * else (for example a tool the catalog does not hold) is left to the call.
+ */
+function admitGatewayModelArguments(
+  environment: AttemptToolEnvironment,
+  input: Parameters<AttemptToolEnvironment["admitModelArguments"]>[0],
+): Record<string, unknown> | undefined {
+  try {
+    return environment.admitModelArguments(input);
+  } catch (error) {
+    if (
+      error instanceof ToolGatewayInputValidationError ||
+      error instanceof ToolGatewaySchemaCompilationError
+    ) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
+function isArgumentRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Check a call's arguments against the tool's input schema before any
+ * Opengeni approval hook asks a person about it. Without this, approval
+ * preflight (connector policy, review previews, Ask cards) ran first and the
+ * schema check only when the approved call executed, so a person could be
+ * asked to approve a call that can never run. The check is the attempt
+ * gateway's own (`admitModelArguments`), so it accepts and rejects exactly
+ * what execution would. A rejection is thrown and preflight containment
+ * returns it to the model as the usual invalid-arguments tool error; no card
+ * is created.
+ *
+ * When the gateway repairs string-encoded values, the inner hooks receive the
+ * repaired arguments, so the reviewed and fingerprinted call is the one the
+ * gateway executes (execution repeats the same deterministic repair).
+ *
+ * The owning server is found when a call is checked, from what each server
+ * already listed, so listing tools never reads any server's tool list again.
+ *
+ * Installed after every approval wrapper and before unattended refusal and
+ * preflight containment, and reinstalled on each clone like them.
+ */
+function installModelArgumentAdmission(agent: ApprovalCapableAgent): void {
+  const listMcpTools = agent.getMcpTools.bind(agent);
+  const ownerOf = (toolName: string) =>
+    (agent.mcpServers ?? []).find(
+      (server): server is ModelArgumentAdmittingServer =>
+        admitsModelArguments(server) && server.ownsModelTool(toolName),
+    );
+  agent.getMcpTools = async (resolutionContext: unknown) =>
+    (await listMcpTools(resolutionContext)).map((tool) => {
+      if (tool.type !== "function" || !opengeniApprovalHooks.has(tool.needsApproval)) return tool;
+      const needsApproval = tool.needsApproval.bind(tool);
+      return {
+        ...tool,
+        needsApproval: opengeniApprovalHook(
+          async (
+            runContext: Parameters<typeof needsApproval>[0],
+            parsedInput: Parameters<typeof needsApproval>[1],
+            callId: Parameters<typeof needsApproval>[2],
+          ) => {
+            const admitted = isArgumentRecord(parsedInput)
+              ? await ownerOf(tool.name)?.admitModelArguments(tool.name, parsedInput)
+              : undefined;
+            return await needsApproval(
+              runContext,
+              (admitted ?? parsedInput) as typeof parsedInput,
+              callId,
+            );
+          },
+        ),
+      };
+    });
+  const clone = agent.clone?.bind(agent);
+  if (clone) {
+    agent.clone = (config: unknown) => {
+      const cloned = clone(config);
+      installModelArgumentAdmission(cloned);
       return cloned;
     };
   }
@@ -5113,11 +5439,7 @@ function installMcpApprovalPolicy(
       }
       // Opengeni's own servers have no workspace connector policy: only a tool
       // they ask approval for goes through the ledger, as on the gateway path.
-      if (
-        !policy.connectorBacked &&
-        !legacyApproval &&
-        attemptToolSource(policy.serverId) !== "mcp"
-      ) {
+      if (!policy.connectorBacked && !legacyApproval && !connectorPolicyGoverns(policy.serverId)) {
         return tool;
       }
       const connectorCall = (approvalId: string, args: unknown): ConnectorActionToolCall => {
@@ -5268,6 +5590,54 @@ function installMcpApprovalPolicy(
   }
 }
 
+function toolIdentityKey(identity: { serverId: string; toolName: string }): string {
+  return `${identity.serverId}\u0000${identity.toolName}`;
+}
+
+function connectorActionBindingsByIdentity(
+  bindings: readonly AttemptConnectorActionBinding[],
+): Map<string, AttemptConnectorActionBinding> {
+  const byIdentity = new Map<string, AttemptConnectorActionBinding>();
+  for (const binding of bindings) {
+    const key = toolIdentityKey(binding.identity);
+    if (byIdentity.has(key)) {
+      throw new Error(
+        `Duplicate attempt connector action binding: ${binding.identity.serverId}.${binding.identity.toolName}`,
+      );
+    }
+    byIdentity.set(key, binding);
+  }
+  return byIdentity;
+}
+
+/**
+ * The (server, tool) identity behind one model-visible MCP tool name, read
+ * from already-prepared servers only.
+ */
+function modelToolIdentity(
+  servers: readonly MCPServer[],
+  name: string,
+): { serverId: string; toolName: string } | undefined {
+  for (const server of servers) {
+    if (server instanceof AttemptDefinitionMcpServer) {
+      const identity = server.toolCatalogIdentity(name)?.identity;
+      if (identity) return identity;
+      continue;
+    }
+    if (
+      (server instanceof PrefixedMcpServer || server instanceof DeferredPreparedMcpServer) &&
+      preparedServerHasModelToolName(server, name)
+    ) {
+      const toolName =
+        server instanceof PrefixedMcpServer
+          ? server.unprefixedToolName(name)
+          : server.toolDisplayMetadata(name)?.toolName;
+      return toolName === undefined ? undefined : { serverId: server.registryId, toolName };
+    }
+  }
+  return undefined;
+}
+
 /**
  * Project connector Ask into the model SDK approval protocol for exact-name,
  * attempt-local tools. The gateway owns prepare/begin/complete; this wrapper
@@ -5282,19 +5652,14 @@ function installAttemptConnectorActionPolicy(
   if (bindings.length === 0) return;
   const approvalRequiredCallIds = new Set<string>();
   const preparations = new Map<string, ConnectorActionPolicyPreparation>();
-  const byModelName = new Map<string, AttemptConnectorActionBinding>();
-  for (const binding of bindings) {
-    if (byModelName.has(binding.modelName)) {
-      throw new Error(`Duplicate attempt connector action binding: ${binding.modelName}`);
-    }
-    byModelName.set(binding.modelName, binding);
-  }
+  const byIdentity = connectorActionBindingsByIdentity(bindings);
   const listMcpTools = agent.getMcpTools.bind(agent);
   agent.getMcpTools = async (resolutionContext: unknown) => {
     const tools = await listMcpTools(resolutionContext);
     return tools.map((tool) => {
       if (tool.type !== "function") return tool;
-      const binding = byModelName.get(tool.name);
+      const identity = modelToolIdentity(agent.mcpServers ?? [], tool.name);
+      const binding = identity ? byIdentity.get(toolIdentityKey(identity)) : undefined;
       if (!binding) return tool;
       const originalNeedsApproval = tool.needsApproval.bind(tool);
       const originalInvoke = tool.invoke.bind(tool);
@@ -5522,7 +5887,7 @@ function applyMcpApprovalPolicy(
     .filter(
       (server) =>
         Boolean(server.connectionRef) ||
-        attemptToolSource(server.id) === "mcp" ||
+        connectorPolicyGoverns(server.id) ||
         server.requireApproval === true ||
         (Array.isArray(server.requireApproval) && server.requireApproval.length > 0),
     )
@@ -5737,23 +6102,51 @@ const STATIC_NEVER_APPROVAL: Extract<Tool<unknown>, { type: "function" }>["needs
 const APPLY_PATCH_EXAMPLE =
   "*** Begin Patch\n*** Add File: notes/example.txt\n+first line\n+second line\n*** End Patch";
 
+/** The `then` variant's example shows that one patch can change several files. */
+const APPLY_PATCH_WITH_THEN_EXAMPLE =
+  '*** Begin Patch\n*** Update File: src/app.py\n@@\n-greeting = "hi"\n+greeting = "hello"\n*** Add File: notes/example.txt\n+first line\n*** End Patch';
+
+const APPLY_PATCH_FILE_SECTIONS =
+  'File sections: "*** Add File: <path>" followed by lines each prefixed with "+"; "*** Delete File: <path>"; "*** Update File: <path>" (optionally followed by "*** Move to: <path>") with "@@" hunks whose lines start with " " (context), "-" (remove), or "+" (add).';
+
 const APPLY_PATCH_DESCRIPTION = [
   "Create, update, move, or delete files in the sandbox workspace.",
   'Pass exactly one argument, `patch`: a single string in apply_patch format that starts with "*** Begin Patch" and ends with "*** End Patch".',
-  'File sections: "*** Add File: <path>" followed by lines each prefixed with "+"; "*** Delete File: <path>"; "*** Update File: <path>" (optionally followed by "*** Move to: <path>") with "@@" hunks whose lines start with " " (context), "-" (remove), or "+" (add).',
+  APPLY_PATCH_FILE_SECTIONS,
   `Example arguments: ${JSON.stringify({ patch: APPLY_PATCH_EXAMPLE })}`,
 ].join(" ");
 
+/** The description when the tool also offers `then` (see apply-patch-then.ts). */
+const APPLY_PATCH_WITH_THEN_DESCRIPTION = [
+  "Create, update, move, or delete files in the sandbox workspace.",
+  'Pass `patch`: a single string in apply_patch format that starts with "*** Begin Patch" and ends with "*** End Patch".',
+  APPLY_PATCH_FILE_SECTIONS,
+  "One patch can change several files.",
+  `Example arguments: ${JSON.stringify({ patch: APPLY_PATCH_WITH_THEN_EXAMPLE })}`,
+].join(" ");
+
+const APPLY_PATCH_PATCH_PARAMETER = {
+  type: "string",
+  description: `The whole patch as one string, from "*** Begin Patch" to "*** End Patch". Example: ${JSON.stringify(APPLY_PATCH_EXAMPLE)}`,
+} as const;
+
+const APPLY_PATCH_WITH_THEN_PATCH_PARAMETER = {
+  type: "string",
+  description: `The whole patch as one string, from "*** Begin Patch" to "*** End Patch". Example: ${JSON.stringify(APPLY_PATCH_WITH_THEN_EXAMPLE)}`,
+} as const;
+
 const APPLY_PATCH_PARAMETERS = {
   type: "object",
-  properties: {
-    patch: {
-      type: "string",
-      description: `The whole patch as one string, from "*** Begin Patch" to "*** End Patch". Example: ${JSON.stringify(APPLY_PATCH_EXAMPLE)}`,
-    },
-  },
+  properties: { patch: APPLY_PATCH_PATCH_PARAMETER },
   required: ["patch"],
   // The SDK parser still accepts its legacy structured/tuple forms at runtime.
+  additionalProperties: true,
+} as const;
+
+const APPLY_PATCH_WITH_THEN_PARAMETERS = {
+  type: "object",
+  properties: { patch: APPLY_PATCH_WITH_THEN_PATCH_PARAMETER, then: APPLY_PATCH_THEN_PARAMETER },
+  required: ["patch"],
   additionalProperties: true,
 } as const;
 
@@ -5787,7 +6180,10 @@ function unrecognizedApplyPatchArgumentsError(input: string): string | null {
  * never-approval policy, and answer unrecognized argument objects with a
  * corrective tool error the model can retry from.
  */
-function withModelFacingApplyPatchFunction(tools: Tool<unknown>[]): Tool<unknown>[] {
+function withModelFacingApplyPatchFunction(
+  tools: Tool<unknown>[],
+  options: { then?: boolean } = {},
+): Tool<unknown>[] {
   return tools.map((capabilityTool) => {
     if (capabilityTool.type !== "function" || capabilityTool.name !== "apply_patch") {
       return capabilityTool;
@@ -5795,8 +6191,10 @@ function withModelFacingApplyPatchFunction(tools: Tool<unknown>[]): Tool<unknown
     const invoke = capabilityTool.invoke;
     return {
       ...capabilityTool,
-      description: APPLY_PATCH_DESCRIPTION,
-      parameters: APPLY_PATCH_PARAMETERS as unknown as typeof capabilityTool.parameters,
+      description: options.then ? APPLY_PATCH_WITH_THEN_DESCRIPTION : APPLY_PATCH_DESCRIPTION,
+      parameters: (options.then
+        ? APPLY_PATCH_WITH_THEN_PARAMETERS
+        : APPLY_PATCH_PARAMETERS) as unknown as typeof capabilityTool.parameters,
       strict: false,
       needsApproval: STATIC_NEVER_APPROVAL,
       invoke: async (runContext, input, details) => {
@@ -5904,6 +6302,11 @@ function buildAgentCapabilitiesFromComposition(
           sandboxTemporaryDirectory:
             (options.sandboxEnvironment ?? collectSandboxEnvironment(settings)).TMPDIR || "/tmp",
           ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
+          // Every worker derives the same key, so a later turn reads the
+          // sandbox ledger an earlier one wrote.
+          ...(options.secretResolver
+            ? { secretLedgerKey: secretLedgerKeyFor(resolveFirstPartyDelegationSecret(settings)) }
+            : {}),
           ...(options.credentials ? { credentials: options.credentials } : {}),
         })
       : null;
@@ -5916,7 +6319,9 @@ function buildAgentCapabilitiesFromComposition(
   // results below; text-only/unproven wires remove the image tool entirely.
   // Scoped to filesystem: shell() is always a function-tool transport.
   const configureFilesystemTools = (tools: Tool<unknown>[]): Tool<unknown>[] => {
-    const typedTools = withModelFacingApplyPatchFunction(withCodexAddFileApplyPatch(tools));
+    const typedTools = withModelFacingApplyPatchFunction(withCodexAddFileApplyPatch(tools), {
+      then: settings.experimentApplyPatchThen,
+    });
     const transportTools =
       options.structuredToolTransport === false
         ? withStructuredViewImageFunctionResults(typedTools)
@@ -5936,6 +6341,15 @@ function buildAgentCapabilitiesFromComposition(
   showHeifImagesAsJpeg(filesystemCapability);
   if (options.structuredToolTransport === false || options.authorizeAttemptExecution) {
     neutralizeStructuredToolTransport(filesystemCapability);
+  }
+  // Per-section apply_patch is the innermost call-level wrapper: turn
+  // cancellation (secret references and `secretfile` in content lines), attempt
+  // authorization and the routing fences below see the whole patch once,
+  // before any section is applied.
+  if (settings.experimentApplyPatchThen) {
+    linkApplyPatchRobust(
+      filesystemCapability as unknown as Parameters<typeof linkApplyPatchRobust>[0],
+    );
   }
   const caps: ReturnType<typeof Capabilities.default> = [
     filesystemCapability,
@@ -6054,6 +6468,15 @@ function buildAgentCapabilitiesFromComposition(
       };
     }
   }
+  // `then` on the function apply_patch runs through the final exec_command
+  // above, so this link is installed after every other tool wrapper.
+  const shellCapability = caps.find((capability) => capability.type === "shell");
+  if (settings.experimentApplyPatchThen && shellCapability) {
+    linkApplyPatchThen(
+      filesystemCapability as unknown as Parameters<typeof linkApplyPatchThen>[0],
+      shellCapability as unknown as Parameters<typeof linkApplyPatchThen>[1],
+    );
+  }
   return caps;
 }
 
@@ -6084,6 +6507,12 @@ export type PreparedAgentTools = {
    * mistaken for "this integration has no such tool".
    */
   unavailableMcpServers: ReadonlyMap<string, string>;
+  /**
+   * Live, by-reference: the servers among `unavailableMcpServers` that could
+   * not be reached at all (connection refused, DNS failure, timeout), so a
+   * caller can say "try again" instead of "this tool doesn't exist".
+   */
+  unreachableMcpServers: ReadonlySet<string>;
   /**
    * Optional completion fence for non-eager MCP discovery. Only session-marked
    * eager servers are connected/listed before this handle is returned. Search,
@@ -6278,10 +6707,11 @@ export type PrepareToolsOptions = {
     resolveArguments?: ToolGatewayArgumentResolver;
   };
   /**
-   * Persist an oversized *model-visible* tool result as a workspace File and
-   * return the compact receipt. Codemode callers skip the 1 MiB cap entirely.
+   * Keeps the full text of a model-visible tool result larger than the
+   * model's inline tool-output budget, so the model receives a view and reads
+   * the rest with `tool_result_read`. Codemode callers receive exact results.
    */
-  spillOversizedModelToolResult?: SpillOversizedModelToolResult;
+  modelToolResultStore?: ModelToolResultStore;
   /**
    * The current model's tool-output truncation policy in tokens, read for each
    * call so a mid-attempt model change is honoured. Local bridge projections
@@ -6532,6 +6962,10 @@ class DeferredPreparedMcpServer implements MCPServer {
     return this.preparedTarget?.toolDisplayMetadata(name);
   }
 
+  toolReference(name: string): McpToolReference | undefined {
+    return this.preparedTarget?.toolReference(name);
+  }
+
   /** The connected account this server reaches, once prepared. */
   connectedAccountRoute(): McpAccountRouteLabel | undefined {
     return this.preparedTarget?.connectedAccountRoute();
@@ -6546,6 +6980,17 @@ class DeferredPreparedMcpServer implements MCPServer {
     args: unknown,
   ): Promise<McpAccountParameterChoiceError | undefined> {
     return await this.preparedTarget?.accountParameterChoice(toolName, args);
+  }
+
+  async admitModelArguments(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> {
+    return await this.preparedTarget?.admitModelArguments(toolName, args);
+  }
+
+  ownsModelTool(toolName: string): boolean {
+    return this.listedModelNames.has(toolName);
   }
 
   async unprefixedToolName(name: string): Promise<string> {
@@ -6650,6 +7095,8 @@ export async function prepareAgentTools(
   // sanitizing fetch and the current turn's tool_search description.
   const codexConnectorNamespaces = options.deferredCodexConnectorNamespaces ?? new Set<string>();
   const unavailableMcpServers = new Map<string, string>(options.preparationUnavailableMcpServers);
+  // The best-effort servers among them that could not be reached at all.
+  const unreachableMcpServers = new Set<string>();
   // Why a connection-backed server's setup was refused a credential, by
   // server id, so its connect/list failure says why instead of a bare 401.
   const setupAuthNeededReasons = new Map<string, ToolAuthNeededPayload["reason"]>();
@@ -6661,7 +7108,7 @@ export async function prepareAgentTools(
   }
   const attemptToolDefinitions = wrapAttemptToolDefinitions(
     options.attemptToolDefinitions ?? [],
-    options.spillOversizedModelToolResult,
+    options.modelToolResultStore,
   );
   const registry = new Map(settings.mcpServers.map((server) => [server.id, server]));
   const localRegistry = localMcpServerRegistry(options.localMcpServers ?? [], registry);
@@ -6830,6 +7277,9 @@ export async function prepareAgentTools(
         // The SDK can replace a size refusal's error (a later page, an SSE
         // disconnect); this record lets the server still recognise it.
         const listSizeRefusal = { refused: false };
+        // Protocol negotiation can replace the original fetch error. Keep the
+        // bounded reason beside this physical server, like list size refusals.
+        const destinationPolicyFailure: McpDestinationPolicyFailure = {};
         const guardedTransport = guardedMcpFetch(
           firstParty ? { ...settings, integrationsAllowPrivateNetworkTargets: true } : settings,
           baseFetch,
@@ -6868,12 +7318,20 @@ export async function prepareAgentTools(
           let response: Response;
           try {
             response = await guardedTransport(input, requestInit);
+            delete destinationPolicyFailure.reason;
+            delete destinationPolicyFailure.report;
           } catch (error) {
+            const reason = mcpTransportRequestFailureDiagnostic(error)?.destinationPolicyReason;
+            if (reason) destinationPolicyFailure.reason = reason;
+            else delete destinationPolicyFailure.reason;
+            delete destinationPolicyFailure.report;
             if (!options.runMcpCredentials?.has(config.id)) throw error;
             // Transport failures may echo request headers in their message or
             // cause chain. This exception can reach required-tool history.
+            const redacted = new Error("MCP credentialed transport request failed");
+            carryMcpRequestNotSentMark(error, redacted);
             // eslint-disable-next-line preserve-caught-error -- the raw cause can expose credentials
-            throw new Error("MCP credentialed transport request failed");
+            throw redacted;
           }
           if (!response.ok && options.runMcpCredentials?.has(config.id)) {
             await response.body?.cancel().catch(() => undefined);
@@ -6903,6 +7361,7 @@ export async function prepareAgentTools(
                 resolvedMcpToolConnectionIds,
                 optional,
                 setupAuthNeededReasons,
+                destinationPolicyFailure,
               )
             : firstParty
               ? firstPartyAuthFetch(guardedFetch, settings, options)
@@ -6957,7 +7416,7 @@ export async function prepareAgentTools(
         // adapter-owned matchers. Adding another provider extends this registry;
         // generic transport/catalog code never branches on provider identity.
         const bridge = createLocalMcpBridgeFromAdapters<
-          GmailRestMcpBridgeConfig,
+          BuiltInMcpBridgeConfig,
           BuiltInMcpBridgeContext
         >(
           BUILT_IN_MCP_BRIDGE_ADAPTERS,
@@ -7041,7 +7500,10 @@ export async function prepareAgentTools(
           url,
           Boolean(config.connectionRef) && !bridge && !isCodexAppsMcpServer(config),
         );
-        if (!bridge) server.listSizeRefusal = listSizeRefusal;
+        if (!bridge) {
+          server.listSizeRefusal = listSizeRefusal;
+          server.destinationPolicyFailure = destinationPolicyFailure;
+        }
         return {
           server,
           bestEffort,
@@ -7074,6 +7536,7 @@ export async function prepareAgentTools(
     // list, and any server whose list was trimmed to fit this turn.
     if (entry.server instanceof PrefixedMcpServer) {
       entry.server.unavailableSink = unavailableMcpServers;
+      entry.server.unreachableSink = unreachableMcpServers;
       entry.server.setupAuthNeededReasons = setupAuthNeededReasons;
     }
   }
@@ -7120,14 +7583,13 @@ export async function prepareAgentTools(
     for (const failed of connected.failed) {
       if (failed instanceof PrefixedMcpServer) {
         failed.releaseAggregateBudget();
+        const error = connected.errors.get(failed);
         unavailableMcpServers.set(
           failed.registryId,
-          mcpUnavailableReason(
-            connected.errors.get(failed),
-            "connect",
-            setupAuthNeededReasons.get(failed.registryId),
-          ),
+          mcpUnavailableReason(error, "connect", setupAuthNeededReasons.get(failed.registryId)),
         );
+        if (!setupAuthNeededReasons.has(failed.registryId) && isMcpServerUnreachableError(error))
+          unreachableMcpServers.add(failed.registryId);
       }
       if (
         !(failed instanceof PrefixedMcpServer) ||
@@ -7137,11 +7599,15 @@ export async function prepareAgentTools(
         continue;
       }
       const error = connected.errors.get(failed);
+      const destinationPolicyReason = failed.destinationPolicyFailure?.reason;
       console.warn(
         failed.registryId === CODEX_APPS_MCP_SERVER_ID
           ? "[mcp] Codex Apps setup failed; reconnect or retry before relying on its tools"
           : "[mcp] optional server failed to connect/list tools; skipping it for this turn",
-        mcpErrorFields(error, "mcp_connect_failed", failed.registryId),
+        {
+          ...mcpErrorFields(error, "mcp_connect_failed", failed.registryId),
+          ...(destinationPolicyReason ? { destinationPolicyReason } : {}),
+        },
       );
     }
   };
@@ -7306,6 +7772,7 @@ export async function prepareAgentTools(
         },
         codexConnectorNamespaces,
         unavailableMcpServers,
+        unreachableMcpServers,
       };
     } catch (error) {
       // In deferred mode the eager and in-process servers have already been
@@ -7436,6 +7903,7 @@ export async function prepareAgentTools(
     },
     codexConnectorNamespaces,
     unavailableMcpServers,
+    unreachableMcpServers,
     ready,
     startDeferredPreparation,
   };
@@ -7561,6 +8029,7 @@ async function prepareAttemptToolEnvironment(
     },
     options.sessionAttachedRemoteMcpTargets,
     options.runMcpCredentials,
+    true,
   );
   const serversByRegistryId = new Map(
     prepared.servers.map(({ server }) => [server.registryId, server]),
@@ -7570,26 +8039,34 @@ async function prepareAttemptToolEnvironment(
       options.modelToolOutputTruncationTokens?.() ?? defaultModelToolOutputTruncationTokens,
     ),
   });
+  // A built-in tool keeps its identity: a connector tool claiming the same
+  // identity under another name is left out, rather than both being refused.
+  const builtInIdentities = new Set(
+    (options.attemptToolDefinitions ?? []).map(({ identity }) => toolIdentityKey(identity)),
+  );
   const definitions = installAttemptConnectorActionGatewayLifecycle(
     [
-      ...prepared.definitions.map((definition) => {
-        const server = serversByRegistryId.get(definition.identity.serverId);
-        const toolName = definition.identity.toolName;
-        return {
-          ...definition,
-          execute: wrapAttemptToolExecute(
-            async (argumentsValue, context) => await definition.execute(argumentsValue, context),
-            options.spillOversizedModelToolResult,
-            definition.identity,
-            server?.hasModelToolResultProjection()
-              ? (result) => server.projectModelToolResult(toolName, result, modelToolOutputBudget())
-              : undefined,
-          ),
-        };
-      }),
+      ...prepared.definitions
+        .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
+        .map((definition) => {
+          const server = serversByRegistryId.get(definition.identity.serverId);
+          const toolName = definition.identity.toolName;
+          return {
+            ...definition,
+            execute: wrapAttemptToolExecute(
+              async (argumentsValue, context) => await definition.execute(argumentsValue, context),
+              options.modelToolResultStore,
+              definition.identity,
+              server?.hasModelToolResultProjection()
+                ? (result) =>
+                    server.projectModelToolResult(toolName, result, modelToolOutputBudget())
+                : undefined,
+            ),
+          };
+        }),
       ...wrapAttemptToolDefinitions(
         options.attemptToolDefinitions ?? [],
-        options.spillOversizedModelToolResult,
+        options.modelToolResultStore,
       ),
     ],
     registry,
@@ -7694,20 +8171,14 @@ function installAttemptConnectorActionGatewayLifecycle(
   accountLabels?: ReadonlyMap<string, McpAccountRouteLabel>,
   reviewReaders?: ReadonlyMap<string, ToolReviewReader>,
 ): AttemptToolDefinition[] {
-  const byModelName = new Map<string, AttemptConnectorActionBinding>();
-  for (const binding of bindings) {
-    if (byModelName.has(binding.modelName)) {
-      throw new Error(`Duplicate attempt connector action binding: ${binding.modelName}`);
-    }
-    byModelName.set(binding.modelName, binding);
-  }
+  const byIdentity = connectorActionBindingsByIdentity(bindings);
   return definitions.map((definition) => {
-    const binding = byModelName.get(definition.modelName);
+    const binding = byIdentity.get(toolIdentityKey(definition.identity));
     const config = registry.get(definition.identity.serverId);
     const legacyMcpApproval =
       Boolean(config) && !config!.connectionRef && definition.approval === "human";
     const workspaceConnectorPolicy = Boolean(
-      connectorActionPolicy && config && attemptToolSource(config.id) === "mcp",
+      connectorActionPolicy && config && connectorPolicyGoverns(config.id),
     );
     if (!binding && !config?.connectionRef && !legacyMcpApproval && !workspaceConnectorPolicy)
       return definition;
@@ -7867,7 +8338,7 @@ function connectorActionGatewayLifecycle(input: {
             ));
       if (preparation.managed && preparation.decision === "block") {
         throw new ConnectorActionExecutionError(
-          "Connector action was not executed: blocked",
+          connectorActionBlockedMessage(preparation.agentRule),
           "not_executed",
         );
       }
@@ -7900,7 +8371,9 @@ function connectorActionGatewayLifecycle(input: {
           const admission = await input.connectorActionPolicy!.begin(connectorCall);
           if (!admission.allowed) {
             throw new ConnectorActionExecutionError(
-              `Connector action was not executed: ${admission.reason}`,
+              admission.reason === "blocked"
+                ? connectorActionBlockedMessage(admission.agentRule)
+                : `Connector action was not executed: ${admission.reason}`,
               "not_executed",
             );
           }
@@ -8003,6 +8476,8 @@ async function prepareToolGatewayDefinitionsFromServers(
   callIdentity?: McpCallIdentity,
   externalIdentityTargets: readonly { id: string; url: string }[] = [],
   runMcpCredentials?: RunMcpCredentials,
+  /** Codemode paths use each server's readable namespace (an agent attempt), not its id. */
+  readablePaths = false,
 ): Promise<{
   servers: { server: PrefixedMcpServer; config: Settings["mcpServers"][number] }[];
   definitions: ToolGatewayDefinition[];
@@ -8055,7 +8530,14 @@ async function prepareToolGatewayDefinitionsFromServers(
         return {
           identity: { serverId: server.registryId, toolName },
           modelName: tool.name,
-          codemodePath: attemptToolCodemodePath(server.registryId, toolName),
+          // Agents call a tool by its readable `server.tool` path. Published
+          // Sites address workspace tools by `[server id, tool]` paths derived
+          // from identity alone (workspace-tool-target), so those stay as they are.
+          codemodePath: attemptToolCodemodePath(
+            server.registryId,
+            toolName,
+            readablePaths ? server.namespace : server.registryId,
+          ),
           ...(tool.title ? { title: tool.title } : {}),
           ...(tool.description ? { description: tool.description } : {}),
           inputSchema: tool.inputSchema,
@@ -8154,24 +8636,33 @@ async function prepareToolGatewayDefinitionsFromServers(
 /**
  * MCP `_meta` for one gateway call. The first-party server also learns which
  * attempt surface issued it, so it can tell a read whose output reached the
- * model from one a Codemode script kept to itself. Set last, so transport
- * metadata can never claim another caller. Third-party servers never see it.
+ * model from one a Codemode script kept to itself, and for a model call the
+ * model's own call id, which names that output in conversation history. Set
+ * last, so transport metadata can never claim another caller or call. Third-
+ * party servers never see either.
  */
 export function attemptToolCallMeta(
   serverId: string,
   context: {
     operationId: string;
     caller: Pick<ToolGatewayCaller, "kind">;
+    sourceCallId?: string;
     transportMeta?: Record<string, unknown> | null;
   },
   callIdentity?: McpCallIdentity,
 ): Record<string, unknown> {
-  const { [FIRST_PARTY_MCP_CALLER_META_KEY]: _ignored, ...transportMeta } =
-    context.transportMeta ?? {};
+  const {
+    [FIRST_PARTY_MCP_CALLER_META_KEY]: _ignoredCaller,
+    [FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY]: _ignoredCallId,
+    ...transportMeta
+  } = context.transportMeta ?? {};
   return {
     ...transportMeta,
     opengeniOperationId: context.operationId,
     ...(serverId === "opengeni" ? { [FIRST_PARTY_MCP_CALLER_META_KEY]: context.caller.kind } : {}),
+    ...(serverId === "opengeni" && context.caller.kind === "model" && context.sourceCallId
+      ? { [FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY]: context.sourceCallId }
+      : {}),
     // Trusted worker scope; spread after transport metadata so a caller cannot spoof it.
     ...(callIdentity
       ? {
@@ -8183,7 +8674,12 @@ export function attemptToolCallMeta(
   };
 }
 
-function attemptToolCodemodePath(serverId: string, toolName: string): readonly string[] {
+/** `[server, tool]`, where server is the server's namespace (mcpServerNamespace). */
+function attemptToolCodemodePath(
+  serverId: string,
+  toolName: string,
+  namespace = serverId,
+): readonly string[] {
   if (serverId === "opengeni") {
     const path =
       EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS[
@@ -8191,7 +8687,7 @@ function attemptToolCodemodePath(serverId: string, toolName: string): readonly s
       ];
     if (path) return path;
   }
-  return [serverId, toolName];
+  return [namespace, toolName];
 }
 
 type PreparedMcpOperationRecovery = {
@@ -8226,6 +8722,17 @@ function configuredMcpOperationRecovery(server: PrefixedMcpServer, toolName: str
   return recovery && Object.hasOwn(recovery.policy, toolName) ? recovery : undefined;
 }
 
+/**
+ * Whether a server's tool calls go through the workspace connector policy
+ * (tool permissions, an agent's Can use, approvals): every third-party MCP
+ * server, and the Codex Apps gateway, whose connectors are third-party too.
+ * Codex Apps defaults to Allow, so only a person's or agent's rule changes it.
+ */
+function connectorPolicyGoverns(serverId: string): boolean {
+  const source = attemptToolSource(serverId);
+  return source === "mcp" || source === "codex_apps";
+}
+
 function attemptToolSource(serverId: string): ToolGatewayDefinition["source"] {
   if (serverId === "opengeni" || serverId === "files" || serverId === "docs") {
     return serverId;
@@ -8249,6 +8756,11 @@ function attemptToolApproval(
   return config.connectionRef ? "policy" : "none";
 }
 
+type McpDestinationPolicyFailure = {
+  reason?: DestinationPolicyReason;
+  report?: () => Promise<boolean>;
+};
+
 function connectionBrokerFetch(
   baseFetch: FetchLike,
   config: Settings["mcpServers"][number],
@@ -8256,7 +8768,8 @@ function connectionBrokerFetch(
   resolvedMcpConnectionIds: Map<string, string>,
   resolvedMcpToolConnectionIds: Map<string, string>,
   suppressSetupAuthNeeded: boolean,
-  setupAuthNeededReasons?: Map<string, ToolAuthNeededPayload["reason"]>,
+  setupAuthNeededReasons: Map<string, ToolAuthNeededPayload["reason"]>,
+  destinationPolicyFailure: McpDestinationPolicyFailure,
 ): FetchLike {
   const connectionRef = config.connectionRef;
   if (!connectionRef) {
@@ -8267,7 +8780,7 @@ function connectionBrokerFetch(
     auth: Extract<ResolveConnectionCredentialResult, { status: "auth_needed" }>,
   ): Promise<Response> => {
     // A setup request (connect or tools/list) has no tool name.
-    if (!request.toolName) setupAuthNeededReasons?.set(config.id, auth.reason);
+    if (!request.toolName) setupAuthNeededReasons.set(config.id, auth.reason);
     return await authNeededFetchResponse(
       options,
       config.id,
@@ -8291,7 +8804,7 @@ function connectionBrokerFetch(
     if (first.status === "auth_needed") {
       return await authNeeded(request, first);
     }
-    if (!request.toolName) setupAuthNeededReasons?.delete(config.id);
+    if (!request.toolName) setupAuthNeededReasons.delete(config.id);
     recordResolvedMcpConnectionId(resolvedMcpConnectionIds, config, first.connectionId);
     recordResolvedMcpToolConnectionId(
       resolvedMcpToolConnectionIds,
@@ -8302,6 +8815,42 @@ function connectionBrokerFetch(
     if (!(await authorizeResolvedProviderRequest(first))) {
       return await authNeeded(request, providerRequestAuthorizationDenied(connectionRef, first));
     }
+    const setupRequest =
+      request.method === "server/discover" ||
+      request.method === "initialize" ||
+      request.method === "tools/list";
+    const send = async (credential: typeof first) => {
+      let response: Response;
+      try {
+        response = await baseFetch(
+          fetchInputForAttempt(input),
+          withConnectionHeaders(input, init, credential.headers),
+        );
+      } catch (error) {
+        if (setupRequest) {
+          const refusal = mcpDestinationRefusal(
+            mcpTransportRequestFailureDiagnostic(error)?.destinationPolicyReason,
+          );
+          const report = credential.reportMcpDestinationRefusal;
+          if (refusal && report) {
+            destinationPolicyFailure.report = () => report(refusal);
+          }
+        }
+        throw error;
+      }
+      // Any answer, even 401, proves this deployment found and allowed the
+      // address, so a saved destination diagnostic no longer holds.
+      const clear = setupRequest ? credential.clearMcpDestinationRefusal : undefined;
+      if (clear) {
+        try {
+          // The broker guards this write by the exact version it resolved.
+          await clear();
+        } catch {
+          // A diagnostic write failure must not replace the provider answer.
+        }
+      }
+      return response;
+    };
     if (request.method === "tools/call") {
       assertMcpOperationObservationAuthority({
         serverId: config.id,
@@ -8331,10 +8880,7 @@ function connectionBrokerFetch(
         authorityDigest: first.operationAuthorityDigest ?? "",
       });
     }
-    const response = await baseFetch(
-      fetchInputForAttempt(input),
-      withConnectionHeaders(input, init, first.headers),
-    );
+    const response = await send(first);
     if (response.status === 401) {
       const providerFailure = request.replaySafeAfter401
         ? null
@@ -8378,10 +8924,7 @@ function connectionBrokerFetch(
           providerRequestAuthorizationDenied(connectionRef, refreshed),
         );
       }
-      const retry = await baseFetch(
-        fetchInputForAttempt(input),
-        withConnectionHeaders(input, init, refreshed.headers),
-      );
+      const retry = await send(refreshed);
       if (retry.status === 403) {
         const auth = insufficientScopeAuth(retry.headers, connectionRef, refreshed);
         if (auth) {
@@ -9047,29 +9590,32 @@ function exactErrorMessage(error: unknown): string {
   }
 }
 
-/**
- * Read and remove the first-party server's mark that it refused the caller's
- * arguments. The mark is honored only from the first-party server, and is
- * removed so the result every caller sees is unchanged.
- */
-function takeFirstPartyArgumentRejection(
-  result: AttemptToolResultValue,
-  firstParty: boolean,
-): { result: AttemptToolResultValue; argumentRejected: boolean } {
+/** Preserve the existing first-party result projection; do not strip external metadata. */
+function stripFirstPartyArgumentRejection(result: AttemptToolResultValue): AttemptToolResultValue {
   const meta = result._meta;
-  if (!firstParty || !meta || !Object.hasOwn(meta, FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY)) {
-    return { result, argumentRejected: false };
+  if (!meta || !Object.hasOwn(meta, FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY)) {
+    return result;
   }
-  const { [FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY]: mark, ...rest } = meta;
+  const { [FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY]: _mark, ...rest } = meta;
   const { _meta: _removed, ...withoutMeta } = result;
-  return {
-    result: Object.keys(rest).length > 0 ? { ...withoutMeta, _meta: rest } : withoutMeta,
-    argumentRejected: mark === true && result.isError === true,
-  };
+  return Object.keys(rest).length > 0 ? { ...withoutMeta, _meta: rest } : withoutMeta;
 }
 
-function mcpThrownToolCallOutcome(error: unknown, signal?: AbortSignal): McpToolCallOutcome {
+function hasMcpArgumentRejectionMark({ _meta: meta }: AttemptToolResultValue): boolean {
+  return (
+    !!meta &&
+    Object.hasOwn(meta, FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY) &&
+    meta[FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY] === true
+  );
+}
+
+function mcpThrownToolCallOutcome(
+  error: unknown,
+  wireInvalidParams: boolean,
+  signal?: AbortSignal,
+): McpToolCallOutcome {
   try {
+    if (wireInvalidParams && signal?.aborted !== true) return "rejected";
     // The MCP SDK owns a precise timeout marker; check it before cancellation
     // because a timeout implementation may also abort its underlying request.
     if (isMcpRequestTimeoutError(error)) return "timeout";
@@ -9231,6 +9777,8 @@ function mcpSetupAuthNeededReason(reason: ToolAuthNeededPayload["reason"]): stri
       return "the account this workspace designated for it cannot be used right now; whoever manages this workspace's connectors can reconnect it";
     case "unsupported_auth":
       return "it uses a sign-in method that is not supported; it needs to be connected again";
+    case "account_scope_fixed":
+      return "the connected account does not include the access these tools need, and it cannot be added here";
   }
 }
 
@@ -9350,6 +9898,7 @@ function inspectMcpTransportError(
   hasConnectivityMarker: boolean;
   hasTypedError: boolean;
   hasRequestTimeout: boolean;
+  hasNotSentCode: boolean;
   httpStatuses: number[];
   statuses: number[];
 } {
@@ -9362,6 +9911,7 @@ function inspectMcpTransportError(
   let hasConnectivityMarker = false;
   let hasTypedError = false;
   let hasRequestTimeout = false;
+  let hasNotSentCode = false;
   let inspectedNodes = 0;
   let complete = true;
 
@@ -9413,6 +9963,9 @@ function inspectMcpTransportError(
     if (failureKind === "connectivity_unavailable") {
       hasConnectivityMarker = true;
     }
+    // Only the exact error the physical MCP request rejected with (see
+    // guardedMcpFetch); never another error carrying the same code.
+    if (isMcpRequestNotSentMark(current.value)) hasNotSentCode = true;
     if (
       code === -32_000 &&
       typeof message === "string" &&
@@ -9460,6 +10013,7 @@ function inspectMcpTransportError(
     hasConnectivityMarker,
     hasTypedError,
     hasRequestTimeout,
+    hasNotSentCode,
     httpStatuses,
     statuses,
   };
@@ -9537,6 +10091,44 @@ export function isMcpTransportConnectivityError(error: unknown): boolean {
     typeof error === "object" &&
     mcpTransportFailureKind(error) === "connectivity_unavailable"
   );
+}
+
+/**
+ * An MCP server that could not be reached: its transport failed to connect,
+ * timed out, or carried a typed socket/DNS failure. Used to say "try again"
+ * for a server that dropped out of a preparation, never to retry a call.
+ */
+export function isMcpServerUnreachableError(error: unknown): boolean {
+  try {
+    if (!error || typeof error !== "object") return false;
+    if (isMcpRequestTimeoutError(error) || isMcpTransportConnectivityError(error)) return true;
+    if (isRawMcpTransportConnectivityError(error)) return true;
+    return isMcpRequestNotSentError(error);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A failure that proves the request never left: its chain holds the exact
+ * error a physical MCP POST rejected with while connecting (marked by
+ * guardedMcpFetch), with no HTTP response, timeout or closed connection. A
+ * caller may say the outcome is known (nothing happened) and retrying is safe.
+ */
+export function isMcpRequestNotSentError(error: unknown): boolean {
+  try {
+    if (!error || typeof error !== "object") return false;
+    const inspection = inspectMcpTransportError(error);
+    return (
+      inspection.complete &&
+      inspection.hasNotSentCode &&
+      inspection.httpStatuses.length === 0 &&
+      !inspection.hasConnectionClosed &&
+      !inspection.hasRequestTimeout
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Only the verified required first-party connect/list boundary may grant this wait. */
@@ -10213,6 +10805,7 @@ class AttemptDefinitionMcpServer implements MCPServer {
   readonly name = "opengeni-attempt-local-tools";
   private readonly tools: RuntimeMcpTool[];
   private readonly catalogIdentities = new Map<string, ToolCallCatalogIdentity>();
+  private readonly disclosures = new Map<string, NonNullable<AttemptToolDefinition["discloses"]>>();
   private environment: AttemptToolEnvironment | null = null;
   private environmentProvider: (() => Promise<AttemptToolEnvironment>) | null = null;
   private closed = false;
@@ -10247,6 +10840,7 @@ class AttemptDefinitionMcpServer implements MCPServer {
         identity: definition.identity,
         source: definition.source,
       });
+      if (definition.discloses) this.disclosures.set(definition.modelName, definition.discloses);
     }
     if (fitted.dropped.length > 0) {
       console.warn("[mcp] built-in tools left out of this turn's tool list", {
@@ -10263,6 +10857,37 @@ class AttemptDefinitionMcpServer implements MCPServer {
   /** Canonical identity behind one model-visible name, for analytics only. */
   toolCatalogIdentity(modelName: string): ToolCallCatalogIdentity | undefined {
     return this.catalogIdentities.get(modelName);
+  }
+
+  /** The tools a model call of this tool makes available (see AttemptToolDefinition.discloses). */
+  callDisclosure(modelName: string): AttemptToolDefinition["discloses"] {
+    return this.disclosures.get(modelName);
+  }
+
+  ownsModelTool(toolName: string): boolean {
+    return this.catalogIdentities.has(toolName);
+  }
+
+  /** The gateway check `callToolResult` runs, without calling the tool. */
+  async admitModelArguments(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (this.closed) return undefined;
+    const expectedIdentity = this.catalogIdentities.get(toolName)?.identity;
+    if (expectedIdentity === undefined) return undefined;
+    let environment: AttemptToolEnvironment;
+    try {
+      environment = await this.requiredAttemptToolEnvironment();
+    } catch {
+      // The call itself reports a missing attempt authority.
+      return undefined;
+    }
+    return admitGatewayModelArguments(environment, {
+      modelName: toolName,
+      expectedIdentity,
+      arguments: args,
+    });
   }
 
   bindAttemptToolEnvironment(environment: AttemptToolEnvironment): void {
@@ -10360,6 +10985,14 @@ export class PrefixedMcpServer implements MCPServer {
   readonly name: string;
   readonly prefix: string;
   readonly registryId: string;
+  /**
+   * This server's namespace (mcpServerNamespace): the `server` in its tools'
+   * `<server>__<tool>` wire names and Codemode paths. It depends only on the
+   * server's identity.
+   */
+  readonly namespace: string;
+  /** The namespace without its identity tag, one way to ask for its tools. */
+  readonly namespaceBase: string;
   private readonly allowedTools: Set<string> | undefined;
   // Best-effort servers (optional refs, connectionRef-backed capability MCPs,
   // codex_apps) must never fail a turn: a tools/list throw degrades to zero
@@ -10369,10 +11002,13 @@ export class PrefixedMcpServer implements MCPServer {
   private loggedListToolsFailure = false;
   /** Where this server records that some or all of its tools are unavailable this attempt. */
   unavailableSink: Map<string, string> | undefined;
+  /** Where this server records that it could not be reached this attempt (see `unreachableMcpServers`). */
+  unreachableSink: Set<string> | undefined;
   /** Why setup was refused a credential, by server id (see connectionBrokerFetch). */
   setupAuthNeededReasons: ReadonlyMap<string, ToolAuthNeededPayload["reason"]> | undefined;
   /** Set by this server's transport when a tools/list response is refused for size. */
   listSizeRefusal: { refused: boolean } | undefined;
+  destinationPolicyFailure: McpDestinationPolicyFailure | undefined;
   private listedToolSchemaTokens = 0;
   private alwaysVisibleToolSchemaTokens = 0;
   private readonly eagerToolNames: ReadonlySet<string>;
@@ -10399,6 +11035,20 @@ export class PrefixedMcpServer implements MCPServer {
 
   toolDisplayMetadata(name: string): ToolDisplayMetadata | undefined {
     return this.displayMetadata.get(name);
+  }
+
+  /** What a listed tool's reference names resolve by (mcpToolReferenceMatches). */
+  toolReference(name: string): McpToolReference | undefined {
+    const toolName = this.originalToolNames.get(name);
+    return toolName === undefined
+      ? undefined
+      : {
+          wireName: name,
+          namespace: this.namespace,
+          namespaceBase: this.namespaceBase,
+          registryId: this.registryId,
+          toolName,
+        };
   }
 
   /** The connected account this server reaches, when it is an account route. */
@@ -10464,6 +11114,9 @@ export class PrefixedMcpServer implements MCPServer {
     // headers, provider bodies, or other credential-bearing data.
     this.name = `${MCP_SDK_LIFECYCLE_NAME}:${safeMcpServerIdentity(registryId)}`;
     this.prefix = prefixedMcpToolName(registryId, "");
+    const own = mcpServerNamespace(registryId, accountLabel?.connector);
+    this.namespace = own.namespace;
+    this.namespaceBase = own.base;
     // This wrapper already freezes one exact tools/list promise per prepared
     // attempt. The Agents SDK process-global cache is keyed by this stable
     // registry name and therefore cannot represent attempt-scoped allowlists.
@@ -10487,7 +11140,11 @@ export class PrefixedMcpServer implements MCPServer {
 
   private async connectWithLifecycleMetric(recordMetric: boolean): Promise<void> {
     const startedAt = recordMetric ? performance.now() : 0;
-    let outcome: "completed" | "failed" = "completed";
+    let outcome: McpLifecycleOutcome = "completed";
+    if (this.destinationPolicyFailure) {
+      delete this.destinationPolicyFailure.reason;
+      delete this.destinationPolicyFailure.report;
+    }
     try {
       if (this.inner instanceof PrefixedMcpServer) {
         await this.inner.connectWithLifecycleMetric(false);
@@ -10496,7 +11153,14 @@ export class PrefixedMcpServer implements MCPServer {
       }
       delete this.lifecycleFailures.connect;
     } catch (error) {
-      outcome = "failed";
+      outcome = mcpDestinationRefusal(this.destinationPolicyFailure?.reason)
+        ? "refused_by_policy"
+        : // The broker already refused this account a credential and told the
+          // person it needs attention; the server itself was not the problem.
+          this.setupAuthNeededReasons?.has(this.registryId)
+          ? "auth_needed"
+          : "failed";
+      await this.reportDestinationPolicyFailure();
       // The SDK logs its rejected Error directly. Keep exact internal truth
       // out-of-band and reject only a structural public lifecycle error.
       const exactError = exactMcpLifecycleError(error, {
@@ -10526,6 +11190,19 @@ export class PrefixedMcpServer implements MCPServer {
 
   async close(): Promise<void> {
     await this.closeWithLifecycleMetric(true);
+  }
+
+  private async reportDestinationPolicyFailure(): Promise<void> {
+    const failure = this.destinationPolicyFailure;
+    if (!failure?.report) return;
+    const report = failure.report;
+    delete failure.report;
+    try {
+      // The broker guards this write against an earlier refusal or a reconnect.
+      await report();
+    } catch {
+      // A status-write failure must not replace the setup outcome.
+    }
   }
 
   private async closeWithLifecycleMetric(recordMetric: boolean): Promise<void> {
@@ -10647,6 +11324,30 @@ export class PrefixedMcpServer implements MCPServer {
     this.attemptToolSubjectId = subjectId;
   }
 
+  /** Whether this server listed `toolName` to the model this turn. */
+  ownsModelTool(toolName: string): boolean {
+    return this.originalToolNames.has(toolName) && !this.omittedModelNames.has(toolName);
+  }
+
+  /**
+   * The gateway check `callToolResult` runs, without calling the tool.
+   * Without a bound attempt gateway the call does not check arguments here
+   * either, so neither does this.
+   */
+  async admitModelArguments(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (!this.attemptToolEnvironment || !this.ownsModelTool(toolName)) return undefined;
+    const unprefixed = this.unprefixToolName(toolName);
+    if (!this.isAllowed(unprefixed)) return undefined;
+    return admitGatewayModelArguments(this.attemptToolEnvironment, {
+      modelName: toolName,
+      expectedIdentity: { serverId: this.registryId, toolName: unprefixed },
+      arguments: args,
+    });
+  }
+
   unprefixedToolName(toolName: string): string {
     return this.unprefixToolName(toolName);
   }
@@ -10729,8 +11430,15 @@ export class PrefixedMcpServer implements MCPServer {
               listedNames.has(parameter.resolver.toolName),
             );
       this.accountParameterTools.clear();
-      const exposed = uniqueListedMcpTools(this.registryId, tools)
-        .filter((tool) => this.isAllowed(tool.name))
+      const allowed = uniqueListedMcpTools(this.registryId, tools).filter((tool) =>
+        this.isAllowed(tool.name),
+      );
+      const wireNames = mcpWireToolNames(
+        this.registryId,
+        this.namespace,
+        allowed.map((tool) => tool.name),
+      );
+      const exposed = allowed
         .map((tool) => {
           // Opengeni's own server validates every UUID itself; the model needs
           // only `format: "uuid"`, not the regular expression repeating it.
@@ -10745,7 +11453,7 @@ export class PrefixedMcpServer implements MCPServer {
             this.accountParameterTools.set(tool.name, defaults.filled);
             tool = { ...tool, inputSchema: defaults.inputSchema as RuntimeMcpTool["inputSchema"] };
           }
-          const name = prefixedMcpToolName(this.registryId, tool.name);
+          const name = wireNames.get(tool.name) ?? prefixedMcpToolName(this.registryId, tool.name);
           const prior = this.originalToolNames.get(name);
           if (prior !== undefined && prior !== tool.name) {
             // Two different names would share one model name and so one
@@ -10773,15 +11481,20 @@ export class PrefixedMcpServer implements MCPServer {
               : {}),
           };
           this.displayMetadata.set(name, display);
-          this.displayMetadata.set(legacyMcpToolDigest(this.registryId, tool.name), display);
           return {
             ...tool,
             name,
-            // Name the account only when the turn has several accounts of this
-            // connector to tell apart. With one account the line adds nothing
-            // the model can act on, and it would repeat on every tool.
-            ...(this.accountLabel?.account
-              ? { description: withAccountLine(this.accountLabel.model, tool.description) }
+            // Every connected account's tools name the account, so the model
+            // knows whose account it reaches even when it is the connector's
+            // only one. The line follows from the accepted account alone, so
+            // it reads the same on every turn of that selection.
+            ...(this.accountLabel
+              ? {
+                  description: withAccountLine(
+                    { ...this.accountLabel, only: !this.accountLabel.account },
+                    tool.description,
+                  ),
+                }
               : {}),
           };
         })
@@ -10827,6 +11540,7 @@ export class PrefixedMcpServer implements MCPServer {
       // tools here; it was reached, and the model is told why its tools are
       // missing. Any other required-server failure still fails loudly.
       const tooLarge = isMcpPayloadTooLargeError(error) || this.listSizeRefusal?.refused === true;
+      await this.reportDestinationPolicyFailure();
       // A REQUIRED server's tools/list failure is fatal (fail-loud default): the
       // caller explicitly requested it, so its absence must fail the turn.
       if (!this.bestEffort && !tooLarge) {
@@ -10856,6 +11570,9 @@ export class PrefixedMcpServer implements MCPServer {
             : "[mcp] best-effort server tools/list failed; its tools are unavailable this turn",
           {
             ...mcpErrorFields(error, "mcp_tools_list_failed", this.registryId),
+            ...(this.destinationPolicyFailure?.reason
+              ? { destinationPolicyReason: this.destinationPolicyFailure.reason }
+              : {}),
             ...(tooLarge ? { event: "tool_catalog_degraded", required: !this.bestEffort } : {}),
           },
         );
@@ -10866,6 +11583,12 @@ export class PrefixedMcpServer implements MCPServer {
           ? "connected, but its tool list is larger than one turn can hold, so its tools are unavailable this turn."
           : mcpUnavailableReason(error, "list", this.setupAuthNeededReasons?.get(this.registryId)),
       );
+      if (
+        !tooLarge &&
+        !this.setupAuthNeededReasons?.has(this.registryId) &&
+        isMcpServerUnreachableError(error)
+      )
+        this.unreachableSink?.add(this.registryId);
       this.releaseAggregateBudget();
       return [];
     }
@@ -10933,6 +11656,9 @@ export class PrefixedMcpServer implements MCPServer {
     // A tool this server listed but left out of this turn (over a limit, or
     // its name is another server's) is unavailable here, never rerouted.
     if (this.omittedModelNames.has(toolName)) throw new ToolGatewayToolNotFoundError();
+    // A model name is defined by this turn's listing, so a call that arrives
+    // first (a deferred server's first demand) waits for it.
+    if (!this.originalToolNames.has(toolName)) await this.listTools();
     const unprefixed = this.unprefixToolName(toolName);
     if (!this.isAllowed(unprefixed)) {
       throw new Error(`MCP tool ${unprefixed} is not allowed for server ${this.registryId}`);
@@ -11002,6 +11728,8 @@ export class PrefixedMcpServer implements MCPServer {
     const exchange =
       recordsPhysicalCall && this.inner.callToolResult ? requestedExchange : undefined;
     const startedAt = recordsPhysicalCall ? performance.now() : 0;
+    const toolCallObservation =
+      recordsPhysicalCall && !this.firstPartyCatalog ? new McpToolCallObservation() : undefined;
     let metricRecorded = false;
     const recordOutcome = (outcome: McpToolCallOutcome): void => {
       if (!recordsPhysicalCall || metricRecorded) return;
@@ -11066,7 +11794,7 @@ export class PrefixedMcpServer implements MCPServer {
         throw new McpAccountParameterChoiceError(accountFill.parameter, accountFill.choices);
       }
       const providerArgs = accountFill?.arguments ?? args ?? {};
-      const physicalCall = async (callArgs: Record<string, unknown>) => {
+      const dispatch = async (callArgs: Record<string, unknown>) => {
         if (!exchange) {
           return this.inner.callToolResult
             ? await this.inner.callToolResult(unprefixed, callArgs, meta, innerOptions)
@@ -11091,6 +11819,9 @@ export class PrefixedMcpServer implements MCPServer {
           return MCP_INPUT_PENDING_RESULT;
         }
       };
+      const physicalCall = toolCallObservation
+        ? (callArgs: Record<string, unknown>) => toolCallObservation.run(() => dispatch(callArgs))
+        : dispatch;
       const projectedOutput =
         this.refreshOwnedCommand && (unprefixed === "command_read" || unprefixed === "command_wait")
           ? await executeCommandReadWithRefresh({
@@ -11129,10 +11860,8 @@ export class PrefixedMcpServer implements MCPServer {
           });
         },
       });
-      const { result, argumentRejected } = takeFirstPartyArgumentRejection(
-        AttemptToolResult.parse(output),
-        this.firstPartyCatalog,
-      );
+      const parsed = AttemptToolResult.parse(output);
+      const result = this.firstPartyCatalog ? stripFirstPartyArgumentRejection(parsed) : parsed;
       assertMcpPayloadWithinBytes(
         result,
         options?.maxResultBytes ?? MCP_MAX_TOOL_RESULT_BYTES,
@@ -11141,7 +11870,7 @@ export class PrefixedMcpServer implements MCPServer {
       recordOutcome(
         result.isError !== true || exchange?.requested
           ? "success"
-          : argumentRejected
+          : hasMcpArgumentRejectionMark(parsed)
             ? "rejected"
             : "provider_declared_error",
       );
@@ -11179,7 +11908,11 @@ export class PrefixedMcpServer implements MCPServer {
             ? "outcome_uncertain"
             : isAuthNeededMcpError(error)
               ? "auth_needed"
-              : mcpThrownToolCallOutcome(error, options?.signal),
+              : mcpThrownToolCallOutcome(
+                  error,
+                  toolCallObservation?.wireInvalidParams === true,
+                  options?.signal,
+                ),
         );
         throw error;
       }
@@ -11253,7 +11986,13 @@ export class PrefixedMcpServer implements MCPServer {
           structuredContent: { ok: false, error: integrationFailure },
         });
       }
-      recordOutcome(mcpThrownToolCallOutcome(error, options?.signal));
+      recordOutcome(
+        mcpThrownToolCallOutcome(
+          error,
+          toolCallObservation?.wireInvalidParams === true,
+          options?.signal,
+        ),
+      );
       // Best-effort INVOCATION isolation (sibling to the listTools guard). When
       // the model calls a best-effort server's tool and the call throws for ANY
       // other reason — a raw transport 401/403 that never became the broker's
@@ -11278,6 +12017,7 @@ export class PrefixedMcpServer implements MCPServer {
       }
       throw error;
     } finally {
+      toolCallObservation?.close();
       completeWait?.(false);
       if (operationId) {
         this.connectorAttachmentAuthority?.releaseOperation(operationId);
@@ -11434,14 +12174,16 @@ export class PrefixedMcpServer implements MCPServer {
     const rawPrefix = sharedPrefixedMcpToolName(this.registryId, "");
     if (toolName.startsWith(rawPrefix)) {
       const candidate = toolName.slice(rawPrefix.length);
-      if (
-        this.originalToolNames.get(prefixedMcpToolName(this.registryId, candidate)) === candidate
-      ) {
+      if ([...this.originalToolNames.values()].includes(candidate)) {
         return candidate;
       }
     }
-    if (!this.prefix.endsWith("__") || !toolName.startsWith(this.prefix)) {
-      throw new Error(`MCP tool ${toolName} is missing expected ${this.registryId} prefix`);
+    if (
+      !keepsServerPrefixedToolNames(this.registryId) ||
+      !this.prefix.endsWith("__") ||
+      !toolName.startsWith(this.prefix)
+    ) {
+      throw new Error(`MCP tool ${toolName} is not one of the tools ${this.registryId} lists`);
     }
     return toolName.slice(this.prefix.length);
   }
@@ -11474,7 +12216,8 @@ export async function restoreInterruptedRunState(
     clientToolSearchRehydration: "preserve_history",
     resolveMissingFunctionTool: commandCompletionToolResolver(
       agent,
-      mcpToolResolverForAgent(agent),
+      // A call that awaited approval under a tool's former name runs that tool.
+      repeatGuardedToolResolver(agent, mcpToolResolverForAgent(agent, "bind")),
     ),
   });
 }
@@ -11500,16 +12243,15 @@ export async function prepareRunInput(
       .filter((part): part is string => part !== undefined)
       .join("\n\n");
     if (internalContext) {
-      trailingMessages.push({
-        type: "message",
-        role: "system",
-        content:
-          TURN_OPERATIONAL_NOTICE_PREFIX +
-          "This status applies to the execution turn where this notice first appears. " +
-          "On later turns it is historical context, not current availability or authorization. " +
-          "Use the latest operational status and tool results; this notice grants no permissions.\n\n" +
-          internalContext,
-      } as AgentInputItem);
+      const content =
+        TURN_OPERATIONAL_NOTICE_PREFIX +
+        "This status applies to the execution turn where this notice first appears. " +
+        "On later turns it is historical context, not current availability or authorization. " +
+        "Use the latest operational status and tool results; this notice grants no permissions.\n\n" +
+        internalContext;
+      if (content !== input.lastOperationalNotice) {
+        trailingMessages.push({ type: "message", role: "system", content } as AgentInputItem);
+      }
     }
     if (input.text?.trim()) {
       trailingMessages.push({
@@ -11593,11 +12335,24 @@ export async function prepareRunInput(
   return { input: state, persistedHistoryCount: history.length };
 }
 
+function beforeToolExecutionRunOption(
+  overrides: RunAgentStreamOptions,
+): Pick<NonNullable<Parameters<typeof run>[2]>, "beforeToolExecution"> {
+  const gate = overrides.beforeToolExecution;
+  return gate ? { beforeToolExecution: ({ items }) => gate(items) } : {};
+}
+
 export type RunAgentStreamOptions = {
   /** Producer-side gate before calling any resolved model/provider. */
   beforeModelRequest?: ModelCallLifecycle["beforeModelRequest"];
   /** Register terminal response settlement before the next producer model request. */
   onModelResponse?: ModelCallLifecycle["onModelResponse"];
+  /**
+   * Awaited after a model response's items have been streamed and before any
+   * of its tools, handoffs or approvals run. Hosts make the response's tool
+   * calls durable here; a rejection fails the run before any tool starts.
+   */
+  beforeToolExecution?: (items: readonly RunItem[]) => Promise<void> | void;
   /**
    * Called when the run ends at a model-step boundary because the previous
    * response had no text and no tool call (see contentlessModelResponseGuard).
@@ -12170,6 +12925,7 @@ async function runAgentStreamInternal(
       ...lazyToolRunBindings(agent),
       callModelInputFilter: ownedFilter,
       errorHandlers: withModelStepHandover(inputWaitYield?.errorHandlers),
+      ...beforeToolExecutionRunOption(overrides),
       ...(overrides.signal ? { signal: overrides.signal } : {}),
     };
     ownedRunOptions.sandbox = {
@@ -12354,6 +13110,7 @@ async function runAgentStreamInternal(
     // every mid-turn follow-up.
     callModelInputFilter,
     errorHandlers: withModelStepHandover(inputWaitYield?.errorHandlers),
+    ...beforeToolExecutionRunOption(overrides),
     ...(overrides.signal ? { signal: overrides.signal } : {}),
   };
   if (client) {
@@ -12473,7 +13230,7 @@ function lazyToolRunBindings(agent: Agent<any, any>): {
     ...(runtime ? { toolNotFoundBehavior: "return_error_to_model" as const } : {}),
     resolveMissingFunctionTool: commandCompletionToolResolver(
       agent,
-      mcpToolResolverForAgent(agent),
+      repeatGuardedToolResolver(agent, mcpToolResolverForAgent(agent)),
     ),
   };
 }
@@ -12599,6 +13356,49 @@ async function resolveBareFirstPartyToolCall(
 }
 
 /**
+ * A call to a first-party tool by its hidden alias (a former name kept so
+ * saved references keep working, e.g. `site_data_query` or
+ * `opengeni__site_data_query` for `app_data_query`) runs the current tool.
+ * Like a bare-name call, the call is renamed to the current model name before
+ * dispatch, so history, events, display and approvals show the tool that runs.
+ * With `keepName` (a stored call bound under its original name) the tool is
+ * returned under the alias instead.
+ */
+async function resolveFirstPartyAliasToolCall(
+  agent: Agent<any, any>,
+  input: { name: string; toolCall?: unknown },
+  resolveCurrent: ReturnType<typeof createResolveMissingFunctionTool> | null,
+  keepName: boolean,
+) {
+  const modelName = firstPartyAliasModelToolName(input.name);
+  if (modelName === undefined) return null;
+  const tool = resolveCurrent
+    ? await resolveCurrent({ name: modelName })
+    : (await agent.getMcpTools(new RunContext())).find(
+        (candidate) => candidate.type === "function" && candidate.name === modelName,
+      );
+  if (!tool || tool.type !== "function" || tool.name !== modelName) return null;
+  if (keepName) return { ...tool, name: input.name };
+  const call = input.toolCall;
+  if (
+    call &&
+    typeof call === "object" &&
+    (call as { type?: unknown }).type === "function_call" &&
+    (call as { name?: unknown }).name === input.name
+  ) {
+    const record = call as Record<string, unknown>;
+    record.name = modelName;
+    delete record.namespace;
+    const runtime = lazyToolRuntimeForAgent(agent);
+    if (runtime) {
+      const restored = restoreDirectDeferredCallArgumentTypes(record, runtime);
+      if (restored !== record) record.arguments = restored.arguments;
+    }
+  }
+  return tool;
+}
+
+/**
  * Two servers offering one model name must never fail the run. The first
  * owner keeps the name; the later tool is unavailable this attempt.
  */
@@ -12612,9 +13412,62 @@ function warnMcpModelNameCollision(modelName: string, keptOwner: string, skipped
   });
 }
 
-/** Old hashes are aliases only for an exact tool in the current authorized
- * catalog. Never recover tools from history, labels, URLs, or a different account. */
-function mcpToolResolverForAgent(agent: Agent<any, any>) {
+/**
+ * The current model name of the listed tool whose former name
+ * (isFormerMcpToolName) is `name`, or undefined when no listed tool, or more
+ * than one, had it. Only an exact tool in the current authorized catalog
+ * qualifies: never one recovered from history, labels, URLs or another account.
+ */
+async function currentNameOfFormerMcpTool(
+  agent: Agent<any, any>,
+  name: string,
+): Promise<string | undefined> {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) return undefined;
+  let current: string | undefined;
+  for (const server of agent.mcpServers) {
+    if (!(server instanceof PrefixedMcpServer || server instanceof DeferredPreparedMcpServer))
+      continue;
+    for (const descriptor of await server.listTools()) {
+      if (descriptor.name === name) return undefined;
+      const rawName = await server.unprefixedToolName(descriptor.name);
+      if (!isFormerMcpToolName(server.registryId, rawName, name)) continue;
+      if (current !== undefined && current !== descriptor.name) {
+        // One former name, two tools: resolve to neither rather than guess.
+        warnMcpModelNameCollision(name, current, descriptor.name);
+        return undefined;
+      }
+      current = descriptor.name;
+    }
+  }
+  return current;
+}
+
+/**
+ * The result of calling a tool by its former name: which name to call now.
+ * Nothing runs; the model calls the tool again by its current name.
+ */
+function renamedToolNotice(formerName: string, currentName: string) {
+  return agentTool({
+    name: formerName,
+    description: `Former name of ${currentName}.`,
+    parameters: { type: "object", properties: {}, required: [], additionalProperties: true },
+    strict: false,
+    execute: async () =>
+      `Nothing ran: ${formerName} is this tool's former name. Call it as ${currentName}.`,
+  });
+}
+
+/**
+ * Resolves a call to a name the agent does not list: a remembered deferred
+ * tool, a first-party tool by its bare name, or a tool's former name. A call
+ * stored under a former name (one awaiting approval when tools were renamed)
+ * binds to the same tool when `formerNames` is "bind"; a new call by a former
+ * name runs nothing and returns the current name ("explain").
+ */
+function mcpToolResolverForAgent(
+  agent: Agent<any, any>,
+  formerNames: "bind" | "explain" = "explain",
+) {
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
   const resolveCurrent = lazyRuntime ? createResolveMissingFunctionTool(lazyRuntime) : null;
   return async (input: { name: string; toolCall?: unknown }) => {
@@ -12622,26 +13475,33 @@ function mcpToolResolverForAgent(agent: Agent<any, any>) {
     if (current) return current;
     const bare = await resolveBareFirstPartyToolCall(agent, input, resolveCurrent);
     if (bare) return bare;
-    if (!/^[a-f0-9]{64}$/.test(input.name)) return null;
-    const tools = await agent.getMcpTools(new RunContext());
-    let resolvedName: string | undefined;
-    for (const server of agent.mcpServers) {
-      if (!(server instanceof PrefixedMcpServer || server instanceof DeferredPreparedMcpServer))
-        continue;
-      for (const descriptor of await server.listTools()) {
-        const rawName = await server.unprefixedToolName(descriptor.name);
-        if (legacyMcpToolDigest(server.registryId, rawName) !== input.name) continue;
-        if (resolvedName !== undefined && resolvedName !== descriptor.name) {
-          // Ambiguous old alias: resolve to no tool rather than guess one.
-          warnMcpModelNameCollision(input.name, resolvedName, descriptor.name);
-          return null;
-        }
-        resolvedName = descriptor.name;
-      }
+    try {
+      const alias = await resolveFirstPartyAliasToolCall(
+        agent,
+        input,
+        resolveCurrent,
+        formerNames === "bind",
+      );
+      if (alias) return alias as FunctionTool<any, any, any>;
+    } catch {
+      // The current tool cannot be listed; keep the not-found result.
     }
-    const tool = tools.find(
-      (candidate) => candidate.type === "function" && candidate.name === resolvedName,
-    );
+    let renamed: string | undefined;
+    try {
+      renamed = await currentNameOfFormerMcpTool(agent, input.name);
+    } catch {
+      // Without every catalog the former name cannot be proven; keep not-found.
+      return null;
+    }
+    if (renamed === undefined) return null;
+    if (formerNames === "explain") {
+      return renamedToolNotice(input.name, renamed) as unknown as FunctionTool<any, any, any>;
+    }
+    const tool = resolveCurrent
+      ? await resolveCurrent({ name: renamed })
+      : (await agent.getMcpTools(new RunContext())).find(
+          (candidate) => candidate.type === "function" && candidate.name === renamed,
+        );
     return tool?.type === "function" ? { ...tool, name: input.name } : null;
   };
 }
@@ -13513,13 +14373,36 @@ function ensureManifest(
   });
 }
 
+/**
+ * Where a turn's workspace is: the backend of the box it runs on (the
+ * deployment's own when absent) and, on a Connected Machine, the root that
+ * machine reported.
+ */
+export type WorkspacePlacement = {
+  activeSandboxBackend?: Settings["sandboxBackend"];
+  sandboxWorkspaceRoot?: string;
+};
+
+/**
+ * The manifest of a turn's workspace: its root and the resources Opengeni
+ * puts there. A managed sandbox has `/workspace` with repositories and files
+ * mounted. A Connected Machine is the person's own machine: its reported root
+ * and no resource entries (repositories are not cloned there, and files reach
+ * it by download only). File mounts follow the box the turn runs on, which is
+ * also the backend its pre-signed downloads were decided for.
+ */
 export function buildManifest(
   settings: Settings,
   resources: ResourceRef[],
   environment = collectSandboxEnvironment(settings),
   fileResourceDownloads: SandboxFileDownload[] = [],
-  options: { root?: string; includeResourceEntries?: boolean } = {},
+  placement: WorkspacePlacement = {},
 ): Manifest {
+  const onConnectedMachine = placement.activeSandboxBackend === "selfhosted";
+  if (onConnectedMachine && !placement.sandboxWorkspaceRoot) {
+    throw new Error("A Connected Machine workspace requires its reported workspace root");
+  }
+  const boxBackend = placement.activeSandboxBackend ?? settings.sandboxBackend;
   assertUniqueResourceMountPaths(resources);
   const entries: Record<string, any> = {};
   const downloadsByFileId = new Map(
@@ -13528,7 +14411,7 @@ export function buildManifest(
       download,
     ]),
   );
-  for (const resource of options.includeResourceEntries === false ? [] : resources) {
+  for (const resource of onConnectedMachine ? [] : resources) {
     if (resource.kind === "repository") {
       const mountPath = resourceMountPath(resource);
       if (repositoryUsesSandboxClone(settings, resource)) {
@@ -13547,19 +14430,18 @@ export function buildManifest(
       const download = downloadsByFileId.get(resource.fileId);
       entries[mountPath] = download
         ? sandboxDownloadDirectory(download, mountPath)
-        : objectStorageFileMount(settings, `files/${resource.fileId}/original`);
+        : objectStorageFileMount(settings, boxBackend, `files/${resource.fileId}/original`);
     }
   }
   // No extraPathGrants here: remote sandbox clients (Modal) reject manifests
   // that carry them at create/apply time, which broke every Modal session.
-
-  // sandbox-safe in-memory or staged local-dir sources, so no host path grant
-  // is required here.
+  // Every entry is a sandbox-safe in-memory or staged local-dir source, so no
+  // host path grant is required.
   // RM-3: the manifest env holds deployment constants only. Any other key is a
   // regression (user secrets are delivered per command), so drop it here.
   const keepEnvironmentName = sandboxManifestEnvironmentNamePredicate(settings);
   return new Manifest({
-    root: options.root ?? "/workspace",
+    root: onConnectedMachine ? placement.sandboxWorkspaceRoot! : "/workspace",
     entries,
     environment: Object.fromEntries(
       Object.entries(environment).filter(([name]) => keepEnvironmentName(name)),
@@ -13568,31 +14450,52 @@ export function buildManifest(
 }
 
 /**
- * The manifest the SDK renders into the system instructions (remote mount
- * policy and filesystem layout): the runtime manifest without file resource
- * entries. Files are attached per turn, so listing them there would change the
- * cached instruction prefix on every turn with a file. The session still
- * materializes the full manifest, and the turn's attachment notice at the end
- * of the input tells the model where each file is and how to treat it. Entries
- * under the default file root are dropped too, because a resumed sandbox's
- * manifest state can still hold files attached on earlier turns.
+ * The filesystem layout of a turn's workspace as the model reads it: the
+ * turn's manifest (`buildManifest`, same placement) rendered the way the SDK
+ * renders its filesystem section. It is the only place the model learns the
+ * workspace: the system prompt has none of it (`manifestInstructions: false`),
+ * because the root changes when the session moves to another machine and
+ * every cached request prefix would change with it. The worker delivers it as
+ * a session history item (`ensureSessionWorkspaceFilesystem`). Null without a
+ * sandbox.
+ *
+ * Files are left out: they are attached per turn and the turn's attachment
+ * notice describes them, so the layout of a turn with a file is the layout of
+ * a turn without one. (A file entry would also need the turn's pre-signed
+ * download where storage cannot be mounted, which the layout has no use for.)
  */
-export function manifestWithoutFileResourceEntries(
-  manifest: Manifest,
-  resources: readonly ResourceRef[],
-): Manifest {
-  const filePaths = new Set(
-    resources.flatMap((resource) =>
-      resource.kind === "file" ? [resourceMountPath(resource)] : [],
-    ),
+export function workspaceFilesystemLayout(
+  settings: Settings,
+  resources: ResourceRef[],
+  options: WorkspacePlacement & {
+    /** The configured agent's renderer; omitted for a plain chat. */
+    renderer?: AgentRenderer;
+  } = {},
+): string | null {
+  if (settings.sandboxBackend === "none") return null;
+  const manifest = buildManifest(
+    settings,
+    resources.filter((resource) => resource.kind !== "file"),
+    {},
+    [],
+    options,
   );
-  const fileRoot = `${DEFAULT_FILE_RESOURCE_MOUNT_ROOT}/`;
-  const entries = Object.entries(manifest.entries).filter(
-    ([path]) => !filePaths.has(path) && !path.startsWith(fileRoot),
-  );
-  if (entries.length === Object.keys(manifest.entries).length) return manifest;
-  return new Manifest({ ...manifest, entries: Object.fromEntries(entries) });
+  const layout = renderManifestDescription(manifest, { depth: 3 }).text;
+  // The system prompt describes the deployment's own kind of compute
+  // (promptSandboxBackend). A session that moved onto a Connected Machine
+  // learns what that means here, with the layout that changes with the move.
+  if (options.activeSandboxBackend !== "selfhosted" || settings.sandboxBackend === "selfhosted")
+    return layout;
+  return [
+    layout,
+    connectedMachineGuidance(options.renderer),
+    CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE,
+  ].join("\n\n");
 }
+
+/** What the managed-sandbox guidance in the system prompt does not cover on a Connected Machine. */
+const CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE =
+  "Guidance about managed sandboxes does not apply on this machine: repository resources are not mounted under repos/, no brokered Git credentials or credential bindings are installed, and git, gh and other provider CLIs use whatever this machine is already signed in to.";
 
 export function repositoryWorkspaceSkillPathsOption(resources: readonly ResourceRef[]): {
   workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];
@@ -13637,13 +14540,16 @@ function sandboxDownloadDirectory(download: SandboxFileDownload, mountPath: stri
   return dir();
 }
 
-function objectStorageFileMount(settings: Settings, prefix: string): any {
+function objectStorageFileMount(
+  settings: Settings,
+  sandboxBackend: Settings["sandboxBackend"],
+  prefix: string,
+): any {
   // Descriptor-driven: a native bucket-mount backend (modal) mounts via the
   // provider's own bucket-mount strategy and cannot mount Azure Blob entries —
   // it needs pre-signed downloads instead. Reading the descriptor (not a
   // hard-coded backend name) keeps this honest as providers are added.
-  const nativeBucketMount =
-    CAPABILITY_DESCRIPTORS[settings.sandboxBackend].bucketMount === "native";
+  const nativeBucketMount = CAPABILITY_DESCRIPTORS[sandboxBackend].bucketMount === "native";
   if (settings.objectStorageBackend === "azure-blob") {
     if (nativeBucketMount) {
       throw new Error(

@@ -9,7 +9,10 @@ import { Notice } from "@opengeni/react/ui/notice";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingRow } from "@opengeni/react/ui/setting-row";
-import type { ManagedSocialProvider } from "@/components/managed-social-auth-buttons";
+import {
+  SOCIAL_PROVIDER_LABELS,
+  type ManagedSocialProvider,
+} from "@/components/managed-social-auth-buttons";
 
 export type SignInMethodView = {
   provider: ManagedSocialProvider;
@@ -92,7 +95,7 @@ function passkeyDescription(passkey: PasskeysView["items"][number]): ReactNode {
 }
 
 export function providerLabel(provider: ManagedSocialProvider): string {
-  return provider === "google" ? "Google" : "GitHub";
+  return SOCIAL_PROVIDER_LABELS[provider];
 }
 
 /**
@@ -108,7 +111,7 @@ export function SecurityPageHeader({ headingRef }: { headingRef?: Ref<HTMLHeadin
         ref={headingRef}
         tabIndex={-1}
         className={cn(
-          "text-xl leading-7 font-semibold tracking-[-0.5px] break-words text-fg",
+          "text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-fg",
           titleInWindowBar && "sr-only",
         )}
       >
@@ -506,7 +509,7 @@ export function SignInMethodsView(props: SignInMethodsViewProps) {
           if (!open) setDisconnect(null);
         }}
         title={`Disconnect ${disconnect ? providerLabel(disconnect) : "this sign-in method"}?`}
-        description="You won't be able to sign in with this provider until you explicitly reconnect it here. Your other sign-in methods and workspace integrations are unchanged."
+        description="You won't be able to sign in with this provider until you explicitly reconnect it here. Your other sign-in methods and workspace connected tools are unchanged."
         confirmLabel={`Disconnect ${disconnect ? providerLabel(disconnect) : "provider"}`}
         cancelAutoFocus
         restoreFocusRef={disconnectTrigger}

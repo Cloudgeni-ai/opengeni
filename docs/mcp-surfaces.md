@@ -6,11 +6,11 @@ page exists so you pick the right one in one read.
 
 | Surface | Who configures it | Scope / lifecycle | Credentials | Use it when |
 | --- | --- | --- | --- | --- |
-| **Organization MCP server** (`/v1/mcp`) | The person who connects an agent, on the sign-in page; owners and admins can disconnect any agent | One URL for everyone. Every public API action through three tools (find, describe, run), each running the real route in process as the caller | MCP OAuth sign-in or a personal API key acting as the person, capped by the connection's or key's access setting; or an organization API key | An outside agent (Claude Code, Cursor, Codex) should do what a person can do across an organization |
+| **Organization MCP server** (`/v1/mcp`) | The person who connects an agent, on the sign-in page; owners and admins can disconnect any agent | One URL for everyone. Named tools for the common steps (`delegate`, `wait_for`, sessions, apps, tools, Skills, Knowledge) plus every public API action through three tools (find, describe, run), each running the real route in process as the caller | MCP OAuth sign-in or a personal API key acting as the person, capped by the connection's or key's access setting; or an organization API key | An outside agent (Claude Code, Cursor, Codex) should do what a person can do across an organization |
 | **Unified workspace tool MCP** (`/v1/workspaces/:id/mcp`) | Workspace enables integrations; session policy may narrow agent attempts | Current-human requests expose the enabled first-party, Files, Docs, capability, API-integration, and Codex Apps tools through one canonical gateway; `OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS` remains a hard ceiling on the broad `opengeni` server across catalog, execution, and OAuth consent, without narrowing Docs or Files. Entries requiring one-shot human approval stay in the canonical catalog but are omitted from this adapter until MCP has a server-verifiable approval transport. Agent attempts retain their exact frozen selection | Existing Opengeni bearer or standard MCP OAuth `mcp:access`, always intersected with live workspace authority | An MCP client needs the callable unified tool surface without provider-specific wrappers |
 | **Codemode** (`/v1/workspaces/:id/codemode`) | Opengeni worker, from the exact tools prepared for one attempt | Immutable attempt-frozen projection of every admitted model tool; approval choices apply uniformly; capable clients receive durable pending handles for review | Exact `agent_attempt` bearer: protected renewable file in managed sandboxes; in-memory, per-exec snapshot on Connected Machines. Execution stays in the owning worker and reuses the same resolved credentials/executor as model MCP | Attempt code needs typed, idempotent tool calls without a model round trip |
 | **Workspace HTTP/SDK tools** (`/v1/workspaces/:id/tools/*`) | Current authenticated human | Live projection of the same unified gateway; `client.tools.forWorkspace(id)` provides catalog, direct typed calls, and declarations. Connection-backed entries that also require one-shot human approval are omitted until their provider adapter supplies side-effect-free credential/resource preflight | Current human's ordinary authenticated browser/API request | A browser or host application needs typed tools without speaking MCP |
-| **Site tool bridge** (`@opengeni/sdk/site`) | Immutable Site version requests exact identities; the current viewer remains authoritative | Parent-filtered projection over the live workspace HTTP/SDK gateway, carried on one document-retained iframe bootstrap `MessagePort`. Requested identities are only a maximum allowlist; publishing grants no authority. Top-level sandbox previews use the same client through a same-origin Codemode adapter | No credential enters Site code; the published parent uses its current session and the local Bun host retains the attempt bearer | Publisher-controlled Site code needs typed tools in either the published renderer or sandbox preview. Saved data uses `site.data`/`site.files` over the same bridge, not tools; agents manage it with the first-party `site_data_*` and `site_files_*` tools ([Site Data](site-data.md)). The optional per-Site database is reached only through named queries (`site.sql.run`); owners manage its schema, queries and data with the `site_sql_*` tools (`site_sql_inspect`, `site_sql_enable`, `site_sql_migrate`, `site_sql_define_query`, `site_sql_query`, `site_sql_run`, `site_sql_execute`, `site_sql_export`, `site_sql_import`, `site_sql_reset`; [Site SQL](site-data.md#site-sql-optional-cloudflare-storage)). Site HTTP is limited to the `SITE_OPERATIONS` allowlist. Agents publish Sites to their own hostname with `site_publication_get`, `site_publication_update`, `site_publication_apply_fix` (applies a readiness warning's safe fix) and `site_hostname_check`; on a published host the Sites gateway serves the same bridge over site-runtime ([Published Sites](published-sites.md)) |
+| **Site tool bridge** (`@opengeni/sdk/site`) | Immutable Site version requests exact identities; the current viewer remains authoritative | Parent-filtered projection over the live workspace HTTP/SDK gateway, carried on one document-retained iframe bootstrap `MessagePort`. Requested identities are only a maximum allowlist; publishing grants no authority. Top-level sandbox previews use the same client through a same-origin Codemode adapter | No credential enters Site code; the published parent uses its current session and the local Bun host retains the attempt bearer | Publisher-controlled Site code needs typed tools in either the published renderer or sandbox preview. Saved data uses `site.data`/`site.files` over the same bridge, not tools; agents manage it with the first-party `app_data_*` and `app_files_*` tools ([Site Data](site-data.md)). The optional per-Site database is reached only through named queries (`site.sql.run`); owners manage its schema, queries and data with the `app_sql_*` tools (`app_sql_inspect`, `app_sql_enable`, `app_sql_migrate`, `app_sql_define_query`, `app_sql_query`, `app_sql_run`, `app_sql_execute`, `app_sql_export`, `app_sql_import`, `app_sql_reset`; [Site SQL](site-data.md#site-sql-optional-cloudflare-storage)). Agents move an App to another workspace with `app_export` and `app_install`, and upgrade one from a newer package with `app_upgrade` ([App packages](app-packages.md)). Site HTTP is limited to the `SITE_OPERATIONS` allowlist. Agents publish Sites to their own hostname with `app_publication_get`, `app_publication_update`, `app_publication_apply_fix` (applies a readiness warning's safe fix) and `app_hostname_check`; on a published host the Sites gateway serves the same bridge over site-runtime ([Published Sites](published-sites.md)) |
 | **Docs MCP** (`/mcp/docs`) | Nobody — built in | Dedicated compatibility endpoint; the same Docs implementation is also included in the unified gateway | Caller's bearer | A narrowly configured client needs only workspace document search |
 | **Files MCP** (`/mcp/files`) | Nobody — built in | Dedicated compatibility endpoint; the same Files implementation is also included in the unified gateway | Caller's bearer with `files:read` | A narrowly configured client needs only file materialization |
 | **Capability MCP servers** | Workspace admin (capabilities settings) | Workspace-wide; on for every session while enabled | Workspace-owned OAuth or admin-supplied headers, authenticated-encrypted at rest; ordinary projections are metadata-only. Dedicated permissioned plaintext reads are an approved release-held follow-up. Hosted Slack MCP supports personal or workspace ownership; Gmail, Google Drive and Google Calendar connections are personal only. Personal use follows the immutable initiating user | A third-party tool (e.g. a SaaS MCP) should be available to *all* sessions and schedules in a workspace |
@@ -38,6 +38,15 @@ route pattern and response correlation ID. Thrown failures also retain a closed
 cause kind and diagnostic ID; the existing opt-in protected diagnostics sink
 receives bounded cause locations, never exception messages, request bodies or
 credentials.
+
+Every first-party MCP surface (`opengeni`, files and Knowledge) is built on
+`FirstPartyMcpServer` (`apps/api/src/mcp/database-tool-failure.ts`). A tool that
+throws a raw database error returns a typed `isError` result instead of the
+driver's message, which would quote the SQL and its parameters: read-only
+session, brief outage (retryable), or a refusal named only by its class
+(conflict, missing reference, broken data rule, value too long, not allowed)
+and SQLSTATE. The error itself goes only to the server error log and its
+diagnostic.
 
 ### Organization MCP server
 
@@ -126,6 +135,124 @@ Full access; SDK
 disconnect them, except that only an owner disconnects an owner's (each listed
 agent carries `canDisconnect`); only the person changes what their agent can
 do. Migration `0601` is rolling.
+
+#### Named tools for connected agents
+
+Next to the three generic tools, the server lists named tools for what a
+coding agent on someone's computer usually does
+(`apps/api/src/organization-mcp-tools.ts`). Each one is a thin wrapper that
+runs the same routes as the generic tools, as the person and capped by the
+connection's access setting; none adds authority.
+
+| Tool | What it does |
+| --- | --- |
+| `delegate` | Starts a chat: `message`, optional `agent` (id or name), `repository` (`owner/name`, or a URL), `branch`, `sandboxEnvironment` (id or name), `title`, `visibility`, `idempotencyKey`, `workspaceId`. Returns `sessionId`, `url` and a `cursor` |
+| `wait_for` | Waits up to 50 s (`maxWaitSeconds`, default 50) for a chat after `cursor`. `state` is `done` (the turn finished with a final answer, returned as `finalAnswer`), `needs_attention` (a person must answer in the chat), `failed` or `running` (also while it waits for model capacity); call again with the returned `cursor`. Pass `turnId` from `session_send` so a turn already running when you sent doesn't count |
+| `session_send` | Queues a follow-up, or changes the running turn with `mode: "steer"`; returns the `cursor` and, when known, the `turnId` to wait for |
+| `sessions_list`, `session_get`, `session_events`, `session_pause`, `session_resume` | Find, read and control chats |
+| `agents_list`, `sandbox_environments_list`, `workspaces_list`, `workspace_use` | Choices for `delegate`; `workspace_use` sets the connection's default workspace |
+| `apps_list`, `app_describe`, `app_query`, `app_write` | Read and change app data ([App data](site-data.md)); `app_query` runs a named query when given `sqlQuery` |
+| `app_save` | Creates an app from `html`, `files` (a multi-file build, uploaded for the agent) or `uploadId` (`prepareUpload` first), saves a new version of one the person manages (`appId`), rolls back (`rollbackTo`, a version number) and defines its `collections`. A new app is Only me. Returns `appId`, `version` and `link` |
+| `app_publish` | Who can open an app: `only_me`, `workspace` or `public` (its own `hostname`), through the publication routes and their readiness check; `fixes` applies the warnings' safe fixes |
+| `file_save` | Saves a local file as a workspace file (Only me by default) and returns its `link`: inline up to 4 MB (`content` or `base64`), or `sizeBytes` for a `putUrl`, then `uploadId` |
+| `tools_search`, `tool_call` | Search and call the workspace's connected tools; each result's `approval` (`none`, `human`, `blocked`) and `approvalSource` (`tool`, or `policy` when the person's or workspace's tool settings decide) say whether a call needs approval |
+| `skills_sync`, `skills_list` | Upload local Skill folders (`direction: "upload"`), pull the workspace's (`direction: "pull"`), or sync every Skill folder of a GitHub repository (`direction: "repository"`, `repository`: a repository or folder URL) |
+| `knowledge_search`, `knowledge_get`, `knowledge_save` | Search, read and save Knowledge |
+
+`sites_list`, `site_describe`, `site_query`, `site_write` and
+`session_wait_for` still work as hidden aliases; they aren't listed.
+
+- **Workspace.** A call with no `workspaceId` uses the connection's default
+  workspace (set with `workspace_use`, or `defaultWorkspaceId` on the
+  connection), else the only workspace the connection reaches. With several
+  and no default, the error lists them.
+- **Retries.** `delegate`, `session_send`, `knowledge_save`, `skills_sync`
+  and `app_save` derive their idempotency key from the caller, workspace and
+  input when the agent sends none, so retrying the same call in the same
+  clock hour doesn't start the same work twice (the returned
+  `idempotencyKey` makes it exact across hours; a new key sends the same
+  text again on purpose). `app_save` keys a new version on the version it
+  builds on, so saving A, B, then A again makes three versions; a retry
+  whose first try already saved is recognised and answered as `replayed`.
+  A key the agent passes and reuses for different content is refused, and
+  nothing is saved. `file_save` returns the person's own file a try saved in
+  the last hour with the same name and content. `tool_call` repeats safely with the same
+  `operationId`. Errors carry the key, `retrySafe` (repeating with it
+  doesn't duplicate work) and `retryable` (whether repeating could help).
+- **Uploads.** For a multi-file `app_save` and an inline `file_save` the
+  server writes the bytes to the storage URL it prepared. Those URLs are
+  signed for the public storage address; where the server can't reach it
+  (some self-hosted storage), the error says to upload the bytes yourself
+  (`prepareUpload`, or `file_save` with `sizeBytes`).
+- **Sharing.** `app_publish` reads the app first and changes nothing when
+  it can't. `only_me` narrows visibility before taking the app off the web;
+  `public` restores the earlier visibility when the publication fails.
+- **Visibility.** A delegated chat uses the person's default chat visibility;
+  Only me falls back to the workspace when the workspace doesn't allow it.
+  Stopping a local wait only stops tracking; `session_pause` stops the chat.
+- **App data.** A connected agent is a viewer of app data by default: it
+  reads and writes what each app's collection rules let a viewer, and
+  managing collections (define, reset, import, export, settings) is refused
+  with `outside_agent_viewer` until the person sets App data to Manager for
+  that agent (Connected agents, or `appDataAccess` on
+  `PATCH /v1/organizations/:id/mcp-connections/:connectionId`; only the
+  person in the browser can choose Manager, not an agent acting for them).
+  Outside agents only reach apps that are published to members or were never
+  published (a suspended or unpublished public app still counts as public): an app anyone can open may hold text from outsiders
+  that an agent picking up work would read as instructions, so those are
+  refused with `outside_agent_members_only`. A personal API key on this
+  server is treated like a connected agent with viewer access; the same key
+  on the REST API acts as the person, as before.
+- **Approvals.** `tool_call` on a tool that needs approval returns
+  `needsApproval`, an `approvalUrl` (`/workspaces/:id/tool-approval` in the
+  web app, showing the exact tool and arguments) and an `operationId`. After
+  the person approves there, calling `tool_call` again with the same input
+  and `operationId` runs the approved call once. Connected agents can't
+  approve tool calls themselves (the approval routes refuse them), so the
+  person always decides.
+- **Skills.** Uploads go to the person's own Skills unless `scope` is
+  `workspace` or `organization`, follow Agent learning like an agent's save
+  (Review first leaves them pending review, Off refuses them), skip
+  unchanged Skills and return one result per Skill (`created`, `updated`,
+  `unchanged`, `pending_review`, `invalid` with the YAML or frontmatter
+  error, `conflict`, `failed`). Approving, rejecting or restoring a Skill
+  revision is the person's review, so connected agents are refused those.
+  Pulling returns each Skill's files. `direction: "repository"` reads every
+  folder with a `SKILL.md` in a public GitHub repository (or one folder of
+  it, `/tree/<ref>/<path>`) at one commit, at most 50, and saves them the
+  same way, with "Synced from owner/repo@commit" as the change reason; the
+  result names the commit and each Skill's `path`, and lists folders it
+  couldn't read. It reads at most 40 files per sync: GitHub's public request
+  limit (about 60 an hour) is per server address and shared by everyone on
+  it, so folders past that are listed as skipped (sync a folder URL, or
+  upload). Private repositories are synced with `upload` from a local
+  checkout; self-hosted servers need outbound access to `api.github.com`.
+- **Rate limits.** Each connection (or personal key) may make 120 calls in a
+  burst refilling at 2 per second, and 20 `delegate` calls refilling at one
+  per 30 seconds (chats started through the generic action tools count only
+  toward the first). Over the limit a call returns an error saying how many seconds to wait;
+  nothing ran, so the retry is safe. The limits are shared by every API
+  process: each connection's buckets are kept in Postgres
+  (`mcp_connection_rate_limits`, migration `1530`), so more replicas don't
+  raise them. While Postgres can't be reached, each process counts on its
+  own.
+- **Not yet.** MCP Tasks (long-running calls) and MCP event notifications are
+  not supported; use `wait_for`.
+
+`npx opengeni connect` adds the server to Claude Code, Codex, Cursor and VS
+Code with Copilot on the computer, and installs a short `opengeni` skill
+for each ([setup guide](../docs-site/guides/connect-coding-agents.mdx), which
+also gives the hand setup for each agent). The unscoped `opengeni` package is
+published best-effort with stable releases (`scripts/publish-unscoped-first.ts`)
+and never with canaries, so it can be missing from npm; the guide doesn't
+depend on it.
+Migration `1516` (rolling) adds the per-connection settings table
+`organization_mcp_connection_settings` and the Skill save that follows Agent
+learning.
+
+When self-hosted, sign-in needs `OPENGENI_PUBLIC_BASE_URL` set to the public
+origin (approval links use it too), the rate limits are shared across API
+replicas through the deployment's Postgres, and `npx opengeni connect --base-url <origin>` points the agents at it.
 
 #### Auto-connect (Enterprise-Managed Authorization)
 
@@ -339,7 +466,7 @@ or admin manages.
   into the action.
 - The ordinary session tools reach chats in the granter's other workspaces
   through the same authority. `session_get`, `session_events`, `session_wait`,
-  `session_send_message`, `session_steer`, `session_pause` and
+  `session_queue_message`, `session_steer`, `session_pause` and
   `session_resume` take an optional `workspaceId` (from the chat's link).
   When it names another workspace, the tool runs there as the granter through
   the workspace tool gateway's invoke action (`POST
@@ -400,10 +527,50 @@ operation. A declared Site tool the viewer can neither use nor connect answers
 the publisher's own account routes with their connector so other viewers get
 their own account or the connect card instead. Every other way a Site call
 stops reaches the viewer as a plain state and the Site as a typed `code`
-(`site_tool_reconnect_required`, `site_tool_permission_denied`,
-`site_tool_not_available_for_viewer`, `site_tool_outcome_unknown`,
-`site_tool_unavailable`); see "Failures" in the same design. See
+(`site_tool_reconnect_required`, `site_tool_grant_required`, `site_tool_permission_denied`,
+`site_tool_not_available_for_viewer`, `site_tool_blocked`,
+`site_tool_open_in_opengeni`, `site_tool_upstream_unavailable`,
+`site_tool_outcome_unknown`, `site_tool_unavailable`); see "Failures" in the
+same design. See
 "Host-native consent" in `docs/design/workspace-html-sites-2026-09-01.md`.
+
+`POST tools/readiness` (`{siteArtifactId, siteVersionId, targets}`, 1–128
+targets) tells a Site what each declared tool needs for this viewer before a
+click: `state` (`ready`, `confirm`, `choose_account`, `connect`, `reconnect`,
+`grant`, `blocked`, `open_in_opengeni`, `unavailable`), `confirm`
+(`never`/`always`/`remembered`/`maybe`), `runsAs` and `connector`. It reads the
+same authority as invoke (the Site's declarations, the viewer's accounts and
+routing, saved tool permissions, "Always allow on this Site" and connection
+status) and never prepares a provider or calls one; invoke still enforces
+everything. `grant` (with `scopes`) comes from the account's recorded grants and
+the first-party bridge's own rule for what each tool needs
+(`LocalMcpBridgeAdapter.toolScopeNeed`); an account whose access is fixed (a
+Nango-held one) reads `unavailable` with `unavailableReason: "account"` instead. `POST tools/site-allowances/reset` removes the caller's own "Always
+allow" choices on one Site (people only).
+
+`POST tools/site-setup` (`{siteArtifactId, siteVersionId}`) runs that
+readiness over every tool the Site version declares and groups what the
+viewer must connect or reconnect into the App connect card's items; see
+"Connect card" in `docs/site-runtime-api.md`.
+
+In a chat, the same bridge rule decides the `tool.auth_needed` notice for a
+tool the account lacks access for: `insufficient_scope` with `scopes` (the
+"Give {provider} more access" step-up) when the account can be given more, or,
+for a fixed-access account, the legacy-safe `unsupported_auth` with
+`accountReason: "account_scope_fixed"` and `scopes`. Older clients show that as
+unavailable tools with no action; newer ones say the provider can't do this
+with the connected account.
+
+A gateway call whose MCP server could not be reached before anything was sent
+(connection refused, DNS failure, a tunnel that is gone) answers 503 `upstream_unavailable`
+with `details.code` `tool_server_unreachable`, `retryable: true` and
+`outcomeUnknown: false`, for every gateway caller. Only the MCP transport's own
+POST decides this: its fetch rejected while connecting (a refusal, a DNS
+failure, or an unreachable host or network during `connect`), and that exact
+error is marked. The same code from anywhere else (a read on an open socket, a
+database inside the call) and any other transport failure during execution
+stay 502 `tool_outcome_unknown`. A tool set to Block answers
+403 with `details.code` `tool_blocked`.
 
 `POST tools/target-approvals` issues a version-2 binding over the existing
 executable effect digest and Site tuple. Exact caller, identity, arguments and
@@ -525,6 +692,8 @@ A project has a chat's two audiences (migration 1161). Shared projects are seen 
 
 For lossless scheduled-task model edits, use
 `scheduled_tasks_update({ id, agentConfigPatch: { model, reasoningEffort } })`.
+The same patch changes the agent each run's chat is with (`agentName` or
+`agentId`; `agentId: null` removes it).
 The read tool's bounded projection is not full replacement input. Existing
 sessions keep their own model; see [scheduled-task update semantics](scheduled-task-access.md).
 
@@ -646,24 +815,75 @@ strong lexical matches skip inference. In generic receipts, `schemasLoaded:true`
 means only `tools` have loaded schemas, not `suggestions`. Exact `names` bypasses both ranking and
 inference. Past results and schema snapshots are frozen and
 never rerun, so catalog changes do not alter any earlier prompt item.
-Exact names and named query tokens resolve a tool by its full model name, its
-dotted form (`server.tool_name`), or the name its server publishes
-(`projects.search` or `projects_search` for a digest-aliased
-`mcp_<digest>__projects_search`); the published name selects the exact tool
-even where aliases shortened two names to the same part.
+#### Tool names: the name to call and the name to ask by
+
+A connector tool has two names (`packages/runtime/src/mcp-model-tool-name.ts`).
+
+- The **wire name** is what the model writes to call it:
+  `<namespace>__<tool>`, valid on every provider (`^[A-Za-z0-9_-]{1,64}$`). It
+  depends only on the tool's identity, never on the rest of the catalog, so a
+  name in history can never come to mean another server's or account's tool.
+  A connected account's namespace is its connector's readable name and the
+  first 6 hex of its route digest (`sha256` of server and connection), such as
+  `mail_3f2a1c`; a replacement account of the same connector gets a new tag. A
+  configured server's namespace is its id when that is a readable slug,
+  otherwise the slug and 6 hex of the id's digest. A name over 64 characters,
+  or one of two names a server lists with one wire spelling (`a.b`, `a_b`), is
+  shortened to end in a digest of the server and tool. The first-party servers
+  (`opengeni`, `files`, `docs`, `codex_apps`) keep `server__tool`. All tools of
+  one server share its namespace, so a model that knows one tool's name can
+  write a sibling's. A call resolves only by its exact wire name.
+- The **reference name** is what the model asks for a tool by, in
+  `tool_search` names, `ogtool show`, Codemode paths and a Skill's `tools:`
+  list: the published `server.tool` (or `server__tool`), where server is the
+  namespace, the connector name without its tag, or the registry id; the wire
+  name; or the tool's own name when only one tool of the turn has it. It has
+  no length limit. Asking by it only loads or shows a tool. A Codemode call
+  (`ogtool call`, the `tools` object) needs a name carrying the tool's server
+  (its path, wire name or `serverId.tool`); a call by the own name alone runs
+  nothing and is told the path.
+
+Exact `names` and named query tokens resolve reference names; a query that
+names several tools loads every one of them, whatever its `limit`. A name that
+resolves to nothing comes back in `unavailable` with the closest tools by its
+words as `suggestions`. A plain name several servers publish loads one and
+lists the others. Calls stored in history keep the name they were made with.
+A call to a tool's former name (the `mcp_<digest>__tool` or
+`account-…__tool` form of earlier releases) does not run: it returns that
+tool's current name, and `tool_invoke` answers it with code `tool_renamed`.
+A call waiting for approval across that rename still binds to its tool.
+
+A renamed first-party tool keeps its former name as a hidden alias
+(`FIRST_PARTY_MCP_TOOL_ALIASES` in `@opengeni/contracts`; the `site_*` tools
+became `app_*` when Sites were renamed apps). Embedding products and saved
+references call tools by name, so an alias keeps working everywhere a name is
+resolved, and is never listed or selected by default. The first-party MCP
+server runs a `tools/call` by alias as the current tool, and `tools/list`
+shows only current names. The workspace tool gateway, site tool allowlists
+and approvals normalize an alias identity to the current one. An app version
+that declares a former name keeps working on every bridge path: per-tool
+resolve, invoke and manifest, published hostnames, the browser SDK's
+declared-tool check (`@opengeni/contracts/first-party-tool-aliases`, bundled
+into the SDK) and "Always allow" choices saved under the former name.
+`session_create`'s explicit `firstPartyMcpTools` takes current names only.
+Codemode paths
+(`opengeni.site_data_query`), `tool_search` names, Skill `tools:` lists and
+`tool_list` prefixes find the current tool. A model call by an alias, bare or
+`opengeni__`-prefixed and also through `tool_invoke`, runs the current tool
+and is recorded under its current name. Saved session, schedule and agent
+selections and deployment allowlists map an alias to its successor
+(`RETIRED_TOOL_SUCCESSORS`). Remove an alias only when no client can still
+send it.
 `tool_list({view:"groups"})` returns source/resource groups with counts and examples;
 pass an exact returned `group` to browse its tools. The default tools view returns compact
 names and description previews, with a default page of 20, a maximum of 40,
 and a 16 KiB response budget. Follow `nextCursor` until null, preserving the
-view, group and optional `namePrefix` filter, which matches the full name or the
-part after the server separator (`projects.` or `projects_`). Digest aliases sort by
-that readable part. An invalid cursor requires restarting
+view, group and optional `namePrefix` filter, which matches the full name, the
+published name, or the part after a server prefix; `server.` or `server__`
+lists that server's tools. An invalid cursor requires restarting
 the listing against the current pool. Names and prefixes are display/routing
-keys, never authorization identities.
-Each digest-aliased tool has its own digest, so one tool's `mcp_<digest>` is no
-connection prefix; a `namePrefix` that is such a digest (or a start of one of
-at least four hex digits) and matches only MCP tools lists every tool of those
-tools' connections, within any `group`, and says so in `message`.
+keys, never authorization identities: approvals and policies are keyed by the
+`(server, tool)` identity.
 
 Use `tool_search` with `query: ""` and `names: ["exact_name"]` to disclose the
 listed tool's full schema without keyword ranking. Exact lookup cannot admit
@@ -742,7 +962,33 @@ branch's requirements as cumulative. Additional native contract refinements
 retain their preflight messages so cross-field failures explain the required
 relationship. Downstream provider and storage exceptions are separate failures.
 
-Unexpected failures in `session_create`, `session_send_message`, and
+#### Reporting rejected arguments from an MCP server
+
+If a `tools/call` reaches your server but it refuses the caller's arguments
+before doing any work, return an MCP tool result with `isError: true` and
+the boolean `true` at `_meta["opengeni/argumentRejected"]`. This works for any
+MCP server; it needs no deployment configuration. Keep the explanation in
+the normal `content` field so the caller knows what to correct:
+
+```json
+{
+  "isError": true,
+  "content": [{ "type": "text", "text": "Pass exactly one of `start` or `cursor`." }],
+  "_meta": { "opengeni/argumentRejected": true }
+}
+```
+
+An external server's JSON-RPC error `-32602` (Invalid params) in response to
+`tools/call` also counts as `outcome="rejected"`. A client-generated validation
+error is not the same as a server response. Either signal only changes
+metrics: it does not change the result, protocol error, or retry behavior.
+The failure-ratio alert excludes rejections from both the failure count and
+the total. An unmarked `isError` result remains `provider_declared_error`.
+Do not use the mark for downstream failures or when the outcome is unknown.
+
+#### Failure diagnostics and Codemode receipts
+
+Unexpected failures in `session_create`, `session_queue_message`, and
 `session_steer` retain a bounded `error.diagnostic` in the ordinary failed-tool
 receipt. It contains cause classes, reviewed source locations or location
 fingerprints, line/column, a typed PostgreSQL SQLSTATE when available, and exact
@@ -824,7 +1070,7 @@ First-party Opengeni MCP company-profile tools (separate organization policy):
 First-party Opengeni MCP session monitoring tools (`sessions:read`):
 
 - `sessions_list` / `session_get` / `session_events` - compact-by-default discovery and child-management state, and conversation-first history with explicit `results`, `tools`, and `debug` views. Each `sessions_list` row and `session_get` result (and `session_create`'s receipt `facts.chatUrl`) carries the chat's canonical `chatUrl`, built from `webBaseUrl` (falling back to `publicBaseUrl`) and the chat's own workspace, so agents never build links themselves; it is omitted when neither is configured. `session_get({})` reads only the authenticated current agent session (a child reads itself); sessionless/operator callers must supply an explicit `sessionId`. Both forms retain live-attempt and target authorization. Use `detail: "full"` on list/get for the previous bounded projections (get includes `effectiveToolPolicy`). Plain compact list browse skips claim reads; `includeRelatedWork` opts in and query/subject automatically enables advisory evidence without granting access. REST/UI defaults are unchanged. See [session monitoring](session-monitoring-mcp.md) for exact fields, pagination and loss facts, and [work discovery](work-discovery.md) for matching semantics.
-- `session_wait` - one blocking call for a short in-turn wait (a sessionless caller waits on its targets only). It returns when a watched session has a matching durable event after the supplied cursor, the calling session has immediate pending machine input, or `maxWaitSeconds` elapses (default 45, max 50). `waitFor: "change"` observes turn lifecycle, completed agent messages, terminal background commands, blocking failures, goal facts, and session control; `waitFor: "completion"` remains the child-result join and ignores progress, goal facts, background commands, maintenance turns, and continuation segments until a result-bearing final turn or blocker. The tool subscribes to NATS before reading PostgreSQL, but `session_events` remains authority and every wake is followed by a durable read. Failed live fanout degrades to the durable pre-check plus deadline re-check. `ownPendingUpdates > 0` means input will be delivered only when the next turn is claimed. When the returned events include a direct child's complete final answer and the call is the exact live parent attempt's own model call (the worker marks it `_meta.opengeniCaller: "model"`; a Codemode call does not count), the read is recorded on the turn and the own-pending counts exclude that child's idle terminal result for it. The attempt's successful completion supersedes a still-pending such result (`consumed_by_parent_read`), and one committed after that completion arrives already consumed; a failed or interrupted attempt suppresses nothing. Do not immediately repeat a timed-out short wait without new evidence; an unchanged `session_get` snapshot between waits is not new evidence.
+- `session_wait` - one blocking call for a short in-turn wait (a sessionless caller waits on its targets only). It returns when a watched session has a matching durable event after the supplied cursor, the calling session has immediate pending machine input, or `maxWaitSeconds` elapses (default 45, max 50). `waitFor: "change"` observes turn lifecycle, completed agent messages, terminal background commands, blocking failures, goal facts, and session control; `waitFor: "completion"` remains the child-result join and ignores progress, goal facts, background commands, maintenance turns, and continuation segments until a result-bearing final turn or blocker. The tool subscribes to NATS before reading PostgreSQL, but `session_events` remains authority and every wake is followed by a durable read. Failed live fanout degrades to the durable pre-check plus deadline re-check. `ownPendingUpdates > 0` means input will be delivered only when the next turn is claimed. When the returned events include a direct child's complete final answer and the call is the exact live parent attempt's own model call (the worker marks it `_meta.opengeniCaller: "model"`; a Codemode call counts only once a tool result in the turn's durable history holds the whole answer as a JSON string value), the read is recorded on the turn and the own-pending counts exclude that child's idle terminal result for it. The attempt's successful completion supersedes a still-pending such result (`consumed_by_parent_read`), and one committed after that completion arrives already consumed; a failed or interrupted attempt suppresses nothing unless the turn's durable history kept the read's tool result (matched by the model call id the worker sends as `_meta.opengeniModelCallId`) and a recovered attempt completes the turn. Do not immediately repeat a timed-out short wait without new evidence; an unchanged `session_get` snapshot between waits is not new evidence.
 - `command_read` / `command_wait` - one provider-neutral, command-specific output/status path. Both wait while the command runs (defaults 30 and 45 seconds, at most 50; `waitSeconds: 0` reads at once) and return when it finishes, not on new output alone; `command_wait` can wait on up to eight `commandIds` with `waitFor: "all"` or `"any"`. Output over the byte budget, read without a cursor, returns its start and end with the omitted middle's approximate size and cursor; a read with a cursor pages on from there, and `endCursor` reads only newer output. The model sees a plain-text projection; programmatic callers keep the structured receipt (see [run lifecycle](run-lifecycle.md)). A terminal read marks completion observed and suppresses its still-pending notification; a running read leaves future completion eligible. Retained output remains readable after settlement subject to explicit retention limits. Timeout never cancels the command; use `wait_for_input` for a long or uncertain wait. The separate native shell tool `command_input(session_id, chars)` sends nonempty stdin in its owning context where supported; it is not a first-party MCP endpoint and reports unsupported capabilities explicitly.
 - `wait_for_input` (`sessions:control`, session-scoped grants only, self-only) - the out-of-turn long wait. It does not require a goal. The tool stores the exact declaring turn, a bounded reason, and an absolute PostgreSQL deadline derived from relative `timeoutSeconds` (30 seconds to 7 days), appends `session.wait.started`, and arms the durable workflow-wake outbox. Its optional `reply` is the agent's complete message for the person: the worker shows it verbatim as the turn's answer once the wait is accepted (see [run lifecycle](run-lifecycle.md)). The agent must end its turn after success. Human/API input, Agent message or Steer, an immediate child notice, a schedule, a terminal background-command result, or the deadline restarts the session. A human/API turn that neither calls `wait_for_input` again nor consumes the awaited machine input leaves the wait armed; only a newer finished turn that a person did not start or that consumed immediate machine input, or the deadline, retires it. A timeout queues typed `session_wait_timeout` machine input and never cancels background work. `goal_pause` remains the correct tool when the active goal itself must stop for a human decision.
 

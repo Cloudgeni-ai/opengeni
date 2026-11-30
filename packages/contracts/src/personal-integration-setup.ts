@@ -9,6 +9,13 @@ import { integrationDefinitionIdFromCapabilityId } from "./integration-capabilit
 export const PERSONAL_INTEGRATION_SETUP_PERMISSION = "connections:personal" as const;
 
 /**
+ * `details.code` of the refusal to turn your own login on in a workspace
+ * that hasn't turned its connector on, where only an admin may turn it on.
+ * Its message says so in a person's words; nothing was changed.
+ */
+export const OWN_LOGIN_CONNECTOR_NEEDS_ADMIN_CODE = "own_login_connector_needs_admin" as const;
+
+/**
  * Adding integrations to a workspace: installing and removing plugins and API
  * integrations, adding custom MCP servers, turning on a catalog integration
  * that is not on yet, and configuring an installed integration's sources.
@@ -160,6 +167,21 @@ export function personalIntegrationSetupAccess(
   return can("capabilities:manage") || isPersonalIntegrationSetupCandidate(item)
     ? "personal"
     : null;
+}
+
+/**
+ * Whether this person may connect a catalog item from a Connect page, the
+ * rule `catalogConnectAccess` (apps/web) shows and the readiness check on
+ * Enable reads: an item that is already on, or isn't an MCP integration,
+ * never blocks; anything else follows {@link personalIntegrationSetupAccess}.
+ */
+export function catalogItemConnectable(
+  grant: Parameters<typeof personalIntegrationSetupAccess>[0],
+  item: Parameters<typeof personalIntegrationSetupAccess>[1],
+  memberIntegrationSetup?: MemberIntegrationSetup,
+): boolean {
+  if (item.kind !== "mcp" || item.enabled) return true;
+  return personalIntegrationSetupAccess(grant, item, memberIntegrationSetup) !== null;
 }
 
 /**

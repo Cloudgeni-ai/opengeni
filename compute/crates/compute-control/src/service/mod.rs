@@ -31,7 +31,7 @@ use crate::store::{SandboxRow, Spec, Store, StoreError, Write, replace};
 use crate::view::{Refused, Target, Unplaced, View, shape_key};
 
 pub use holds::Depth;
-pub use moves::{Drained, Resize};
+pub use moves::{Drained, Leaving, Resize, leaving};
 pub use reach::Reached;
 pub use requests::request_digest;
 pub use templates::{COLLECT_EVERY, TEMPLATE_PREFIX, UNUSED_FOR};
@@ -328,6 +328,7 @@ impl<S: Store> Service<S> {
             memory_mib: u64::from(config.memory_request()),
             memory_max_mib: u64::from(config.memory_mib),
             cpu_millis: u64::from(config.cpu_request()),
+            vcpus: u64::from(config.vcpus),
             disk_mib: self
                 .settings
                 .disk_mib

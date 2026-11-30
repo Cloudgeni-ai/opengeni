@@ -16,7 +16,7 @@
 # on EVERY apt layer — the full xfce4 tree pulls tzdata, whose interactive debconf
 # blocks the builder forever otherwise.
 
-ARG BUN_VERSION=1.4.4
+ARG BUN_VERSION=1.4.5
 
 # Official release BOM is the headless opengeni-sandbox image. This desktop
 # box is a sibling: `.github/workflows/publish-desktop-image.yml` on main, and
@@ -30,7 +30,7 @@ ADD --checksum=sha256:8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb
 
 FROM scratch AS chrome-assets
 
-ADD --checksum=sha256:92148bd14dc05823a64061c2fafcf20d4d82b3fc56f5831206f16d2ac9ee3f79 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_157.0.8103.50-1_amd64.deb /google-chrome-stable.deb
+ADD --checksum=sha256:a656b2db00a8cb7f13a1d754f6aad91f84014906452c6dfb7f3ead93035da03b https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.88-1_amd64.deb /google-chrome-stable.deb
 
 # The pinned rg builds the agent embeds and appends to every command's PATH,
 # with the static musl jq committed under agent/vendor/jq/. Pins equal
@@ -133,6 +133,7 @@ COPY packages/artifact-kernel-wasm-spreadsheet/package.json packages/artifact-ke
 COPY packages/artifact-tool/package.json packages/artifact-tool/package.json
 COPY packages/browserd/package.json packages/browserd/package.json
 COPY packages/capabilities/package.json packages/capabilities/package.json
+COPY packages/cli/package.json packages/cli/package.json
 COPY packages/codemode/package.json packages/codemode/package.json
 COPY packages/codex/package.json packages/codex/package.json
 COPY packages/config/package.json packages/config/package.json
@@ -363,15 +364,15 @@ ARG CHECKOV_VERSION=3.2.526
 ARG UV_VERSION=0.12.18
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
 # than the shared PyPI cutoff, so it alone gets a later one.
-ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2"
+ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 pypdf==6.19.0"
 ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG NOVNC_REF=v1.5.0
 ARG WEBSOCKIFY_REF=v0.12.0
 ARG TTYD_VERSION=1.7.7
 ARG NODE_MAJOR=20
 ARG TARGETARCH
-ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.79-1~deb13u1
-ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261103T013555Z
+ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.114-1~deb13u1
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261127T221451Z
 
 # noninteractive + a fixed TZ on EVERY apt layer (mandatory — see header).
 ENV DEBIAN_FRONTEND=noninteractive
@@ -593,7 +594,10 @@ RUN set -eux; \
 # with its matching psycopg-binary wheel (exactly what `psycopg[binary]` resolves
 # to on CPython), which bundles its own libpq, so Postgres access never depends
 # on the distro libpq that postgresql-client pulls in.
-RUN set -eux; \
+# The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
+# image that cannot make the files agents are asked for never ships.
+RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-export-smoke.py \
+    set -eux; \
     printf '[global]\nbreak-system-packages = true\nroot-user-action = ignore\ncache-dir = /var/cache/pip\n' > /etc/pip.conf; \
     install -d -m 0755 /etc/uv; \
     printf 'cache-dir = "/var/cache/uv"\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
@@ -619,7 +623,8 @@ RUN set -eux; \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \
       --exclude-newer-package certifi=2026-10-21T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
     python3 -m pip install --no-cache-dir --no-index --dry-run ${OPENGENI_PYTHON_PACKAGES}; \
-    python3 -c 'import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot, numpy, pandas, psycopg, pytest, requests, openpyxl, docx, pptx'; \
+    python3 -c 'import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot, numpy, pandas, psycopg, pytest, requests'; \
+    python3 /tmp/office-export-smoke.py; \
     python3 -c 'import psycopg; assert psycopg.pq.__impl__ == "binary", psycopg.pq.__impl__'; \
     pytest --version; \
     rm -rf /root/.cache /var/cache/pip /var/cache/uv

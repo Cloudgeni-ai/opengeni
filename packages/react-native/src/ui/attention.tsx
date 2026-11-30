@@ -76,6 +76,7 @@ export function AgentAttentionTray(props: {
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <AgentIcon
+          scaleWithText
           color={theme.colors.attention}
           name={current.kind === "approval" ? "alert" : "question"}
           size={15}

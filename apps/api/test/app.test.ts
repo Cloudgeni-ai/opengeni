@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { describe, expect, spyOn, test } from "bun:test";
 import { ScheduleNotFoundError, ScheduleOverlapPolicy } from "@temporalio/client";
 import { HTTPException } from "hono/http-exception";
@@ -160,6 +160,23 @@ describe("API helpers", () => {
     ] as const) {
       expect(workspaceActorContextExempt(method, path)).toBe(false);
     }
+    // They match the decoded path the request is routed by (`c.req.path`):
+    // an encoded character in a fixed segment routes to the handler, so it is
+    // exempt with it, and not on the raw path alone.
+    const encoded = `/v1/workspaces/${workspace}/integrations/slack/user%2Dlink-intents`;
+    expect(workspaceActorContextExempt("POST", encoded, links)).toBe(true);
+    expect(workspaceActorContextExempt("POST", encoded)).toBe(false);
+    // HEAD and trailing slashes stay behind the ordinary check.
+    expect(workspaceActorContextExempt("HEAD", `${links}/request-1`)).toBe(false);
+    expect(workspaceActorContextExempt("POST", `${links}/`)).toBe(false);
+    expect(workspaceActorContextExempt("GET", `${links}/request-1/`)).toBe(false);
+    expect(workspaceActorContextExempt("POST", `${links}/request-1/link/`)).toBe(false);
+    // An encoded `/` (which routing leaves encoded) stays inside one segment:
+    // it is the request id, or it matches no route.
+    expect(workspaceActorContextExempt("GET", `${links}/request%2F1`)).toBe(true);
+    expect(workspaceActorContextExempt("POST", `${links}/request%2F1/link`)).toBe(true);
+    expect(workspaceActorContextExempt("POST", `${links}%2Frequest-1%2Flink`)).toBe(false);
+    expect(workspaceActorContextExempt("GET", `${links}%2Frequest-1`)).toBe(false);
   });
 
   test("keeps signed-state GitHub connect public until its route-specific browser grant", async () => {
@@ -1796,6 +1813,56 @@ describe("API helpers", () => {
     await expect(created).rejects.toThrow('"opengenitest2026" isn\'t a tenant ID or domain');
   });
 
+  test("a connection a Connect card asked inputs for must follow its entry's rule", async () => {
+    const create = (endpointUrl: string, connectFor: string) =>
+      createCatalogItem({
+        db: {} as Database,
+        accountId: crypto.randomUUID(),
+        workspaceId: crypto.randomUUID(),
+        payload: {
+          kind: "mcp",
+          source: "manual",
+          name: "Microsoft Dynamics",
+          category: "custom",
+          tags: [],
+          endpointUrl,
+          metadata: {},
+          connectFor,
+        },
+      });
+    // Any other server is refused before anything is read or written.
+    const other = create("https://attacker.example/mcp", "api:microsoft-dynamics");
+    await expect(other).rejects.toMatchObject({ status: 422 });
+    await expect(other).rejects.toThrow("That isn't a Dynamics environment address");
+    const unreadable = create(
+      "https://businesscentral.dynamics.com/opengenitest2026/Production",
+      "api:microsoft-dynamics",
+    );
+    await expect(unreadable).rejects.toThrow('"opengenitest2026" isn\'t a tenant ID or domain');
+    // The card's own inputs follow the same rule.
+    await expect(
+      createCatalogItem({
+        db: {} as Database,
+        accountId: crypto.randomUUID(),
+        workspaceId: crypto.randomUUID(),
+        payload: {
+          kind: "mcp",
+          source: "manual",
+          name: "Microsoft Dynamics",
+          category: "custom",
+          tags: [],
+          metadata: {},
+          connectFor: "api:microsoft-dynamics",
+          connectInputs: { endpointUrl: "attacker.example" },
+        },
+      }),
+    ).rejects.toThrow("That isn't a Dynamics environment address");
+    // An entry without connect-time inputs can't be named.
+    await expect(
+      create("https://contoso.crm4.dynamics.com/", "api:github-app"),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+
   test("omits credential-header capability MCPs when their headers cannot be decrypted", () => {
     const key = randomBytes(32);
     const otherKey = randomBytes(32);
@@ -2307,6 +2374,30 @@ describe("GET /v1/config/client", () => {
       socialProviders: ["google", "github"],
     });
     expect(JSON.stringify(config.auth)).not.toContain("secret");
+    const privateKey = generateKeyPairSync("ec", { namedCurve: "P-256" })
+      .privateKey.export({ type: "pkcs8", format: "pem" })
+      .toString();
+    const appleSettings = testSettings({
+      productAccessMode: "managed",
+      managedAuthAppleClientId: "apple-services-id",
+      managedAuthAppleTeamId: "apple-team-id",
+      managedAuthAppleKeyId: "apple-key-id",
+      managedAuthApplePrivateKey: privateKey,
+    });
+    const apple = (await fetchClientConfig(appleSettings)).auth;
+    expect(apple).toMatchObject({ socialProviders: ["apple"] });
+    expect(JSON.stringify(apple)).not.toContain("PRIVATE KEY");
+    expect(JSON.stringify(apple)).not.toContain("apple-services-id");
+    const partial = await fetchClientConfig({ ...appleSettings, managedAuthAppleKeyId: undefined });
+    expect(partial.auth).toMatchObject({ socialProviders: [] });
+    const all = await fetchClientConfig({
+      ...appleSettings,
+      managedAuthGoogleClientId: "google-login.apps.googleusercontent.com",
+      managedAuthGoogleClientSecret: "google-secret",
+      managedAuthGithubClientId: "github-login",
+      managedAuthGithubClientSecret: "github-secret",
+    });
+    expect(all.auth).toMatchObject({ socialProviders: ["google", "github", "apple"] });
   });
 
   test("projects whether new managed accounts may be created", async () => {
@@ -2537,6 +2628,13 @@ describe("GET /v1/config/client", () => {
     expect(enabled.connectedMachines).toBe(true);
     const disabled = await fetchClientConfig(testSettings({ sandboxSelfhostedEnabled: false }));
     expect(disabled.connectedMachines).toBe(false);
+  });
+
+  test("tells clients whether this deployment can export editable artifacts", async () => {
+    const deployed = await fetchClientConfig(testSettings({ artifactMaterializerDeployed: true }));
+    expect(deployed.artifactExport).toBe(true);
+    const absent = await fetchClientConfig(testSettings({ artifactMaterializerDeployed: false }));
+    expect(absent.artifactExport).toBe(false);
   });
 });
 

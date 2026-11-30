@@ -9,6 +9,7 @@ import {
 
 import {
   SCHEDULE_FREQUENCIES,
+  SIMPLIFIED_INTERFACE_AUTOMATION_TEMPLATES,
   cadenceOfSchedule,
   createRequestFromDraft,
   deriveScheduleName,
@@ -88,7 +89,7 @@ describe("schedule cadence", () => {
   test("describes stored specs in words, including 30-day intervals and on-demand", () => {
     expect(scheduleWords(task().schedule, NOW).short).toBe("Every day at 08:00 · Oslo");
     expect(scheduleWords({ type: "interval", everySeconds: 2_592_000 }, NOW).short).toBe(
-      "Every 30 days",
+      "Every 30\u00a0days",
     );
     expect(scheduleWords({ type: "manual" }, NOW).short).toBe("Only when you run it");
     expect(cadenceOfSchedule({ type: "manual" })).toBeNull();
@@ -194,6 +195,76 @@ describe("schedule templates", () => {
   });
 });
 
+describe("simplified interface templates", () => {
+  test("offer business work on connected apps instead of the shared developer set", () => {
+    const simplified = scheduleTemplates(true, true);
+    expect(simplified.map((template) => template.id)).toEqual([
+      "day-brief",
+      "client-update",
+      "friday-report",
+    ]);
+    expect(scheduleTemplates(false, true)).toEqual(simplified);
+    const words = simplified
+      .flatMap((template) => [template.name, template.description, template.instructions])
+      .join(" ");
+    for (const developer of [
+      /repositor/iu,
+      /pull request/iu,
+      /dependenc/iu,
+      /incident/iu,
+      /cloud spend/iu,
+    ]) {
+      expect(words).not.toMatch(developer);
+    }
+    // The full interface keeps the shared templates.
+    expect(scheduleTemplates(false).map((template) => template.id)).toEqual([
+      "morning-brief",
+      "cost-check",
+    ]);
+  });
+
+  test("a template a ready-made agent does is offered under Agents, not here", () => {
+    const ids = scheduleTemplates(true).map((template) => template.id);
+    for (const id of ["pr-review", "issue-triage", "dependency-pr"]) {
+      expect(ids).not.toContain(id);
+      // A link to it still opens the form.
+      expect(templateById(id)?.readyMadeAgent).toBeTruthy();
+    }
+    expect(ids).toEqual(["meeting-notes", "automation-failed", "morning-brief", "cost-check"]);
+    expect(templateById("pr-review")?.readyMadeAgent).toBe("pr-reviewer");
+    expect(templateById("issue-triage")?.readyMadeAgent).toBe("triage");
+    expect(templateById("dependency-pr")?.readyMadeAgent).toBe("dependency-updater");
+  });
+
+  test("they run on a schedule and leave sending to the person", () => {
+    for (const template of SIMPLIFIED_INTERFACE_AUTOMATION_TEMPLATES) {
+      expect(template.triggers).toEqual([]);
+      expect(template.schedule?.type).toBe("calendar");
+    }
+    expect(templateById("client-update")?.instructions).toContain("Don't send anything");
+  });
+
+  test("a link to either interface's template opens in both", () => {
+    expect(templateById("client-update", false)?.name).toBe("Weekly client update");
+    expect(templateById("morning-brief", false)?.id).toBe("morning-brief");
+    const draft = draftFromTemplate(
+      templateById("friday-report")!,
+      { includeOpenGeniTool: false },
+      { timeZone: "Europe/Oslo" },
+    );
+    const request = createRequestFromDraft(draft, { now: NOW, learningScope: "personal" });
+    expect(request.schedule).toEqual(
+      expect.objectContaining({
+        type: "calendar",
+        hour: 15,
+        minute: 0,
+        timeZone: "Europe/Oslo",
+        daysOfWeek: ["FRIDAY"],
+      }),
+    );
+  });
+});
+
 describe("schedule requests", () => {
   const base = (): ScheduleDraft => ({
     ...newScheduleDraft({ includeOpenGeniTool: false }, "Europe/Oslo"),
@@ -248,6 +319,43 @@ describe("schedule requests", () => {
     );
     expect(moved.runMode).toBe("new_session_per_run");
     expect(moved.overlapPolicy).toBeUndefined();
+  });
+
+  test("a change of agent is sent: with the config, or as a patch for an existing chat", () => {
+    const agentId = "00000000-0000-4000-8000-0000000000c1";
+    const nextAgentId = "00000000-0000-4000-8000-0000000000c2";
+    const chat: ScheduleDraft = {
+      ...base(),
+      agentId,
+      runMode: "existing_session",
+      targetSessionId: "chat",
+    };
+    const inChat = updateRequestFromDraft(
+      task({ runMode: "existing_session", targetSessionId: "chat" }),
+      chat,
+      { ...chat, agentId: nextAgentId },
+      { now: NOW },
+    );
+    expect(inChat.agentConfigPatch).toEqual({ agentId: nextAgentId });
+    expect(inChat.agentConfig).toBeUndefined();
+    const { agentId: _removed, ...withoutAgent } = chat;
+    expect(
+      updateRequestFromDraft(
+        task({ runMode: "existing_session", targetSessionId: "chat" }),
+        chat,
+        withoutAgent,
+        { now: NOW },
+      ).agentConfigPatch,
+    ).toEqual({ agentId: null });
+    const own: ScheduleDraft = { ...base(), agentId };
+    const separate = updateRequestFromDraft(
+      task({ agentConfig: { ...task().agentConfig, agentId } }),
+      own,
+      { ...own, agentId: nextAgentId },
+      { now: NOW },
+    );
+    expect(separate.agentConfig?.agentId).toBe(nextAgentId);
+    expect(separate.agentConfigPatch).toBeUndefined();
   });
 
   test("Secrets narrowing is sent only when vaults are picked, and cleared back to all", () => {
@@ -347,6 +455,37 @@ describe("schedule requests", () => {
     });
     expect("agentConfig" in request).toBe(false);
     expect("rigId" in request).toBe(false);
+  });
+
+  test("an agent's existing-chat automation names its agent and nothing else", () => {
+    const agentId = "00000000-0000-4000-8000-000000000042";
+    const request = createRequestFromDraft(
+      {
+        ...base(),
+        agentId,
+        runMode: "existing_session",
+        targetSessionId: "00000000-0000-4000-8000-000000000099",
+        rigId: "stale-environment",
+      },
+      { now: NOW, learningScope: "workspace" },
+    );
+    expect(request).toMatchObject({
+      runMode: "existing_session",
+      targetSessionId: "00000000-0000-4000-8000-000000000099",
+      agentConfig: {
+        agentId,
+        prompt: "Summarize open incidents.",
+        resources: [],
+        tools: [],
+        metadata: {},
+      },
+    });
+    expect("rigId" in request).toBe(false);
+    const ownChat = createRequestFromDraft(
+      { ...base(), agentId, runMode: "reusable_session" },
+      { now: NOW, learningScope: "workspace" },
+    );
+    expect(ownChat).toMatchObject({ runMode: "reusable_session", agentConfig: { agentId } });
   });
 
   test("moving a schedule sends only its new destination and changed message", () => {

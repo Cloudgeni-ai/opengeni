@@ -103,6 +103,27 @@ Its words come from the `automations.*` keys of the message catalog, so
 `automationWhenSentence` and the rest) are exported for hosts that build their
 own layout.
 
+**Skills in the host.** `SkillsPanel` from `@opengeni/react/skills` is a
+workspace's Skills page: list, view, a folder editor with save and remove,
+version history and restore when the client can read them, and upload of a
+SKILL.md, a folder or a .zip. The host passes its client (or a relay that
+forwards the Skill routes as the person), the scopes it offers and who may
+change them; the server still authorizes every save and removal, so
+`canManage` only decides what the page offers. The page's list and skill view
+use `@opengeni/react/connect.css`, so the host imports it once.
+
+```tsx
+import { SkillsPanel } from "@opengeni/react/skills";
+import "@opengeni/react/connect.css";
+
+<SkillsPanel
+  client={client}
+  workspaceId={workspaceId}
+  scopes={["workspace"]}
+  canManage={() => canManageWorkspace}
+/>;
+```
+
 `NewConversation` exposes the same new-chat flow that `OpenGeniChat` uses.
 For a persistent shell, `useNewConversation`/`NewConversationView` and
 `useSessionConversation`/`SessionConversationView` separate ownership from
@@ -635,7 +656,7 @@ substituted in. Exact-message application context does not enter this prefix.
   is created, without restarting the controller when the callback changes. A
   failing or oversized callback omits only that entry's context and does not
   discard or block the provider message.
-- **Preallocated session identity** (`CreateSessionRequest.requestedSessionId`) — an optional UUID an embedding host may persist in its own projection before calling Opengeni. Opengeni creates that exact session and rejects collisions with `409`, so the initial worker claim cannot outrun the host link. Pair retries with the same workspace-scoped `idempotencyKey`; a replay that changes the UUID is rejected. The UUID is identity/correlation only and grants no access.
+- **Preallocated session identity** (`CreateSessionRequest.requestedSessionId`) — an optional UUID an embedding host may persist in its own projection before calling Opengeni. Opengeni creates that exact session and rejects collisions with `409`, so the initial worker claim cannot outrun the host link. Pair retries with the same workspace-scoped `idempotencyKey`; a replay that changes the UUID is rejected. A create answered with a `4xx` keeps neither the session nor its key, so a corrected request may reuse both (for a keyed create, from the release that grants migration 1501's discard). The UUID is identity/correlation only and grants no access.
 
 Use workspace `agentInstructions` for stable tenant-wide behavior and session
 `instructions` for a durable session persona. Use `modelContext` for concise

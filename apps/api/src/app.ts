@@ -1,10 +1,21 @@
 import { observedSdkVersion } from "./http/sdk-version";
 import {
+  emailSignInChallengeRequired,
   oauthSignupChallengeVerified,
   runWithSignupChallenge,
+  verifyEmailSignInChallenge,
   verifySignupChallenge,
   verifySocialSignupChallenge,
 } from "./auth/signup-challenge";
+import {
+  heedeoClientConfig,
+  heedeoKeysConfigured,
+  heedeoOAuthState,
+  heedeoSignupRequestFrom,
+  heedeoToken,
+  heedeoTokenFromOAuthState,
+  runWithHeedeoSignup,
+} from "./auth/heedeo-signup";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 
@@ -24,6 +35,9 @@ import {
   invokeWorkspaceToolTarget,
   approveWorkspaceToolTarget,
   describeWorkspaceSiteToolConsent,
+  describeWorkspaceSiteToolReadiness,
+  describeWorkspaceSiteToolSetup,
+  resetWorkspaceSiteToolAllowances,
   resolveWorkspaceToolManifest,
 } from "./workspace-tool-target";
 import type { TargetAuthorityFence } from "./workspace-tool-target-fence";
@@ -56,6 +70,7 @@ import {
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   readRejectionEnvelope,
+  rejectedCallerLogAttributes,
   type HttpRejectionFacts,
 } from "./http/rejection-telemetry";
 import {
@@ -77,6 +92,8 @@ import {
   configuredAllowedReasoningEfforts,
   environmentsEncryptionKeyBytes,
   landingOriginEntries,
+  orgAgentsEnabledForAccount,
+  resolveFirstPartyDelegationSecret,
   resolveFirstPartyMcpToolPolicy,
   UnsupportedLatencyModeError,
   voiceInputPricingIssues,
@@ -101,6 +118,9 @@ import {
   ToolGatewayInvokeRequest,
   ToolGatewayTargetApprovalRequest,
   ToolGatewaySiteConsentRequest,
+  ToolGatewaySiteReadinessRequest,
+  ToolGatewaySiteSetupRequest,
+  ToolGatewaySiteAllowancesResetRequest,
   ToolGatewayManifestRequest,
   type AccessGrant,
   type ClientAgentConfig,
@@ -141,6 +161,11 @@ import {
   withSubscriptionAccountAdministrators,
   ambientBillingOrigin,
   withBillingOriginOverride,
+  getOrganizationMcpConnectionSettings,
+  updateOrganizationMcpConnectionSettings,
+  admitMcpConnectionRateLimit,
+  type OrganizationMcpConnectionSettings,
+  readHeedeoSignupMode,
 } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability } from "@opengeni/events";
 import { githubAppBotIdentityWarnings } from "@opengeni/github";
@@ -179,6 +204,7 @@ import {
   insufficientCreditsHttpError,
   DATABASE_CONTENTION_ERROR_DETAIL_CODE,
   DATABASE_UNAVAILABLE_ERROR_DETAIL_CODE,
+  apiErrorRetryAfterSeconds,
   databaseContentionHttpError,
   databaseUnavailableHttpError,
   modelPolicyRefusedHttpError,
@@ -193,6 +219,10 @@ import {
   sessionUsageLimitHttpError,
   workspaceControlBusyHttpError,
 } from "./http/api-error";
+import {
+  isNativeIosRequest,
+  neutralPurchaseRefusalMessage,
+} from "./http/native-purchase-presentation";
 import {
   isRequestBodyValidationError,
   parseRequestBody,
@@ -209,6 +239,12 @@ import {
   registeredHandlerRoutePath,
 } from "./http/registered-route-label";
 import type { ApiRouteDeps, AppDependencies } from "@opengeni/core";
+import {
+  createGitHubSkillSourceClient,
+  readSkillRepository,
+  setSetupReadinessMetricsSink,
+  setGitHubAppBindingReader,
+} from "@opengeni/core";
 import {
   eventTriggersEnabled,
   PersonalWorkspacesOffError,
@@ -302,6 +338,7 @@ import {
   prepareAttestedWorkspaceToolGateway,
   prepareMcpOAuthWorkspaceToolGateway,
   prepareWorkspaceToolGateway,
+  prepareWorkspaceToolGatewayForMcpRequest,
   requireWorkspaceToolApprovalAuthorization,
   workspaceToolGatewayDeclarations,
   workspaceToolGatewayServerTiming,
@@ -319,6 +356,8 @@ import {
   resolveOrganizationMcpOAuthAccess,
 } from "./mcp-oauth";
 import { buildOrganizationMcpServer, type OrganizationMcpCaller } from "./organization-mcp";
+import { claimsStoredApproval } from "./mcp/stored-approval-claim";
+import { createSharedConnectionRateLimiter } from "./mcp/connection-rate-limit";
 import type { ActionAuditProvenance } from "./http/disconnect-audit-actor";
 import {
   CodemodeAuthorityError,
@@ -347,6 +386,7 @@ import {
   markLocalInternalDispatch,
 } from "./http/local-browser-boundary";
 import {
+  agentAttemptStaleHttpError,
   alongsideAuthorization,
   billingOriginForAccessGrant,
   requireLiveAgentAttemptGrant,
@@ -354,6 +394,7 @@ import {
 } from "./access-grant-rls";
 import { registerCapabilityRoutes } from "./routes/capabilities";
 import { registerCatalogAssetRoutes } from "./routes/catalog-assets";
+import { registerAppAssetRoutes } from "./routes/app-assets";
 import { registerSessionAvatarImageRoutes } from "./routes/session-avatar-image";
 import { registerCodexRoutes } from "./routes/codex";
 import { registerOrganizationModelProviderRoutes } from "./routes/organization-model-providers";
@@ -412,6 +453,7 @@ import { registerInteractionResourceRoutes } from "./routes/interaction-resource
 import { registerPluginRoutes } from "./routes/plugins";
 import { registerSkillRoutes } from "./routes/skills";
 import { registerChannelRoutes } from "./routes/channels";
+import { registerSidebarLayoutRoutes } from "./routes/sidebar-layout";
 import { registerRigRoutes } from "./routes/rigs";
 import { registerScheduledTaskRoutes } from "./routes/scheduled-tasks";
 import { registerEventSourceRoutes } from "./routes/event-sources";
@@ -421,6 +463,8 @@ import { registerBotTemplateRoutes } from "./routes/bot-templates";
 import { registerRecordingRoutes } from "./routes/recordings";
 import { registerSessionRoutes } from "./routes/sessions";
 import { registerSessionShareLinkRoutes } from "./routes/session-share-links";
+import { registerSessionLinkRoutes } from "./routes/session-links";
+import { registerSessionLinkPullRequestRoutes } from "./routes/session-link-pull-request";
 import {
   archivedSessionImportErrorResponse,
   isSessionHistoryImportRequest,
@@ -441,11 +485,18 @@ import { registerSlackAgentUpdateRoutes } from "./routes/slack-agent-updates";
 import { registerWorkspaceStateRoutes } from "./routes/workspace-state";
 import { registerWorkspaceArtifactRoutes } from "./routes/workspace-artifacts";
 import { isSiteDataFileUploadRequest, registerSiteDataRoutes } from "./routes/site-data";
+import { registerAppSyncRoutes } from "./routes/app-sync";
+import { registerAppWebhookRoutes } from "./routes/app-webhooks";
+import { registerAppServerRoutes } from "./routes/app-server";
 import { registerSitePublishingRoutes } from "./routes/site-publishing";
 import { configuredSitesDomain } from "./site-publishing/service";
 import { registerSiteRuntimeRoutes } from "./routes/site-runtime";
 import { registerArtifactCatalogRoutes } from "./routes/artifact-catalog";
 import { registerSiteSqlRoutes } from "./routes/site-sql";
+import { registerAppPackageRoutes } from "./routes/app-packages";
+import { registerAppTemplateRoutes } from "./routes/app-templates";
+import { setAppSyncHooks } from "./app-packages/syncs";
+import { APP_PACKAGE_SYNC_HOOKS } from "./app-sync/package-hooks";
 import { registerPreferenceRegistryRoutes } from "./routes/preference-registry";
 import { registerInsightsRoutes } from "./routes/insights";
 import { registerInsightsUsageRoutes } from "./routes/insights-usage";
@@ -461,6 +512,7 @@ import { registerCanonicalHumanIdentityRoutes } from "./routes/canonical-human-i
 import { registerOrganizationMembershipRoutes } from "./routes/organization-memberships";
 import { adminStepUpGuard } from "./auth/admin-step-up";
 import { registerOrganizationSessionRoutes } from "./routes/organization-sessions";
+import { registerOrganizationAgentRoutes } from "./routes/organization-agents";
 import { registerConsoleRoutes } from "./routes/console";
 import { registerOrganizationRecoveryRoutes } from "./routes/organization-recovery";
 import { registerManagedOnboardingRoutes } from "./routes/managed-onboarding";
@@ -468,12 +520,24 @@ import {
   registerManagedSignInMethodRoutes,
   handleManagedSignInConnectCallback,
 } from "./routes/managed-sign-in-methods";
+import { ManagedSignInProvider } from "@opengeni/contracts/managed-sign-in-methods";
+import {
+  appleCallbackProviderRequest,
+  managedSocialClientId,
+  redirectAppleFormPost,
+} from "./auth/apple-sign-in";
 import {
   managedPasskeySignInOffered,
   managedPasskeySignUpOffered,
   registerManagedPasskeyRoutes,
 } from "./routes/managed-passkeys";
 import { registerNativeAppAuthRoutes } from "./routes/native-app-auth";
+import {
+  registerAiProcessingConsentRoutes,
+  requireAiProcessingConsent,
+} from "./routes/ai-processing-consent";
+import { registerAccountDeletionRoutes } from "./routes/account-deletion";
+import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
   DISPLAY_IDENTITY_PATH,
@@ -491,6 +555,7 @@ import { createFfmpegTranscriptionSegmenter } from "@opengeni/core/transcription
 import { registerTeamsBotRoutes } from "./integrations/teams-bot";
 import { registerSlackInteractionRoutes } from "./integrations/slack-interactions";
 import { resolveSignedStateSecret } from "./signed-state-secret";
+import { githubAppBoundReader } from "./github-access";
 
 export { allowedCorsOrigin } from "./http/cors";
 
@@ -603,16 +668,18 @@ export function createAppComposition(
   // Sessions created by this process freeze their code_search decision from
   // the boot-parsed deployment policy.
   configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));
-  const managedEmailTransport =
-    deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings);
-  assertManagedEmailTransportMetadata(managedEmailTransport);
   const observability =
     deps.observability ?? createObservability(deps.settings, { component: "api" });
+  const managedEmailTransport =
+    deps.managedEmailTransport ?? createManagedEmailTransport(deps.settings, observability);
+  assertManagedEmailTransportMetadata(managedEmailTransport);
   // Connect attempt state lives in the db layer; count its committed
   // transitions with bounded provider/state labels (integration-connect-metrics).
   setConnectAttemptTransitionObserver((transition) =>
     observeConnectAttemptTransition(observability, transition),
   );
+  // Readiness checks that couldn't run (and so didn't hold a trigger back).
+  setSetupReadinessMetricsSink(observability);
   const managedAuthNewSignupsGate = createManagedAuthNewSignupsGate({
     db: deps.db,
     settings: deps.settings,
@@ -813,6 +880,9 @@ export function createAppComposition(
     ...(sandboxClient ? { sandboxClient } : {}),
     resumeBoxById,
   };
+  // Every readiness check (routes, Opengeni's own tools, app sync, an admin's
+  // resume) reads the GitHub App as the GitHub integration page does.
+  setGitHubAppBindingReader(routeDeps.db, githubAppBoundReader(routeDeps));
   const app = new Hono();
   // Body/auth middleware may replace c.req.raw. The Hono context remains the
   // same for the response, diagnostic and completion log of this request.
@@ -1183,6 +1253,12 @@ export function createAppComposition(
             correlationId,
             ...(sdkVersion ? { sdkVersion } : {}),
             ...(rejection ? rejectionLogAttributes(rejection) : {}),
+            ...(rejection
+              ? await rejectedCallerLogAttributes(
+                  c.req.raw.headers,
+                  resolveFirstPartyDelegationSecret(deps.settings),
+                )
+              : {}),
           });
         } catch (error) {
           const status = httpStatusForError(error);
@@ -1365,21 +1441,38 @@ export function createAppComposition(
   registerManagedSignInMethodRoutes(app, routeDeps);
   registerManagedPasskeyRoutes(app, routeDeps, { newSignupsGate: managedAuthNewSignupsGate });
   registerNativeAppAuthRoutes(app, routeDeps);
+  registerAiProcessingConsentRoutes(app, routeDeps);
+  registerAccountDeletionRoutes(app, routeDeps);
+  registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {
     app.on(["GET", "POST"], "/v1/auth/*", async (c) => {
       const pathname = new URL(c.req.url).pathname;
       const oauthCallbackProvider = managedAuthOAuthCallbackProvider(pathname);
+      if (oauthCallbackProvider === "apple" && c.req.method === "POST") {
+        if (!managedSocialClientId(deps.settings, "apple")) return c.notFound();
+        return redirectAppleFormPost(managedAuth, c.req.raw);
+      }
       let signupChallengeVerified = false;
-      if (deps.settings.signupChallengeEnabled && oauthCallbackProvider) {
+      // The browser's Heedeo token for this attempt (docs/signup-abuse-protection.md,
+      // "Heedeo shadow scoring"); only the user-create hook sends it.
+      let heedeoSignupToken: string | null = null;
+      const heedeoConfigured = heedeoKeysConfigured(deps.settings);
+      if ((deps.settings.signupChallengeEnabled || heedeoConfigured) && oauthCallbackProvider) {
         const state = new URL(c.req.url).searchParams.get("state");
         const stored = state ? await findManagedAuthOAuthState(managedAuth, state) : null;
         if (stored && new Date(stored.expiresAt).getTime() > Date.now()) {
-          signupChallengeVerified = oauthSignupChallengeVerified(
-            stored.value,
-            oauthCallbackProvider,
-          );
+          signupChallengeVerified =
+            deps.settings.signupChallengeEnabled &&
+            oauthSignupChallengeVerified(stored.value, oauthCallbackProvider);
+          if (heedeoConfigured) {
+            heedeoSignupToken = heedeoTokenFromOAuthState(stored.value, oauthCallbackProvider);
+          }
         }
       }
+      const runSignup = <T>(operation: () => T): T =>
+        runWithHeedeoSignup(heedeoSignupRequestFrom(c.req.raw, heedeoSignupToken), () =>
+          runWithSignupChallenge(signupChallengeVerified, operation),
+        );
       if (
         pathname === "/v1/auth/sign-up/email" &&
         c.req.method === "POST" &&
@@ -1402,7 +1495,31 @@ export function createAppComposition(
         await verifySignupChallenge(deps.settings, input?.signupChallengeToken);
         signupChallengeVerified = true;
       }
-      let signupProviderRequest = c.req.raw;
+      if (heedeoConfigured && pathname === "/v1/auth/sign-up/email" && c.req.method === "POST") {
+        const input = await c.req.raw
+          .clone()
+          .json()
+          .catch(() => null);
+        heedeoSignupToken = heedeoToken(input?.heedeoToken);
+      }
+      if (
+        emailSignInChallengeRequired(deps.settings) &&
+        pathname === "/v1/auth/sign-in/email" &&
+        c.req.method === "POST"
+      ) {
+        // Credential stuffing guesses passwords here; the sign-in form sends
+        // the same challenge token as sign-up. A sign-in creates no account,
+        // so it never grants the sign-up proof.
+        const input = await c.req.raw
+          .clone()
+          .json()
+          .catch(() => null);
+        await verifyEmailSignInChallenge(deps.settings, input?.signupChallengeToken);
+      }
+      let signupProviderRequest =
+        oauthCallbackProvider === "apple"
+          ? await appleCallbackProviderRequest(managedAuth, c.req.raw)
+          : c.req.raw;
       if (pathname === "/v1/auth/sign-in/social" && c.req.method === "POST") {
         const body = await c.req.raw
           .clone()
@@ -1410,7 +1527,7 @@ export function createAppComposition(
           .catch(() => null);
         if (
           !body ||
-          !["google", "github"].includes(body.provider) ||
+          !ManagedSignInProvider.safeParse(body.provider).success ||
           Object.prototype.hasOwnProperty.call(body, "idToken")
         ) {
           return c.json(
@@ -1440,8 +1557,13 @@ export function createAppComposition(
           opengeniSignupChallenge: verified
             ? { provider: body.provider, expiresAt: Date.now() + 600_000 }
             : null,
+          // Server-owned: a browser-sent value is always replaced.
+          opengeniHeedeo: heedeoConfigured
+            ? (heedeoOAuthState(body.provider, body.heedeoToken) ?? null)
+            : null,
         };
         delete body.signupChallengeToken;
+        delete body.heedeoToken;
         signupProviderRequest = new Request(c.req.raw, { body: JSON.stringify(body) });
       }
       if (oauthCallbackProvider) {
@@ -1449,6 +1571,7 @@ export function createAppComposition(
           c,
           routeDeps,
           oauthCallbackProvider,
+          signupProviderRequest,
         );
         if (connectResponse) return connectResponse;
       }
@@ -1479,14 +1602,9 @@ export function createAppComposition(
         return oauthCallbackProvider
           ? await runManagedAuthProvider(
               oauthCallbackProvider,
-              async () =>
-                await runWithSignupChallenge(signupChallengeVerified, () =>
-                  managedAuth.handler(signupProviderRequest),
-                ),
+              async () => await runSignup(() => managedAuth.handler(signupProviderRequest)),
             )
-          : await runWithSignupChallenge(signupChallengeVerified, () =>
-              managedAuth.handler(signupProviderRequest),
-            );
+          : await runSignup(() => managedAuth.handler(signupProviderRequest));
       }
       requireManagedAuthProviderRouteAllowed(c.req.method, pathname);
       // Provider authentication/recovery is isolated from whichever actor the
@@ -1505,15 +1623,16 @@ export function createAppComposition(
         if (!attempt || !authority || attempt.authorityHash !== managedAuthSha256(authority)) {
           throw new HTTPException(409, { message: "provider_route_blocked" });
         }
-        const isolated = await isolatedManagedAuthOAuthCallbackRequest(managedAuth, c.req.raw);
+        const isolated = await isolatedManagedAuthOAuthCallbackRequest(
+          managedAuth,
+          signupProviderRequest,
+        );
         preserveCookieNames = [isolated.stateCookieName];
         const handled = await runManagedAuthAttempt(
           attempt.transactionId,
           oauthCallbackProvider,
           async () => {
-            const response = await runWithSignupChallenge(signupChallengeVerified, () =>
-              managedAuth.handler(isolated.request),
-            );
+            const response = await runSignup(() => managedAuth.handler(isolated.request));
             return {
               response,
               authSessionId: currentManagedAuthCreatedSessionId(),
@@ -1581,14 +1700,9 @@ export function createAppComposition(
           deps.settings.managedAuthSessionSetMode === "broker" || authority !== undefined;
         providerResponse = discardProviderSession
           ? await runManagedAuthDiscardedProviderSession(
-              async () =>
-                await runWithSignupChallenge(signupChallengeVerified, () =>
-                  managedAuth.handler(providerRequest),
-                ),
+              async () => await runSignup(() => managedAuth.handler(providerRequest)),
             )
-          : await runWithSignupChallenge(signupChallengeVerified, () =>
-              managedAuth.handler(providerRequest),
-            );
+          : await runSignup(() => managedAuth.handler(providerRequest));
       }
       let replacementCookies: readonly string[] | undefined;
       if (deps.settings.managedAuthSessionSetMode === "broker") {
@@ -1705,6 +1819,9 @@ export function createAppComposition(
     let voiceInputAvailable = false;
     let voiceInputProviders: string[] = [];
     let voiceInputModels: DictationModelOption[] = [];
+    // Console agents are on for the caller's organization (its workspace's, or
+    // an organization key's own).
+    let orgAgentsEnabled = false;
     const requestedWorkspaceId = c.req.query("workspaceId");
     if (
       requestedWorkspaceId !== undefined &&
@@ -1740,6 +1857,7 @@ export function createAppComposition(
       const workspaceId = requestedWorkspaceId ?? context?.defaultWorkspaceId;
       if (context && workspaceId) {
         const grant = await requireAccessGrant(c, routeDeps, workspaceId);
+        orgAgentsEnabled = orgAgentsEnabledForAccount(deps.settings, grant.accountId);
         await withAccessGrantSessionRlsContext(routeDeps, grant, async () => {
           // Catalog overlay and picker project the same live metadata, not two
           // separately loaded copies. Subscription/provider liveness stays fresh.
@@ -1837,6 +1955,7 @@ export function createAppComposition(
         // another workspace's authority; it can request an exact workspace.
         selections = [];
         modelSelectionForbidden = true;
+        orgAgentsEnabled = orgAgentsEnabledForAccount(deps.settings, context.defaultAccountId);
       }
     }
     const residencySettings = { ...deps.settings, requiredModelGeography };
@@ -1868,6 +1987,8 @@ export function createAppComposition(
           ? { azureOpenAIDeploymentIdentity: true }
           : {}),
         connectedMachines: deps.settings.sandboxSelfhostedEnabled,
+        ...(orgAgentsEnabled ? { orgAgents: true } : {}),
+        artifactExport: deps.settings.artifactMaterializerDeployed,
         browserExtension: browserExtension(deps.settings),
         apiContractRevision: OPENGENI_API_CONTRACT_REVISION,
         ...(deps.settings.serverVersion ? { serverVersion: deps.settings.serverVersion } : {}),
@@ -1951,6 +2072,9 @@ export function createAppComposition(
           deps.settings.productAccessMode === "managed"
             ? await managedAuthNewSignupsGate.signupsOpen()
             : true,
+          deps.settings.productAccessMode === "managed" && heedeoKeysConfigured(deps.settings)
+            ? heedeoClientConfig(deps.settings, await readHeedeoSignupMode(deps.db))
+            : undefined,
         ),
         documentationUrl: deps.settings.documentationUrl,
         analytics: clientAnalyticsConfig(deps.settings),
@@ -1965,6 +2089,23 @@ export function createAppComposition(
     );
   });
 
+  // Per connection: calls in general, and new delegated chats. Counted in
+  // Postgres so every API process shares one budget per connection.
+  const sharedMcpLimiter = (budget: string, capacity: number, refillPerSecond: number) =>
+    createSharedConnectionRateLimiter({
+      capacity,
+      refillPerSecond,
+      admitShared: (input) => admitMcpConnectionRateLimit(routeDeps.db, { ...input, budget }),
+      onFallback: (error) =>
+        observability.warn("MCP rate limit fell back to this process", {
+          budget,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+    });
+  const organizationMcpCallLimiter = sharedMcpLimiter("call", 120, 2);
+  const organizationMcpDelegateLimiter = sharedMcpLimiter("delegate", 20, 1 / 30);
+  // skills_sync from a repository reads public GitHub, like a Skill import.
+  const skillRepositoryReader = createGitHubSkillSourceClient(routeDeps.settings);
   // The organization MCP server: every public action, as a person who signed
   // in (capped by their connection's access setting) or as an organization
   // API key. Each action runs the real route in this process.
@@ -1986,6 +2127,17 @@ export function createAppComposition(
     let caller: OrganizationMcpCaller;
     let auditProvenance: ActionAuditProvenance | undefined;
     let organizationKeyAccountId: string | null = null;
+    let connectionSettings:
+      | {
+          id: string;
+          accountId: string;
+          subjectId: string;
+          settings: OrganizationMcpConnectionSettings;
+        }
+      | undefined;
+    // Who the per-connection rate limit counts: the connection, the person's
+    // key, or the organization key.
+    let rateKey: string;
     try {
       const connection = await resolveOrganizationMcpOAuthAccess(routeDeps, c.req.raw);
       const personalKey = connection
@@ -2005,6 +2157,17 @@ export function createAppComposition(
           via: "organization_mcp",
           organizationMcpConnectionId: connection.refreshFamilyId,
         };
+        connectionSettings = {
+          id: connection.refreshFamilyId,
+          accountId: connection.accountId,
+          subjectId: connection.subjectId,
+          settings: await getOrganizationMcpConnectionSettings(routeDeps.db, {
+            accountId: connection.accountId,
+            connectionId: connection.refreshFamilyId,
+            subjectId: connection.subjectId,
+          }),
+        };
+        rateKey = `connection:${connection.refreshFamilyId}`;
       } else if (personalKey) {
         // A personal API key: the person who created it, with its access.
         // Each action rechecks their live access, exactly as for sign-in.
@@ -2024,6 +2187,7 @@ export function createAppComposition(
           principalKind: "personal_api_key",
           via: "organization_mcp",
         };
+        rateKey = `person:${personalKey.organizationId}:${personalKey.subjectId}`;
       } else {
         const context = await requireAccessContext(c, routeDeps);
         const authorization = c.req.header("authorization");
@@ -2040,11 +2204,14 @@ export function createAppComposition(
           authorization,
           accessKey: c.req.header("x-opengeni-access-key") ?? null,
         };
+        rateKey = `key:${organizationKeyAccountId}:${context.subjectId}`;
       }
     } catch (error) {
       if (error instanceof HTTPException && error.status === 401) challenge();
       throw error;
     }
+    // The organization whose account context holds the shared bucket.
+    const rateAccountId = caller.kind === "person" ? caller.accountId : organizationKeyAccountId!;
     // This reaches every workspace of the organization: EU-only content stays
     // in EU-only workspaces when another Opengeni workspace calls.
     await requireCallingWorkspaceContentExchange(routeDeps.db, c.req.raw, {
@@ -2078,6 +2245,41 @@ export function createAppComposition(
       origin: new URL(c.req.url).origin,
       publicOrigin: canonicalPublicOrigin(deps.settings.publicBaseUrl),
       // Sign-in, personal and organization keys over MCP are API use.
+      // A coding agent on someone's computer (a connection or a personal key)
+      // reads app data as a viewer unless its connection may manage it, and
+      // reaches only members-only apps.
+      ...(caller.kind === "person"
+        ? {
+            outsideAgent: {
+              appData: connectionSettings?.settings.appDataAccess ?? "viewer",
+              // Its writes are recorded as this connected agent, not as the person.
+              ...(connectionSettings ? { connectionId: connectionSettings.id } : {}),
+            },
+          }
+        : {}),
+      ...(connectionSettings
+        ? {
+            connection: {
+              id: connectionSettings.id,
+              settings: connectionSettings.settings,
+              setDefaultWorkspace: async (workspaceId: string) => {
+                await updateOrganizationMcpConnectionSettings(routeDeps.db, {
+                  accountId: connectionSettings!.accountId,
+                  connectionId: connectionSettings!.id,
+                  subjectId: connectionSettings!.subjectId,
+                  defaultWorkspaceId: workspaceId,
+                });
+              },
+            },
+          }
+        : {}),
+      readSkillRepository: async (url) => await readSkillRepository(url, skillRepositoryReader),
+      admit: async (toolName) => {
+        const bucket = { accountId: rateAccountId, key: rateKey };
+        const call = await organizationMcpCallLimiter.admit(bucket);
+        if (call > 0 || toolName !== "delegate") return call;
+        return await organizationMcpDelegateLimiter.admit(bucket);
+      },
       dispatch: async (request) => {
         stampRequestBillingOrigin(
           request,
@@ -2108,7 +2310,7 @@ export function createAppComposition(
         await withAccessGrantSessionRlsContext(routeDeps, grant, next);
         return;
       }
-      if (workspaceActorContextExempt(c.req.method, new URL(c.req.url).pathname)) {
+      if (workspaceActorContextExempt(c.req.method, new URL(c.req.url).pathname, c.req.path)) {
         await next();
         return;
       }
@@ -2176,10 +2378,13 @@ export function createAppComposition(
     if (oauthAccess) {
       return await withAccessGrantSessionRlsContext(routeDeps, oauthAccess.grant, async () => {
         if (c.req.method === "GET") return unsupportedGet();
-        const prepared = await prepareMcpOAuthWorkspaceToolGateway(
-          routeDeps,
-          oauthAccess.grant,
-          oauthAccess.allowedToolIdentities,
+        const prepared = await prepareWorkspaceToolGatewayForMcpRequest(boundedRequest, (options) =>
+          prepareMcpOAuthWorkspaceToolGateway(
+            routeDeps,
+            oauthAccess.grant,
+            oauthAccess.allowedToolIdentities,
+            options,
+          ),
         );
         const transport = createApiMcpTransport({
           enableJsonResponse: true,
@@ -2273,7 +2478,10 @@ export function createAppComposition(
           await authorizeBoundSession();
           if (c.req.method === "GET") return unsupportedGet();
           reads.handOffToToolDispatch();
-          const prepared = await prepareWorkspaceToolGateway(routeDeps, authorization);
+          const prepared = await prepareWorkspaceToolGatewayForMcpRequest(
+            boundedRequest,
+            (options) => prepareWorkspaceToolGateway(routeDeps, authorization, options),
+          );
           const mcp = buildWorkspaceToolGatewayMcpServer(prepared, grant, routeDeps.observability);
           try {
             await mcp.connect(transport);
@@ -2352,7 +2560,34 @@ export function createAppComposition(
   });
 
   // Known calls need no preceding full-catalog discovery or replica-local attestation.
-  for (const operation of ["resolve", "invoke", "target-approvals", "manifest"] as const) {
+  // Every targeted tool route, the Site consent prompt included, keeps the
+  // caller's fresh grant: a person's request fence requires it. Organization
+  // keys and external actors are re-read by the request fence itself.
+  const freshToolCaller =
+    (
+      c: Context,
+      workspaceId: string,
+      authorization: Awaited<ReturnType<typeof requireAccessGrantAuthorization>>,
+    ) =>
+    async () => {
+      const live = await requireFreshAccessGrant(c, routeDeps, workspaceId, "workspace:read");
+      const original = authorization.grant;
+      if (
+        live.accountId !== original.accountId ||
+        live.subjectId !== original.subjectId ||
+        live.principalKind !== original.principalKind ||
+        original.permissions.some((permission) => !hasPermission(live.permissions, permission))
+      )
+        throw new HTTPException(403, { message: "tool_access_changed" });
+    };
+  for (const operation of [
+    "resolve",
+    "invoke",
+    "target-approvals",
+    "manifest",
+    "readiness",
+    "site-setup",
+  ] as const) {
     app.post(`/v1/workspaces/:workspaceId/tools/${operation}`, async (c) => {
       const workspaceId = c.req.param("workspaceId");
       const authorization = await requireAccessGrantAuthorization(
@@ -2361,22 +2596,14 @@ export function createAppComposition(
         workspaceId,
         "workspace:read",
       );
+      if (operation === "invoke") await requireAiProcessingConsent(c, routeDeps);
       let fence: TargetAuthorityFence | undefined;
       const options = {
         signal: c.req.raw.signal,
-        // Human callers keep their fresh grant. Organization keys and external
-        // actors are re-read by the request fence itself.
-        reauthorize: async () => {
-          const live = await requireFreshAccessGrant(c, routeDeps, workspaceId, "workspace:read");
-          const original = authorization.grant;
-          if (
-            live.accountId !== original.accountId ||
-            live.subjectId !== original.subjectId ||
-            live.principalKind !== original.principalKind ||
-            original.permissions.some((permission) => !hasPermission(live.permissions, permission))
-          )
-            throw new HTTPException(403, { message: "tool_access_changed" });
-        },
+        ...(operation === "invoke" && claimsStoredApproval(c.req.raw)
+          ? { claimStoredApproval: true }
+          : {}),
+        reauthorize: freshToolCaller(c, workspaceId, authorization),
         onFence: (created: TargetAuthorityFence) => {
           fence = created;
         },
@@ -2389,7 +2616,11 @@ export function createAppComposition(
             ? ToolGatewayInvokeRequest
             : operation === "manifest"
               ? ToolGatewayManifestRequest
-              : ToolGatewayTargetApprovalRequest;
+              : operation === "readiness"
+                ? ToolGatewaySiteReadinessRequest
+                : operation === "site-setup"
+                  ? ToolGatewaySiteSetupRequest
+                  : ToolGatewayTargetApprovalRequest;
       parseRequestBody(schema, body, { status: 400, message: "Invalid targeted tool request" });
       c.header("cache-control", "no-store");
       const started = performance.now();
@@ -2417,12 +2648,26 @@ export function createAppComposition(
                     ToolGatewayManifestRequest.parse(body),
                     options,
                   )
-                : await approveWorkspaceToolTarget(
-                    routeDeps,
-                    authorization,
-                    ToolGatewayTargetApprovalRequest.parse(body),
-                    options,
-                  );
+                : operation === "readiness"
+                  ? await describeWorkspaceSiteToolReadiness(
+                      routeDeps,
+                      authorization,
+                      ToolGatewaySiteReadinessRequest.parse(body),
+                      options,
+                    )
+                  : operation === "site-setup"
+                    ? await describeWorkspaceSiteToolSetup(
+                        routeDeps,
+                        authorization,
+                        ToolGatewaySiteSetupRequest.parse(body),
+                        options,
+                      )
+                    : await approveWorkspaceToolTarget(
+                        routeDeps,
+                        authorization,
+                        ToolGatewayTargetApprovalRequest.parse(body),
+                        options,
+                      );
         c.header(
           "server-timing",
           `gw-target;dur=${(performance.now() - started).toFixed(1)};desc="${operation}"` +
@@ -2463,12 +2708,38 @@ export function createAppComposition(
     const body = parseRequestBody(
       ToolGatewaySiteConsentRequest,
       await c.req.json().catch(() => null),
-      { status: 400, message: "Invalid Site consent request" },
+      { status: 400, message: "Invalid app consent request" },
     );
     c.header("cache-control", "no-store");
     return c.json(
       await describeWorkspaceSiteToolConsent(routeDeps, authorization, body, {
         signal: c.req.raw.signal,
+        // Reading what the call would do prepares the viewer's route under
+        // the same request fence as the call itself.
+        reauthorize: freshToolCaller(c, workspaceId, authorization),
+      }),
+    );
+  });
+  // The person's own "Always allow for this Site" choices on one Site, from
+  // the Opengeni frame's Site menu.
+  app.post("/v1/workspaces/:workspaceId/tools/site-allowances/reset", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      routeDeps,
+      workspaceId,
+      "workspace:read",
+    );
+    const body = parseRequestBody(
+      ToolGatewaySiteAllowancesResetRequest,
+      await c.req.json().catch(() => null),
+      { status: 400, message: "Invalid app allowances request" },
+    );
+    c.header("cache-control", "no-store");
+    return c.json(
+      await resetWorkspaceSiteToolAllowances(routeDeps, authorization, body, {
+        signal: c.req.raw.signal,
+        reauthorize: freshToolCaller(c, workspaceId, authorization),
       }),
     );
   });
@@ -2512,6 +2783,7 @@ export function createAppComposition(
       workspaceId,
       "workspace:read",
     );
+    await requireAiProcessingConsent(c, routeDeps);
     const parsed = parseRequestBody(ToolGatewayCallRequest, await c.req.json().catch(() => null), {
       status: 400,
       message: "Invalid tool gateway call",
@@ -2550,7 +2822,11 @@ export function createAppComposition(
       { status: 400, message: "Invalid tool gateway approval" },
     );
     requireWorkspaceToolApprovalAuthorization(authorization);
-    const prepared = await prepareWorkspaceToolGateway(routeDeps, authorization);
+    // The catalog only checks the digest: another server that is down is left
+    // out, and the approved tool's own server stays required.
+    const prepared = await prepareWorkspaceToolGateway(routeDeps, authorization, {
+      callServerId: parsed.identity.serverId,
+    });
     try {
       return c.json(
         await approveWorkspaceToolGatewayCall(
@@ -2725,10 +3001,16 @@ export function createAppComposition(
   registerMemorySlackPublicationRoutes(app, routeDeps);
   registerWorkspaceArtifactRoutes(app, routeDeps);
   registerSiteDataRoutes(app, routeDeps);
+  registerAppSyncRoutes(app, routeDeps);
+  registerAppWebhookRoutes(app, routeDeps);
+  registerAppServerRoutes(app, routeDeps);
   registerSitePublishingRoutes(app, routeDeps);
   registerSiteRuntimeRoutes(app, routeDeps);
   registerArtifactCatalogRoutes(app, routeDeps);
   registerSiteSqlRoutes(app, routeDeps);
+  setAppSyncHooks(APP_PACKAGE_SYNC_HOOKS);
+  registerAppPackageRoutes(app, routeDeps);
+  registerAppTemplateRoutes(app, routeDeps);
   registerPreferenceRegistryRoutes(app, routeDeps);
   registerSocialRoutes(app, routeDeps);
   registerPersonalGitHubRoutes(app, routeDeps);
@@ -2745,12 +3027,14 @@ export function createAppComposition(
   registerApiIntegrationRoutes(app, routeDeps);
   registerIntegrationFacetRoutes(app, routeDeps);
   registerCatalogAssetRoutes(app, routeDeps);
+  registerAppAssetRoutes(app, routeDeps);
   registerSessionAvatarImageRoutes(app, routeDeps);
   registerEnrollmentRoutes(app, routeDeps);
   registerMachineRoutes(app, routeDeps);
   registerVaultRoutes(app, routeDeps);
   registerCredentialProfileRoutes(app, routeDeps);
   registerChannelRoutes(app, routeDeps);
+  registerSidebarLayoutRoutes(app, routeDeps);
   registerRigRoutes(app, routeDeps);
   registerPluginRoutes(app, routeDeps);
   registerSkillRoutes(app, routeDeps);
@@ -2762,6 +3046,9 @@ export function createAppComposition(
   // After the session module, so its fail-closed middleware authorizes the
   // per-chat share-link routes like every other session route.
   registerSessionShareLinkRoutes(app, routeDeps);
+  // The Linked panel, after the session module for the same reason.
+  registerSessionLinkRoutes(app, routeDeps);
+  registerSessionLinkPullRequestRoutes(app, routeDeps);
   registerSiteSessionAccessRoutes(app, routeDeps);
   registerSessionHistoryImportRoutes(app, routeDeps);
   registerFeedbackRoutes(app, routeDeps);
@@ -2799,6 +3086,7 @@ export function createAppComposition(
   registerCanonicalHumanIdentityRoutes(app, routeDeps);
   registerOrganizationMembershipRoutes(app, routeDeps);
   registerOrganizationSessionRoutes(app, routeDeps);
+  registerOrganizationAgentRoutes(app, routeDeps);
   registerConsoleRoutes(app, routeDeps);
   registerOrganizationRecoveryRoutes(app, routeDeps);
   registerUserResourceAuthorityRoutes(app, routeDeps);
@@ -2823,7 +3111,7 @@ export function createAppComposition(
     );
   });
 
-  app.onError((rawError, c) => {
+  app.onError(async (rawError, c) => {
     const requestId = correlationIds.get(c) ?? crypto.randomUUID();
     c.header(OPENGENI_CORRELATION_HEADER, requestId);
     if (new URL(c.req.url).pathname.startsWith("/v1/")) {
@@ -2847,6 +3135,7 @@ export function createAppComposition(
               details: { code: rawError.code },
             })
           : (missingPermissionHttpError(rawError) ??
+            agentAttemptStaleHttpError(rawError, c.req.raw) ??
             sessionMissingHttpError(rawError, c.req.url, c.req.method) ??
             authenticationRequiredHttpError(rawError) ??
             sessionUsageLimitHttpError(rawError) ??
@@ -2890,19 +3179,38 @@ export function createAppComposition(
     ) {
       c.header("retry-after", "1");
     }
+    // A refusal that names when to retry (a sandbox limit, a rate limit)
+    // says so in the standard header too, for clients that honor it.
+    const retryAfterSeconds = apiErrorRetryAfterSeconds(apiError);
+    if (retryAfterSeconds !== null) c.header("retry-after", String(retryAfterSeconds));
+    const purchaseCode = apiError?.details?.code;
+    const nativePurchaseMessage =
+      apiError && typeof purchaseCode === "string"
+        ? neutralPurchaseRefusalMessage(
+            purchaseCode,
+            apiError.message,
+            /\/recordings(?:\/|$)/u.test(c.req.path) ? "transcription" : "model",
+          )
+        : null;
+    const hidePurchase = nativePurchaseMessage !== null && (await isNativeIosRequest(c, routeDeps));
+    const details =
+      hidePurchase && apiError?.details
+        ? Object.fromEntries(Object.entries(apiError.details).filter(([key]) => key !== "action"))
+        : apiError?.details;
     const envelope = ErrorEnvelope.parse({
       error: {
         status,
         code,
         message: apiError
-          ? (boundedPublicMessage(apiError.message) ?? "Request failed.")
+          ? (boundedPublicMessage(hidePurchase ? nativePurchaseMessage : apiError.message) ??
+            "Request failed.")
           : publicErrorMessage(error, status),
         retryable: apiError?.retryable ?? retryableHttpStatus(status),
         ...((apiError?.outcomeUnknown ?? mutationOutcomeUnknown(error, c.req.method))
           ? { outcomeUnknown: true }
           : {}),
         requestId,
-        ...(apiError?.details ? { details: apiError.details } : {}),
+        ...(details ? { details } : {}),
       },
     });
     return c.json(envelope, status as ContentfulStatusCode);
@@ -2924,12 +3232,13 @@ function rejectionLogAttributes(rejection: HttpRejectionFacts) {
     rejectionCode: rejection.code,
     rejectionReason: rejection.reason,
     ...(rejection.fingerprint ? { rejectionFingerprint: rejection.fingerprint } : {}),
+    ...(rejection.detail ? { rejectionDetail: rejection.detail } : {}),
   };
 }
 
-function managedAuthOAuthCallbackProvider(pathname: string): "google" | "github" | null {
-  const match = pathname.match(/^\/v1\/auth\/callback\/(google|github)$/u);
-  return match?.[1] === "google" || match?.[1] === "github" ? match[1] : null;
+function managedAuthOAuthCallbackProvider(pathname: string): ManagedSignInProvider | null {
+  const match = pathname.match(/^\/v1\/auth\/callback\/([a-z]+)$/u);
+  return ManagedSignInProvider.safeParse(match?.[1]).data ?? null;
 }
 
 function mutationOutcomeUnknown(error: unknown, method: string): boolean {
@@ -2985,7 +3294,16 @@ function nativeWorkspaceMiddleware(middleware: MiddlewareHandler): MiddlewareHan
   };
 }
 
-export function workspaceActorContextExempt(method: string, pathname: string): boolean {
+/**
+ * Whether a workspace route applies its own gate instead of the ordinary
+ * actor middleware. `routingPath` is the decoded path Hono routes by
+ * (`c.req.path`); it defaults to `pathname`.
+ */
+export function workspaceActorContextExempt(
+  method: string,
+  pathname: string,
+  routingPath: string = pathname,
+): boolean {
   // Import adapters apply their own exact create/control gates and request-local RLS in core.
   if (isSessionHistoryImportRequest(method, pathname)) return true;
   // Organization budget authority is independent of ordinary workspace
@@ -3002,8 +3320,9 @@ export function workspaceActorContextExempt(method: string, pathname: string): b
   // access to the workspace yet: an organization member links without it, and
   // anyone else asks for it. These routes require a managed sign-in and the
   // signed link (or the request it prepared for that person) and scope their
-  // own reads and writes to the workspace.
-  if (isSlackUserLinkIntentRequest(method, pathname)) return true;
+  // own reads and writes to the workspace. Matched on the path the request
+  // is routed by, so the exemption and the handler always agree.
+  if (isSlackUserLinkIntentRequest(method, routingPath)) return true;
   if (
     method === "GET" &&
     publicWorkspaceBrowserRoutePatterns.some((route) => route.test(pathname))
@@ -3094,7 +3413,11 @@ async function requireMcpAccessGrantAuthorization(
   return authorization;
 }
 
-function clientAuthConfig(settings: AppDependencies["settings"], newSignupsEnabled: boolean) {
+function clientAuthConfig(
+  settings: AppDependencies["settings"],
+  newSignupsEnabled: boolean,
+  heedeo?: { publishableKey: string; scriptUrl: string },
+) {
   if (settings.productAccessMode === "managed") {
     return {
       mode: "managedSession" as const,
@@ -3106,14 +3429,11 @@ function clientAuthConfig(settings: AppDependencies["settings"], newSignupsEnabl
       ...(settings.signupChallengeEnabled
         ? { signupChallengeSiteKey: settings.signupChallengeSiteKey }
         : {}),
-      socialProviders: [
-        ...(settings.managedAuthGoogleClientId && settings.managedAuthGoogleClientSecret
-          ? (["google"] as const)
-          : []),
-        ...(settings.managedAuthGithubClientId && settings.managedAuthGithubClientSecret
-          ? (["github"] as const)
-          : []),
-      ],
+      ...(emailSignInChallengeRequired(settings) ? { signInChallengeRequired: true } : {}),
+      ...(heedeo ? { heedeo } : {}),
+      socialProviders: ManagedSignInProvider.options.filter((provider) =>
+        managedSocialClientId(settings, provider),
+      ),
     };
   }
   if (settings.productAccessMode === "configured") {
@@ -3659,6 +3979,10 @@ const routeLabelPatterns: Array<{
   { pattern: /^\/v1\/webhooks\/events\/[^/]+$/, label: "/v1/webhooks/events/:routeId" },
   { pattern: /^\/v1\/webhooks\/github$/, label: "/v1/webhooks/github" },
   {
+    pattern: /^\/v1\/webhooks\/apps\/[^/]+\/[^/]+$/,
+    label: "/v1/webhooks/apps/:workspaceId/:webhookId",
+  },
+  {
     pattern: /^\/v1\/workspaces\/[^/]+\/mcp$/,
     label: "/v1/workspaces/:workspaceId/mcp",
   },
@@ -3676,7 +4000,7 @@ const routeLabelPatterns: Array<{
   },
   {
     pattern:
-      /^\/v1\/workspaces\/[^/]+\/tools\/(resolve|invoke|target-approvals|manifest|site-consent)$/,
+      /^\/v1\/workspaces\/[^/]+\/tools\/(resolve|invoke|target-approvals|manifest|readiness|site-consent|site-allowances\/reset)$/,
     label: (match) => `/v1/workspaces/:workspaceId/tools/${match[1]}`,
   },
   {
@@ -3902,7 +4226,7 @@ const routeLabelPatterns: Array<{
     label: "/v1/workspaces/:workspaceId/sessions/:id/events/stream",
   },
   {
-    pattern: /^\/v1\/workspaces\/[^/]+\/sessions\/[^/]+\/(visibility|forks)$/,
+    pattern: /^\/v1\/workspaces\/[^/]+\/sessions\/[^/]+\/(visibility|forks|model-settings)$/,
     label: (match) => `/v1/workspaces/:workspaceId/sessions/:id/${match[1]}`,
   },
   {
@@ -4354,6 +4678,7 @@ const routeLabelPatterns: Array<{
     label: "/v1/git/personal/:routeId/git-receive-pack",
   },
   { pattern: /^\/v1\/catalog-assets\/.+$/, label: "/v1/catalog-assets/*" },
+  { pattern: /^\/v1\/app-assets\/.+$/, label: "/v1/app-assets/*" },
   {
     pattern: /^\/v1\/public\/session-avatars\/[^/]+$/,
     label: "/v1/public/session-avatars/:file",

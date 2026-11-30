@@ -44,6 +44,7 @@ import {
   type OrganizationCompatibleEndpoints,
 } from "@/components/models/organization-compatible-endpoints";
 import { codexAccountName, codexUsageWindows, planLabel } from "@/components/codex-connection";
+import { codexNoReadingLabel } from "@/components/models/codex-overview-usage";
 import { useConnectionAccess } from "@/components/connection-access-settings";
 import {
   AllowedModelsRow,
@@ -192,7 +193,7 @@ export interface WorkspaceModelsSnapshot {
   claudeShared: ClaudeSubscriptionAccount[];
   keysOwn: WorkspaceGatewayId[];
   keysShared: { id: GatewayId; models: number }[];
-  /** "GPT-6 Astra · Codex", or null when it can't be read. */
+  /** "GPT-6.2 Astra · Codex", or null when it can't be read. */
   defaultModel: string | null;
   /** "All models", "3 models", or null when it can't be read. */
   allowed: string | null;
@@ -1204,7 +1205,11 @@ function OrganizationCodexRow({
         ) : live.error || live.data?.status === "error" ? (
           <span className="text-xs text-fg-muted">Usage unavailable</span>
         ) : live.data ? (
-          <SubscriptionUsageCell windows={windows} />
+          <SubscriptionUsageCell
+            windows={windows}
+            checkedAt={live.data.usage?.fetchedAt}
+            fallback={codexNoReadingLabel(account)}
+          />
         ) : (
           usage
         ),
@@ -1305,7 +1310,7 @@ function WorkspaceRow({
 }
 
 /**
- * "Default: GPT-6 Astra · Codex", "3 models allowed", what it changed in its
+ * "Default: GPT-6.2 Astra · Codex", "3 models allowed", what it changed in its
  * subscription rules ("Spread Claude work: Off"), or "Uses the defaults".
  */
 function workspaceDifferences(snapshot: WorkspaceModelsSnapshot) {

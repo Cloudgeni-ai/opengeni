@@ -6,7 +6,7 @@ import {
 } from "@openai/agents-extensions/sandbox/modal";
 import { imageOutputFromBytes } from "@openai/agents-core/sandbox/internal";
 import { posix } from "node:path";
-import { effectiveModalIdleTimeoutSeconds } from "@opengeni/config";
+import { effectiveModalIdleTimeoutSeconds, modalSandboxResourceBounds } from "@opengeni/config";
 import type { Settings } from "@opengeni/config";
 import {
   canonicalModalCheckpointProviderBinding,
@@ -44,6 +44,7 @@ import {
 import { ModalProcessObservationUnavailableError, SandboxConfigError } from "../errors";
 export { ModalProcessObservationUnavailableError } from "../errors";
 import { markTypedExecHandleLoss } from "../exec-banner";
+import { installModalWorkspaceTarStreams } from "./modal-workspace-tar-stream";
 import {
   REPEATABLE_CONFIGURED_WORKSPACE_CAPTURE,
   providerWorkspacePersistence,
@@ -175,6 +176,10 @@ type MutableModalSandboxSession = {
   // Pinned Agents Extensions 0.14.3: the adapter's own file read, the one its
   // viewImage and readFile use after path validation.
   readSandboxFile?: (path: string) => Promise<Uint8Array>;
+  // Pinned Agents Extensions 0.14.3: the apply_patch host, and the path
+  // validator its editor and pathExists call through `remotePathResolver`.
+  createEditor?: (runAs?: string) => unknown;
+  resolveRemotePath?: (path?: string, options?: unknown) => Promise<string>;
   persistWorkspace?: (options?: ModalWorkspaceCaptureOptions) => Promise<Uint8Array>;
   writeStdin?: (args: {
     sessionId: number;
@@ -295,6 +300,40 @@ function installModalShellPathViewImage(session: MutableModalSandboxSession): vo
     }
     const path = posix.resolve(root, args.path.trim());
     return imageOutputFromBytes(args.path, await session.readSandboxFile(path));
+  };
+}
+
+/**
+ * `apply_patch` writes wherever the agent's own shell can write in the box, as
+ * it does on Connected Machine and compute sandboxes. The adapter's editor
+ * confines every path to the manifest root (or a manifest path grant, which
+ * Modal create refuses), so a scratch script under `/tmp`, where the agent's
+ * instructions put throwaway work, was refused with "escapes the workspace
+ * root" although the same box's shell writes it. The editor here is the
+ * adapter's own, built over a view of the session whose path resolver
+ * resolves the way the shell does (absolute as given, relative from the
+ * workspace root, the shell's working directory); its reads, writes, deletes
+ * and existence probe stay the adapter's, inside the box as the shell's user.
+ * That also drops the validator's remote command, one round trip per path. A
+ * `runAs` editor keeps the adapter's user-scoped path.
+ */
+function installModalShellPathEditor(session: MutableModalSandboxSession): void {
+  const createEditor = session.createEditor;
+  if (typeof createEditor !== "function" || typeof session.resolveRemotePath !== "function") {
+    return;
+  }
+  session.createEditor = (runAs) => {
+    const root = session.state?.manifest?.root;
+    if (runAs || !root?.startsWith("/")) return createEditor.call(session, runAs);
+    const resolveLikeShell = async (path?: string): Promise<string> =>
+      posix.resolve(root, (path ?? "").trim());
+    // Everything else, including the live provider sandbox that a snapshot
+    // hydration replaces, is read through the prototype from the session.
+    const shellPathView = Object.create(session, {
+      remotePathResolver: { value: resolveLikeShell },
+      resolveRemotePath: { value: resolveLikeShell },
+    }) as MutableModalSandboxSession;
+    return createEditor.call(shellPathView, runAs);
   };
 }
 
@@ -715,6 +754,7 @@ export function installOpenGeniModalSnapshotPolicy<T extends object>(session: T)
   installModalSynchronousCommandCollection(mutable, () => mutable.sandbox);
   installModalListDirCompatibility(mutable);
   installModalShellPathViewImage(mutable);
+  installModalShellPathEditor(mutable);
   if (
     mutable.modal?.cpClient &&
     mutable.modal.version &&
@@ -802,10 +842,19 @@ export function installOpenGeniModalSnapshotPolicy<T extends object>(session: T)
       }
     }
   };
+  installModalWorkspaceTarStreams(mutable);
   modalRetentionWrappedSessions.add(session);
   installModalCommandStartRetention(session);
   return session;
 }
+
+/** A create with no durable admission callback (cold starts from the viewer,
+ * Channel A, rematerialization and rig verification) still takes the bounded
+ * path; it simply records nothing before dispatch. */
+const UNRECORDED_MODAL_CREATE: ModalCreateLifecycle = {
+  beforeDispatch: async () => {},
+  onCreated: async () => {},
+};
 
 export class OpenGeniModalSandboxClient extends ModalSandboxClient {
   readonly #snapshotFilesystemTimeoutMs: number | undefined;
@@ -817,12 +866,29 @@ export class OpenGeniModalSandboxClient extends ModalSandboxClient {
     this.#createOptions = { ...options };
   }
 
+  /**
+   * Every Modal box starts through Opengeni's own create. The pinned Agents
+   * adapter's create builds its own Modal client: it sends only the CPU and
+   * memory reservation, never the ceilings or egress allowlists, and it
+   * bypasses the create boundary that refuses a SandboxCreate without
+   * ceilings, so a box it started could use a whole host.
+   */
   override async create(
     args?: Parameters<ModalSandboxClient["create"]>[0],
     manifestOptions?: Parameters<ModalSandboxClient["create"]>[1],
   ): Promise<ModalSandboxSession> {
-    const session = await super.create(args, manifestOptions);
-    return installOpenGeniModalSnapshotPolicy(session);
+    if (manifestOptions !== undefined) {
+      throw new SandboxConfigError(
+        "modal",
+        "Modal create does not take positional manifest options",
+      );
+    }
+    return await createModalSessionWithLifecycle(
+      this.#createOptions,
+      args,
+      UNRECORDED_MODAL_CREATE,
+      installOpenGeniModalSnapshotPolicy,
+    );
   }
 
   async createWithLifecycle(
@@ -958,11 +1024,26 @@ export const modalProvider: ProviderRegistration = {
     // and the reaper — not Modal's idle-reap — governs teardown (and snapshots
     // /workspace first).
     options.idleTimeoutMs = effectiveModalIdleTimeoutSeconds(settings) * 1000;
-    if (settings.modalSandboxCpu !== undefined) {
-      options.cpu = settings.modalSandboxCpu;
+    // Every new box carries hard CPU and memory ceilings (and an unpaid
+    // organization's box its lower ceilings and optional egress allowlists).
+    // Missing or zero ceilings throw here, and the create boundary refuses a
+    // SandboxCreate without them, so no box starts unbounded.
+    let bounds: ReturnType<typeof modalSandboxResourceBounds>;
+    try {
+      bounds = modalSandboxResourceBounds(settings);
+    } catch (error) {
+      throw new SandboxConfigError(
+        "modal",
+        error instanceof Error ? error.message : "Modal sandbox ceilings are invalid",
+      );
     }
-    if (settings.modalSandboxMemoryMiB !== undefined) {
-      options.memoryMiB = settings.modalSandboxMemoryMiB;
+    options.cpu = bounds.cpu;
+    options.cpuLimit = bounds.cpuLimit;
+    options.memoryMiB = bounds.memoryMiB;
+    options.memoryLimitMiB = bounds.memoryLimitMiB;
+    if (bounds.outboundCidrAllowlist || bounds.outboundDomainAllowlist) {
+      options.outboundCidrAllowlist = bounds.outboundCidrAllowlist ?? [];
+      options.outboundDomainAllowlist = bounds.outboundDomainAllowlist ?? [];
     }
     if (settings.modalRegions !== undefined) {
       options.regions = [...settings.modalRegions];

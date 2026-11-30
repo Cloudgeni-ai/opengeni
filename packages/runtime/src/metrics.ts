@@ -56,7 +56,18 @@ export function isMcpToolMetricLabel(value: unknown): value is string {
 
 export const MCP_LIFECYCLE_PHASES = ["connect", "close"] as const;
 export const MCP_LIFECYCLE_POLICIES = ["strict", "best_effort"] as const;
-export const MCP_LIFECYCLE_OUTCOMES = ["completed", "failed"] as const;
+/**
+ * `auth_needed`: the connection broker refused setup a credential (sign-in
+ * expired or revoked, account not usable for this turn), so the connect never
+ * reached the server with a credential. The person already sees that the
+ * account needs attention; operators should not read it as the server failing.
+ */
+export const MCP_LIFECYCLE_OUTCOMES = [
+  "completed",
+  "failed",
+  "refused_by_policy",
+  "auth_needed",
+] as const;
 
 /**
  * Closed outcomes of one fresh-box command-readiness replacement decision:
@@ -112,6 +123,9 @@ export type RuntimeMetricsHooks = {
     httpStatus?: number;
     /** Closed provider-account refusal read from the response body; attribution only. */
     providerAccountRefusal?: ProviderAccountRefusal;
+    /** The request never got an HTTP answer from the endpoint: connection,
+     * DNS, TLS or timeout failure reaching its URL. Attribution only. */
+    transportFailure?: true;
   }) => void;
   /**
    * A provider's 400 invalid-request answer to a model call, by the request

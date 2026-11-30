@@ -1,4 +1,8 @@
 import { prepareAgentChatCreate } from "../agent-chats";
+import {
+  noteCreditUsageAudience,
+  stripCreditUsageForRelayedBrowsers,
+} from "../http/credit-usage-audience";
 import { readSessionResponsePair } from "./session-response-reads";
 import { sessionChatResponse, type SessionChatResponse } from "./session-chat-response";
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
@@ -8,6 +12,7 @@ import {
   GoalResumeBlockedError,
   turnAppActionGrant,
   MissingPermissionRefusal,
+  OrgAgentSessionCreateError,
 } from "@opengeni/core";
 import { UnsupportedLatencyModeError } from "@opengeni/config";
 import { searchSessionMessagesForSubject, SessionMessageSearchCursorError } from "@opengeni/db";
@@ -16,21 +21,33 @@ import { isVaultError, vaultErrorFromDatabase } from "@opengeni/db";
 import { listSessionEventSlices } from "@opengeni/db/session-event-slices";
 import * as sessionPreviewSchema from "@opengeni/db/schema";
 import { and, eq, sql } from "drizzle-orm";
-import { SessionMessageSearchRequest } from "@opengeni/contracts";
+import { SessionMessageSearchRequest, sessionAgentFieldNamesOrgAgent } from "@opengeni/contracts";
 import {
   GitHubRepositoryUnavailableError,
   ModelPolicyRefusedError,
   ModelUnavailableError,
 } from "@opengeni/contracts";
-import { ContinueAfterCapabilitySetupRequest } from "@opengeni/contracts";
+import { ContinueAfterCapabilitySetupRequest, connectionCardNoticeKey } from "@opengeni/contracts";
+import {
+  connectionCardWithdrawals,
+  type ConnectionCardWithdrawalKey,
+} from "../connection-card-withdrawals";
 import type { ContinueAfterCapabilitySetupResponse } from "@opengeni/contracts";
 import {
   enqueueCapabilitySetupContinuation,
   getConnectionMetadata,
   getProviderConnectionHomeWorkspace,
   latestConnectionAuthNotice,
+  latestCapabilityAuthNotice,
+  listAttachedBrowserDevices,
+  listInboxItems,
 } from "@opengeni/db";
-import { buildCapabilityCatalog, integrationDefinitionIdFromCapabilityId } from "@opengeni/core";
+import {
+  buildCapabilityCatalog,
+  CONNECTED_MACHINE_CAPABILITY_ID,
+  integrationDefinitionIdFromCapabilityId,
+} from "@opengeni/core";
+import { attachedBrowserViewer } from "../attached-browser-viewer";
 import { integrationDefinitionSetupItem } from "../mcp/integration-definition-capabilities";
 import { capabilitySetupReadiness } from "../capability-setup-readiness";
 import {
@@ -51,7 +68,6 @@ import {
 } from "@opengeni/db";
 import {
   currentSiteSessionOrigin,
-  isVerifiedDelegatedHumanAuthorization,
   scheduledTaskViewerSubjectForGrant,
   withSiteSessionOrigin,
 } from "@opengeni/core";
@@ -73,6 +89,7 @@ import type {
 import { requireUsableSessionAvatar } from "./session-avatar";
 import { creditDebitAttributionForGrant } from "../access-grant-rls";
 import { transcriptionBillingRefusal } from "../transcription/billing-refusal";
+import { isNativeIosRequest, purchaseRefusalMessage } from "../http/native-purchase-presentation";
 import {
   resolveSiteSessionOrigin,
   siteViewConversationContext,
@@ -167,6 +184,8 @@ import {
   UpdateSessionMcpApprovalPolicyRequest,
   UpdateSessionRequest,
   UpdateSessionVisibilityRequest,
+  SetSessionModelSettingsRequest,
+  type SetSessionModelSettingsResponse,
   SessionVisibility,
   UpdateSessionToolPolicyRequest,
   UpdateSessionAgentRequest,
@@ -282,6 +301,7 @@ import {
   failSessionRealtimeConnectionInTransaction,
   NewSessionDraftConflictError,
   SessionCommandIdempotencyError,
+  SessionModelSettingsMismatchError,
   SessionControlConflictError,
   SessionRealtimeConflictError,
   SessionToolPolicyVersionConflictError,
@@ -356,6 +376,7 @@ import {
 } from "@opengeni/runtime/sandbox";
 import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import type { Context, Hono, MiddlewareHandler } from "hono";
+import { requireAiProcessingConsent } from "./ai-processing-consent";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
@@ -391,6 +412,8 @@ import {
   readGroupLease,
   resolveActiveDesktopTransport,
   viewerHeartbeatIntervalMs,
+  viewerIdleDrainMs,
+  viewerInteractionAgeFor,
   type DesktopStreamMint,
   type TerminalStreamMint,
   type ViewerServices,
@@ -431,6 +454,7 @@ import {
   removeSessionResources,
   updateSessionProfile,
   setSessionRetention,
+  setSessionModel,
   setSessionUnattended,
   workflowIdForSession,
   sessionWithEffectiveToolPolicy,
@@ -452,7 +476,10 @@ import {
 import { isAgentActingAsPerson } from "../http/acting-person";
 import {
   humanSecretWriteContext,
+  canSavePrivateSecretAnswer,
+  isSignedInSecretAnswerer,
   prepareSecretAnswers,
+  projectSecretAnswerTargets,
   splitSecretAnswers,
 } from "../secret-answers";
 import { browserSseDeliveryOptions, sseSessionStream } from "../http/sse";
@@ -468,6 +495,7 @@ import { recordAcceptedApiAdmission } from "../admission-trace";
 import { parseRequestBody, parseRequestJson, parseRequestQuery } from "../http/request-body";
 import { allSettledInOrder } from "../http/settled-in-order";
 import { liveStreamSignal } from "../http/server-drain";
+import { withoutRequestIdleTimeout } from "../http/request-idle-timeout";
 import { measureSessionCreatePhase } from "../session-create-observability";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -555,9 +583,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   const workspaceCaptureManifestCache = new WorkspaceCaptureManifestCache();
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
-  const realtimeVoiceRefusalResponse = (c: Context, error: unknown): Response | null => {
+  const realtimeVoiceRefusalResponse = async (
+    c: Context,
+    error: unknown,
+  ): Promise<Response | null> => {
     if (error instanceof TranscriptionBillingRefusedError) {
-      return transcriptionBillingRefusal(c, error);
+      return transcriptionBillingRefusal(c, error, "live voice", await isNativeIosRequest(c, deps));
     }
     if (error instanceof InferenceRegionRestrictedError) {
       return c.json(
@@ -791,7 +822,19 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       await next();
       return;
     }
-    const grant = await requireAccessGrant(c, deps, workspaceId);
+    const grant = await requireAccessGrant(
+      c,
+      deps,
+      workspaceId,
+      operation === "session.model.write" ? "sessions:control" : undefined,
+    );
+    if (operation === "session.model.write" && grant.principalKind === "agent_attempt") {
+      throw new ApiHttpError(403, {
+        code: "forbidden",
+        message: "This route does not accept agent attempt credentials.",
+        retryable: false,
+      });
+    }
     try {
       const authorization = await requireSessionAuthorization(deps, grant, {
         sessionId,
@@ -817,6 +860,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     return await resolveSessionHttp(c, next);
   };
   app.use("/v1/workspaces/:workspaceId/sessions/:sessionId/*", authorizeSessionHttp);
+  // Turn usage is the product server's billing data, never a relayed browser's.
+  for (const route of ["events", "events/stream", "turns"]) {
+    app.use(
+      `/v1/workspaces/:workspaceId/sessions/:sessionId/${route}`,
+      stripCreditUsageForRelayedBrowsers,
+    );
+  }
 
   const viewerServices: ViewerServices = {
     db,
@@ -859,9 +909,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         422,
       );
     }
+    // A realtime shell admits no turn; the realtime entry points gate provider use separately.
+    const intent = payload as { initialMessage?: unknown; goal?: unknown } | null;
+    if (typeof intent?.initialMessage === "string" || intent?.goal != null) {
+      await requireAiProcessingConsent(c, deps);
+    }
     let session: Session;
     try {
-      const requestedProfile = CreateSessionRequest.parse(payload).profile;
+      const requestedProfile = CreateSessionRequest.parse(
+        withoutOrgAgentFieldsForPreflight(payload),
+      ).profile;
       // only a person present in the app or the host's server sets a
       // task usage limit; an agent acting for a person cannot, even null.
       if (
@@ -908,7 +965,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           return c.json(
             {
               code: "SITE_SESSION_TOOLS_FORBIDDEN",
-              message: "This session field must be set in the console, not by a Site page",
+              message: "This session field must be set in the console, not by an app page",
               details: { code: "site_frame_field_forbidden", field: refused },
             },
             403,
@@ -1715,6 +1772,56 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     },
   );
 
+  app.put("/v1/workspaces/:workspaceId/sessions/:sessionId/model-settings", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const sessionId = c.req.param("sessionId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    const parsed = SetSessionModelSettingsRequest.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      throw new ApiHttpError(400, {
+        code: "validation_failed",
+        message: "Invalid session model settings request.",
+        retryable: false,
+        details: { fields: zodErrorFields(parsed.error) },
+      });
+    }
+    try {
+      const result = await setSessionModel(deps, grant, sessionId, parsed.data, "http");
+      return c.json<SetSessionModelSettingsResponse>({
+        sessionId,
+        model: result.model,
+        reasoningEffort: result.reasoningEffort,
+        latencyMode: result.latencyMode,
+        effectiveFrom: result.effectiveFrom,
+        releasedCapacityWaitTurnId: result.releasedCapacityWaitTurnId,
+      });
+    } catch (error) {
+      if (error instanceof SessionModelSettingsMismatchError) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: error.message,
+          retryable: false,
+          details: { reason: "model_settings_mismatch", current: error.current },
+        });
+      }
+      if (error instanceof SessionCommandIdempotencyError) {
+        throw new ApiHttpError(409, {
+          code: "idempotency_conflict",
+          message: error.message,
+          retryable: false,
+        });
+      }
+      if (error instanceof HTTPException && error.status === 422) {
+        throw new ApiHttpError(400, {
+          code: "validation_failed",
+          message: error.message,
+          retryable: false,
+        });
+      }
+      throw error;
+    }
+  });
+
   app.put("/v1/workspaces/:workspaceId/sessions/:sessionId/visibility", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const sessionId = c.req.param("sessionId");
@@ -1829,6 +1936,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const workspaceId = c.req.param("workspaceId");
     const sessionId = c.req.param("sessionId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    await requireAiProcessingConsent(c, deps);
     if (!z.string().uuid().safeParse(sessionId).success) {
       throw new HTTPException(400, { message: "invalid session id" });
     }
@@ -1845,7 +1953,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         attribution: creditDebitAttributionForGrant(grant),
       });
     } catch (error) {
-      const refused = realtimeVoiceRefusalResponse(c, error);
+      const refused = await realtimeVoiceRefusalResponse(c, error);
       if (refused) return refused;
       throw error;
     }
@@ -1922,7 +2030,17 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           mode: result.mode,
           replay: result.replay,
           ...(stop && result.mode.state === "active"
-            ? { stop: { code: stop.code, message: stop.message } }
+            ? {
+                stop: {
+                  code: stop.code,
+                  message: purchaseRefusalMessage(
+                    stop.code,
+                    stop.message,
+                    "live voice",
+                    await isNativeIosRequest(c, deps),
+                  ),
+                },
+              }
             : {}),
         });
       } catch (error) {
@@ -1979,6 +2097,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const workspaceId = c.req.param("workspaceId");
     const sessionId = c.req.param("sessionId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    await requireAiProcessingConsent(c, deps);
     if (!z.string().uuid().safeParse(sessionId).success) {
       throw new HTTPException(404, { message: "session not found" });
     }
@@ -1999,6 +2118,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         expectedConnectionEpoch,
         rotate,
         browserActivation,
+        // Deprecated: the voice's instructions come from the session, never the client.
+        instructions: _clientInstructions,
         ...providerRequest
       } = parsed;
       const claim = await withWorkspaceRls(db, workspaceId, async (scopedDb) =>
@@ -2080,7 +2201,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           attribution: creditDebitAttributionForGrant(grant),
         });
       } catch (error) {
-        const refused = realtimeVoiceRefusalResponse(c, error);
+        const refused = await realtimeVoiceRefusalResponse(c, error);
         await withWorkspaceRls(db, workspaceId, async (scopedDb) =>
           scopedDb.transaction(async (tx) =>
             failSessionRealtimeConnectionInTransaction(tx as unknown as Database, {
@@ -2100,7 +2221,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       }
       const broker =
         claim.mode.model === AZURE_LIVE_MODEL_ID
-          ? buildSessionAzureLiveBroker(db, settings, workspaceId, sessionId, deps.codexFetch)
+          ? buildSessionAzureLiveBroker(
+              db,
+              settings,
+              { accountId: grant.accountId, workspaceId, sessionId },
+              deps.codexFetch,
+            )
           : buildSessionCodexRealtimeBroker(
               db,
               settings,
@@ -2229,6 +2355,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const workspaceId = c.req.param("workspaceId") ?? "";
     const sessionId = c.req.param("sessionId") ?? "";
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    await requireAiProcessingConsent(c, deps);
     if (!z.string().uuid().safeParse(sessionId).success) {
       throw new HTTPException(404, { message: "session not found" });
     }
@@ -2366,7 +2493,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ),
         ).catch(() => undefined);
       }
-      const refused = realtimeVoiceRefusalResponse(c, error);
+      const refused = await realtimeVoiceRefusalResponse(c, error);
       if (refused) return refused;
       if (error instanceof SessionRealtimeConflictError) throw sessionRealtimeHttpError(error);
       if (!(error instanceof RealtimeWebsocketBrokerError)) throw error;
@@ -2406,6 +2533,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       const realtimeId = c.req.param("realtimeId");
       const connectionId = c.req.param("connectionId");
       const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      await requireAiProcessingConsent(c, deps);
       if (
         !z.string().uuid().safeParse(sessionId).success ||
         !z.string().uuid().safeParse(realtimeId).success ||
@@ -2454,6 +2582,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         "sessions:control",
       );
       const grant = authorization.grant;
+      await requireAiProcessingConsent(c, deps);
       const beforeCommit = externalContinuationCommitAuthorizer(authorization);
       const captureLinked = prepareExternalLinkTurnAdmission(authorization);
       if (
@@ -3155,7 +3284,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     "/v1/workspaces/:workspaceId/sessions/:sessionId/mcp-servers/:serverId/approval-policy",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      const authorization = await requireAccessGrantAuthorization(
+        c,
+        deps,
+        workspaceId,
+        "sessions:control",
+      );
+      const grant = authorization.grant;
       const sessionId = c.req.param("sessionId");
       const parsedServerId = SessionMcpServerId.safeParse(c.req.param("serverId"));
       const rawPayload = await c.req.json().catch(() => null);
@@ -3169,15 +3304,27 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         message: "invalid MCP approval-policy request",
       });
       await assertSessionExists(db, workspaceId, sessionId);
-      return c.json(
-        await updateSessionMcpApprovalPolicy(
-          deps,
-          grant,
-          sessionId,
-          parsedServerId.data,
-          payload.requireApproval,
-        ),
-      );
+      try {
+        return c.json(
+          await updateSessionMcpApprovalPolicy(
+            deps,
+            grant,
+            sessionId,
+            parsedServerId.data,
+            payload.requireApproval,
+            authorization,
+          ),
+        );
+      } catch (error) {
+        if (error instanceof OrgAgentSessionCreateError) {
+          // An organization agent's "Ask first": `details.code` names the reason.
+          return c.json(
+            { code: "forbidden", message: error.message, details: { code: error.code } },
+            error.httpStatus,
+          );
+        }
+        throw error;
+      }
     },
   );
 
@@ -3229,7 +3376,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     connectionId: string,
     grant: { subjectId: string; accountId: string },
   ): Promise<
-    | { capabilityId: string; capabilityName: string; toolsVerified: false; connectionId: string }
+    | {
+        capabilityId: string;
+        capabilityName: string;
+        toolsVerified: false;
+        connectionId: string;
+        /** The more access the card asked for, which the account now holds. */
+        askedScopes: string[];
+      }
     | "no_card"
     | null
   > {
@@ -3272,7 +3426,91 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       capabilityName: item?.name ?? connection.providerDomain,
       toolsVerified: false,
       connectionId,
+      askedScopes: card.payload.reason === "insufficient_scope" ? asked : [],
     };
+  }
+
+  /** Whether the person has a Chrome linked to this workspace that the agent can use. */
+  async function personHasLinkedChrome(grant: AccessGrant, workspaceId: string): Promise<boolean> {
+    const devices = await listAttachedBrowserDevices(db, {
+      ...(await attachedBrowserViewer(deps, grant, workspaceId)),
+      includeDisconnected: false,
+    }).catch(() => null);
+    return (
+      devices?.devices.some(
+        (device) => device.state === "connected" && device.capabilities.debuggerAttachment,
+      ) ?? false
+    );
+  }
+
+  /**
+   * Withdraw a finished card's open notices in this chat and the person's
+   * others. A key naming one account reaches the person's chats anywhere; a
+   * capability or server is set up per workspace, so its key stays in this one.
+   */
+  async function withdrawConnectionCardNotices(
+    person: { accountId: string; subjectId: string },
+    workspaceId: string,
+    sessionId: string,
+    keys: readonly ConnectionCardWithdrawalKey[],
+  ): Promise<void> {
+    const sessions = connectionCardWithdrawals(
+      { workspaceId, sessionId },
+      keys,
+      await listInboxItems(db, person),
+    );
+    for (const [id, entry] of sessions) {
+      await appendAndPublishEvents(
+        db,
+        bus,
+        entry.workspaceId,
+        id,
+        [...entry.keys].map((key) => ({
+          type: "session.notification.withdrawn" as const,
+          payload: { key },
+        })),
+      ).catch(() => undefined);
+    }
+  }
+
+  /** The notices a finished card may have opened, by every name its continuation knows. */
+  function connectionCardNoticeKeys(
+    payload: ContinueAfterCapabilitySetupRequest,
+    target: { capabilityId: string; endpointUrl?: string | undefined },
+    askedScopes: readonly string[],
+  ): ConnectionCardWithdrawalKey[] {
+    const keys = new Map<string, boolean>();
+    if ("connectionId" in payload) {
+      // The account works again, and holds the access this card asked for:
+      // other chats' cards for the same reconnect or the same access are done.
+      keys.set(
+        connectionCardNoticeKey({ providerDomain: "", connectionId: payload.connectionId }),
+        true,
+      );
+      if (askedScopes.length)
+        keys.set(
+          connectionCardNoticeKey({
+            providerDomain: "",
+            connectionId: payload.connectionId,
+            reason: "insufficient_scope",
+            scopes: askedScopes,
+          }),
+          true,
+        );
+    } else
+      keys.set(
+        connectionCardNoticeKey({ providerDomain: "", capability: { id: target.capabilityId } }),
+        false,
+      );
+    if (target.endpointUrl)
+      keys.set(
+        connectionCardNoticeKey({
+          providerDomain: "",
+          setupRequest: { endpointUrl: target.endpointUrl },
+        }),
+        false,
+      );
+    return [...keys].map(([key, accountWide]) => ({ key, accountWide }));
   }
 
   app.post(
@@ -3306,6 +3544,45 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         relatedSessionAccessFor(c),
       );
       if (!session) throw new HTTPException(404, { message: "session not found" });
+      if ("capabilityId" in payload && payload.capabilityId === CONNECTED_MACHINE_CAPABILITY_ID) {
+        // The Chrome card continues through its own message. Once the
+        // person's Chrome is linked, this chat no longer waits on them for it,
+        // whatever the agent does next. Only this chat: a machine card
+        // elsewhere has the same key and may still need a computer.
+        // Chrome and computer requests share that key, so clear it only while
+        // the chat's latest machine request is the Chrome one; a newer
+        // computer request keeps waiting until a computer is allowed.
+        const latest = await latestCapabilityAuthNotice(db, {
+          workspaceId,
+          sessionId,
+          capabilityId: CONNECTED_MACHINE_CAPABILITY_ID,
+        }).catch(() => null);
+        // Only the person whose turn asked for their Chrome (the chat's
+        // creator when no person started that turn) can clear it, and only
+        // while the chat still waits on the person for a machine.
+        const machineKey = connectionCardNoticeKey({
+          providerDomain: "",
+          capability: { id: CONNECTED_MACHINE_CAPABILITY_ID },
+        });
+        if (
+          latest?.payload.purpose === "chrome" &&
+          latest.awaitingConnectionKeys.includes(machineKey) &&
+          latest.askedBySubjectId === grant.subjectId &&
+          (await personHasLinkedChrome(grant, workspaceId))
+        ) {
+          await appendAndPublishEvents(db, bus, workspaceId, sessionId, [
+            {
+              type: "session.notification.withdrawn" as const,
+              payload: { key: machineKey },
+            },
+          ]);
+        }
+        return c.json({
+          outcome: "not_needed",
+          reason: "not_applicable",
+        } satisfies ContinueAfterCapabilitySetupResponse);
+      }
+      let askedScopes: string[] = [];
       let target: {
         capabilityId: string;
         capabilityName: string;
@@ -3335,7 +3612,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             reason: "no_card",
           } satisfies ContinueAfterCapabilitySetupResponse);
         }
-        target = ready;
+        const { askedScopes: readyScopes, ...readyTarget } = ready;
+        askedScopes = readyScopes;
+        target = readyTarget;
       } else {
         // A reviewed integration's card stands for the person's own connected
         // instances of it, which the workspace catalog does not list.
@@ -3387,6 +3666,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             : {}),
         };
       }
+      // The card is done: it no longer needs the person, here or in another
+      // chat that asked for the same account, whatever the agent does next.
+      await withdrawConnectionCardNotices(
+        { accountId: grant.accountId, subjectId: grant.subjectId },
+        workspaceId,
+        sessionId,
+        connectionCardNoticeKeys(payload, target, askedScopes),
+      ).catch(() => undefined);
       const result = await enqueueCapabilitySetupContinuation(db, {
         accountId: grant.accountId,
         workspaceId,
@@ -3579,6 +3866,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       const sessionId = c.req.param("sessionId");
       await assertSessionExists(db, workspaceId, sessionId);
       const payload = await parseRequestJson(c, ApplySessionGoalRevisionRequest);
+      await requireAiProcessingConsent(c, deps);
       const revision = await getSessionGoalRevision(
         db,
         workspaceId,
@@ -3671,6 +3959,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       const sessionId = c.req.param("sessionId");
       await assertSessionExists(db, workspaceId, sessionId);
       const payload = await parseRequestJson(c, RollbackSessionGoalRevisionRequest);
+      await requireAiProcessingConsent(c, deps);
       const revision = await getSessionGoalRevision(
         db,
         workspaceId,
@@ -3723,6 +4012,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const sessionId = c.req.param("sessionId");
     await assertSessionExists(db, workspaceId, sessionId);
     const payload = await parseRequestJson(c, UpdateSessionGoalRequest);
+    if (!("status" in payload) || payload.status === "active") {
+      await requireAiProcessingConsent(c, deps);
+    }
     const existing = await getSessionGoal(db, workspaceId, sessionId);
     if (!existing) {
       throw new HTTPException(404, { message: "session goal not found" });
@@ -3910,6 +4202,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/context/compact", async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
     const sessionId = c.req.param("sessionId");
@@ -3934,7 +4227,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/events", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    noteCreditUsageAudience(c, grant);
     const sessionId = c.req.param("sessionId");
     await assertSessionExists(db, workspaceId, sessionId);
     const rawAfter = c.req.query("after");
@@ -4236,6 +4530,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/events/stream", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    noteCreditUsageAudience(c, grant);
     const sessionId = c.req.param("sessionId");
     let authorization;
     try {
@@ -4279,7 +4574,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/turns", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    noteCreditUsageAudience(c, grant);
     const sessionId = c.req.param("sessionId");
     await assertSessionExists(db, workspaceId, sessionId);
     // Exact turn that most recently emitted durable `turn.started` — the same
@@ -4354,6 +4650,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/queue/:turnId/edit", async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
     const sessionId = c.req.param("sessionId");
@@ -4381,6 +4678,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/queue/:turnId/steer", async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
     const sessionId = c.req.param("sessionId");
@@ -4567,6 +4865,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/retry", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    await requireAiProcessingConsent(c, deps);
     const parsed = parseRequestBody(SessionRetryRequest, await c.req.json().catch(() => null), {
       status: 400,
       message: "invalid session retry request",
@@ -4595,6 +4894,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       status: 400,
       message: "invalid session control request",
     });
+    if (parsed.action === "resume") await requireAiProcessingConsent(c, deps);
     try {
       const response = await controlHumanSessionWorkstream(
         deps,
@@ -4620,6 +4920,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/steer", async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
       c,
@@ -4672,6 +4973,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/composer-draft/submit", async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
       c,
@@ -4701,6 +5003,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/events", async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
       c,
@@ -4857,6 +5160,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...(secretAnswers.length
             ? {
                 secretAnswers,
+                privateSecretAnswerAuthorized: canSavePrivateSecretAnswer(authorization),
                 secretWriteContext: humanSecretWriteContext({
                   accountId: grant.accountId,
                   workspaceId,
@@ -4865,10 +5169,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
               }
             : {}),
           respondedBy: grant.subjectId,
-          canonicalHumanSession:
-            authorization.canonicalManagedHumanSession ||
-            authorization.canonicalLocalHumanSession ||
-            isVerifiedDelegatedHumanAuthorization(authorization),
+          canonicalHumanSession: isSignedInSecretAnswerer(authorization),
           // An agent or personal key acting as the person is not the person
           // for a secret approval card.
           personSignedIn:
@@ -4939,7 +5240,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/human-input-requests", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "sessions:read",
+    );
     const sessionId = c.req.param("sessionId");
     const observedSequence = await requireSessionSequence(db, workspaceId, sessionId);
     const rawStatus = c.req.query("status");
@@ -4953,14 +5259,19 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       ...(status?.success ? { status: status.data } : {}),
     });
     c.header(SESSION_SEQUENCE_HEADER, String(observedSequence));
-    return c.json({ requests });
+    return c.json({ requests: await projectSecretAnswerTargets(db, authorization, requests) });
   });
 
   app.get(
     "/v1/workspaces/:workspaceId/sessions/:sessionId/human-input-requests/:requestId",
     async (c) => {
       const workspaceId = c.req.param("workspaceId");
-      await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+      const authorization = await requireAccessGrantAuthorization(
+        c,
+        deps,
+        workspaceId,
+        "sessions:read",
+      );
       const sessionId = c.req.param("sessionId");
       const request = await getSessionHumanInputRequest(
         db,
@@ -4972,7 +5283,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         throw new HTTPException(404, {
           message: "human-input request not found",
         });
-      return c.json(request);
+      const [projected] = await projectSecretAnswerTargets(db, authorization, [request]);
+      return c.json(projected!);
     },
   );
 
@@ -5345,6 +5657,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         archiveComplete: false,
         sandboxGroupId: session.sandboxGroupId,
         viewerHeartbeatIntervalMs: viewerHeartbeatIntervalMs(settings),
+        viewerIdleDrainMs: viewerIdleDrainMs(settings),
         dataPlaneUrl: null,
       };
       if (
@@ -5379,15 +5692,29 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         }
       }
     } else {
-      result = await attachViewer(viewerServices, {
-        accountId: grant.accountId,
-        workspaceId,
-        session,
-        viewerSubjectId: grant.subjectId,
-        grant,
-        waitSignal: c.req.raw.signal,
-        ...(parsed.viewerId ? { viewerId: parsed.viewerId } : {}),
-      });
+      try {
+        // The attach bounds its own lifecycle wait, so the server idle timeout
+        // must not cut it (that abort would then read as a client disconnect).
+        result = await withoutRequestIdleTimeout(c, () =>
+          attachViewer(viewerServices, {
+            accountId: grant.accountId,
+            workspaceId,
+            session,
+            viewerSubjectId: grant.subjectId,
+            grant,
+            waitSignal: c.req.raw.signal,
+            ...(parsed.viewerId ? { viewerId: parsed.viewerId } : {}),
+            ...viewerInteractionAgeFor(c.req.raw, grant, parsed.lastInteractionAgeMs),
+          }),
+        );
+      } catch (error) {
+        // A caller that disconnects while the attach waits on a lifecycle
+        // transition cancels that wait through `waitSignal`. That is a client
+        // disconnect, not a server failure: answer with the client-gone
+        // convention (mcp/request-abort.ts), 499 and no body.
+        if (c.req.raw.signal.aborted) return new Response(null, { status: 499 });
+        throw error;
+      }
 
       // P4.2 — the viewer now holds a WARM box; mint the real pixel cell IN-PROCESS
       // (resume by id → ensureDisplayStack → exposeStreamPort) scoped to THIS
@@ -5489,6 +5816,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           sandboxGroupId: session.sandboxGroupId,
           viewerId: c.req.param("viewerId"),
           expectedEpoch: parsed.leaseEpoch,
+          ...viewerInteractionAgeFor(c.req.raw, grant, parsed.lastInteractionAgeMs),
         },
       );
       return c.json({ alive });
@@ -6201,6 +6529,7 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/attention" && verb === "PUT") return "session.attention.write";
   if (suffix === "/archive" && verb === "PUT") return "session.archive.write";
   if (suffix === "/retention" && verb === "PUT") return "session.retention.write";
+  if (suffix === "/model-settings" && verb === "PUT") return "session.model.write";
   // Changes what the agent may ask and wait for, like its tools.
   if (suffix === "/unattended" && verb === "PUT") return "session.tool_policy.write";
   // Task usage limit: read with the session; change as a control write
@@ -6221,6 +6550,16 @@ export function sessionAuthorizationOperationForHttp(
     if (verb === "PUT" || verb === "DELETE") return "session.share_link.write";
     return null;
   }
+  // The Linked panel: reading it is a read; adding or removing a link is a
+  // control write, like the agent's own link tools.
+  if (suffix === "/links") {
+    if (verb === "GET") return "session.read";
+    if (verb === "POST") return "session.control";
+    return null;
+  }
+  if (/^\/links\/[^/]+$/.test(suffix) && verb === "DELETE") return "session.control";
+  // A linked pull request's details (files, commits, discussion, checks): a read.
+  if (/^\/links\/[^/]+\/pull-request$/.test(suffix) && verb === "GET") return "session.read";
   if (suffix === "/channel" && verb === "PUT") return "session.channel.write";
   if (suffix === "/tool-policy" && verb === "PUT") return "session.tool_policy.write";
   // Stands in for the person's own next message, so it needs the same access.
@@ -6580,10 +6919,10 @@ export function sessionListQuery(
     (!z.string().uuid().safeParse(siteAccessId).success || originSiteId !== undefined)
   )
     throw new HTTPException(400, {
-      message: "siteAccessId must name one Site without an origin filter",
+      message: "siteAccessId must name one app without an origin filter",
     });
   if (originSiteId !== undefined && !z.string().uuid().safeParse(originSiteId).success)
-    throw new HTTPException(400, { message: "originSiteId must be a Site id" });
+    throw new HTTPException(400, { message: "originSiteId must be an app id" });
   const siteConversations = query.siteConversations;
   if (siteConversations !== undefined) {
     if (siteConversations !== "include" && siteConversations !== "group")
@@ -6593,7 +6932,7 @@ export function sessionListQuery(
     // A Site's own history is already explicit; Site frames never reach this.
     if (originSiteId !== undefined || siteAccessId !== undefined)
       throw new HTTPException(400, {
-        message: "siteConversations cannot be combined with a Site filter",
+        message: "siteConversations cannot be combined with an app filter",
       });
     if (
       siteConversations === "group" &&
@@ -7229,6 +7568,20 @@ function optionalEventSequence(raw: string | undefined): number | undefined {
   return Math.floor(sequence);
 }
 
+/**
+ * The create body as the route's early check reads it. An `agent` that names
+ * an organization agent (a key, an id or `{ ref }`) is not today's agent
+ * object; the core create resolves and validates it, so the early check reads
+ * the rest of the body. Every other body is returned unchanged.
+ */
+export function withoutOrgAgentFieldsForPreflight(payload: unknown): unknown {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  const request = payload as Record<string, unknown>;
+  if (!sessionAgentFieldNamesOrgAgent(request["agent"])) return payload;
+  const { agent: _orgAgent, ...rest } = request;
+  return rest;
+}
+
 /** Stable, value-free JSON errors for only the create-session boundary. */
 /** An Only me agent's chat defaults to Only me (see sessionAgentBinding). */
 async function defaultAgentChatVisibility(
@@ -7249,6 +7602,18 @@ async function defaultAgentChatVisibility(
 }
 
 export function sessionCreateErrorResponse(c: Context, error: unknown): Response {
+  if (error instanceof OrgAgentSessionCreateError) {
+    // An organization agent the create named, in this route's envelope:
+    // `details.code` is one of ORG_AGENT_ERROR_CODES.
+    return c.json(
+      {
+        code: error.httpStatus === 403 ? "SESSION_CREATE_FORBIDDEN" : "SESSION_CREATE_REJECTED",
+        message: error.message,
+        details: { code: error.code },
+      },
+      error.httpStatus,
+    );
+  }
   if (error instanceof SessionUsageLimitHttpError) {
     // a create-time usage limit the caller may not set (agents and
     // children) or that this server does not accept yet (producer flag off).
@@ -7452,7 +7817,7 @@ function zodErrorFields(error: ZodError): string {
   return `${shown.join(", ")}${remainder > 0 ? `, and ${remainder} more` : ""}`;
 }
 
-function commandConflictResponse(c: Context, error: unknown): Response {
+export function commandConflictResponse(c: Context, error: unknown): Response {
   if (error instanceof QueueCommandConflictError) {
     return c.json({ code: error.code, message: error.message, current: error.current }, 409);
   }

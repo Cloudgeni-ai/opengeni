@@ -7,9 +7,17 @@ import {
   siteFrameOperation,
   siteRequestHeaders,
 } from "@opengeni/contracts/site-session-http";
+import { currentFirstPartyToolIdentity } from "@opengeni/contracts/first-party-tool-aliases";
 import { OpenGeniApiError } from "./errors";
 import { createSharedCatalogLoader } from "./shared-catalog-loader";
 import { siteSessionPath, type SiteHttpRequest } from "./site-http";
+import {
+  SITE_TOOL_TYPED_ANSWERS,
+  siteToolFailureMessage,
+  type SiteToolFailureCode,
+} from "./site-tool-failure-message";
+
+export { siteToolFailureMessage, type SiteToolFailureCode } from "./site-tool-failure-message";
 import type { OpenGeniSiteToolCatalog } from "./site";
 import type { OpenGeniWorkspaceTools } from "./tools";
 import type {
@@ -23,6 +31,10 @@ import type {
   ToolGatewaySiteConsentAccount,
   ToolGatewaySiteConsentResponse,
   ToolGatewaySiteConsentReview,
+  ToolGatewaySiteReadinessResponse,
+  ToolGatewaySiteSetupItem,
+  ToolGatewaySiteSetupResponse,
+  ToolGatewayTarget,
   ToolGatewayTargetApprovalRequest,
   ToolGatewayTargetApprovalResponse,
 } from "./types";
@@ -102,7 +114,7 @@ function siteToolNotAvailableForViewer(error: unknown): unknown {
       return null;
     }
   })();
-  return Object.assign(new Error(decoded ?? "This tool isn't available to you on this Site."), {
+  return Object.assign(new Error(decoded ?? "This tool isn't available to you on this app."), {
     name: "SiteToolNotAvailableForViewerError",
     code: "site_tool_not_available_for_viewer",
     retryable: false,
@@ -116,24 +128,8 @@ function siteToolRefusal(message: string, code: string, retryable: boolean): Err
 }
 /** The Site calls a tool its pinned version doesn't declare. */
 const undeclaredTool = () =>
-  siteToolRefusal("This tool is not available to the Site", "site_tool_not_declared", false);
+  siteToolRefusal("This tool is not available to the app", "site_tool_not_declared", false);
 
-/**
- * Why a Site's tool call didn't complete, as the viewer and Site code see it.
- * Site code reads the same `code` on the error (or on the result's
- * `structuredContent.error` for a provider's refusal).
- * - `site_tool_reconnect_required`: the viewer's connection must sign in again.
- * - `site_tool_permission_denied`: the provider refused it for the viewer's account.
- * - `site_tool_not_available_for_viewer`: the Site's tool can't run for this viewer.
- * - `site_tool_outcome_unknown`: it may have run; check before trying again.
- * - `site_tool_unavailable`: anything else that stopped it.
- */
-export type SiteToolFailureCode =
-  | "site_tool_reconnect_required"
-  | "site_tool_permission_denied"
-  | "site_tool_not_available_for_viewer"
-  | "site_tool_outcome_unknown"
-  | "site_tool_unavailable";
 export type SiteToolFailure = {
   code: SiteToolFailureCode;
   /** The system the tool belongs to ("Microsoft Dynamics"), when known. */
@@ -253,6 +249,13 @@ export function siteToolFailureKind(
     return kind("site_tool_not_available_for_viewer", false, detail);
   if (nested === "site_tool_not_available_for_viewer" || code === "site_tool_not_declared")
     return kind("site_tool_not_available_for_viewer", false);
+  // Typed answers: each says what the viewer can do next (nothing ran).
+  const typed =
+    typeof nested === "string" && Object.hasOwn(SITE_TOOL_TYPED_ANSWERS, nested)
+      ? SITE_TOOL_TYPED_ANSWERS[nested]!
+      : Object.values(SITE_TOOL_TYPED_ANSWERS).find((answer) => answer.code === code);
+  if (typed && (!typed.retryable || source.outcomeUnknown === false))
+    return kind(typed.code, typed.retryable);
   const status = typeof source.status === "number" ? source.status : null;
   const refused = status === null ? source.outcomeUnknown === false : status >= 400 && status < 500;
   // A missing route can appear (the viewer connects elsewhere); other refusals
@@ -276,26 +279,6 @@ function siteToolResultFailureKind(
   if (error?.code === "provider_permission_denied")
     return { code: "site_tool_permission_denied", retryable: false, detail, sourceCode };
   return null;
-}
-
-/** The viewer's sentence for a failure; it names the system when known. */
-export function siteToolFailureMessage(code: SiteToolFailureCode, system: string | null): string {
-  switch (code) {
-    case "site_tool_reconnect_required":
-      return system ? `Sign in to ${system} again to continue.` : "Sign in again to continue.";
-    case "site_tool_permission_denied":
-      return system
-        ? `${system} didn't allow this for your account.`
-        : "This wasn't allowed for your account.";
-    case "site_tool_not_available_for_viewer":
-      return "This isn't available to you on this Site.";
-    case "site_tool_outcome_unknown":
-      return system
-        ? `Couldn't confirm this finished. Check ${system} before trying again.`
-        : "Couldn't confirm this finished. Check before trying again.";
-    case "site_tool_unavailable":
-      return system ? `Couldn't get this from ${system}.` : "This didn't work.";
-  }
 }
 
 /**
@@ -362,10 +345,37 @@ export type SiteToolBridge = {
     request: ToolGatewayCallRequest,
     options: { signal: AbortSignal },
   ) => Promise<ToolGatewayCallResponse>;
+  /** What the viewer can do with the pinned Site's tools; only with a pinned Site. */
+  readiness?: (
+    request: { targets: ToolGatewayTarget[] },
+    options: { signal: AbortSignal },
+  ) => Promise<ToolGatewaySiteReadinessResponse>;
+  /** Hear when readiness may have changed; returns an unsubscribe. Only with a pinned Site. */
+  subscribeReadiness?: (listener: () => void) => () => void;
+  /** The platform's connect card for the pinned Site (`site.connections`). */
+  connections?: {
+    items: (options: {
+      signal: AbortSignal;
+    }) => Promise<readonly ToolGatewaySiteSetupItem[] | null>;
+    connect: (item: ToolGatewaySiteSetupItem, options: { signal: AbortSignal }) => Promise<boolean>;
+    show?: (options: { signal: AbortSignal }) => Promise<boolean> | boolean;
+  };
+  /** The host's personal sync opt-in confirmation (`site.data.syncs.optIn`). */
+  syncs?: {
+    optIn: (
+      request: { syncId: string; optedIn: boolean },
+      options: { signal: AbortSignal },
+    ) => Promise<{ optedIn: boolean }>;
+  };
 };
 export type CreateSiteToolBridgeOptions = {
   workspaceTools: Pick<OpenGeniWorkspaceTools, "$catalog"> &
-    Partial<Pick<OpenGeniWorkspaceTools, "$targetProtocol" | "$resolve" | "$invoke" | "$manifest">>;
+    Partial<
+      Pick<
+        OpenGeniWorkspaceTools,
+        "$targetProtocol" | "$resolve" | "$invoke" | "$manifest" | "$readiness"
+      >
+    >;
   workspaceId: string;
 
   callTool: SiteToolCaller;
@@ -387,6 +397,26 @@ export type CreateSiteToolBridgeOptions = {
    * Without it the Site still receives the typed `SiteToolCallFailedError`.
    */
   recoverToolCall?: (prompt: SiteToolFailurePrompt) => Promise<boolean>;
+  /**
+   * Other places the host changes what the viewer can do on this Site (for
+   * example "Reset allowed actions"). Each change reaches the Site as a
+   * readiness change, like the bridge's own connects and "Always allow".
+   */
+  readinessChanges?: (listener: () => void) => () => void;
+  /**
+   * The host's own connect card for this Site: `show` brings it back when the
+   * App asks (`site.connections.showCard()`), even after the viewer closed it.
+   */
+  connectCard?: { show?: (options: { signal: AbortSignal }) => Promise<boolean> | boolean };
+  /**
+   * Host UI that confirms joining or leaving one of the pinned Site's personal
+   * syncs with the viewer (naming the tool, account and collection) and
+   * posts the opt-in itself. Resolves the viewer's final state.
+   */
+  syncOptIn?: (
+    request: { syncId: string; optedIn: boolean },
+    options: { signal: AbortSignal },
+  ) => Promise<{ optedIn: boolean }>;
 } & (
   | { artifactId: string; siteVersionId: string; requestedTools: readonly ToolGatewayIdentity[] }
   | { artifactId?: never; siteVersionId?: never; requestedTools?: never }
@@ -401,7 +431,14 @@ export type CreateSiteToolBridgeOptions = {
  * frame: it mints a frame id, so a frame without a published Site reaches only
  * the sessions it started. */
 export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteToolBridge {
-  const allowed = input.requestedTools ? new Set(input.requestedTools.map(identityKey)) : null;
+  // A version declaring a first-party tool by its former name (site_*) is
+  // answered by the current tool (app_*): both names count as declared.
+  const declaredTools = input.requestedTools?.flatMap((identity) => [
+    identity,
+    currentFirstPartyToolIdentity(identity),
+  ]);
+  const allowed = declaredTools ? new Set(declaredTools.map(identityKey)) : null;
+  // Matched by name for a routed connector only: never widened by aliases.
   const allowedTools = new Set(input.requestedTools?.map((identity) => identity.toolName));
   const frameId = crypto.randomUUID();
   const targeted =
@@ -413,10 +450,21 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
     ? { siteArtifactId: input.artifactId, siteVersionId: input.siteVersionId }
     : {};
   const manifests = new Map<string, readonly ToolGatewayResolvedTool[]>();
+  const readinessListeners = new Set<() => void>();
+  const readinessChanged = () => {
+    for (const listener of [...readinessListeners]) {
+      try {
+        listener();
+      } catch {
+        // One listener's failure must not stop the others.
+      }
+    }
+  };
   const resolve = async (
-    request: ToolGatewayResolveRequest,
+    requested: ToolGatewayResolveRequest,
     { signal }: { signal: AbortSignal },
   ) => {
+    const request = { ...requested, target: currentTarget(requested.target) };
     if (
       allowed &&
       "identity" in request.target &&
@@ -503,6 +551,7 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
         throw new SiteToolConnectionRequiredError(consent.connect.name);
       if (!(await input.connectForToolCall({ connect: consent.connect, signal })))
         throw new SiteToolConsentDeclinedError();
+      readinessChanged();
       signal.throwIfAborted();
       // Connected: run again, asking once more only if the call still needs it.
       try {
@@ -563,6 +612,7 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
         signal,
       );
       approvalToken = approval.approvalToken;
+      if (decision.alwaysAllow) readinessChanged();
     } catch (error) {
       // Choosing an account was all this call needed.
       if (
@@ -573,10 +623,16 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
         )
       )
         throw error;
+      // "Always allow" still remembered the account chosen for this Site.
+      if (decision.alwaysAllow) readinessChanged();
     }
     return await invokeOnce(routed, signal, approvalToken);
   };
-  const invoke = async (request: ToolGatewayInvokeRequest, { signal }: { signal: AbortSignal }) => {
+  const invoke = async (
+    requested: ToolGatewayInvokeRequest,
+    { signal }: { signal: AbortSignal },
+  ) => {
+    const request = { ...requested, target: currentTarget(requested.target) };
     if (
       allowed &&
       "identity" in request.target &&
@@ -599,7 +655,7 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
     async (refresh, signal) => {
       if (targeted && input.requestedTools) {
         const manifest = await input.workspaceTools.$manifest!(
-          { identities: [...input.requestedTools], ...context },
+          { identities: input.requestedTools.map(currentFirstPartyToolIdentity), ...context },
           { signal },
         );
         signal.throwIfAborted();
@@ -618,7 +674,7 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
         ...(refresh ? { refresh } : {}),
       });
       if (current.workspaceId !== input.workspaceId)
-        throw new Error("Site catalog workspace mismatch");
+        throw new Error("App catalog workspace mismatch");
       return {
         version: current.version,
         generation: current.generation,
@@ -645,8 +701,84 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
     signal.throwIfAborted();
     return catalog;
   };
+  const pinned = input.artifactId
+    ? { siteArtifactId: input.artifactId, siteVersionId: input.siteVersionId }
+    : null;
+  const readiness = pinned
+    ? async (request: { targets: ToolGatewayTarget[] }, { signal }: { signal: AbortSignal }) =>
+        input.workspaceTools.$readiness
+          ? await input.workspaceTools.$readiness(request.targets, { signal, ...pinned })
+          : await hostJson<ToolGatewaySiteReadinessResponse>(
+              "readiness",
+              { targets: request.targets, ...pinned },
+              signal,
+            )
+    : null;
+  const canReadiness = Boolean(pinned && (input.workspaceTools.$readiness || input.fetchResponse));
+  // The connect card: the same connect and reconnect dialogs a call opens.
+  const connections: SiteToolBridge["connections"] =
+    pinned && input.fetchResponse && (input.connectForToolCall || input.recoverToolCall)
+      ? {
+          items: async ({ signal }) =>
+            (await hostJson<ToolGatewaySiteSetupResponse>("site-setup", pinned, signal)).items,
+          connect: async (item, { signal }) => {
+            const done =
+              item.action === "connect"
+                ? item.capabilityId && input.connectForToolCall
+                  ? await input.connectForToolCall({
+                      connect: {
+                        capabilityId: item.capabilityId,
+                        name: item.connector,
+                        providerDomain: "",
+                      },
+                      signal,
+                    })
+                  : false
+                : item.capabilityId && item.connectionId && input.recoverToolCall
+                  ? await input.recoverToolCall({
+                      failure: {
+                        code: "site_tool_reconnect_required",
+                        system: item.connector,
+                        message: siteToolFailureMessage(
+                          "site_tool_reconnect_required",
+                          item.connector,
+                        ),
+                        reconnect: {
+                          connectionId: item.connectionId,
+                          capabilityId: item.capabilityId,
+                          name: item.connector,
+                          shared: item.shared,
+                        },
+                        retryable: false,
+                        detail: "",
+                        sourceCode: null,
+                      },
+                      signal,
+                    })
+                  : false;
+            if (done) readinessChanged();
+            return done;
+          },
+          ...(input.connectCard?.show ? { show: input.connectCard.show } : {}),
+        }
+      : undefined;
   const bridge: SiteToolBridge = {
     ...(targeted ? { resolve, invoke } : {}),
+    ...(canReadiness && readiness
+      ? {
+          readiness,
+          subscribeReadiness: (listener: () => void) => {
+            readinessListeners.add(listener);
+            const external = input.readinessChanges?.(listener);
+            return () => {
+              readinessListeners.delete(listener);
+              external?.();
+            };
+          },
+        }
+      : {}),
+    ...(connections ? { connections } : {}),
+    ...(pinned && input.syncOptIn ? { syncs: { optIn: input.syncOptIn } } : {}),
     ...(input.fetchResponse && input.artifactId ? { siteData: true } : {}),
     ...(input.fetchResponse
       ? {
@@ -681,7 +813,8 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
         }
       : {}),
     catalog: async ({ signal }) => await loadCatalog({ signal }),
-    call: async (request, { signal }) => {
+    call: async (requested, { signal }) => {
+      const request = { ...requested, identity: currentFirstPartyToolIdentity(requested.identity) };
       if (allowed && !allowed.has(identityKey(request.identity))) throw undeclaredTool();
       if (targeted && input.requestedTools) {
         const tool = manifests
@@ -866,6 +999,13 @@ export function createSiteToolBridge(input: CreateSiteToolBridgeOptions): SiteTo
       signal.throwIfAborted();
       if (again && failure.reconnect && value === undefined) {
         reconnected = true;
+        readinessChanged();
+        continue;
+      }
+      // The server was unreachable: nothing ran, but the operation (and any
+      // approval for it) may be spent, so it runs again as a new one.
+      if (again && failure.code === "site_tool_upstream_unavailable" && value === undefined) {
+        reconnected = true;
         continue;
       }
       if (again && failure.retryable && value === undefined) continue;
@@ -947,7 +1087,7 @@ function legacySiteToolResult(
         message:
           "message" in error && typeof error.message === "string"
             ? error.message
-            : "Site tool execution failed",
+            : "App tool execution failed",
         retryable: false,
         outcomeUnknown: "outcomeUnknown" in error && error.outcomeUnknown === true,
         providerError: error,
@@ -972,6 +1112,13 @@ function staleRetryVetoed(error: unknown): boolean {
       ("retryable" in error && error.retryable === false))
   );
 }
+/** A target naming a first-party tool by its former name, with the current name. */
+function currentTarget<T extends ToolGatewayResolveRequest["target"]>(target: T): T {
+  return "identity" in target
+    ? { ...target, identity: currentFirstPartyToolIdentity(target.identity) }
+    : target;
+}
+
 function identityKey(identity: ToolGatewayIdentity): string {
   return `${identity.serverId}\u0000${identity.toolName}`;
 }
@@ -1004,7 +1151,7 @@ function siteFrameBodyFieldRefusal(
         status: 403,
         code: "forbidden",
         message:
-          "A Site page can send message text only. Approvals, answers, resources, credentials and connection choices happen in the console.",
+          "An app page can send message text only. Approvals, answers, resources, credentials and connection choices happen in the console.",
         retryable: false,
         details: { code: "site_frame_field_forbidden", field },
       },

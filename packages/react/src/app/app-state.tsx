@@ -28,6 +28,7 @@ import {
 } from "./lib/permissions";
 import { creationHandoffReconciled } from "./lib/session-creation-handoff";
 import { useConsoleSharedQueries } from "./lib/shared-query";
+import { loadWorkspaceCapabilities } from "./lib/shared-catalog-reads";
 import { useNavigate, usePage, useRouterState } from "./lib/navigation";
 import { useEmbedded, useHostMessageContext, useHostMessageContextTools } from "./lib/app-host";
 import { createWithOpeningContext } from "./lib/message-context";
@@ -44,6 +45,7 @@ import type {
 } from "@opengeni/sdk";
 import { OpenGeniApiError, type OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { composerSubmissionErrorMessage } from "../lib/format";
+import { noteClientCreated, rememberClientConfigRead } from "../lib/client-config-read";
 import { isTransientServiceFailure } from "../lib/transient-retry";
 import { createQuietRetry } from "./lib/quiet-retry";
 import { claimHumanInputDraftOwner } from "../human-input-draft-store";
@@ -126,6 +128,8 @@ import {
   type RepoDraft,
 } from "./lib/session-tools";
 import { useCapabilityToolDefaults } from "./lib/use-capability-tool-defaults";
+import { useSimplifiedInterface } from "./lib/simplified-interface";
+import { simplifiedInterfaceModelPolicy } from "./lib/simplified-interface-model";
 import { useManualRepositoryCatalogReconciliation } from "./lib/use-manual-repository-catalog-reconciliation";
 import { upsertWorkspace } from "./lib/workspaces";
 import { deleteWorkspaceWithReconciliation } from "./lib/workspace-deletion";
@@ -171,6 +175,14 @@ import type {
   Workspace,
 } from "./types";
 import { errorMessage } from "@opengeni/contracts/values";
+import { rememberRouteRecoveryNotice } from "./lib/route-recovery-notice";
+import { useForgetListSearchesOnSubjectChange } from "./lib/list-search";
+
+/**
+ * The least time between two "who is signed in?" checks caused by a refused
+ * request or the tab coming back to the front. A 401 still checks at once.
+ */
+export const PRINCIPAL_RECHECK_INTERVAL_MS = 5_000;
 
 /**
  * Transport and sign-in functions the app state calls. Pass one stable object
@@ -196,6 +208,8 @@ export type AppStateHost = Readonly<{
     email: string;
     password: string;
     rememberMe?: boolean;
+    /** The sign-in form's challenge token when the deployment requires one. */
+    signupChallengeToken?: string;
   }) => Promise<unknown>;
   signUpEmail: (input: {
     name: string;
@@ -205,7 +219,7 @@ export type AppStateHost = Readonly<{
   }) => Promise<unknown>;
   signOutManaged: () => Promise<unknown>;
   startManagedSocialSignIn: (
-    provider: "google" | "github",
+    provider: "google" | "github" | "apple",
     signupChallengeToken?: string,
   ) => Promise<void>;
   /**
@@ -218,9 +232,12 @@ export type AppStateHost = Readonly<{
   /**
    * Calls the listener when an API request is refused because the page's
    * sign-in is gone (a 401 that says the sign-in was missing or expired);
-   * absent: the app only learns of a lapsed sign-in when it next loads.
+   * `"forbidden"` for a 403, which may mean another tab signed in someone
+   * else. Absent: the app only learns of a lapsed sign-in when it next loads.
    */
-  subscribeSignInLost?: ((listener: () => void) => () => void) | undefined;
+  subscribeSignInLost?:
+    | ((listener: (reason?: "signed_out" | "forbidden") => void) => () => void)
+    | undefined;
   configureManagedActorEpoch: (epoch: string | null) => void;
   getStoredAccessKey: () => string | null;
   setStoredAccessKey: (value: string) => void;
@@ -425,6 +442,8 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const [sessionCreationHandoff, setSessionCreationHandoff] =
     useState<SessionCreationHandoff | null>(null);
   const [clientConfig, setClientConfig] = useState<ClientConfig | null>(null);
+  // When the bootstrap's read of `clientConfig` started and settled (epoch ms).
+  const clientConfigRead = useRef({ startedAt: 0, readAt: 0 });
   const [workspaceConfig, setWorkspaceConfig] = useState<WorkspaceClientConfig | undefined>(
     undefined,
   );
@@ -434,6 +453,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const [authSession, setAuthSession] = useState<AuthSession | null | undefined>(undefined);
   const [managedAuthBootstrapComplete, setManagedAuthBootstrapComplete] = useState(false);
   const [accessContext, setAccessContext] = useState<AccessContext | null>(null);
+  useForgetListSearchesOnSubjectChange(accessContext?.subjectId ?? null);
   const accessContextRef = useRef(accessContext);
   useInsertionEffect(() => {
     accessContextRef.current = accessContext;
@@ -443,18 +463,33 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const [slackLinkContinuationWorkspaceId, setSlackLinkContinuationWorkspaceId] = useState<
     string | null
   >(slackLink.workspaceId);
+  // The workspace whose Slack link just completed. It outlives the access
+  // revalidation and route remounts that follow, so the person keeps seeing
+  // that it worked.
+  const [slackLinkLinkedWorkspaceId, setSlackLinkLinkedWorkspaceId] = useState<string | null>(null);
   const [invalidSlackLinkQueryWorkspaceId, setInvalidSlackLinkQueryWorkspaceId] = useState<
     string | null
   >(host.initialInvalidSlackLinkQueryWorkspaceId);
   const [accessLoading, setAccessLoading] = useState(false);
   const [accessError, setAccessError] = useState<BootstrapErrorPresentation | null>(null);
   const [creditRequired, setCreditRequired] = useState<CreditRequired | null>(null);
-  const [model, setModel] = useState("gpt-6-astra");
-  const [reasoningEffort, setReasoningEffort] = useState<IntelligenceEffort>("low");
-  const [latencyMode, setLatencyMode] = useState<LatencyMode>("standard");
+  const [chosenModel, setModel] = useState("gpt-6.2-astra");
+  const [chosenReasoningEffort, setReasoningEffort] = useState<IntelligenceEffort>("low");
+  const [chosenLatencyMode, setLatencyMode] = useState<LatencyMode>("standard");
+  // The simplified interface has no model choice: whatever a default, a
+  // restored draft or a fallback sets, new chats carry its one policy.
+  const { simplified } = useSimplifiedInterface();
+  const simplifiedPolicy = useMemo(
+    () => (simplified && clientConfig ? simplifiedInterfaceModelPolicy(clientConfig) : null),
+    [clientConfig, simplified],
+  );
+  const model = simplifiedPolicy?.model ?? chosenModel;
+  const reasoningEffort = simplifiedPolicy?.reasoningEffort ?? chosenReasoningEffort;
+  const latencyMode = simplifiedPolicy ? "standard" : chosenLatencyMode;
   // Changes/Files dock starts collapsed; user opens via the session-panel toggle.
   // No localStorage — only an in-memory default (toggle still works for the session).
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorHint, setInspectorHint] = useState(false);
   const [connectionState, setConnectionState] = useState<SessionEventsConnectionState>("idle");
   const [sessionEventFeedStore] = useState(createSessionEventFeedStore);
   useEffect(() => {
@@ -634,12 +669,20 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     // The version is an explicit identity fence: credentials are read lazily,
     // but consumers need a new client object to reconnect hooks and streams.
     void accessKeyVersion;
-    return createOpenGeniClient(sessionChannelProjectionAuthority.beginRead);
+    const created = createOpenGeniClient(sessionChannelProjectionAuthority.beginRead);
+    noteClientCreated(created);
+    return created;
   }, [accessKeyVersion, createOpenGeniClient, sessionChannelProjectionAuthority]);
   // Account lists and usage limits read through this client stay across
   // navigation and are cleared with it when an identity change replaces it;
   // "Available in" changes re-read them.
   useConsoleSharedQueries(client);
+  // The bootstrap's config read also serves the API client's first contract
+  // check and capability flags, which would otherwise read it again moments
+  // later. Only a read started after this client was created is taken, briefly.
+  useEffect(() => {
+    if (clientConfig) rememberClientConfigRead(client, clientConfig, clientConfigRead.current);
+  }, [client, clientConfig]);
   const setSession = useCallback<Dispatch<SetStateAction<Session | null>>>((value) => {
     setSessionState((current) => {
       const next =
@@ -786,6 +829,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       if (options?.preservePendingSlackLink !== true) {
         slackLink.clear();
         setSlackLinkContinuationWorkspaceId(null);
+        setSlackLinkLinkedWorkspaceId(null);
       }
       resetWorkspaceState(null, true);
     },
@@ -796,6 +840,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     if (appStateOptions.bootstrapSuspended) return;
     let cancelled = false;
     let stopDeploymentRefresh = () => {};
+    let startedAt = 0;
     const controller = new AbortController();
     // Let synchronous effect cleanup (including StrictMode's discarded mount)
     // cancel before starting I/O. Active requests still abort on real cleanup.
@@ -803,7 +848,10 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       .then(() =>
         readBootstrap({
           context: "client_configuration",
-          request: () => fetchClientConfig(controller.signal),
+          request: () => {
+            startedAt = Date.now();
+            return fetchClientConfig(controller.signal);
+          },
           signal: controller.signal,
           // An update parks the API for a while: say so calmly and continue
           // on our own as soon as it answers.
@@ -822,6 +870,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         if (cancelled) {
           return;
         }
+        clientConfigRead.current = { startedAt, readAt: Date.now() };
         setClientConfig(config);
         setConfigError(null);
         setModel(config.defaultModel);
@@ -926,14 +975,30 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   // once: its pages unmount, so their polling and streams stop, and the
   // sign-in surface shows (inside the desktop app it renews the window's
   // sign-in first). A refusal while the session is still live changes nothing.
+  //
+  // With one sign-in cookie per browser, another tab can sign in a different
+  // person while this one still shows the first person's workspace: every
+  // read is then refused with 403, not 401. A 403 or the tab coming back to
+  // the front checks the session too (at most every few seconds). When
+  // someone else is signed in, nothing this tab holds is theirs: it loads
+  // their own workspace from scratch, which drops every in-memory cache, and
+  // says why once it lands.
   useEffect(() => {
     if (!subscribeSignInLost || !managedAuthRequired || !authSession) return;
     const signedInUserId = authSession.user.id;
     const acceptedPrincipal = principalTransitionIdentity.current;
+    const checksPrincipal = !browserAccountsConfigured;
     let cancelled = false;
     let checking = false;
-    const unsubscribe = subscribeSignInLost(() => {
+    let lastPrincipalCheckAt = 0;
+    const check = (reason: "signed_out" | "forbidden" | "visible") => {
       if (cancelled || checking) return;
+      if (reason !== "signed_out") {
+        if (!checksPrincipal) return;
+        const now = Date.now();
+        if (now - lastPrincipalCheckAt < PRINCIPAL_RECHECK_INTERVAL_MS) return;
+        lastPrincipalCheckAt = now;
+      }
       checking = true;
       void fetchAuthSession()
         .then((current) => {
@@ -946,6 +1011,18 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           }
           invalidatePrincipalWorkspaceState();
           authPrincipalIdRef.current = current?.user.id ?? null;
+          if (current) {
+            // Someone else is signed in: forget what this tab kept for the
+            // previous person (unsent drafts in session storage, recordings
+            // on this device), as a sign-out does, before loading afresh.
+            cancelled = true;
+            forgetSignedOutBrowserData();
+            void prepareRecordingsForSignOut(null, { ask: false }).finally(() => {
+              rememberRouteRecoveryNotice("account_changed");
+              hostPage.assign("/", { replace: true });
+            });
+            return;
+          }
           setAuthSession(current);
         })
         // Unreachable right now: the next refused request asks again.
@@ -953,10 +1030,23 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         .finally(() => {
           checking = false;
         });
-    });
+    };
+    const unsubscribe = subscribeSignInLost((reason) => check(reason ?? "signed_out"));
+    const onVisible = () => {
+      if (document.visibilityState === "visible") check("visible");
+    };
+    const onFocus = () => check("visible");
+    if (checksPrincipal && typeof window !== "undefined") {
+      window.addEventListener("focus", onFocus);
+      document.addEventListener("visibilitychange", onVisible);
+    }
     return () => {
       cancelled = true;
       unsubscribe();
+      if (checksPrincipal && typeof window !== "undefined") {
+        window.removeEventListener("focus", onFocus);
+        document.removeEventListener("visibilitychange", onVisible);
+      }
     };
   }, [
     subscribeSignInLost,
@@ -964,6 +1054,8 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     authSession,
     fetchAuthSession,
     invalidatePrincipalWorkspaceState,
+    browserAccountsConfigured,
+    hostPage,
   ]);
 
   useEffect(() => {
@@ -2018,11 +2110,16 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   }
 
   const refreshWorkspaceMcpServers = useCallback(
-    async (workspaceId: string, signal?: AbortSignal) => {
+    async (
+      workspaceId: string,
+      signal?: AbortSignal,
+      options?: { reuseRecent?: boolean | undefined },
+    ) => {
       const refreshId = mcpRefreshId.current + 1;
       mcpRefreshId.current = refreshId;
       setWorkspaceMcpCatalogLoadedSuccessfully(false);
-      const requestKey = `${accessKeyVersion}:${workspaceId}`;
+      const reuseRecent = options?.reuseRecent === true;
+      const requestKey = `${accessKeyVersion}:${workspaceId}:${reuseRecent ? "recent" : "fresh"}`;
       try {
         const result = await runCurrentWorkspaceRequest({
           signal,
@@ -2033,7 +2130,9 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
               runSingleFlight(
                 mcpCatalogRequests.current,
                 requestKey,
-                async () => await client.listCapabilities(workspaceId),
+                // Kept in the client's shared reads, so the composer's
+                // connector list takes this read instead of sending its own.
+                async () => await loadWorkspaceCapabilities(client, workspaceId, { reuseRecent }),
               ),
               client.listApiIntegrations(workspaceId),
             ]),
@@ -2500,6 +2599,9 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
             email: input.email,
             password: input.password,
             rememberMe: true,
+            ...(input.signupChallengeToken
+              ? { signupChallengeToken: input.signupChallengeToken }
+              : {}),
           }),
       });
       if (signin.status === "stale") return;
@@ -2540,7 +2642,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   }
 
   async function handleManagedSocialAuth(
-    provider: "google" | "github",
+    provider: "google" | "github" | "apple",
     signupChallengeToken?: string,
   ) {
     invalidatePrincipalWorkspaceState({
@@ -2704,18 +2806,23 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   // its workspace's new chat); go there while access revalidates, so the app
   // opens on it. Resolves once the destination is the current location.
   const completeOrganizationOnboarding = useCallback(
-    async (destination?: { workspaceId: string; sessionId?: string }) => {
+    async (destination?: { workspaceId: string; sessionId?: string; page?: "get-started" }) => {
       const arrived = destination?.sessionId
         ? navigate({
             to: "/workspaces/$workspaceId/sessions/$sessionId",
             params: { workspaceId: destination.workspaceId, sessionId: destination.sessionId },
           })
-        : destination
+        : destination?.page === "get-started"
           ? navigate({
-              to: "/workspaces/$workspaceId/sessions",
+              to: "/workspaces/$workspaceId/get-started",
               params: { workspaceId: destination.workspaceId },
             })
-          : null;
+          : destination
+            ? navigate({
+                to: "/workspaces/$workspaceId/sessions",
+                params: { workspaceId: destination.workspaceId },
+              })
+            : null;
       revalidatePrincipalAccess();
       await arrived;
     },
@@ -2813,7 +2920,16 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const clearSlackLinkContinuation = useCallback(() => {
     slackLink.clear();
     setSlackLinkContinuationWorkspaceId(null);
+    setSlackLinkLinkedWorkspaceId(null);
   }, [slackLink]);
+  const completeSlackLinkContinuation = useCallback(
+    (workspaceId: string) => {
+      slackLink.clear();
+      setSlackLinkContinuationWorkspaceId(null);
+      setSlackLinkLinkedWorkspaceId(workspaceId);
+    },
+    [slackLink],
+  );
 
   const appContext = useMemo<AppContextValue | null>(() => {
     return clientConfig && accessContext
@@ -2826,9 +2942,11 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           workspaces,
           managedSelfContext,
           slackLinkContinuationWorkspaceId,
+          slackLinkLinkedWorkspaceId,
           invalidSlackLinkQueryWorkspaceId,
           preparePendingSlackLink,
           clearSlackLinkContinuation,
+          completeSlackLinkContinuation,
           accessKeyVersion,
           keyAuthRequired: keyAuthRequired === true,
           model,
@@ -2839,6 +2957,8 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           setLatencyMode,
           inspectorOpen,
           setInspectorOpen,
+          inspectorHint,
+          setInspectorHint,
           session,
           setSession,
           sessionChannelProjectionAuthority,
@@ -2928,6 +3048,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     busy,
     captureWorkspaceInvocation,
     clearSlackLinkContinuation,
+    completeSlackLinkContinuation,
     client,
     clientConfig,
     workspaceConfig,
@@ -2973,6 +3094,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     personalGitHubAuthority,
     githubCatalogReady,
     inspectorOpen,
+    inspectorHint,
     invalidSlackLinkQueryWorkspaceId,
     keyAuthRequired,
     manualRepos,
@@ -2983,6 +3105,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     preparePendingSlackLink,
     prepareWorkspaceTransition,
     slackLinkContinuationWorkspaceId,
+    slackLinkLinkedWorkspaceId,
     latencyMode,
     reasoningEffort,
     revalidatePrincipalAccess,
@@ -3052,6 +3175,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     revalidatePrincipalAccess,
     defaultWorkspaceId,
     slackLinkContinuationWorkspaceId,
+    slackLinkLinkedWorkspaceId,
     routedWorkspace,
     creditRequired,
     setCreditRequired,

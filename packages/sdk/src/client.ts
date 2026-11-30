@@ -1,8 +1,28 @@
 import { version as sdkVersion } from "../package.json";
 import type {
+  AiProcessingConsentResponse,
+  GrantAiProcessingConsentRequest,
+  AccountDeletionPreview,
+  StartAccountDeletionRequest,
+  StartAccountDeletionResponse,
   DecisionQuestion,
   ModelDecisionRequest,
   ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
+} from "@opengeni/contracts";
+import type { AppServerRun, AppServerStatus } from "@opengeni/contracts";
+import type {
+  AppPackageExportRequest,
+  AppPackageExportResponse,
+  AppPackageInstallRequest,
+  AppPackageInstallResponse,
+  AppPackageUpgradeRequest,
+  AppPackageUpgradeResponse,
+  AppPackageStatus,
+  AppTemplate,
+  ListAppTemplatesResponse,
+  ListAppPackageStatusResponse,
 } from "@opengeni/contracts";
 import type {
   BillingAlertSettings,
@@ -89,6 +109,7 @@ import type {
   ArtifactLinkResolution,
   ArtifactPinResponse,
 } from "./artifact-catalog";
+import type { SidebarLayoutResponse, UpdateSidebarLayoutRequest } from "./sidebar-layout";
 import type { ToolActionReview, ToolReviewDetailsPage } from "@opengeni/contracts";
 import type {
   Agent,
@@ -101,6 +122,14 @@ import type {
   AgentSlackIntroResponse,
   AgentSummary,
   CreateAgentRequest,
+  CreateAgentFromTemplateRequest,
+  AgentTemplate,
+  ListAgentTemplatesResponse,
+  SetupReadiness,
+  SetupReadinessResponse,
+  SetupConnectionRequest,
+  SetupConnectionRequestResponse,
+  AgentReadinessListResponse,
   DeleteAgentResponse,
   ListAgentChatsResponse,
   ListAgentRevisionsResponse,
@@ -141,6 +170,24 @@ import type {
   UpdateAutomationTemplateRequest,
   UpdateEventSourceRequest,
   WorkspaceAutomationTemplate,
+} from "@opengeni/contracts";
+import type {
+  AppSync,
+  AppSyncCreateRequest,
+  AppSyncListResponse,
+  AppSyncOptInReview,
+  AppSyncRunResponse,
+  AppSyncStatusResponse,
+  AppSyncSubscriptionResponse,
+  AppSyncUpdateRequest,
+} from "@opengeni/contracts";
+import type {
+  AppNotifyRequest,
+  AppNotifyResponse,
+  AppWebhookCreateRequest,
+  AppWebhookListResponse,
+  AppWebhookSaveResponse,
+  AppWebhookUpdateRequest,
 } from "@opengeni/contracts";
 import type {
   SiteDataCollectionDefinitionRequest,
@@ -224,6 +271,7 @@ import type {
   UpdateWorkspaceArtifactVisibilityRequest,
   UpdateWorkspaceArtifactVisibilityResponse,
   WorkspaceArtifactCurrentResponse,
+  WorkspaceArtifactLiveTicketResponse,
   WorkspaceArtifactDetailResponse,
   WorkspaceArtifactListOptions,
   WorkspaceArtifactListResponse,
@@ -282,6 +330,7 @@ import {
 import type {
   OrganizationSkillReach,
   SkillRecord,
+  SkillScope,
   SkillSummary,
   SkillWriteReceipt,
   SaveWorkspaceSkillRequest,
@@ -510,6 +559,8 @@ import type {
   DeleteWorkspaceOpperCustomModelRequest,
   OrganizationModelProviderKind,
   ClaudeSubscriptionUsage,
+  ClaimClaudeLimitResetRequest,
+  ClaimClaudeLimitResetResponse,
   ClaudeSubscriptionOAuthStartResponse,
   ClaudeSubscriptionOAuthCompleteRequest,
   ClaudeSubscriptionOAuthCompleteResponse,
@@ -570,6 +621,9 @@ import type {
   McpConnectionDecision,
   NativeAppAuthorizeInput,
   NativeAppTokenInput,
+  NativeAppRelayInput,
+  NativeAppRelay,
+  NativeAppRelayPoll,
   NativeAppToken,
   InboxItem,
   InboxSettings,
@@ -586,12 +640,17 @@ import type {
   InstallLibrarySkillRequest,
   InstalledSkill,
   ListInstalledSkillsResponse,
+  ListLibrarySkillsResponse,
   CreateBillingPortalRequest,
   BillingSubscriptionCatalog,
   BillingAutoTopUpSettings,
   UpdateBillingAutoTopUpRequest,
   CreateBillingAutoTopUpSetupSessionRequest,
   CreateBillingAutoTopUpSetupSessionResponse,
+  BillingCardVerificationStatus,
+  CreateBillingCardVerificationSessionRequest,
+  CreateBillingCardVerificationSessionResponse,
+  ConfirmBillingCardVerificationRequest,
   CreateSubscriptionCheckoutRequest,
   CreateSubscriptionCheckoutResponse,
   ChangeBillingSubscriptionRequest,
@@ -677,6 +736,8 @@ import type {
   CreateOrganizationWorkspaceRequest,
   OrganizationInvitation,
   OrganizationAdministrationOverview,
+  OrganizationAdministrationOverviewQuery,
+  OrganizationWorkspaceAccessQuery,
   OrganizationMember,
   OrganizationRecoveryMutationResponse,
   OrganizationRecoveryOperationCommandRequest,
@@ -767,6 +828,10 @@ import type {
   SessionShareLink,
   SessionShareLinkList,
   SessionShareLinkState,
+  SessionLink,
+  SessionLinksResponse,
+  SessionPullRequestResponse,
+  AddSessionLinkRequest,
   SharedSession,
   SessionVisibilityChangePreview,
   SessionScopeSubjectId,
@@ -1553,6 +1618,20 @@ export class OpenGeniClient {
   /** Dynamic typed tool facade backed by the canonical workspace gateway. */
   readonly tools: OpenGeniToolsFacade;
 
+  getAiProcessingConsent(): Promise<AiProcessingConsentResponse> {
+    return this.requestJson("GET", "/v1/me/ai-processing-consent");
+  }
+
+  grantAiProcessingConsent(
+    request: GrantAiProcessingConsentRequest,
+  ): Promise<AiProcessingConsentResponse> {
+    return this.requestJson("POST", "/v1/me/ai-processing-consent", request);
+  }
+
+  withdrawAiProcessingConsent(): Promise<AiProcessingConsentResponse> {
+    return this.requestJson("DELETE", "/v1/me/ai-processing-consent");
+  }
+
   constructor(options: OpenGeniClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.options = options;
@@ -1637,6 +1716,18 @@ export class OpenGeniClient {
     return body;
   }
 
+  /** Preview deletion for the signed-in person. API keys cannot call this. */
+  async getAccountDeletion(options?: OpenGeniRequestOptions): Promise<AccountDeletionPreview> {
+    return this.requestJson("GET", "/v1/me/account-deletion", undefined, {}, options);
+  }
+
+  /** Request erasure and immediately revoke the signed-in person's sessions. */
+  async requestAccountDeletion(
+    request: StartAccountDeletionRequest,
+  ): Promise<StartAccountDeletionResponse> {
+    return this.requestJson("POST", "/v1/me/account-deletion", request);
+  }
+
   /** Typed stateless judgments using the deployment's configured decision model. */
   async decide<Q extends Record<string, DecisionQuestion>>(
     workspaceId: string,
@@ -1646,6 +1737,26 @@ export class OpenGeniClient {
     return this.requestJson(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/decisions`,
+      request,
+      {},
+      options,
+    );
+  }
+
+  /**
+   * OpenAI-compatible embeddings on an organization OpenAI or Azure OpenAI
+   * embedding model (for example `organization-azure-openai/<deployment>`).
+   * The answer is the provider's, unchanged: `data[i].embedding` is a float
+   * array, or a base64 string with `encoding_format: "base64"`.
+   */
+  async embed(
+    workspaceId: string,
+    request: ModelEmbeddingRequest,
+    options?: OpenGeniRequestOptions,
+  ): Promise<ModelEmbeddingResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/embeddings`,
       request,
       {},
       options,
@@ -2008,6 +2119,63 @@ export class OpenGeniClient {
     return await this.requestJson<{ revoked: boolean }>(
       "DELETE",
       `${sessionPath(workspaceId, sessionId)}/share-link`,
+    );
+  }
+
+  /**
+   * A chat's Linked items (issues, pull requests, threads, records, URLs) with
+   * live status where the deployment can read it. `fresh` skips the short
+   * status cache.
+   */
+  async listSessionLinks(
+    workspaceId: string,
+    sessionId: string,
+    options: { fresh?: boolean } = {},
+  ): Promise<SessionLinksResponse> {
+    return await this.requestJson<SessionLinksResponse>(
+      "GET",
+      `${sessionPath(workspaceId, sessionId)}/links${options.fresh ? "?fresh=true" : ""}`,
+    );
+  }
+
+  /**
+   * A linked pull request's details (files, commits, discussion, checks), read
+   * like its Linked status. `fresh` skips the short cache.
+   */
+  async getSessionPullRequest(
+    workspaceId: string,
+    sessionId: string,
+    linkId: string,
+    options: { fresh?: boolean } = {},
+  ): Promise<SessionPullRequestResponse> {
+    return await this.requestJson<SessionPullRequestResponse>(
+      "GET",
+      `${sessionPath(workspaceId, sessionId)}/links/${encodeURIComponent(linkId)}/pull-request${options.fresh ? "?fresh=true" : ""}`,
+    );
+  }
+
+  /** Link something to a chat; the same URL again updates its title. */
+  async addSessionLink(
+    workspaceId: string,
+    sessionId: string,
+    request: AddSessionLinkRequest,
+  ): Promise<SessionLink> {
+    return await this.requestJson<SessionLink>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/links`,
+      request,
+    );
+  }
+
+  /** Remove a link from a chat. */
+  async removeSessionLink(
+    workspaceId: string,
+    sessionId: string,
+    linkId: string,
+  ): Promise<{ removed: boolean }> {
+    return await this.requestJson<{ removed: boolean }>(
+      "DELETE",
+      `${sessionPath(workspaceId, sessionId)}/links/${encodeURIComponent(linkId)}`,
     );
   }
 
@@ -2428,14 +2596,14 @@ export class OpenGeniClient {
       (!response.originSiteId ||
         (options.originSiteId !== "current" && response.originSiteId !== options.originSiteId))
     ) {
-      throw unsupportedSessionPage("Site-filtered session lists");
+      throw unsupportedSessionPage("app-filtered session lists");
     }
     if (
       options.siteAccessId &&
       (!response.siteAccessId ||
         (options.siteAccessId !== "current" && options.siteAccessId !== response.siteAccessId))
     )
-      throw unsupportedSessionPage("Site access-filtered session lists");
+      throw unsupportedSessionPage("app access-filtered session lists");
     return response;
   }
 
@@ -3278,7 +3446,13 @@ export class OpenGeniClient {
 
   async listScheduledTasks(
     workspaceId: string,
-    options: { limit?: number; offset?: number; sessionId?: string } = {},
+    options: {
+      limit?: number;
+      offset?: number;
+      sessionId?: string;
+      /** Only automations whose runs are chats with this agent. */
+      agentId?: string;
+    } = {},
   ): Promise<ScheduledTask[]> {
     return await this.requestJson<ScheduledTask[]>(
       "GET",
@@ -3287,6 +3461,7 @@ export class OpenGeniClient {
       {
         ...(options.offset !== undefined ? { offset: String(options.offset) } : {}),
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.limit !== undefined ? { limit: String(options.limit) } : {}),
       },
     );
@@ -5364,11 +5539,16 @@ export class OpenGeniClient {
     ) {
       throw invalidApiResponseError("browser frame evidence does not match its request");
     }
+    const hiddenScrolled =
+      response.headers.get("x-opengeni-browser-frame-hidden-scrolled-height") ?? "";
     return {
       ...metadata,
       data,
       ...(response.headers.get("x-opengeni-browser-frame-note") === "inexact-scrollbars"
         ? { inexactScrollbars: true as const }
+        : {}),
+      ...(/^[1-9][0-9]{0,8}$/.test(hiddenScrolled)
+        ? { hiddenScrolledHeight: Number(hiddenScrolled) }
         : {}),
     };
   }
@@ -6213,6 +6393,22 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * Use one limit reset grant of a Claude account. Reuse `requestId` when
+   * the answer is `retryable`: Claude settles each request id once.
+   */
+  async claimClaudeSubscriptionAccountLimitReset(
+    workspaceId: string,
+    accountId: string,
+    request: ClaimClaudeLimitResetRequest,
+  ): Promise<ClaimClaudeLimitResetResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${workspaceId}/claude/accounts/${encodeURIComponent(accountId)}/limit-resets/claim`,
+      request,
+    );
+  }
+
   async listOrganizationClaudeSubscriptionAccounts(
     organizationId: string,
   ): Promise<ClaudeSubscriptionAccountsResponse> {
@@ -6287,6 +6483,19 @@ export class OpenGeniClient {
       "POST",
       `/v1/organizations/${organizationId}/claude/accounts/${encodeURIComponent(accountId)}/usage/refresh`,
       {},
+    );
+  }
+
+  /** Use one limit reset grant of an organization Claude account (see the workspace variant). */
+  async claimOrganizationClaudeSubscriptionAccountLimitReset(
+    organizationId: string,
+    accountId: string,
+    request: ClaimClaudeLimitResetRequest,
+  ): Promise<ClaimClaudeLimitResetResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/organizations/${organizationId}/claude/accounts/${encodeURIComponent(accountId)}/limit-resets/claim`,
+      request,
     );
   }
 
@@ -7332,13 +7541,50 @@ export class OpenGeniClient {
     );
   }
 
-  /** Canonical organization identity and every non-personal workspace access roster. */
+  /**
+   * Canonical organization identity, the role catalog, the number of shared
+   * (non-personal) workspaces, and one page of them in name order with one
+   * page of each access roster. Pass `nextCursor` back as `cursor` (with the
+   * same `query`) for the next page; `limit: 0` reads only the summary.
+   */
   async getOrganizationAdministrationOverview(
     organizationId: string,
+    options: OrganizationAdministrationOverviewQuery = {},
   ): Promise<OrganizationAdministrationOverview> {
+    const query = new URLSearchParams();
+    if (options.cursor) query.set("cursor", options.cursor);
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.query) query.set("query", options.query);
+    if (options.memberLimit !== undefined) query.set("memberLimit", String(options.memberLimit));
+    if (options.organizationMembershipId) {
+      query.set("organizationMembershipId", options.organizationMembershipId);
+    }
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
     return await this.requestJson<OrganizationAdministrationOverview>(
       "GET",
-      `/v1/organizations/${organizationId}/overview`,
+      `/v1/organizations/${organizationId}/overview${suffix}`,
+    );
+  }
+
+  /**
+   * One shared workspace with one page of its access roster. Pass
+   * `membersNextCursor` back as `memberCursor` for the roster's next page.
+   */
+  async getOrganizationWorkspace(
+    organizationId: string,
+    workspaceId: string,
+    options: OrganizationWorkspaceAccessQuery = {},
+  ): Promise<OrganizationWorkspaceAccess> {
+    const query = new URLSearchParams();
+    if (options.memberCursor) query.set("memberCursor", options.memberCursor);
+    if (options.memberLimit !== undefined) query.set("memberLimit", String(options.memberLimit));
+    if (options.organizationMembershipId) {
+      query.set("organizationMembershipId", options.organizationMembershipId);
+    }
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
+    return await this.requestJson<OrganizationWorkspaceAccess>(
+      "GET",
+      `/v1/organizations/${organizationId}/workspaces/${workspaceId}${suffix}`,
     );
   }
 
@@ -8728,6 +8974,87 @@ export class OpenGeniClient {
     return response.agent;
   }
 
+  /** Ready-made agents people can add ("Add an agent"). */
+  async listAgentTemplates(workspaceId: string): Promise<AgentTemplate[]> {
+    const response = await this.requestJson<ListAgentTemplatesResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/agent-templates`,
+    );
+    return response.templates;
+  }
+
+  /** Add a ready-made agent. Its suggested triggers are not created. */
+  async createAgentFromTemplate(
+    workspaceId: string,
+    templateKey: string,
+    request: CreateAgentFromTemplateRequest = {},
+  ): Promise<Agent> {
+    const response = await this.requestJson<AgentResponse>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/agent-templates/${encodeURIComponent(templateKey)}/agents`,
+      request,
+    );
+    return response.agent;
+  }
+
+  /**
+   * Readiness of a ready-made agent before it is added: each connection it
+   * uses, whether the caller already has it on, whether they may connect it,
+   * and what keeps it off, in words. `trigger` names the suggested trigger
+   * that will be turned on (default: its first); a trigger on GitHub events
+   * needs the workspace's GitHub App.
+   */
+  async getAgentTemplateReadiness(
+    workspaceId: string,
+    templateKey: string,
+    options: { trigger?: string | undefined } = {},
+  ): Promise<SetupReadiness> {
+    const query = options.trigger ? `?trigger=${encodeURIComponent(options.trigger)}` : "";
+    const response = await this.requestJson<SetupReadinessResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/agent-templates/${encodeURIComponent(templateKey)}/readiness${query}`,
+    );
+    return response.readiness;
+  }
+
+  /**
+   * Readiness of an agent for the caller. An agent added from a ready-made one
+   * needs its required connections before a trigger can be turned on.
+   */
+  async getAgentReadiness(workspaceId: string, agentId: string): Promise<SetupReadiness> {
+    const response = await this.requestJson<SetupReadinessResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/agents/${encodeURIComponent(agentId)}/readiness`,
+    );
+    return response.readiness;
+  }
+
+  /**
+   * Asks the workspace's admins, in their inbox, to connect something a setup
+   * needs ("Ask an admin" on the Enable page). `returnPath` is the Enable step
+   * they open. Asking again never asks twice; `unavailable` means no admin
+   * could be asked here, so share a link instead.
+   */
+  async requestSetupConnection(
+    workspaceId: string,
+    request: SetupConnectionRequest,
+  ): Promise<SetupConnectionRequestResponse> {
+    return await this.requestJson<SetupConnectionRequestResponse>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/setup-connection-requests`,
+      request,
+    );
+  }
+
+  /** Readiness of every agent the caller can see, read in one request (the Agents list). */
+  async listAgentReadiness(workspaceId: string): Promise<AgentReadinessListResponse["agents"]> {
+    const response = await this.requestJson<AgentReadinessListResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/agents/readiness`,
+    );
+    return response.agents;
+  }
+
   /** Deletes the agent. Its chats stay and continue as ordinary chats. */
   async deleteAgent(workspaceId: string, agentId: string): Promise<DeleteAgentResponse> {
     return await this.requestJson<DeleteAgentResponse>(
@@ -8756,10 +9083,17 @@ export class OpenGeniClient {
   async listAgentChats(
     workspaceId: string,
     agentId: string,
-    options: { filter?: AgentChatsFilter; cursor?: string; limit?: number } = {},
+    options: {
+      filter?: AgentChatsFilter;
+      /** Only open chats that are with the agent itself: no Slack threads that only mentioned it, no cancelled chats. */
+      direct?: boolean;
+      cursor?: string;
+      limit?: number;
+    } = {},
   ): Promise<ListAgentChatsResponse> {
     const query = new URLSearchParams();
     if (options.filter) query.set("filter", options.filter);
+    if (options.direct) query.set("direct", "true");
     if (options.cursor) query.set("cursor", options.cursor);
     if (options.limit !== undefined) query.set("limit", String(options.limit));
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
@@ -10051,6 +10385,20 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * Delete a custom MCP server added in this workspace: its catalog entry and,
+   * if it was set up here, its installation. This removes a server that never
+   * connected, which `removeCapabilityInstallation` cannot. Connected accounts
+   * are kept. Integration admins only (otherwise 403 `capabilities:manage`);
+   * `canRemove` on a catalog item that is not on says whether the viewer may.
+   */
+  async deleteCustomMcpServer(workspaceId: string, capabilityId: string): Promise<void> {
+    await this.requestVoid(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/capabilities/${encodeURIComponent(capabilityId)}`,
+    );
+  }
+
   /** Read-only, permission-filtered workspace or session output discovery. */
   async listArtifactCatalog(
     workspaceId: string,
@@ -10062,6 +10410,7 @@ export class OpenGeniClient {
       "includeSubSessions",
       "q",
       "kind",
+      "excludeKind",
       "sort",
       "status",
       "limit",
@@ -10094,6 +10443,70 @@ export class OpenGeniClient {
       undefined,
       options,
     );
+  }
+
+  /**
+   * The sidebar as this person sees it: the workspace default with their own
+   * changes on top, limited to apps they can open. Needs `workspace:read`.
+   */
+  async getSidebarLayout(
+    workspaceId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<SidebarLayoutResponse> {
+    return this.requestJson<SidebarLayoutResponse>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/sidebar-layout`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /**
+   * Change this person's own sidebar (`scope: "personal"`) or the workspace
+   * default (`scope: "workspace"`, workspace admins). The changes apply
+   * together; answers the updated sidebar.
+   */
+  async updateSidebarLayout(
+    workspaceId: string,
+    request: UpdateSidebarLayoutRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<SidebarLayoutResponse> {
+    return this.requestJson<SidebarLayoutResponse>(
+      "PATCH",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/sidebar-layout`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /**
+   * The site icon of an outside link in this person's sidebar (an image),
+   * or null when the site has none to show. Only links in their sidebar.
+   */
+  async getSidebarLinkIcon(
+    workspaceId: string,
+    url: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Blob | null> {
+    const correlationId = crypto.randomUUID();
+    const response = await this.fetchImpl(
+      this.url(
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/sidebar-layout/link-icon?url=${encodeURIComponent(url)}`,
+      ),
+      {
+        method: "GET",
+        headers: { ...this.headers(correlationId), Accept: "image/*" },
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+    );
+    if (response.status === 404) {
+      await cancelResponseBody(response, "sidebar link has no icon");
+      return null;
+    }
+    if (!response.ok) throw await apiErrorFromResponse(response, { method: "GET", correlationId });
+    return await response.blob();
   }
 
   async listWorkspaceArtifacts(
@@ -10147,6 +10560,25 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * A ticket for an open Site view's live connection (new versions and data
+   * change hints). 404 when the deployment has no live hints; keep checking
+   * with `getWorkspaceArtifactCurrent` then.
+   */
+  async createWorkspaceArtifactLiveTicket(
+    workspaceId: string,
+    artifactId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<WorkspaceArtifactLiveTicketResponse> {
+    return await this.requestJson<WorkspaceArtifactLiveTicketResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/published-artifacts/${encodeURIComponent(artifactId)}/live`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
   /** Display-only HTML delivery: do not download the retained source bundle to render a Site. */
   async getWorkspaceArtifactHtml(
     workspaceId: string,
@@ -10193,6 +10625,92 @@ export class OpenGeniClient {
     );
   }
 
+  /** One package file of an app's current version (docs/app-packages.md). */
+  async exportAppPackage(
+    workspaceId: string,
+    appId: string,
+    request: AppPackageExportRequest = {},
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppPackageExportResponse> {
+    return await this.requestJson<AppPackageExportResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/published-artifacts/${encodeURIComponent(appId)}/package`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /** Installs a package file as a new app in this workspace (docs/app-packages.md). */
+  async installAppPackage(
+    workspaceId: string,
+    request: AppPackageInstallRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppPackageInstallResponse> {
+    return await this.requestJson<AppPackageInstallResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/app-packages/install`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /**
+   * Upgrades an app from a newer package (docs/app-packages.md#upgrade):
+   * `dryRun` returns the plan; otherwise the package's version becomes the
+   * app's new version and only its new data definitions run. `previous` (a
+   * saved state's id from `listAppPackageStatus`, or `true` for the latest)
+   * instead goes back to the app's state before an upgrade.
+   */
+  async upgradeAppPackage(
+    workspaceId: string,
+    appId: string,
+    request: AppPackageUpgradeRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppPackageUpgradeResponse> {
+    return await this.requestJson<AppPackageUpgradeResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/published-artifacts/${encodeURIComponent(appId)}/package/upgrade`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /** Ready-made apps; add one with `installAppPackage` and its `package`. */
+  async listAppTemplates(
+    workspaceId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppTemplate[]> {
+    const response = await this.requestJson<ListAppTemplatesResponse>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/app-templates`,
+      undefined,
+      undefined,
+      options,
+    );
+    return response.templates;
+  }
+
+  /**
+   * Installed apps with their package version, local changes, Skills,
+   * automations, restorable previous version and any ready-made update.
+   */
+  async listAppPackageStatus(
+    workspaceId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppPackageStatus[]> {
+    const response = await this.requestJson<ListAppPackageStatusResponse>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/app-packages/status`,
+      undefined,
+      undefined,
+      options,
+    );
+    return response.apps;
+  }
+
   async setWorkspaceArtifactStatus(
     workspaceId: string,
     artifactId: string,
@@ -10224,6 +10742,23 @@ export class OpenGeniClient {
     );
   }
 
+  /** A static SVG picture of the artifact's current head (first page, slide or
+   * sheet), for library thumbnails. Shapes and text only; no scripts. The URL
+   * is stable, so a browser revalidates it by ETag (a 304 is a cheap read). */
+  async getEditableArtifactPreview(
+    workspaceId: string,
+    artifactId: string,
+    options: OpenGeniRequestOptions = {},
+  ): Promise<string> {
+    const response = await this.requestResponse(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/editable-artifacts/${encodeURIComponent(artifactId)}/preview`,
+      undefined,
+      { ...options, accept: "image/svg+xml" },
+    );
+    return await response.text();
+  }
+
   /**
    * Change who can open a document, spreadsheet or presentation: the whole
    * workspace, or only you. Only its owner can, from the app.
@@ -10243,6 +10778,24 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * Delete a document, spreadsheet or presentation by archiving it: it
+   * leaves the Artifacts list and no longer opens or takes edits. One-way.
+   */
+  async archiveEditableArtifact(
+    workspaceId: string,
+    artifactId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<EditableArtifactResource> {
+    return await this.requestJson<EditableArtifactResource>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/editable-artifacts/${encodeURIComponent(artifactId)}/archive`,
+      {},
+      undefined,
+      options,
+    );
+  }
+
   /** A Site's data collections, usage and limits. Needs a manager of the Site. */
   async getSiteData(
     workspaceId: string,
@@ -10253,6 +10806,263 @@ export class OpenGeniClient {
       "GET",
       `${siteDataPath(workspaceId, siteId)}/data`,
       undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /** An App's data syncs with their last run. Needs a manager of the App. */
+  async listAppSyncs(
+    workspaceId: string,
+    siteId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppSyncListResponse> {
+    return await this.requestJson<AppSyncListResponse>(
+      "GET",
+      `${siteDataPath(workspaceId, siteId)}/syncs`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /**
+   * Create a data sync: call a connected tool on a schedule or event, keep
+   * chosen fields and upsert them by key into a collection. No model runs.
+   * The caller owns it; a shared sync runs on their connection.
+   */
+  async createAppSync(
+    workspaceId: string,
+    siteId: string,
+    request: AppSyncCreateRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppSync> {
+    return await this.requestJson<AppSync>(
+      "POST",
+      `${siteDataPath(workspaceId, siteId)}/syncs`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /** Change a data sync; only the given fields change and the caller becomes its owner. */
+  async updateAppSync(
+    workspaceId: string,
+    siteId: string,
+    syncId: string,
+    request: AppSyncUpdateRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppSync> {
+    return await this.requestJson<AppSync>(
+      "PATCH",
+      `${siteDataPath(workspaceId, siteId)}/syncs/${encodeURIComponent(syncId)}`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /** Delete a data sync. Records it wrote stay. */
+  async deleteAppSync(
+    workspaceId: string,
+    siteId: string,
+    syncId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ deleted: string }> {
+    return await this.requestJson<{ deleted: string }>(
+      "DELETE",
+      `${siteDataPath(workspaceId, siteId)}/syncs/${encodeURIComponent(syncId)}`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /** Run a data sync now and wait for its result. */
+  async runAppSync(
+    workspaceId: string,
+    siteId: string,
+    syncId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppSyncRunResponse> {
+    return await this.requestJson<AppSyncRunResponse>(
+      "POST",
+      `${siteDataPath(workspaceId, siteId)}/syncs/${encodeURIComponent(syncId)}/run`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /**
+   * Opt the caller in to (or out of) a personal data sync. `account` picks
+   * which of their accounts of the sync's connector it runs on (an id from
+   * `getAppSyncOptInReview`). Without it an earlier choice is kept, else
+   * their first own account is used, and `accounts` lists them when several.
+   */
+  async setAppSyncOptIn(
+    workspaceId: string,
+    siteId: string,
+    syncId: string,
+    optedIn: boolean,
+    options: { signal?: AbortSignal; account?: string } = {},
+  ): Promise<AppSyncSubscriptionResponse> {
+    const { account, ...requestOptions } = options;
+    return await this.requestJson<AppSyncSubscriptionResponse>(
+      optedIn ? "PUT" : "DELETE",
+      `${siteDataPath(workspaceId, siteId)}/syncs/${encodeURIComponent(syncId)}/subscription`,
+      optedIn && account ? { account } : undefined,
+      undefined,
+      requestOptions,
+    );
+  }
+
+  /**
+   * What the caller confirms before opting in to a personal data sync: the
+   * tool and connector, their accounts of it, and the collection it fills.
+   */
+  async getAppSyncOptInReview(
+    workspaceId: string,
+    siteId: string,
+    syncId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppSyncOptInReview> {
+    return await this.requestJson<AppSyncOptInReview>(
+      "GET",
+      `${siteDataPath(workspaceId, siteId)}/syncs/${encodeURIComponent(syncId)}/opt-in`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /** Each data sync's last run as the caller sees it (what the App's page reads). */
+  async getAppSyncStatus(
+    workspaceId: string,
+    siteId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppSyncStatusResponse> {
+    return await this.requestJson<AppSyncStatusResponse>(
+      "GET",
+      `${siteDataPath(workspaceId, siteId)}/data/syncs`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /** Whether the app's current version has server code, and today's runs and errors. Needs a manager of the app. */
+  async getAppServerStatus(
+    workspaceId: string,
+    siteId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppServerStatus> {
+    return await this.requestJson<AppServerStatus>(
+      "GET",
+      `${siteDataPath(workspaceId, siteId)}/server/status`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /** Recent runs of the app's server code, newest first. Needs a manager of the app. */
+  async listAppServerRuns(
+    workspaceId: string,
+    siteId: string,
+    query: { limit?: number; status?: "ok" | "error"; before?: string } = {},
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ runs: AppServerRun[] }> {
+    const params = new URLSearchParams();
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.status) params.set("status", query.status);
+    if (query.before) params.set("before", query.before);
+    const search = params.toString();
+    return await this.requestJson<{ runs: AppServerRun[] }>(
+      "GET",
+      `${siteDataPath(workspaceId, siteId)}/server/runs${search ? `?${search}` : ""}`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /** The app's inbound webhooks, with their addresses. Needs a manager of the app. */
+  async listAppWebhooks(
+    workspaceId: string,
+    siteId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppWebhookListResponse> {
+    return await this.requestJson<AppWebhookListResponse>(
+      "GET",
+      `${siteDataPath(workspaceId, siteId)}/webhooks`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /** Create an inbound webhook; the response carries its secret, shown once. */
+  async createAppWebhook(
+    workspaceId: string,
+    siteId: string,
+    request: AppWebhookCreateRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppWebhookSaveResponse> {
+    return await this.requestJson<AppWebhookSaveResponse>(
+      "POST",
+      `${siteDataPath(workspaceId, siteId)}/webhooks`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /** Change a webhook; `rotateSecret: true` returns a new secret, shown once. */
+  async updateAppWebhook(
+    workspaceId: string,
+    siteId: string,
+    webhookId: string,
+    request: AppWebhookUpdateRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppWebhookSaveResponse> {
+    return await this.requestJson<AppWebhookSaveResponse>(
+      "PATCH",
+      `${siteDataPath(workspaceId, siteId)}/webhooks/${encodeURIComponent(webhookId)}`,
+      request,
+      undefined,
+      options,
+    );
+  }
+
+  /** Delete a webhook; its address stops accepting deliveries. */
+  async deleteAppWebhook(
+    workspaceId: string,
+    siteId: string,
+    webhookId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ deleted: boolean }> {
+    return await this.requestJson<{ deleted: boolean }>(
+      "DELETE",
+      `${siteDataPath(workspaceId, siteId)}/webhooks/${encodeURIComponent(webhookId)}`,
+      undefined,
+      undefined,
+      options,
+    );
+  }
+
+  /** Send a notification from the app as the caller (what `site.notify` does from its page). */
+  async notifyFromApp(
+    workspaceId: string,
+    siteId: string,
+    request: AppNotifyRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppNotifyResponse> {
+    return await this.requestJson<AppNotifyResponse>(
+      "POST",
+      `${siteDataPath(workspaceId, siteId)}/notify`,
+      request,
       undefined,
       options,
     );
@@ -11250,15 +12060,37 @@ export class OpenGeniClient {
     );
   }
 
+  /** Reviewed library skills to add with `installLibrarySkill`; `enabled` once added. */
+  async listLibrarySkills(
+    workspaceId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<CapabilityCatalogItem[]> {
+    const response = await this.requestJson<ListLibrarySkillsResponse>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/skills/library`,
+      undefined,
+      undefined,
+      options,
+    );
+    return response.skills;
+  }
+
   /** Shared authored/installed catalog metadata. File bodies are read on demand. */
   async listWorkspaceSkills(
     workspaceId: string,
-    options: { cursor?: string; limit?: number; sessionId?: string } = {},
+    options: {
+      cursor?: string;
+      limit?: number;
+      sessionId?: string;
+      /** Only Skills of this scope; `user` is the caller's own. */
+      scope?: SkillScope;
+    } = {},
   ): Promise<{ skills: SkillSummary[]; nextCursor: string | null }> {
     const query = new URLSearchParams();
     if (options.cursor !== undefined) query.set("cursor", options.cursor);
     if (options.limit !== undefined) query.set("limit", String(options.limit));
     if (options.sessionId !== undefined) query.set("sessionId", options.sessionId);
+    if (options.scope !== undefined) query.set("scope", options.scope);
     const suffix = query.size ? `?${query.toString()}` : "";
     return this.requestJson("GET", `/v1/workspaces/${workspaceId}/skills/content${suffix}`);
   }
@@ -12300,6 +13132,24 @@ export class OpenGeniClient {
     );
   }
 
+  /** Start a sign-in the person approves in their browser (see `NativeAppRelayInput`). */
+  async createNativeAppRelay(input: NativeAppRelayInput): Promise<NativeAppRelay> {
+    return await this.requestJson<NativeAppRelay>("POST", "/v1/native-app/relays", input);
+  }
+
+  /** Approve an app's relayed sign-in from the signed-in browser with the code the app shows. */
+  async approveNativeAppRelay(input: { relayId: string; confirmationCode: string }): Promise<void> {
+    await this.requestJson<unknown>("POST", "/v1/native-app/relays/approve", input);
+  }
+
+  /** Check a relayed sign-in with the app's PKCE verifier. */
+  async pollNativeAppRelay(input: {
+    relayId: string;
+    codeVerifier: string;
+  }): Promise<NativeAppRelayPoll> {
+    return await this.requestJson<NativeAppRelayPoll>("POST", "/v1/native-app/relays/poll", input);
+  }
+
   /** Exchange a native app sign-in code and its PKCE verifier for the app's credential. */
   async exchangeNativeAppCode(input: NativeAppTokenInput): Promise<NativeAppToken> {
     return await this.requestJson<NativeAppToken>("POST", "/v1/native-app/token", input);
@@ -12950,6 +13800,27 @@ export class OpenGeniClient {
     request: CreateBillingAutoTopUpSetupSessionRequest,
   ): Promise<CreateBillingAutoTopUpSetupSessionResponse> {
     return await this.requestJson("POST", "/v1/billing/auto-top-up/setup", request);
+  }
+
+  /** Whether the organization needs a verified card for sandboxes and Free credit. */
+  async getBillingCardVerification(
+    options: { accountId?: string } = {},
+  ): Promise<BillingCardVerificationStatus> {
+    return await this.requestJson("GET", "/v1/billing/card-verification", undefined, options);
+  }
+
+  /** Owner-only. A Stripe Checkout session that saves and verifies a card; no charge. */
+  async createBillingCardVerificationSession(
+    request: CreateBillingCardVerificationSessionRequest,
+  ): Promise<CreateBillingCardVerificationSessionResponse> {
+    return await this.requestJson("POST", "/v1/billing/card-verification/setup", request);
+  }
+
+  /** Records the card of a completed card verification checkout session. */
+  async confirmBillingCardVerification(
+    request: ConfirmBillingCardVerificationRequest,
+  ): Promise<BillingCardVerificationStatus> {
+    return await this.requestJson("POST", "/v1/billing/card-verification/confirm", request);
   }
 
   async createSubscriptionCheckout(

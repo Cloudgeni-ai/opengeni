@@ -1,5 +1,506 @@
 # @opengeni/example-embedded-product
 
+## 0.0.114
+
+### Patch Changes
+
+- Updated dependencies [a014445]
+- Updated dependencies [bc56bf0]
+- Updated dependencies [c115159]
+- Updated dependencies [a014445]
+- Updated dependencies [240a57e]
+- Updated dependencies [c6b17d6]
+- Updated dependencies [661c6c0]
+- Updated dependencies [78525b5]
+- Updated dependencies [2d054b6]
+- Updated dependencies [a5caeaa]
+- Updated dependencies [f4898c1]
+- Updated dependencies [8f3f365]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [27f1ee2]
+- Updated dependencies [41949e8]
+- Updated dependencies [279c829]
+- Updated dependencies [6f063e3]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [b72bfbe]
+- Updated dependencies [214dec3]
+- Updated dependencies [53967dd]
+- Updated dependencies [2e7f085]
+- Updated dependencies [3b59865]
+- Updated dependencies [a85a7d4]
+- Updated dependencies [a85a7d4]
+- Updated dependencies [991baf0]
+- Updated dependencies [d00f60c]
+- Updated dependencies [43e27d6]
+- Updated dependencies [047fd2a]
+- Updated dependencies [510af3b]
+  - @opengeni/react@6.43.0
+  - @opengeni/contracts@6.43.0
+  - @opengeni/sdk@6.43.0
+  - @opengeni/connect@6.43.0
+
+## 0.0.113
+
+### Patch Changes
+
+- Updated dependencies [801b167]
+  - @opengeni/react@6.42.1
+  - @opengeni/connect@6.42.1
+  - @opengeni/contracts@6.42.1
+  - @opengeni/sdk@6.42.1
+
+## 0.0.112
+
+### Patch Changes
+
+- Updated dependencies [826dcce]
+- Updated dependencies [d345405]
+- Updated dependencies [81c930e]
+- Updated dependencies [d8d2b46]
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [e66f170]
+- Updated dependencies [f1d319d]
+- Updated dependencies [cd461f0]
+- Updated dependencies [962c6d7]
+- Updated dependencies [27ba8d2]
+- Updated dependencies [31e2564]
+- Updated dependencies [76c072c]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [3ace70b]
+- Updated dependencies [1363da9]
+- Updated dependencies [b7064b0]
+- Updated dependencies [826dcce]
+- Updated dependencies [d8d2b46]
+- Updated dependencies [ebca2a8]
+- Updated dependencies [df9d061]
+  - @opengeni/react@6.42.0
+  - @opengeni/contracts@6.42.0
+  - @opengeni/sdk@6.42.0
+  - @opengeni/connect@6.42.0
+
+## 0.0.111
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+- Updated dependencies [dd6dd0b]
+  - @opengeni/contracts@6.41.0
+  - @opengeni/sdk@6.41.0
+  - @opengeni/react@6.41.0
+  - @opengeni/connect@6.41.0
+
+## 0.0.110
+
+### Patch Changes
+
+- Updated dependencies [2a4f625]
+- Updated dependencies [71fd8b6]
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+- Updated dependencies [2a4f625]
+- Updated dependencies [2a4f625]
+  - @opengeni/react@6.40.0
+  - @opengeni/contracts@6.40.0
+  - @opengeni/sdk@6.40.0
+  - @opengeni/connect@6.40.0
+
+## 0.0.109
+
+### Patch Changes
+
+- Updated dependencies [e4598af]
+- Updated dependencies [e4598af]
+- Updated dependencies [6b4d423]
+- Updated dependencies [9012657]
+- Updated dependencies [7b76136]
+- Updated dependencies [d6f3b77]
+- Updated dependencies [fb71d94]
+- Updated dependencies [b8a49e1]
+  - @opengeni/contracts@6.39.0
+  - @opengeni/sdk@6.39.0
+  - @opengeni/react@6.39.0
+  - @opengeni/connect@6.39.0
+
+## 0.0.108
+
+### Patch Changes
+
+- Updated dependencies [de3d320]
+- Updated dependencies [f1289fa]
+- Updated dependencies [2148132]
+- Updated dependencies [f9b646c]
+- Updated dependencies [c498f66]
+- Updated dependencies [5b2cd0d]
+- Updated dependencies [b193d0c]
+- Updated dependencies [bfe5398]
+- Updated dependencies [fe66f1c]
+- Updated dependencies [4abb2b9]
+- Updated dependencies [c05ba68]
+- Updated dependencies [b76dd79]
+- Updated dependencies [47f4951]
+- Updated dependencies [4122dc5]
+- Updated dependencies [b902e4e]
+  - @opengeni/react@6.38.0
+  - @opengeni/contracts@6.38.0
+  - @opengeni/sdk@6.38.0
+  - @opengeni/connect@6.38.0
+
+## 0.0.107
+
+### Patch Changes
+
+- Updated dependencies [556abe5]
+- Updated dependencies [d12b623]
+- Updated dependencies [d12b623]
+  - @opengeni/contracts@6.37.3
+  - @opengeni/react@6.37.3
+  - @opengeni/sdk@6.37.3
+  - @opengeni/connect@6.37.3
+
+## 0.0.106
+
+### Patch Changes
+
+- Updated dependencies [3fc742f]
+- Updated dependencies [c78d62c]
+  - @opengeni/react@6.37.2
+  - @opengeni/contracts@6.37.2
+  - @opengeni/sdk@6.37.2
+  - @opengeni/connect@6.37.2
+
+## 0.0.105
+
+### Patch Changes
+
+- Updated dependencies [601f949]
+- Updated dependencies [a102af1]
+  - @opengeni/react@6.37.1
+  - @opengeni/connect@6.37.1
+  - @opengeni/contracts@6.37.1
+  - @opengeni/sdk@6.37.1
+
+## 0.0.104
+
+### Patch Changes
+
+- Updated dependencies [c778f4a]
+- Updated dependencies [9eee30c]
+- Updated dependencies [a2ad192]
+- Updated dependencies [36f5f96]
+- Updated dependencies [cf218c3]
+- Updated dependencies [daaaaae]
+- Updated dependencies [ee17f5d]
+- Updated dependencies [9f7efdb]
+- Updated dependencies [a0b9135]
+  - @opengeni/sdk@6.37.0
+  - @opengeni/contracts@6.37.0
+  - @opengeni/react@6.37.0
+  - @opengeni/connect@6.37.0
+
+## 0.0.103
+
+### Patch Changes
+
+- Updated dependencies [f2c07c2]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [53320fa]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [8ace4d4]
+- Updated dependencies [27832fd]
+- Updated dependencies [23e52db]
+- Updated dependencies [27832fd]
+- Updated dependencies [7b90e00]
+- Updated dependencies [27832fd]
+- Updated dependencies [59235cb]
+- Updated dependencies [b1abd39]
+- Updated dependencies [837e58f]
+- Updated dependencies [e765d11]
+- Updated dependencies [e3a0a3d]
+- Updated dependencies [4e1a07f]
+- Updated dependencies [86bef5d]
+- Updated dependencies [55539f1]
+- Updated dependencies [1ecd2d1]
+- Updated dependencies [66fc51d]
+- Updated dependencies [db606a9]
+- Updated dependencies [27832fd]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [b1abd39]
+- Updated dependencies [837e58f]
+- Updated dependencies [188cef1]
+- Updated dependencies [267e190]
+- Updated dependencies [837e58f]
+- Updated dependencies [b7b28cf]
+- Updated dependencies [fa84236]
+- Updated dependencies [92fb3ca]
+- Updated dependencies [684587a]
+  - @opengeni/react@6.36.0
+  - @opengeni/contracts@6.36.0
+  - @opengeni/sdk@6.36.0
+  - @opengeni/connect@6.36.0
+
+## 0.0.102
+
+### Patch Changes
+
+- Updated dependencies [5fe41ba]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [fa938cd]
+- Updated dependencies [74f4771]
+- Updated dependencies [e7eb28c]
+- Updated dependencies [5c3c4e6]
+- Updated dependencies [8bf1ec2]
+  - @opengeni/contracts@6.35.0
+  - @opengeni/sdk@6.35.0
+  - @opengeni/react@6.35.0
+  - @opengeni/connect@6.35.0
+
+## 0.0.101
+
+### Patch Changes
+
+- Updated dependencies [9a84b63]
+- Updated dependencies [e292b4a]
+  - @opengeni/contracts@6.34.0
+  - @opengeni/react@6.34.0
+  - @opengeni/sdk@6.34.0
+  - @opengeni/connect@6.34.0
+
+## 0.0.100
+
+### Patch Changes
+
+- Updated dependencies [03d58fd]
+- Updated dependencies [3091618]
+- Updated dependencies [0d394ec]
+- Updated dependencies [a204fd7]
+- Updated dependencies [13dd766]
+  - @opengeni/contracts@6.33.0
+  - @opengeni/sdk@6.33.0
+  - @opengeni/react@6.33.0
+  - @opengeni/connect@6.33.0
+
+## 0.0.99
+
+### Patch Changes
+
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [01663b4]
+  - @opengeni/contracts@6.32.0
+  - @opengeni/sdk@6.32.0
+  - @opengeni/react@6.32.0
+  - @opengeni/connect@6.32.0
+
+## 0.0.98
+
+### Patch Changes
+
+- @opengeni/connect@6.31.1
+- @opengeni/contracts@6.31.1
+- @opengeni/react@6.31.1
+- @opengeni/sdk@6.31.1
+
+## 0.0.97
+
+### Patch Changes
+
+- Updated dependencies [c2fe398]
+- Updated dependencies [f7a7736]
+- Updated dependencies [8db7a16]
+- Updated dependencies [9ecc26c]
+- Updated dependencies [047b487]
+- Updated dependencies [cafa73f]
+- Updated dependencies [890c910]
+- Updated dependencies [1f5ea5b]
+- Updated dependencies [993bd7b]
+- Updated dependencies [443b97b]
+- Updated dependencies [46d677b]
+  - @opengeni/contracts@6.31.0
+  - @opengeni/react@6.31.0
+  - @opengeni/sdk@6.31.0
+  - @opengeni/connect@6.31.0
+
+## 0.0.96
+
+### Patch Changes
+
+- Updated dependencies [e9692c2]
+- Updated dependencies [c3d6b66]
+  - @opengeni/react@6.30.1
+  - @opengeni/connect@6.30.1
+  - @opengeni/contracts@6.30.1
+  - @opengeni/sdk@6.30.1
+
+## 0.0.95
+
+### Patch Changes
+
+- Updated dependencies [133db2c]
+- Updated dependencies [df0c5ac]
+  - @opengeni/contracts@6.30.0
+  - @opengeni/sdk@6.30.0
+  - @opengeni/react@6.30.0
+  - @opengeni/connect@6.30.0
+
+## 0.0.94
+
+### Patch Changes
+
+- @opengeni/connect@6.29.2
+- @opengeni/contracts@6.29.2
+- @opengeni/react@6.29.2
+- @opengeni/sdk@6.29.2
+
+## 0.0.93
+
+### Patch Changes
+
+- Updated dependencies [5b05b73]
+- Updated dependencies [b23ec3f]
+- Updated dependencies [825e714]
+  - @opengeni/contracts@6.29.1
+  - @opengeni/sdk@6.29.1
+  - @opengeni/react@6.29.1
+  - @opengeni/connect@6.29.1
+
+## 0.0.92
+
+### Patch Changes
+
+- Updated dependencies [6581a0f]
+  - @opengeni/react@6.29.0
+  - @opengeni/sdk@6.29.0
+  - @opengeni/connect@6.29.0
+  - @opengeni/contracts@6.29.0
+
+## 0.0.91
+
+### Patch Changes
+
+- Updated dependencies [d5cadac]
+- Updated dependencies [515bc72]
+  - @opengeni/react@6.28.0
+  - @opengeni/contracts@6.28.0
+  - @opengeni/sdk@6.28.0
+  - @opengeni/connect@6.28.0
+
+## 0.0.90
+
+### Patch Changes
+
+- Updated dependencies [02804ec]
+  - @opengeni/contracts@6.27.1
+  - @opengeni/react@6.27.1
+  - @opengeni/sdk@6.27.1
+  - @opengeni/connect@6.27.1
+
+## 0.0.89
+
+### Patch Changes
+
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+  - @opengeni/react@6.27.0
+  - @opengeni/contracts@6.27.0
+  - @opengeni/sdk@6.27.0
+  - @opengeni/connect@6.27.0
+
+## 0.0.88
+
+### Patch Changes
+
+- Updated dependencies [6d7ea1e]
+- Updated dependencies [8fae328]
+- Updated dependencies [c8efcb0]
+- Updated dependencies [20e4937]
+  - @opengeni/contracts@6.26.0
+  - @opengeni/sdk@6.26.0
+  - @opengeni/react@6.26.0
+  - @opengeni/connect@6.26.0
+
+## 0.0.87
+
+### Patch Changes
+
+- Updated dependencies [e126cb5]
+- Updated dependencies [61abc98]
+- Updated dependencies [81570f9]
+- Updated dependencies [f99f940]
+- Updated dependencies [e126cb5]
+- Updated dependencies [f99f940]
+- Updated dependencies [bfd2970]
+  - @opengeni/contracts@6.25.0
+  - @opengeni/sdk@6.25.0
+  - @opengeni/react@6.25.0
+  - @opengeni/connect@6.25.0
+
+## 0.0.86
+
+### Patch Changes
+
+- Updated dependencies [f041392]
+- Updated dependencies [e5ce845]
+- Updated dependencies [5fd2c21]
+  - @opengeni/react@6.24.1
+  - @opengeni/sdk@6.24.1
+  - @opengeni/contracts@6.24.1
+  - @opengeni/connect@6.24.1
+
+## 0.0.85
+
+### Patch Changes
+
+- Updated dependencies [c0248a5]
+- Updated dependencies [0d981bd]
+  - @opengeni/contracts@6.24.0
+  - @opengeni/react@6.24.0
+  - @opengeni/sdk@6.24.0
+  - @opengeni/connect@6.24.0
+
+## 0.0.84
+
+### Patch Changes
+
+- Updated dependencies [c0089e1]
+- Updated dependencies [9dd96b0]
+- Updated dependencies [adc2409]
+- Updated dependencies [f6f8c51]
+- Updated dependencies [f6a7c28]
+- Updated dependencies [c0089e1]
+  - @opengeni/contracts@6.23.0
+  - @opengeni/react@6.23.0
+  - @opengeni/sdk@6.23.0
+  - @opengeni/connect@6.23.0
+
 ## 0.0.83
 
 ### Patch Changes

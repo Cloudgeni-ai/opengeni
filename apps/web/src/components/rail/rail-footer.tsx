@@ -7,13 +7,14 @@ import { isPasskeyOnlyAccountEmail } from "@opengeni/contracts/passkey-only-acco
 import { lazy, Suspense, useState } from "react";
 import { toast } from "sonner";
 
-import { AppearanceSubmenu } from "@/components/appearance-menu";
+import { AppearanceSubmenu, SimplifiedInterfaceMenuItem } from "@/components/appearance-menu";
 import { DesktopAppSubmenu, ExcelAddinMenuItem } from "@/components/desktop-app-menu";
 import { DesktopAccountMenuItems, hasDesktopAccounts } from "@/components/desktop/desktop-rail";
 import { HelpMenu } from "@/components/help-menu";
 import { BillingMenuItem } from "@/components/billing-menu-item";
 import { ConsoleMenuItem } from "@/components/console-menu-item";
 import { MyThingsMenuItem } from "@/components/my-things-menu-item";
+import { CustomizeSidebarMenuItem } from "@/components/sidebar-layout/customize-sidebar-menu-item";
 import {
   accountMenuAriaLabel,
   OrganizationInvitationsDialog,
@@ -167,6 +168,8 @@ export function RailFooter() {
                 {managed ? <ConsoleMenuItem workspaceId={rail.workspaceId} /> : null}
                 {managed || newOrganization.item ? <DropdownMenuSeparator /> : null}
                 <AppearanceSubmenu />
+                <SimplifiedInterfaceMenuItem />
+                <CustomizeSidebarMenuItem workspaceId={rail.workspaceId} />
                 <HelpMenu
                   documentationUrl={context.clientConfig.documentationUrl}
                   supportEmail={context.clientConfig.supportEmail}

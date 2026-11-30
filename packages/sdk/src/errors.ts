@@ -426,7 +426,8 @@ const PUBLIC_BILLING_ACTIONS: ReadonlySet<string> = new Set([
 
 function boundedApiDetails(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const entries = Object.entries(value as Record<string, unknown>).slice(0, 16);
+  const record = value as Record<string, unknown>;
+  const entries = Object.entries(record).slice(0, 16);
   const details: Record<string, unknown> = {};
   for (const [key, entry] of entries) {
     if (!/^[a-zA-Z][\w.-]{0,63}$/.test(key)) continue;
@@ -441,6 +442,19 @@ function boundedApiDetails(value: unknown): Record<string, unknown> | undefined 
         .slice(0, 16)
         .map((item) => boundedApiField(item))
         .filter((item): item is string => item !== undefined);
+    } else if (
+      key === "current" &&
+      record.reason === "model_settings_mismatch" &&
+      typeof entry === "object" &&
+      !Array.isArray(entry)
+    ) {
+      const current = entry as Record<string, unknown>;
+      const model = boundedApiField(current.model);
+      const reasoningEffort = boundedApiField(current.reasoningEffort);
+      const latencyMode = boundedApiField(current.latencyMode);
+      if (model && reasoningEffort && latencyMode) {
+        details.current = { model, reasoningEffort, latencyMode };
+      }
     } else if (
       key === "action" &&
       typeof entry === "object" &&
@@ -521,13 +535,13 @@ export function formatErrorMessage(
     ) {
       message = "Private conversations are unavailable. Ask an administrator to enable them.";
     } else if (error.details?.code === "not_available_for_viewer") {
-      message = "This Site's assistant is not available for this viewer.";
+      message = "This app's assistant is not available for this viewer.";
     } else if (error.details?.code === "site_budget_exhausted") {
-      message = "This Site's assistant has reached its usage limit for now.";
+      message = "This app's assistant has reached its usage limit for now.";
     } else if (error.details?.code === "site_budget_busy") {
-      message = "This Site's assistant is busy. Try again in a moment.";
+      message = "This app's assistant is busy. Try again in a moment.";
     } else if (error.details?.code === "site_platform_brake_engaged") {
-      message = "This Site's assistant is paused for visitors right now.";
+      message = "This app's assistant is paused for visitors right now.";
     } else if (error.code === "allowance_exhausted") {
       message = "Usage limit reached. Wait for the reset or ask an administrator for more usage.";
     } else if (error.code === "seat_limit_reached") {

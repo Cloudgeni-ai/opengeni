@@ -5,10 +5,21 @@ import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
+  agentCallerSessionId,
+  connectedInteractionRouteSession,
+} from "../connected-interaction-route";
+import {
   resolveFirstPartyDelegationSecret,
   resolveStreamTokenSecret,
+  sandboxFleetLimits,
+  sandboxPlanLimits,
   sandboxWarmRateMicrosPerSecond,
 } from "@opengeni/config";
+import {
+  sandboxActingPerson,
+  sandboxComputeRefusal,
+  sandboxComputeStandingFallbackObserver,
+} from "../sandbox/compute-bounds";
 import {
   BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX,
   BROWSER_CONTROL_PORT,
@@ -134,6 +145,7 @@ import {
 } from "../interaction-agent-access";
 import { withInteractionHolderHeartbeat } from "../interaction-holder-heartbeat";
 import { validateInteractionRequestOrigin } from "../http/cors";
+import { requireInteractionAttachmentAccess } from "../http/interaction-attachment";
 import { withoutRequestIdleTimeout } from "../http/request-idle-timeout";
 import { ApiHttpError } from "../http/api-error";
 import {
@@ -150,6 +162,7 @@ import {
 import {
   observeComputerActionResult,
   observeComputerFrameEvidenceMismatch,
+  observeLifecycleControllerFailure,
   observeLifecycleResult,
 } from "../interaction-metrics";
 import {
@@ -276,7 +289,7 @@ export function computerScreenshotResponse(
 ): Response {
   // Copy exactly the image bytes: a Node Buffer view may share a larger
   // backing allocation, which `.slice().buffer` would expose whole.
-  return new Response(Uint8Array.from(frame.data).buffer, {
+  return new Response(new Uint8Array(frame.data).buffer, {
     status: 200,
     headers: {
       "cache-control": "no-store",
@@ -300,6 +313,7 @@ export function registerComputerSessionRoutes(
     db: deps.db,
     settings: deps.settings,
     bus: deps.bus,
+    objectStorage: deps.objectStorage,
     observability: deps.observability,
   };
 
@@ -509,6 +523,7 @@ export function registerComputerSessionRoutes(
               ).catch(() => undefined);
             }
             if (rethrowAfterFailure) throw error;
+            observeLifecycleControllerFailure(deps.observability, "computer.create", error);
             return failed;
           }
           // These facts come from the physical adapter after its native helper
@@ -859,8 +874,11 @@ export function registerComputerSessionRoutes(
   app.post(
     "/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/attachments",
     async (context) => {
-      const { workspaceId, grant, computerSessionId } = await routePreamble(context, "stream:view");
-      const origin = requestOrigin(context, deps.settings);
+      const { workspaceId, grant, origin } = await requireInteractionAttachmentAccess(
+        context,
+        deps,
+      );
+      const computerSessionId = requireUuidParam(context, "computerSessionId");
       const request = await parseJsonBody(context, ComputerSessionAttachmentRequest);
       const result = await withActiveComputerController(
         context,
@@ -1456,6 +1474,7 @@ export function registerComputerSessionRoutes(
           operation,
           retryControllerTransport:
             operation === "computer.read" || operation === "computer.action",
+          ...(expectedPlacement?.kind === "sandbox_group" ? { managedHome: true } : {}),
           ...(expectedPlacementInstanceId && expectedPlacement?.kind === "sandbox_group"
             ? { retainedInstanceId: expectedPlacementInstanceId }
             : {}),
@@ -1782,11 +1801,27 @@ export function registerComputerSessionRoutes(
       if (sourceRead.status === "rejected") throw sourceRead.reason;
       let sourceSession: Session | null = sourceRead.value;
       if (record.session.placement?.kind === "connected_machine") {
-        if (sourceSession?.activeSandboxId !== record.session.placement.sandboxId) {
+        const machineId = record.session.placement.sandboxId;
+        // Another agent chat that now works on the Desktop's machine (a
+        // child given the Desktop by its parent, say) reaches it by its own
+        // route when the chat that opened it has moved elsewhere.
+        const callerId = agentCallerSessionId(grant);
+        const caller =
+          sourceSession?.activeSandboxId !== machineId &&
+          callerId !== null &&
+          callerId !== record.sourceSessionId
+            ? await requireSourceSession(deps, workspaceId, callerId)
+            : null;
+        const routed = connectedInteractionRouteSession(machineId, sourceSession, caller);
+        if (!routed) {
           throw sourcePlacementElsewhereApiError(
             "computer_session",
             record.session.placement.sandboxId,
           );
+        }
+        if (routed !== sourceSession) {
+          await authorizeSourceSession(deps, grant, routed.id, authorizationOperation);
+          sourceSession = routed;
         }
       }
       if (record.session.lifecycle !== "active" || !record.session.controller) {
@@ -1932,7 +1967,16 @@ export function registerComputerSessionRoutes(
       rigVersionId: sourceSession.rigVersionId,
       leaseTtlMs: deps.settings.sandboxLeaseTtlMs,
       expectedEpoch: placement.lease.leaseEpoch,
+      // The plan's compute bounds apply to a computer session's box like any
+      // other holder's (a held or denied organization, a spent daily budget).
+      sandboxPlanLimits: sandboxPlanLimits(deps.settings),
+      subscriptionPlansEnabled: deps.settings.subscriptionPlansEnabled,
+      sandboxFleetLimits: sandboxFleetLimits(deps.settings),
+      actingSubjectId: sandboxActingPerson(grant.subjectId),
+      onComputeStandingFallback: sandboxComputeStandingFallbackObserver(deps.observability),
       waitSignal,
+    }).catch((error: unknown) => {
+      throw sandboxComputeRefusal(error) ?? error;
     });
     if (acquired.role === "blocked" || acquired.role === "fenced") {
       throw new ComputerSessionStateError("ComputerSession placement is transitioning; retry");

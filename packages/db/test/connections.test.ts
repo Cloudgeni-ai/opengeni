@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { MCP_DESTINATION_CONNECTION_ERRORS } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -205,6 +206,110 @@ afterAll(async () => {
 }, 180_000);
 
 describe("connections table and helpers", () => {
+  test("an MCP destination refusal keeps the connection active and clears once the address answers", async () => {
+    if (!available) return;
+    const { workspaceId, accountId } = await freshWorkspace();
+    const makeConnection = async (providerDomain: string) =>
+      await createConnection(db, {
+        workspaceId,
+        accountId,
+        providerDomain,
+        kind: "api_key",
+        credentialEncrypted: enc({ headers: { Authorization: "Bearer test-only" } }),
+      });
+    const blocked = await makeConnection("blocked.example.test");
+    const unaffected = await makeConnection("other.example.test");
+    const resolver = buildConnectionTokenResolver(db, settings, {
+      ...resolverDeps().deps,
+      keyBytes: environmentsEncryptionKeyBytes,
+      loadCredential: loadConnectionCredentialForBroker,
+      setStatus: setConnectionStatus,
+      recordUsed: recordConnectionUsed,
+      authorizeAcceptedUse: async () => ({
+        status: "authorized",
+        connectionKind: "api_key",
+        originWorkspaceId: workspaceId,
+        attribution: {
+          organizationId: accountId,
+          workspaceId,
+          sessionId: authorityIds.sessionId,
+          connectionId: blocked.id,
+          connectionGeneration: blocked.connectionAuthorityGeneration!,
+          scope: "workspace",
+          ownerSubjectId: null,
+          authorityId: null,
+          grantId: null,
+        },
+      }),
+    });
+    const request = {
+      workspaceId,
+      serverId: "blocked",
+      destinationUrl: "https://blocked.example.test/mcp",
+      connectionRef: {
+        providerDomain: "blocked.example.test",
+        connectionId: blocked.id,
+        kind: "api_key" as const,
+      },
+      connectionUseContext: { ...acceptedConnectionUseContext(), accountId, workspaceId },
+    };
+    const [first, second] = await Promise.all([resolver(request), resolver(request)]);
+    expect(first).toMatchObject({ status: "ok" });
+    expect(second).toMatchObject({ status: "ok" });
+    if (first.status !== "ok" || second.status !== "ok")
+      throw new Error("Expected live credentials");
+    const outcomes = await Promise.all([
+      first.reportMcpDestinationRefusal!("unresolvable"),
+      second.reportMcpDestinationRefusal!("unresolvable"),
+    ]);
+    expect(outcomes.sort()).toEqual([false, true]);
+    const diagnosed = await getConnectionMetadata(db, workspaceId, blocked.id);
+    // A passing DNS failure says nothing about the credential: the connection
+    // stays active (no new authority generation) and only records why.
+    expect(diagnosed).toMatchObject({
+      status: "active",
+      lastError: MCP_DESTINATION_CONNECTION_ERRORS.unresolvable,
+      version: blocked.version + 1,
+      connectionAuthorityGeneration: blocked.connectionAuthorityGeneration,
+    });
+    expect(await getConnectionMetadata(db, workspaceId, unaffected.id)).toMatchObject({
+      status: "active",
+      lastError: null,
+    });
+    // The next turn still gets the credential and tries the address again.
+    const retry = await resolver(request);
+    expect(retry).toMatchObject({ status: "ok", connectionVersion: diagnosed!.version });
+    if (retry.status !== "ok") throw new Error("Expected the retry to resolve");
+    // The same diagnostic again writes nothing.
+    expect(await retry.reportMcpDestinationRefusal!("unresolvable")).toBe(false);
+    expect((await getConnectionMetadata(db, workspaceId, blocked.id))!.version).toBe(
+      diagnosed!.version,
+    );
+    // A stale resolve never overwrites the newer state.
+    expect(await first.reportMcpDestinationRefusal!("blocked")).toBe(false);
+    expect(first.clearMcpDestinationRefusal).toBeUndefined();
+    // Reaching the address clears it, exactly once.
+    const [clearA, clearB] = await Promise.all([resolver(request), resolver(request)]);
+    if (clearA.status !== "ok" || clearB.status !== "ok") throw new Error("Expected credentials");
+    expect(
+      (
+        await Promise.all([
+          clearA.clearMcpDestinationRefusal!(),
+          clearB.clearMcpDestinationRefusal!(),
+        ])
+      ).sort(),
+    ).toEqual([false, true]);
+    expect(await getConnectionMetadata(db, workspaceId, blocked.id)).toMatchObject({
+      status: "active",
+      lastError: null,
+      connectionAuthorityGeneration: blocked.connectionAuthorityGeneration,
+    });
+    // A healthy connection is offered no clearing write at all.
+    const healthy = await resolver(request);
+    if (healthy.status !== "ok") throw new Error("Expected a live credential");
+    expect(healthy.clearMcpDestinationRefusal).toBeUndefined();
+  });
+
   test("provider OAuth persistence locks effective connections:write authority", async () => {
     if (!available) return;
     const userId = `oauth-owner-${crypto.randomUUID()}`;

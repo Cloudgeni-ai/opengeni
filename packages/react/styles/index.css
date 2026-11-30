@@ -22,6 +22,25 @@
 @import "./effective-tokens.css";
 @import "./session-capability.css";
 
+/* Fade only the dimming, not the panel nested inside it. Radix's portal and
+   overlay use a CSS animation (not a transition) to hold the node on close.
+   Keep it around long enough for the panel's own exit animation to finish. */
+.og-modal-overlay-fade {
+  transition: background-color 150ms;
+}
+@starting-style {
+  .og-modal-overlay-fade {
+    background-color: transparent;
+  }
+}
+.og-modal-overlay-fade[data-state="closed"] {
+  background-color: transparent;
+  animation: og-modal-overlay-exit var(--og-modal-exit-duration, 150ms);
+}
+@keyframes og-modal-overlay-exit {
+  from, to { --og-modal-overlay-present: 1; }
+}
+
 /* Full-surface preview preparation. The ripple keeps its private ink and glow
    (read by the canvas effect as literal colors), tuned to the app's teal glow
    on a neutral ground; the steady label uses the host's typography and text
@@ -52,6 +71,13 @@
   background-size: 18px 18px;
 }
 .og-preview-loading canvas[data-painted="true"] { background-image: none; }
+/* Covering a preview frame until it paints: fill the frame's box. */
+.og-preview-loading[data-fill] {
+  position: absolute;
+  inset: 0;
+  border-radius: 0;
+}
+.og-preview-loading[data-fill] canvas { height: 100%; }
 .og-preview-loading-label {
   position: absolute;
   left: 16px;
@@ -244,6 +270,7 @@
   --color-og-accent-deep: var(--og-color-accent-deep);
   --color-og-accent-fg: var(--og-color-accent-fg);
   --color-og-accent-soft: var(--og-color-accent-soft);
+  --color-og-link: var(--og-color-link);
 
   --color-og-primary: var(--og-color-primary);
   --color-og-primary-fg: var(--og-color-primary-fg);
@@ -406,15 +433,17 @@
   --og-component-line-height: var(--og-line-height-composer-wide);
 }
 
-/* The one text-link style. The default palette is neutral grey, so colour
-   alone cannot tell a link from body text: a resting underline carries the
-   affordance (WCAG 1.4.1). The underline is tinted from the link's own colour
-   so it stays quiet in dense rows and follows a call site's colour (muted
-   meta links); hover strengthens it to the full ink. A host that rebrands the
-   accent gets coloured links for free. Call-site utilities (text colour, focus
-   ring, outline-none) override these declarations. */
+/* The one text-link style: the link colour (a calm blue in the stock themes;
+   hosts rebrand it with --og-color-link) plus a resting underline, so a link
+   never depends on colour alone (WCAG 1.4.1). The underline is tinted from the
+   link's own colour so it stays quiet in dense rows and follows a call site's
+   colour (muted meta links); hover, keyboard focus and a press strengthen it
+   to the full ink. Visited links keep the same colour: chat links are actions
+   (open a file, a Site, a chat) more than reading history. Call-site
+   utilities (text colour, focus ring, outline-none) override these
+   declarations. */
 @utility og-link {
-  color: var(--og-color-accent-strong);
+  color: var(--og-color-link);
   text-decoration-line: underline;
   text-decoration-thickness: 1px;
   text-decoration-color: color-mix(in oklch, currentColor 45%, transparent);
@@ -425,6 +454,9 @@
     &:hover {
       text-decoration-color: currentColor;
     }
+  }
+  &:active {
+    text-decoration-color: currentColor;
   }
   &:focus-visible {
     text-decoration-color: currentColor;
@@ -645,6 +677,20 @@
 }
 
 /*
+ * Hued icon tile (LogoTile `hue`): the glyph in the hue, the fill at 16% of it
+ * and the hairline at 30%. Lightness and chroma come from the theme
+ * (--og-tile-lightness / --og-tile-chroma) so the glyph stays readable.
+ */
+.og-hued-tile {
+  --_og-tile-ink: oklch(var(--og-tile-lightness, 0.52) var(--og-tile-chroma, 0.15) var(--og-tile-hue, 250));
+  color: var(--_og-tile-ink);
+  background-color: color-mix(in oklch, var(--_og-tile-ink) 16%, transparent);
+}
+.og-hued-tile::after {
+  border-color: color-mix(in oklch, var(--_og-tile-ink) 30%, transparent);
+}
+
+/*
  * Legacy shimmer helper for host markup: gradient text the keyframe scrolls
  * through. It repaints every frame; Opengeni's own components use ShimmerText.
  */
@@ -800,6 +846,7 @@
     --og-color-accent-deep: CanvasText;
     --og-color-accent-fg: CanvasText;
     --og-color-accent-soft: Canvas;
+    --og-color-link: LinkText;
     --og-color-status-queued: CanvasText;
     --og-color-status-running: CanvasText;
     --og-color-charge: Highlight;

@@ -14,9 +14,32 @@ A recording is either `private` (Only me) or `workspace` (everyone in the
 workspace), with the same rules as private and shared chats. New recordings
 are `private` unless the workspace sets `settings.recordings.defaultVisibility`,
 and a product may always pass `visibility` explicitly. Anyone who can see a
-recording may rename it, edit speakers and text, re-run its transcript and
-switch the shown version. Only the person who recorded it may upload, finish,
-share, unshare or delete it.
+recording in the workspace that stores it may rename it, edit speakers and
+text, re-run its transcript and switch the shown version. Only the person who
+recorded it may upload, finish, share, unshare or delete it.
+
+A person's own meeting stored in their Personal workspace can be shared with
+one of their team workspaces of the same organization:
+`PATCH …/recordings/:recordingId` with
+`{ visibility: "workspace", sharedWorkspaceId }`, from any workspace where the
+meeting works for them. The target must be a non-personal workspace where they
+can start chats (400 otherwise); a meeting stored in a team workspace can be
+shared only with that workspace (409 for another). The meeting stays stored,
+billed and retained in the Personal workspace; `sharedWorkspaceId` on the
+recording names the workspace it is shared with. Everyone in that workspace
+lists and opens it (transcript, notes, speakers, Ask about it) and agents
+there find it with `meetings_search`, read only: changes return 403 for anyone
+but the owner. Like any meeting shared with that workspace, whoever may read
+its shared meetings (an API key, a delegated token or an app's own users)
+reads it too. A workspace id in `sharedWorkspaceId` implies
+`visibility: "workspace"`, and `{ visibility: "private" }` unshares it;
+sharing it again names the workspace. Deleting the meeting removes the
+share. While the owner is not a member of the workspace it is shared with, it
+isn't shared there (their Share menu shows Only me); it is again if they
+rejoin, unless they chose Only me. Chats that wrote its notes stay the owner's. In
+the React Meetings page this is the **Share** menu ("Only me" or one of the
+owner's team workspaces where they can start chats), when the host passes
+`reachWorkspaces`.
 
 A recording is stored in the workspace it was recorded in, and a shared one
 stays there. A signed-in person's (`user:`) own Only me meetings are theirs
@@ -47,12 +70,14 @@ they were recorded. The request must hold the same access in the storing
 workspace that the route needs (the person's role there, and an API key's or
 delegated token's workspace scope); without it the meeting is not found.
 Re-runs are billed and checked against the allowance of the storing workspace.
-Sharing one (`visibility: "workspace"`) is done in the storing workspace and
-returns 409 elsewhere. An app's own users (external users) keep their meetings
+Sharing one in its storing workspace (`visibility: "workspace"` without
+`sharedWorkspaceId`) is done in the storing workspace and returns 409
+elsewhere. An app's own users (external users) keep their meetings
 in the workspace that stores them, and `externalRef` lists only this
 workspace. Nobody else's Only me meetings and no shared ones cross
-workspaces, nothing crosses organizations, and a person who leaves the
-storing workspace or the organization no longer sees them elsewhere.
+workspaces except a meeting shared with a team workspace as above, nothing
+crosses organizations, and a person who leaves the storing workspace or the
+organization no longer sees them elsewhere.
 
 ## Language
 
@@ -155,6 +180,67 @@ as a line where it starts ("Ingrid's microphone wasn't recording from 17:39 to
 45:35"), naming the person when the track carries one named voice. Where every
 track is silent at once it says "Nothing was recorded", and no turn runs across
 a stretch, so a missing voice doesn't read as words the model missed.
+
+## Importing a transcript
+
+A meeting can also start from a transcript that already exists, for example
+one exported from another meeting tool, or a fixture for tests: no audio, no
+upload and nothing to pay for transcription.
+
+`POST /v1/workspaces/:workspaceId/recordings/import-transcript` takes the
+same permission as creating a meeting (`sessions:create`) and needs the
+person's consent to share with AI providers, since the meeting's notes are
+written from it. It makes meetings only, never dictations.
+
+```json
+{
+  "recordingId": "8b2f…",
+  "title": "Planning call",
+  "startedAt": "2026-03-02T09:00:00.000Z",
+  "visibility": "workspace",
+  "externalRef": "other-tool:42",
+  "metadata": {},
+  "language": "en",
+  "segments": [
+    { "startMilliseconds": 0, "endMilliseconds": 3500, "speaker": "Ana", "text": "Morning, everyone." },
+    { "startMilliseconds": 4000, "speaker": "Ben", "text": "Then we ship on Friday." }
+  ]
+}
+```
+
+- Everything but `segments` is optional. `visibility` defaults to the
+  workspace's recording setting, as for a new meeting; without a `title` the
+  meeting is named after when it started; `language` is an ISO 639-1 or
+  639-3 code.
+- `segments` holds 1 to 20,000 segments, each with a whole
+  `startMilliseconds` from the meeting's start, an optional
+  `endMilliseconds` no earlier than it, an optional `speaker` name (1 to 200
+  characters) and its `text` (1 to 10,000 characters). Together the texts may
+  be at most 2 MB; a larger transcript is refused with a 400. A segment
+  without an end ends where the next one starts, and the last one after
+  about as long as its words take to say (400 ms a word).
+- Pass a `recordingId`: importing the same id again returns the existing
+  meeting with `200` instead of `201`, so a retry never makes a second one.
+  An id another recording already uses is a `409` (`recording_id_taken`).
+
+The meeting is `ready` at once, lasts until its last segment ends, and has no
+tracks. Its one transcript version is complete and current, with
+`providerId: "import"` and `model: "text"`: that pair is how clients tell an
+imported meeting apart (`recordingTranscriptImported` in
+`@opengeni/contracts`), showing "Imported transcript" where a model's name
+would be, and no player. Each distinct speaker name becomes one speaker,
+labelled `imported:1`, `imported:2`, … in order of first appearance and
+named as given, as a person would name them; a segment without a speaker
+has none. Names, speakers and segment text can be corrected as in any other
+meeting. The import sends `recording.started`, `recording.finished` and
+`recording.transcript.ready` (see [Events](#events)), and its notes are
+written as a recorded meeting's are (see [Built-in summary](#built-in-summary)).
+
+An imported meeting has no audio, so it can't be transcribed again:
+`POST …/transcripts` answers `409` with the code `no_audio`.
+
+In the SDK it is
+`new OpenGeniRecordingsClient(client).importRecordingTranscript(workspaceId, body)`.
 
 ## Embedding
 
@@ -960,7 +1046,9 @@ memory and storage at rates you set to your cloud's prices.
 - `POST …/recordings/:recordingId/transcripts` makes a new version over the
   same audio, for example with another model. Versions never change; when a
   new one completes it becomes the shown version, and names carry over to the
-  speakers whose speech overlaps.
+  speakers whose speech overlaps. A meeting
+  [imported as text](#importing-a-transcript) has no audio for one (`409`,
+  `no_audio`).
 - `POST …/recordings/:recordingId/transcripts/:versionId/current` switches the
   shown version.
 - `PATCH …/recordings/:recordingId/speakers` names speakers (a person from the
@@ -1012,6 +1100,39 @@ directory), the `notepad` and the `notes` with their `revision`. The
 `PUT` above, for the person the agent acts for, with `expectedRevision`; a
 newer save answers `notes_changed`. The meeting page shows notes an agent's
 chat saved as "Written by an agent".
+
+Every meeting `meetings_search` and `meeting_read` return carries
+`link: "meeting:<id>"`, and agents link a meeting for the person as
+`[its title](meeting:<id>)`. The link names no workspace: it opens in the
+conversation's workspace, whose meeting page shows the same meetings the
+tools reach there (the person's own Only me meeting stored in another
+workspace of the organization, where it works here, and one shared here from
+a Personal workspace). The web app opens
+`/workspaces/:workspaceId/meetings/:recordingId` in place, an embed opens that
+page beside the host, and the phone app opens its meeting screen (or the web
+page, for a chat in another workspace than the app's). A host maps it through
+its `resolveLink` as `{ kind: "meeting", recordingId, workspaceId: null }`;
+where nothing resolves it, the link shows as its plain title.
+
+The `meeting_update` tool makes the changes people most often ask for in
+chat, as the person would on the meeting page and through the same data
+paths as `PATCH …/recordings/:recordingId` and `PATCH …/speakers`: a `title`
+(a person's name, which no calendar event or conversation replaces), a
+`visibility` of `workspace` or `only_me`, and `speakers` named by their
+`meeting_read` labels with a plain `name` or a directory `personId`. Naming a
+suggested speaker with its suggested person (by id, or by the same name)
+confirms the suggestion. Anyone who can see the meeting may rename it and
+name its speakers; only its owner shares it or makes it Only me. `workspace`
+shares it with the conversation's workspace, the way the page's share menu
+there does: a meeting stored there is shared there; one stored in the owner's
+Personal workspace is shared with this team workspace; one another team
+workspace stores can be shared only from there (`not_shareable`), and in the
+Personal workspace, where nobody else would see it, a private meeting answers
+`not_shareable` too. `only_me` keeps it working in the conversation's
+workspace. A meeting shared here to read answers `read_only`, and the
+meeting-summary chat answers `not_allowed`. Deleting, re-transcribing,
+switching versions, the notepad, remembering voices and retention stay on the
+page.
 
 ### Mentions in the notes
 
@@ -1066,6 +1187,17 @@ notes describe the transcript the re-run replaced, so the new chat is told
 the notes' revision and saves over exactly that one; if anyone saved since,
 it keeps theirs. Notes a person edited, an automation wrote, or someone
 talked to the notes chat about are never replaced.
+
+A transcript with no speech in it (no segments, as when the microphone sent
+only silence) starts no summary: there is nothing to write notes about. The
+meeting keeps its default title and has no notes and no notes chat, and its
+page says no speech was found, with Delete meeting beside it for the person
+who recorded it.
+
+A meeting [imported as text](#importing-a-transcript) is ready the moment it
+is imported, so nothing transcribes it: the import starts a small workflow,
+one per transcript version (`recording-imported-summary:<versionId>`), that
+starts this same summary under the same settings and conditions.
 
 - **Whose chat.** The meeting owner's: an Only me chat owned by them for an
   Only me meeting, or a workspace chat for a meeting shared with the

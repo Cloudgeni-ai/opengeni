@@ -22,12 +22,15 @@ import {
 import { MoreMenu } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { useAgent } from "@opengeni/react/app/lib/agents";
 import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
 import {
   canContributeWorkspaceContent,
   hasWorkspacePermission,
 } from "@opengeni/react/app/lib/permissions";
 import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
+import { useListSearch } from "@opengeni/react/app/lib/list-search";
+import { useLocation } from "@opengeni/react/app/lib/navigation";
 
 import { errorText, useArchiveKnowledge } from "./knowledge-data";
 import { AddKnowledgePage, EntryEditPage, EntryPage, NewCollectionDialog } from "./knowledge-entry";
@@ -46,13 +49,20 @@ import {
   useLearningDefaults,
 } from "./knowledge-learning";
 import {
-  initialLibraryView,
+  LIBRARY_SEARCH_PARAMS,
   libraryFilesView,
+  librarySearchFromView,
+  libraryViewFromSearch,
   LibraryTab,
   type EntryRowActions,
   type LibraryView,
 } from "./knowledge-library";
 import {
+  entrySearch,
+  keepAgentContext,
+  knowledgeLibraryKey,
+  parseKnowledgeSearch,
+  showsLibraryList,
   useKnowledgeNavigation,
   type KnowledgeSearch,
   type KnowledgeTab,
@@ -108,7 +118,26 @@ export function KnowledgePage({
 
   const nav = useKnowledgeNavigation(workspaceId);
   const navigate = useNavigate();
-  const [library, setLibrary] = useState<LibraryView>(() => initialLibraryView());
+  // Memory opened from an agent's page reads "Agents › <agent> › Memory" and
+  // goes back to that agent.
+  const fromAgentId = search.entry ? (search.agent ?? null) : null;
+  const fromAgent = useAgent(workspaceId, fromAgentId).agent ?? null;
+  // The Library's search and filters are the address's, so Back (the
+  // browser's or a back link) from an entry finds them again.
+  // Whether the list shows is read from the same address the hook reads: the
+  // router moves its location a render before the route's search follows, and
+  // in that render an entry's address must not count as an empty Library.
+  const location = useLocation();
+  const librarySearch = useListSearch(knowledgeLibraryKey(workspaceId), LIBRARY_SEARCH_PARAMS, {
+    active: showsLibraryList(parseKnowledgeSearch(location.search)),
+  });
+  const library = libraryViewFromSearch(librarySearch.values);
+  const setLibraryValues = librarySearch.set;
+  const setLibrary = useCallback(
+    (next: LibraryView | ((current: LibraryView) => LibraryView)) =>
+      setLibraryValues(librarySearchFromView(typeof next === "function" ? next(library) : next)),
+    [library, setLibraryValues],
+  );
   const [refresh, setRefresh] = useState(0);
   const changed = useCallback(() => setRefresh((value) => value + 1), []);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -116,21 +145,19 @@ export function KnowledgePage({
   const [libraryEmpty, setLibraryEmpty] = useState(false);
 
   // Old links: Files is a Library filter now, the Review flag is a tab. A
-  // scope link (Organization documents) opens the Library filtered to it.
+  // scope link (Organization documents) is the Library's own scope filter.
   const legacyFiles = search.view === "files";
   const legacyReview = search.review === true && search.view !== "review";
-  const scopeLink = search.scope;
   useEffect(() => {
     if (legacyFiles) {
       setLibrary(libraryFilesView);
       nav.replace(search.file ? { file: search.file } : {});
     } else if (legacyReview) {
       nav.replace({ view: "review" });
-    } else if (scopeLink) {
-      setLibrary((current) => ({ ...current, scope: scopeLink }));
-      nav.replace({});
     }
-  }, [legacyFiles, legacyReview, scopeLink, nav, search.file]);
+    // setLibrary changes with the Library's values; this runs for the old link only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [legacyFiles, legacyReview, nav, search.file]);
 
   const tab: KnowledgeTab =
     search.view === "instructions" || search.view === "review" || legacyReview
@@ -266,8 +293,28 @@ export function KnowledgePage({
   }
 
   const backToTab = () => nav.showTab(tab);
+  const agentContext = fromAgentId
+    ? {
+        backLabel: fromAgent?.name ?? "Agent",
+        onBack: () =>
+          void navigate({
+            to: "/workspaces/$workspaceId/agents/$agentId",
+            params: { workspaceId, agentId: fromAgentId },
+          }),
+        section: {
+          label: "Agents",
+          onClick: () =>
+            void navigate({ to: "/workspaces/$workspaceId/agents", params: { workspaceId } }),
+        },
+        ...(fromAgent?.memory.collectionId === search.entry ? { title: "Memory" } : {}),
+      }
+    : null;
   const openEntry = (id: string, revision?: string) =>
-    nav.openEntry(id, { ...(revision ? { revision } : {}), from: tab });
+    nav.openEntry(id, {
+      ...(revision ? { revision } : {}),
+      from: tab,
+      ...keepAgentContext(search, id),
+    });
 
   const subpage = (() => {
     if (search.page === "instructions") {
@@ -346,15 +393,16 @@ export function KnowledgePage({
     }
     if (search.page === "edit" && search.entry && canEdit) {
       const entryId = search.entry;
+      const editAgent = keepAgentContext(search, entryId);
       return (
         <EntryEditPage
           workspaceId={workspaceId}
           entryId={entryId}
           canEdit={canEdit}
-          onClose={() => nav.openEntry(entryId)}
+          onClose={() => nav.openEntry(entryId, editAgent)}
           onSaved={() => {
             changed();
-            nav.replace({ entry: entryId });
+            nav.replace(entrySearch(entryId, editAgent));
           }}
         />
       );
@@ -368,10 +416,12 @@ export function KnowledgePage({
           canEdit={canEdit}
           canWriteOrganization={canWriteOrganization}
           refresh={refresh}
-          backLabel={TAB_LABEL[tab]}
-          onBack={backToTab}
+          backLabel={agentContext?.backLabel ?? (tab === "library" ? "Knowledge" : TAB_LABEL[tab])}
+          onBack={agentContext?.onBack ?? backToTab}
+          {...(agentContext ? { section: agentContext.section } : {})}
+          {...(agentContext?.title ? { title: agentContext.title } : {})}
           onOpenEntry={openEntry}
-          onEdit={(id) => nav.openPage("edit", { entry: id })}
+          onEdit={(id) => nav.openPage("edit", { entry: id, ...keepAgentContext(search, id) })}
           onAddInCollection={(collection) => nav.openPage("add", { collection })}
           onOpenReview={() => nav.showTab("review")}
           onChanged={changed}

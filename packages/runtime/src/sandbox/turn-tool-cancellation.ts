@@ -61,6 +61,15 @@ import {
   runWithSecretCarry,
   type SecretFilesWriter,
 } from "./secret-delivery";
+import {
+  SECRET_LEAK_SCAN_DEADLINE_SECONDS,
+  SECRET_LEAK_SCAN_MAX_BYTES,
+  SecretLeakGuard,
+  secretLedgerKeyFor,
+  type SecretLedgerKey,
+  type SecretLeakGuardRunner,
+  type SecretLedgerWriter,
+} from "./secret-leak-guard";
 
 /**
  * The shell a wrapper re-executes for a new session. The Opengeni agent sets
@@ -214,9 +223,13 @@ type CommandCancellationSession = {
   /** Whether the provider locator remains controllable from another worker
    * process after this turn returns. */
   canAdoptRetainedProcessAsBackgroundCommand?(providerSessionId: number): boolean;
+  /** `processGroupMarker` is the wrapper's marker path, persisted with the
+   * session background command so a later Pause, Cancel or explicit stop can
+   * stop its whole process group without this turn's memory. */
   adoptRetainedProcessAsBackgroundCommand?(
     providerSessionId: number,
     command?: string,
+    processGroupMarker?: string,
   ): Promise<void>;
   /** Rebind a session background command started by an earlier turn so this
    * turn reads and writes it through the retained-process path. False when the
@@ -256,11 +269,41 @@ type CommandCancellationSession = {
   ): Promise<void>;
   /** Remove this attempt's secret files (attempt end; SEC-4). */
   clearSecretFilesForAttempt?(scope?: string): Promise<void>;
+  /** The secret leak guard's read-only helper command. */
+  execReadOnly?(args: {
+    cmd: string;
+    workdir?: string;
+    yieldTimeMs?: number;
+    maxOutputTokens?: number;
+  }): Promise<{ stdout?: string; exitCode?: number | null }>;
+  /** One private file of the secret leak guard's ledger. */
+  writeSecretLedger?(file: { path: string; content: Uint8Array }): Promise<void>;
 };
 
 function secretFilesWriter(session?: CommandCancellationSession): SecretFilesWriter | null {
   const write = session?.writeSecretFiles;
   return write ? async (scope, files) => await write.call(session, scope, files) : null;
+}
+
+/** The leak guard's helper runner on this session, or null when it has none. */
+function secretLeakGuardRunner(session?: CommandCancellationSession): SecretLeakGuardRunner | null {
+  const execReadOnly = session?.execReadOnly;
+  if (!execReadOnly) return null;
+  return async ({ cmd, workdir }) => {
+    const result = await execReadOnly.call(session, {
+      cmd,
+      ...(workdir ? { workdir } : {}),
+      yieldTimeMs: (SECRET_LEAK_SCAN_DEADLINE_SECONDS + 5) * 1000,
+      maxOutputTokens: SECRET_LEAK_SCAN_MAX_BYTES,
+    });
+    return { stdout: result.stdout ?? "", exitCode: result.exitCode ?? null };
+  };
+}
+
+/** The leak guard's ledger writer on this session, or null when it has none. */
+function secretLedgerWriter(session?: CommandCancellationSession): SecretLedgerWriter | null {
+  const write = session?.writeSecretLedger;
+  return write ? async (file) => await write.call(session, file) : null;
 }
 
 async function usesRemoteOperationCancellation(
@@ -310,6 +353,10 @@ type ActiveRemoteExec = {
   ownershipTransferred: boolean;
   observation: RemoteOperationObservation | null;
   settledPromise: Promise<void>;
+  /** Resolves when cancellation committed this operation to the durable
+   * command ledger. Under handOffRemoteOperations that can happen while the
+   * provider's foreground wait is still pending; the caller stops waiting. */
+  custodyCommitted: Promise<void>;
   settle(): void;
   startOwnershipTransfer(opId: string): void;
   failOwnershipTransfer(opId: string): void;
@@ -355,6 +402,16 @@ type PendingShellStart = {
 export type TurnToolCancellationFence = {
   cancel(reason?: unknown): void;
   waitForQuiescence(): Promise<void>;
+  /**
+   * The attempt is ending because its worker is shutting down, so nothing in
+   * this process will read the results of its remote (op-stream) operations.
+   * From now on, cancellation hands each still-running operation to the
+   * session's command ledger with a stop request as soon as that commits,
+   * instead of waiting for the machine to prove its exit. A machine that is
+   * slow or silent then cannot hold the attempt past the worker's force stop.
+   * Pause, Steer and ordinary completion keep waiting for exact exit proof.
+   */
+  handOffRemoteOperations?(): void;
   /** Content-free snapshot for slow/finalization containment diagnostics. */
   outstandingWriters?(): Array<{
     kind: "tool_call" | "shell_session" | "pending_shell_start" | "remote_operation";
@@ -634,6 +691,34 @@ function shellMarkerPath(token: string, directory = SHELL_MARKER_DIR): string {
 
 function shellCancellationPath(markerPath: string): string {
   return `${markerPath}.cancelled`;
+}
+
+/** The marker an adopted command keeps for a later process-group stop. A
+ * wrapper marker that fails validation is dropped (the command can then only
+ * be observed, not signalled, once adopted), and the drop is logged. */
+function adoptableProcessGroupMarker(markerPath: string | null | undefined): string | undefined {
+  if (!markerPath) return undefined;
+  const valid = isTurnShellMarkerPath(markerPath);
+  if (valid) return markerPath;
+  console.warn("turn shell process-group marker dropped at background adoption", {
+    reason: "unrecognized_marker_path",
+    length: String(markerPath).length,
+  });
+  return undefined;
+}
+
+const TURN_SHELL_MARKER_PATH =
+  /^\/[A-Za-z0-9._/-]{0,512}\/opengeni-turn-shell\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+/** Whether `value` is the process-group marker path a turn shell wrapper
+ * writes: an absolute `<tmp>/opengeni-turn-shell/<uuid>` path, never a
+ * relative, traversing or otherwise unexpected one. */
+export function isTurnShellMarkerPath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    TURN_SHELL_MARKER_PATH.test(value) &&
+    !value.split("/").some((segment) => segment === "." || segment === "..")
+  );
 }
 
 function processInspectionCommandLines(): string[] {
@@ -918,15 +1003,76 @@ function pendingShellCancellationCommand(state: PendingShellStart): string {
  * malformed, mismatched, or unavailable identity never opens the fence.
  */
 function retainedShellCancellationCommand(state: ActiveShellSession): string {
-  const marker = singleQuote(state.markerPath!);
-  const cancellation = singleQuote(shellCancellationPath(state.markerPath!));
-  const markerDir = singleQuote(posix.dirname(state.markerPath!));
-  const token = singleQuote(state.token!);
+  return processGroupStopScript(state.markerPath!, state.token!, {
+    termPolls: 4,
+    pollSeconds: "0.025",
+    tombstone: true,
+  });
+}
+
+/** Exit codes of {@link processGroupStopCommand}. */
+export const PROCESS_GROUP_STOP_EXIT = {
+  /** The group is absent (stopped now or already gone). */
+  stopped: 0,
+  /** No marker: the wrapper never started user code or already exited. */
+  markerAbsent: RETAINED_SHELL_MARKER_PENDING_EXIT_CODE,
+  /** The group survived TERM and KILL. */
+  groupLive: RETAINED_SHELL_GROUP_LIVE_EXIT_CODE,
+  /** Identity could not be read or validated. */
+  inconclusive: RETAINED_SHELL_PROOF_INCONCLUSIVE_EXIT_CODE,
+} as const;
+
+/**
+ * The in-box helper that stops the process group of a command started through
+ * {@link cancellableShellCommand}, given only its marker path. A session
+ * background command outlives the turn that wrapped it, so whoever stops it
+ * later (Pause, terminal Cancel or an explicit stop, through the
+ * retained-process reconciler) knows the persisted marker path but not the
+ * turn's in-memory state. The token is the marker's file name, exactly as the
+ * wrapper derived it. The same token/PGID identity guard as the in-turn
+ * cancellation runs before any signal, TERM escalates to KILL after
+ * `termGraceMs` (the reconciler runs outside the in-turn control budget, so it
+ * can afford the same grace as a supervised stop), and success means the
+ * group is absent. No start tombstone is written: an adopted command's user
+ * code is already running, so repeated sweeps leave nothing behind. The result
+ * is a best-effort stop only: exit/loss proof still comes from the provider.
+ */
+export function processGroupStopCommand(
+  markerPath: string,
+  options: { termGraceMs: number },
+): string {
+  if (!isTurnShellMarkerPath(markerPath)) {
+    throw new Error("Process-group stop requires a turn shell marker path");
+  }
+  const termPolls = Math.max(1, Math.min(600, Math.ceil(options.termGraceMs / 100)));
+  return processGroupStopScript(markerPath, posix.basename(markerPath), {
+    termPolls,
+    pollSeconds: "0.1",
+    tombstone: false,
+  });
+}
+
+function processGroupStopScript(
+  markerPath: string,
+  rawToken: string,
+  grace: { termPolls: number; pollSeconds: "0.025" | "0.1"; tombstone: boolean },
+): string {
+  const marker = singleQuote(markerPath);
+  const cancellation = singleQuote(shellCancellationPath(markerPath));
+  const markerDir = singleQuote(posix.dirname(markerPath));
+  const token = singleQuote(rawToken);
+  const termPolls = Math.trunc(grace.termPolls);
   return [
     ...processInspectionCommandLines(),
     "umask 077",
-    `command mkdir -p ${markerDir} || exit ${RETAINED_SHELL_PROOF_INCONCLUSIVE_EXIT_CODE}`,
-    `: > ${cancellation} || exit ${RETAINED_SHELL_PROOF_INCONCLUSIVE_EXIT_CODE}`,
+    // The tombstone blocks user code that has not started yet; only the
+    // in-turn cancellation can race a start.
+    ...(grace.tombstone
+      ? [
+          `command mkdir -p ${markerDir} || exit ${RETAINED_SHELL_PROOF_INCONCLUSIVE_EXIT_CODE}`,
+          `: > ${cancellation} || exit ${RETAINED_SHELL_PROOF_INCONCLUSIVE_EXIT_CODE}`,
+        ]
+      : []),
     `__opengeni_marker=${marker}`,
     `__opengeni_token=${token}`,
     `[ -r "$__opengeni_marker" ] || exit ${RETAINED_SHELL_MARKER_PENDING_EXIT_CODE}`,
@@ -943,8 +1089,8 @@ function retainedShellCancellationCommand(state: ActiveShellSession): string {
     `[ "$__opengeni_live_pgid" = "$__opengeni_pgid" ] || { command kill -0 "-$__opengeni_pgid" 2>/dev/null && exit ${RETAINED_SHELL_PROOF_INCONCLUSIVE_EXIT_CODE}; command rm -f "$__opengeni_marker"; exit 0; }`,
     'command kill -TERM "-$__opengeni_pgid" 2>/dev/null || true',
     "__opengeni_poll=0",
-    'while command kill -0 "-$__opengeni_pgid" 2>/dev/null && [ "$__opengeni_poll" -lt 4 ]; do',
-    "  command sleep 0.025 2>/dev/null || true",
+    `while command kill -0 "-$__opengeni_pgid" 2>/dev/null && [ "$__opengeni_poll" -lt ${termPolls} ]; do`,
+    `  command sleep ${grace.pollSeconds} 2>/dev/null || true`,
     "  __opengeni_poll=$((__opengeni_poll + 1))",
     "done",
     'command kill -0 "-$__opengeni_pgid" 2>/dev/null || { command rm -f "$__opengeni_marker"; exit 0; }',
@@ -1166,6 +1312,8 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
   private foregroundWaitYield = false;
   private readonly pendingShellStarts = new Set<PendingShellStart>();
   private readonly remoteExecs = new Set<ActiveRemoteExec>();
+  /** See handOffRemoteOperations. */
+  private remoteHandOff = false;
   private rawExecInvoke: FunctionToolInvoke | null = null;
   private rawWriteInvoke: FunctionToolInvoke | null = null;
   private drainPromise: Promise<void> | null = null;
@@ -1175,6 +1323,8 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
   private readonly finishFloor: boolean;
   private readonly shellMarkerDirectory: string;
   private readonly secretResolver: SecretResolver | null;
+  /** Keeps values this attempt delivers out of git commits and pushes. */
+  private readonly leakGuard: SecretLeakGuard | null;
   private readonly credentials: CredentialEnvironment | null;
   private readonly secretFileSessions = new Set<CommandCancellationSession>();
   /** Routed-call scopes of this attempt's `exec_command` calls, by call id. */
@@ -1186,7 +1336,14 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     this.shellMarkerDirectory = posix.join(temporaryDirectory, "opengeni-turn-shell");
     this.cutPolling = options.cutPolling === true;
     this.finishFloor = this.cutPolling && options.finishFloor === true;
-    this.secretResolver = options.secretResolver ?? null;
+    const resolver = options.secretResolver ?? null;
+    this.leakGuard = resolver
+      ? new SecretLeakGuard(
+          options.secretLedgerKey ?? secretLedgerKeyFor(null),
+          resolver.principal.workspaceId,
+        )
+      : null;
+    this.secretResolver = resolver && this.leakGuard ? this.leakGuard.wrapResolver(resolver) : null;
     this.credentials = options.credentials ?? null;
     if (signal?.aborted) {
       this.cancel(signal.reason);
@@ -1208,6 +1365,30 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
   async waitForQuiescence(): Promise<void> {
     this.cancel(this.reason);
     await this.ensureDrain();
+  }
+
+  handOffRemoteOperations(): void {
+    // Running cancellation loops read this on their next custody request.
+    this.remoteHandOff = true;
+  }
+
+  /**
+   * Wait for a remote operation's foreground invocation, unless cancellation
+   * commits the operation to durable custody first (handOffRemoteOperations):
+   * then the invocation ends as cancelled and the provider wait finishes, or
+   * dies with its worker, on its own. Its result has no reader either way.
+   */
+  private async untilRemoteCustody<T>(
+    remoteExec: ActiveRemoteExec | null,
+    operation: Promise<T>,
+  ): Promise<T> {
+    if (!remoteExec) return await operation;
+    const outcome = await Promise.race([
+      operation.then((value) => ({ kind: "returned" as const, value })),
+      remoteExec.custodyCommitted.then(() => ({ kind: "custody" as const })),
+    ]);
+    if (outcome.kind === "custody") throw cancellationError(this.reason);
+    return outcome.value;
   }
 
   outstandingWriters(): ReturnType<NonNullable<TurnToolCancellationFence["outstandingWriters"]>> {
@@ -1426,21 +1607,26 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
 
       let initialNative: Awaited<ReturnType<FunctionToolInvoke>>;
       try {
-        initialNative = await runWithToolCallCorrelation(
-          correlationId,
-          async () =>
-            await withPendingCommandSupervision(pendingStart?.supervision, () =>
-              invokeExecNative(commandInput),
-            ),
-          {
-            onDurableOpIdMinted: (opId) => remoteExec?.noteMinted(opId),
-            onDurableOpOwnershipTransferStarted: (opId) => remoteExec?.startOwnershipTransfer(opId),
-            onDurableOpOwnershipTransferFailed: (opId) => remoteExec?.failOwnershipTransfer(opId),
-            onDurableOpOwnershipTransferred: (opId) =>
-              remoteExec?.releaseCancellationAuthority(opId),
-            onRemoteOperationNotDispatched: (opId) => remoteExec?.settleNotDispatched(opId),
-            onRemoteOperationTransportSelected: (transport) => remoteExec?.bindTransport(transport),
-          },
+        initialNative = await this.untilRemoteCustody(
+          remoteExec,
+          runWithToolCallCorrelation(
+            correlationId,
+            async () =>
+              await withPendingCommandSupervision(pendingStart?.supervision, () =>
+                invokeExecNative(commandInput),
+              ),
+            {
+              onDurableOpIdMinted: (opId) => remoteExec?.noteMinted(opId),
+              onDurableOpOwnershipTransferStarted: (opId) =>
+                remoteExec?.startOwnershipTransfer(opId),
+              onDurableOpOwnershipTransferFailed: (opId) => remoteExec?.failOwnershipTransfer(opId),
+              onDurableOpOwnershipTransferred: (opId) =>
+                remoteExec?.releaseCancellationAuthority(opId),
+              onRemoteOperationNotDispatched: (opId) => remoteExec?.settleNotDispatched(opId),
+              onRemoteOperationTransportSelected: (transport) =>
+                remoteExec?.bindTransport(transport),
+            },
+          ),
         );
       } catch (error) {
         remoteExec?.settleIfNeverMinted();
@@ -1841,6 +2027,19 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       useRemoteOpCancellation ? undefined : this.shellMarkerDirectory,
     );
     if (this.cancelled) throw cancellationError(this.reason);
+    // A git commit or push that would carry a value this sandbox received
+    // for a reference is refused before anything resolves or runs.
+    const guardRunner = this.leakGuard ? secretLeakGuardRunner(cancellationSession) : null;
+    if (this.leakGuard) {
+      const refusal = await this.leakGuard.check(
+        parsed.cmd,
+        guardRunner,
+        typeof parsed.workdir === "string" ? parsed.workdir : undefined,
+        this.observationCancellation.signal,
+      );
+      if (refusal !== null) return refusal;
+      if (this.cancelled) throw cancellationError(this.reason);
+    }
     // Secret references: managed sandboxes always parse the command in
     // POSIX sh (the wrapper below), so splice now; connected machines
     // splice in their own dialect at delivery. Resolution failures are
@@ -1861,6 +2060,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       if (isSecretReferenceError(error)) return error.toModelOutput();
       throw error;
     }
+    await this.leakGuard?.flush(secretLedgerWriter(cancellationSession));
     if (secret?.notes) reportProfileNotes(secret.notes);
     if (this.cancelled) throw cancellationError(this.reason);
     const commandText = secret?.text ?? parsed.cmd;
@@ -1918,22 +2118,27 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     const startedAt = performance.now();
     let output: Awaited<ReturnType<FunctionToolInvoke>>;
     try {
-      output = await runWithSecretCarry(secretCarry, () =>
-        runWithToolCallCorrelation(
-          correlationId,
-          async () =>
-            await withPendingCommandSupervision(pendingStart?.supervision, () =>
-              tool.invoke(runContext, cancellableInput, details),
-            ),
-          {
-            onDurableOpIdMinted: (opId) => remoteExec?.noteMinted(opId),
-            onDurableOpOwnershipTransferStarted: (opId) => remoteExec?.startOwnershipTransfer(opId),
-            onDurableOpOwnershipTransferFailed: (opId) => remoteExec?.failOwnershipTransfer(opId),
-            onDurableOpOwnershipTransferred: (opId) =>
-              remoteExec?.releaseCancellationAuthority(opId),
-            onRemoteOperationNotDispatched: (opId) => remoteExec?.settleNotDispatched(opId),
-            onRemoteOperationTransportSelected: (transport) => remoteExec?.bindTransport(transport),
-          },
+      output = await this.untilRemoteCustody(
+        remoteExec,
+        runWithSecretCarry(secretCarry, () =>
+          runWithToolCallCorrelation(
+            correlationId,
+            async () =>
+              await withPendingCommandSupervision(pendingStart?.supervision, () =>
+                tool.invoke(runContext, cancellableInput, details),
+              ),
+            {
+              onDurableOpIdMinted: (opId) => remoteExec?.noteMinted(opId),
+              onDurableOpOwnershipTransferStarted: (opId) =>
+                remoteExec?.startOwnershipTransfer(opId),
+              onDurableOpOwnershipTransferFailed: (opId) => remoteExec?.failOwnershipTransfer(opId),
+              onDurableOpOwnershipTransferred: (opId) =>
+                remoteExec?.releaseCancellationAuthority(opId),
+              onRemoteOperationNotDispatched: (opId) => remoteExec?.settleNotDispatched(opId),
+              onRemoteOperationTransportSelected: (transport) =>
+                remoteExec?.bindTransport(transport),
+            },
+          ),
         ),
       );
     } catch (error) {
@@ -2108,6 +2313,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
                 if (isSecretReferenceError(error)) return error.toModelOutput();
                 throw error;
               }
+              await this.leakGuard?.flush(secretLedgerWriter(cancellationSession));
               if (secretStdin) parsed.chars = secretStdin.text;
             }
             const cappedInput = parsed
@@ -2254,6 +2460,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
               if (isSecretReferenceError(error)) return error.toModelOutput();
               throw error;
             }
+            await this.leakGuard?.flush(secretLedgerWriter(cancellationSession));
             return await tool.invoke(runContext, resolvedInput ?? input, details);
           }),
       };
@@ -2451,9 +2658,11 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       // exposing its UUID; otherwise command_read cannot find it and the turn
       // finalizer waits forever for proof the observer cannot obtain. Adoption
       // retains the process holder/admission and does NOT prove physical exit.
+      const processGroupMarker = adoptableProcessGroupMarker(state.markerPath);
       await state.processSession.adoptRetainedProcessAsBackgroundCommand(
         state.sessionId,
         state.command,
+        processGroupMarker,
       );
       this.shellSessions.delete(state.sessionId);
     }
@@ -2492,6 +2701,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
         headers: false,
         writeFiles,
       });
+      await this.leakGuard?.flush(secretLedgerWriter(cancellationSession));
       return resolved === null ? operation : { ...(operation as object), diff: resolved };
     };
     const wrappedEditor: ApplyPatchEditor = {
@@ -2876,6 +3086,10 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     const settledPromise = new Promise<void>((resolve) => {
       resolveSettled = resolve;
     });
+    let resolveCustody!: () => void;
+    const custodyCommitted = new Promise<void>((resolve) => {
+      resolveCustody = resolve;
+    });
     let cancellation: Promise<void> | null = null;
     let cancellationRequest: Promise<void> | null = null;
     let abandonmentRequest: Promise<void> | null = null;
@@ -2893,6 +3107,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       ownershipTransferred: false,
       observation: null,
       settledPromise,
+      custodyCommitted,
       settle: () => {
         if (entry.settled) return;
         entry.settled = true;
@@ -2967,10 +3182,15 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
                   });
               }
               if (!abandonmentRequest && exactTransport.abandonExecCommand) {
-                abandonmentRequest = exactTransport
-                  .abandonExecCommand(opId)
+                abandonmentRequest = (
+                  this.remoteHandOff
+                    ? exactTransport.abandonExecCommand(opId, { consumerEnding: true })
+                    : exactTransport.abandonExecCommand(opId)
+                )
                   .then((committed) => {
-                    if (committed) entry.releaseCancellationAuthority(opId);
+                    if (!committed) return;
+                    entry.releaseCancellationAuthority(opId);
+                    resolveCustody();
                   })
                   .catch(() => undefined)
                   .finally(() => {
@@ -3322,6 +3542,13 @@ export type TurnToolCancellationControllerOptions = {
    * references through literally.
    */
   secretResolver?: SecretResolver | null;
+  /**
+   * Key for the secret leak guard's ledger (docs/secrets.md, "Keeping values
+   * out of commits"); derive it from a server secret with
+   * `secretLedgerKeyFor` so every worker reads the same sandbox ledger.
+   * Omitted, a key of this process is used.
+   */
+  secretLedgerKey?: SecretLedgerKey;
   /**
    * The attempt's credential profile: its variables are added to the
    * environment of every `exec_command` (including commands that keep

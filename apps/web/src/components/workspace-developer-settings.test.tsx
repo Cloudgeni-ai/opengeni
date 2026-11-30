@@ -461,12 +461,18 @@ describe("organization credential provider", () => {
     let stored = initial;
     const writes: Array<Record<string, unknown>> = [];
     const requestJson = mock(async (method: string, url: string, body?: unknown) => {
-      if (method === "GET" && url === `/v1/organizations/${organizationId}/overview`)
+      // The picker pages through every shared workspace without rosters.
+      if (
+        method === "GET" &&
+        url === `/v1/organizations/${organizationId}/overview?limit=200&memberLimit=0`
+      )
         return {
+          workspaceCount: 2,
           workspaces: [
             { id: design, name: "Design" },
             { id: sales, name: "Sales" },
           ],
+          nextCursor: null,
         };
       if (url !== path) throw new Error(`unexpected ${method} ${url}`);
       if (method === "GET") return { provider: stored };

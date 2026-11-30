@@ -12,6 +12,7 @@ import { Section } from "@opengeni/react/ui/section";
 import { UsageMeter } from "@opengeni/react/ui/usage-meter";
 import { formatMoneyMicros } from "@opengeni/react/app/lib/format";
 import { userErrorText } from "@opengeni/react/ui/api-error";
+import { planCheckoutReturnUrl } from "@opengeni/react/app/lib/credit-checkout";
 import {
   planDate,
   planSeats,
@@ -90,7 +91,8 @@ export function SubscriptionPlans({
         const result = await client.createSubscriptionCheckout({
           ...request,
           ...(code ? { promotionCode: code } : {}),
-          successUrl: returnUrl,
+          // Back on Billing, the app confirms the plan once it is active.
+          successUrl: planCheckoutReturnUrl(returnUrl, accountId, selection.target.key),
           cancelUrl: returnUrl,
         });
         if (live.current) window.location.assign(result.url);
@@ -145,7 +147,7 @@ export function SubscriptionPlans({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-xl font-semibold tracking-[-0.5px] text-fg">
+              <p className="text-xl font-semibold tracking-[-0.012em] text-fg">
                 {plan.label}
                 {current?.monthlyPriceMicros != null ? (
                   <span className="ml-3 text-sm font-normal text-fg-muted">
@@ -221,7 +223,7 @@ export function SubscriptionPlans({
                   {selected ? <MetaChip>Current</MetaChip> : null}
                 </div>
                 <div>
-                  <p className="text-xl font-semibold tracking-[-0.5px] text-fg">
+                  <p className="text-xl font-semibold tracking-[-0.012em] text-fg">
                     {item.monthlyPriceMicros === null
                       ? "Let's talk"
                       : formatMoneyMicros(item.monthlyPriceMicros, "usd")}

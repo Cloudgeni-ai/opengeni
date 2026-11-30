@@ -72,6 +72,10 @@ type Target = {
   /** A macOS window that is minimized or whose app is hidden: reading it
    * first brings it back on screen, behind the person's front window. */
   restorable: boolean;
+  /** A Windows window that is minimized: parked by Windows far off screen
+   * until restored. A packaged app (Calculator, Settings) leaves its old
+   * frame parked there while a launch shows it in a new one. */
+  parked: boolean;
 };
 type Frame = {
   targetId: string;
@@ -129,6 +133,11 @@ const UNTITLED_STRIP_MAX_SIDE = 100;
 /** How long a field check waits before reading a window again, when the
  * reading straight after the input does not show it yet. */
 const INPUT_REREAD_MS = 150;
+/** How long a click stays the point typing goes to (see typeAtClick). The
+ * window can change meanwhile by means this process never sees (the
+ * person, a device's own tools), and a click sent again at an old point
+ * could press whatever is there now. */
+const CLICKED_POINT_MS = 120_000;
 /** CUA's refusal of background typing when the window's focused element is
  * not a text input (see typeAtClick). */
 const NO_FOCUSED_TEXT_INPUT = "no_focused_text_input";
@@ -198,10 +207,11 @@ export class CuaComputerBackend implements ComputerBackend {
   /** Per window, the point of a click that was its latest action, in the
    * screenshot pixels of the frame the click used (with that frame's size):
    * where typing goes next when the window's content is not in its
-   * accessibility tree (see typeAtClick). Any other action forgets it. */
+   * accessibility tree (see typeAtClick). Any other action forgets it, and
+   * it lapses after CLICKED_POINT_MS. */
   private readonly clickedPoints = new Map<
     string,
-    { x: number; y: number; width: number; height: number }
+    { x: number; y: number; width: number; height: number; at: number }
   >();
   private tail: Promise<unknown> = Promise.resolve();
   private closing = false;
@@ -290,7 +300,11 @@ export class CuaComputerBackend implements ComputerBackend {
         options.parentPid ?? procParentPid,
         await runStepsStopsAtStaleTokens(runtime),
         options.launchWindowWaitMs ??
-          (platform === "macos" ? MACOS_LAUNCH_WINDOW_WAIT_MS : LAUNCH_WINDOW_WAIT_MS),
+          (platform === "macos"
+            ? MACOS_LAUNCH_WINDOW_WAIT_MS
+            : platform === "windows"
+              ? WINDOWS_LAUNCH_WINDOW_WAIT_MS
+              : LAUNCH_WINDOW_WAIT_MS),
         platform === "macos" ? (options.macWindows ?? null) : null,
         platform === "windows" ? (options.frontWindow ?? null) : null,
         platform === "macos" ? (options.personInput ?? null) : null,
@@ -459,9 +473,12 @@ export class CuaComputerBackend implements ComputerBackend {
     if (command.action.type === "launch")
       return this.dispatchLaunch(command, command.action.applicationId);
     return this.run(async () => {
-      // Only a click that is the window's latest action says where typing goes.
-      const clickedAt = this.clickedPoints.get(command.targetId);
+      // Only a recent click that is the window's latest action says where
+      // typing goes.
+      const clicked = this.clickedPoints.get(command.targetId);
       this.clickedPoints.delete(command.targetId);
+      const clickedAt =
+        clicked && Date.now() - clicked.at <= CLICKED_POINT_MS ? clicked : undefined;
       if (command.action.type === "batch")
         return await this.dispatchBatch(command, false, standIn, unconfirmed);
       if (command.action.type === "focus") return await this.dispatchFocus(command);
@@ -614,6 +631,7 @@ export class CuaComputerBackend implements ComputerBackend {
           y: Number(click.args.y),
           width: clickFrame.width,
           height: clickFrame.height,
+          at: Date.now(),
         });
       if (after?.target.id !== command.targetId) return after;
       const confirmed = await this.confirmInput(after, operations);
@@ -642,7 +660,7 @@ export class CuaComputerBackend implements ComputerBackend {
    * clicks the field again to focus it and makes this window its app's key
    * window before sending any key, so the keys reach this window only. The
    * refused attempt sent nothing. Only a click that was this window's latest
-   * action counts.
+   * action, within the last two minutes, counts.
    */
   private typeAtClick(
     command: ComputerBackendActionCommand,
@@ -1148,8 +1166,9 @@ export class CuaComputerBackend implements ComputerBackend {
       (window) =>
         // Another CUA worker's cursor overlay (another computer session, or
         // another agent on this desktop) spans the screen above every app. It
-        // is never a window a person or an agent works in.
-        window.app_name !== CUA_WORKER_APP &&
+        // is never a window a person or an agent works in, and CUA refuses to
+        // read or act on its own process.
+        !isCuaWorkerApp(window.app_name) &&
         // macOS keeps windows ordered out that no person ever sees, on no
         // Space at all: a headless browser's page windows (the browser from
         // browser_open among them), a closed popover kept for reuse.
@@ -1195,6 +1214,7 @@ export class CuaComputerBackend implements ComputerBackend {
         appName: window.app_name,
         onScreen,
         restorable,
+        parked: this.identity.platform === "windows" && parkedWindowsWindow(window),
         native: {
           id,
           targetGeneration: old?.native.targetGeneration ?? randomUUID(),
@@ -2707,20 +2727,35 @@ export class CuaComputerBackend implements ComputerBackend {
         this.identity.platform === "macos" && launched.pid !== null
           ? started + MACOS_LAUNCH_REOPEN_AFTER_MS
           : Number.POSITIVE_INFINITY;
+      // On Windows, a launch can find its app's windows before the one it
+      // shows: a packaged app's old frame parked off screen while minimized,
+      // or a frame of one that closed, kept a moment with nothing in it. Its
+      // own window follows shortly, so the launch waits for a window that is
+      // on screen and has something to read, and falls back to a parked one
+      // that does only when none comes.
+      const windows = this.identity.platform === "windows";
+      let parkedReading: ComputerBackendObservation | null = null;
       for (let attempt = 0; ; attempt++) {
         const current = launched;
         const found = await this.run(async () => {
-          const windows = await this.launchedWindows(current, command.targetId);
-          for (const windowTarget of windows) {
+          const candidates = await this.launchedWindows(current, command.targetId);
+          let parked: ComputerBackendObservation | null = null;
+          for (const windowTarget of candidates) {
             const reading = await this.observeTarget(windowTarget).catch(() => null);
-            if (reading) return { windows: windows.length, reading };
+            if (!reading) continue;
+            if (!windows) return { windows: candidates.length, reading, parked };
+            if (reading.roots.length === 0) continue;
+            if (!this.targetsById.get(windowTarget)?.parked)
+              return { windows: candidates.length, reading, parked };
+            parked ??= reading;
           }
-          return { windows: windows.length, reading: null };
+          return { windows: candidates.length, reading: null, parked };
         });
         if (found.reading) return found.reading;
-        // A window that exists but cannot be read will not become readable by
-        // waiting for it.
-        if (found.windows > 0) break;
+        parkedReading = found.parked ?? parkedReading;
+        // Elsewhere, a window that exists but cannot be read will not become
+        // readable by waiting for it.
+        if (found.windows > 0 && !windows) break;
         const now = performance.now();
         const remaining = deadline - now;
         if (remaining <= 0 || this.closing) break;
@@ -2740,7 +2775,7 @@ export class CuaComputerBackend implements ComputerBackend {
       // No window of the app: the action's own target is not the app's (it
       // would have been found), so observing it would pass another app's
       // window off as the launched one.
-      return null;
+      return parkedReading;
     } catch {
       return null;
     }
@@ -2775,9 +2810,14 @@ export class CuaComputerBackend implements ComputerBackend {
       .filter((target) => ownsWindow(target.processId))
       .map((target) => target.id);
     const found = new Set([...reported, ...owned]);
+    // A window parked off screen comes after every one that is shown.
+    const shownFirst = [...found].sort(
+      (left, right) =>
+        Number(this.targetsById.get(left)!.parked) - Number(this.targetsById.get(right)!.parked),
+    );
     const candidates = found.has(preferred)
-      ? [preferred, ...[...found].filter((id) => id !== preferred)]
-      : [...found];
+      ? [preferred, ...shownFirst.filter((id) => id !== preferred)]
+      : shownFirst;
     const inner = (id: string) => this.sheetHosts(this.targetsById.get(id)!).length > 0;
     return [...candidates.filter((id) => !inner(id)), ...candidates.filter((id) => inner(id))];
   }
@@ -3091,6 +3131,22 @@ function checkedState(node: InteractionSemanticNodeValue): boolean | "mixed" | u
 /** The app name CUA's worker process lists its own overlay windows under. */
 const CUA_WORKER_APP = "cua-driver";
 
+/** Whether a listed window belongs to a CUA worker. Windows lists apps by
+ * their executable's file name, "cua-driver.exe". */
+function isCuaWorkerApp(appName: string | null | undefined): boolean {
+  return appName?.replace(/\.exe$/i, "").toLowerCase() === CUA_WORKER_APP;
+}
+
+/** Windows parks a minimized window near (-32000, -32000); newer CUA also
+ * reports it as not on screen. */
+const WINDOWS_PARKED_COORDINATE = -30_000;
+function parkedWindowsWindow(window: ListedWindow): boolean {
+  return (
+    window.is_on_screen === false ||
+    (window.bounds.x <= WINDOWS_PARKED_COORDINATE && window.bounds.y <= WINDOWS_PARKED_COORDINATE)
+  );
+}
+
 /** A Linux process's parent from /proc, or null when it cannot be read. */
 function procParentPid(pid: number): number | null {
   try {
@@ -3113,6 +3169,9 @@ const MACOS_LAUNCH_WINDOW_WAIT_MS = 6_000;
 /** How long a launched macOS app may show no window before it is reopened. */
 const MACOS_LAUNCH_REOPEN_AFTER_MS = 2_000;
 const LAUNCH_WINDOW_WAIT_MS = 1_000;
+/** A packaged Windows app shows its window through a separate frame host,
+ * seconds after the launch on a busy machine. */
+const WINDOWS_LAUNCH_WINDOW_WAIT_MS = 5_000;
 const LAUNCH_WINDOW_FAST_POLL_MS = 250;
 const LAUNCH_WINDOW_SLOW_POLL_MS = 500;
 

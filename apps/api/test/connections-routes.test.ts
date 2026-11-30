@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { ConnectionMetadata } from "@opengeni/contracts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mcpAccountRouteId, type McpCapabilityProbeInput } from "@opengeni/core";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
@@ -306,6 +307,9 @@ type FakeAuthorizationServer = {
   tokenRequests: URLSearchParams[];
   tokenRequestAuthHeaders: Array<string | null>;
   registrations: Record<string, unknown>[];
+  authorizeRequests: URLSearchParams[];
+  /** The provider deletes every client it registered so far. */
+  forgetRegisteredClients: () => void;
   close: () => void;
 };
 
@@ -322,12 +326,16 @@ function startFakeAuthorizationServer(
     tokenError?: string;
     tokenResponseStalls?: boolean;
     onTokenRequest?: (body: URLSearchParams) => void | Promise<void>;
+    /** Answer /authorize like Supabase: unknown client_id is HTTP 422. */
+    authorizeKnownClientsOnly?: boolean;
   } = {},
 ): FakeAuthorizationServer {
   const tokenRequests: URLSearchParams[] = [];
   const tokenRequestAuthHeaders: Array<string | null> = [];
   const registrations: Record<string, unknown>[] = [];
   const issuerRootRequests: string[] = [];
+  const authorizeRequests: URLSearchParams[] = [];
+  const forgotten = new Set<string>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -337,6 +345,14 @@ function startFakeAuthorizationServer(
       if (url.pathname === "/") {
         issuerRootRequests.push(url.toString());
         return new Response("human documentation", { status: 200 });
+      }
+      if (url.pathname === "/authorize" && options.authorizeKnownClientsOnly) {
+        authorizeRequests.push(url.searchParams);
+        const clientId = url.searchParams.get("client_id") ?? "";
+        const registered = Number(clientId.split("/registered-client/")[1] ?? "0");
+        return registered >= 1 && registered <= registrations.length && !forgotten.has(clientId)
+          ? new Response(null, { status: 303, headers: { location: `${origin}/consent` } })
+          : Response.json({ message: "Unrecognized client_id" }, { status: 422 });
       }
       if (url.pathname === "/.well-known/oauth-protected-resource") {
         return Response.json({
@@ -423,6 +439,11 @@ function startFakeAuthorizationServer(
     tokenRequests,
     tokenRequestAuthHeaders,
     registrations,
+    authorizeRequests,
+    forgetRegisteredClients: () => {
+      for (let index = 1; index <= registrations.length; index += 1)
+        forgotten.add(`http://127.0.0.1:${server.port}/registered-client/${index}`);
+    },
     close: () => server.stop(true),
   };
 }
@@ -994,7 +1015,11 @@ describe("connections routes", () => {
       expect(attempt.ownership).toBe(ownership);
       expect(attempt.nextAction).toEqual({
         type: "credentials",
-        fields: [{ name: "key", label: "API key", required: true, secret: true }],
+        fields: [
+          { name: "key", label: "API key", required: true, secret: true },
+          // The optional name is not a requested secret.
+          { name: "connection-label", label: "Name (optional)", required: false, secret: false },
+        ],
       });
       expect(await (await begin()).json()).toEqual(attempt);
       expect(await (await api.request(`${base}/${attempt.id}`, { headers })).json()).toEqual(
@@ -1610,6 +1635,100 @@ describe("connections routes", () => {
     expect(((await revoked.json()) as { connection: { status: string } }).connection.status).toBe(
       "revoked",
     );
+  });
+
+  test("a connection's name is set on create and renamed on its own without a new version", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const writer = {
+      authorization: await bearer(workspace, "subject-a", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    const base = `/v1/workspaces/${workspace.workspaceId}/connections`;
+    const create = async (label?: string) => {
+      const response = await app().request(base, {
+        method: "POST",
+        headers: writer,
+        body: JSON.stringify({
+          providerDomain: "mcp.example.com",
+          kind: "api_key",
+          ownership: "personal",
+          credential: { headers: { authorization: `Bearer ${randomUUID()}` } },
+          metadata: { mcpUrl: "https://mcp.example.com/mcp" },
+          ...(label === undefined ? {} : { label }),
+        }),
+      });
+      expect(response.status).toBe(201);
+      return ((await response.json()) as { connection: ConnectionMetadata }).connection;
+    };
+    const rename = (id: string, body: Record<string, unknown>, headers = writer) =>
+      app().request(`${base}/${id}`, { method: "PATCH", headers, body: JSON.stringify(body) });
+
+    const named = await create("  Team\ninbox ");
+    expect(named.label).toBe("Team inbox");
+    const unnamed = await create();
+    expect(unnamed.label).toBeUndefined();
+    expect((await create("   ")).label).toBeUndefined();
+
+    const renamed = await rename(unnamed.id, {
+      label: "Read-only key",
+      expectedVersion: unnamed.version,
+    });
+    expect(renamed.status).toBe(200);
+    const renamedBody = ((await renamed.json()) as { connection: ConnectionMetadata }).connection;
+    expect(renamedBody.label).toBe("Read-only key");
+    // Display only: the credential's version (and authority) stay as they were.
+    expect(renamedBody.version).toBe(unnamed.version);
+    const [authority] = await shared!.admin<{ authority_generation: string }[]>`
+      select authority_generation::text from connections where id = ${unnamed.id}::uuid`;
+    expect(authority?.authority_generation).toBe("1");
+    const listed = (await (await app().request(base, { headers: writer })).json()) as {
+      connections: ConnectionMetadata[];
+    };
+    expect(listed.connections.find((connection) => connection.id === unnamed.id)?.label).toBe(
+      "Read-only key",
+    );
+
+    // null removes the name.
+    const cleared = await rename(unnamed.id, { label: null });
+    expect(cleared.status).toBe(200);
+    expect(
+      ((await cleared.json()) as { connection: ConnectionMetadata }).connection.label,
+    ).toBeUndefined();
+
+    // A rename never rides along with another change.
+    expect(
+      (await rename(named.id, { label: "Other", metadata: { mcpUrl: "https://x.example.com" } }))
+        .status,
+    ).toBe(422);
+    // Too long is refused, not cut silently.
+    expect((await rename(named.id, { label: "x".repeat(81) })).status).toBe(400);
+    // A stale version is refused; a missing connection is not found.
+    expect(
+      (await rename(named.id, { label: "Other", expectedVersion: named.version + 5 })).status,
+    ).toBe(409);
+    expect((await rename(randomUUID(), { label: "Other" })).status).toBe(404);
+    // Another person's own connection is not theirs to name.
+    const other = {
+      authorization: await bearer(workspace, "subject-b", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    expect((await rename(named.id, { label: "Mine now" }, other)).status).toBe(404);
+    // Reading needs no more than before; renaming needs connections:write.
+    const reader = {
+      authorization: await bearer(workspace, "subject-a", ["connections:read"]),
+      "content-type": "application/json",
+    };
+    expect((await rename(named.id, { label: "Other" }, reader)).status).toBe(403);
+    const [stored] = await shared!.admin<{ label: string | null }[]>`
+      select label from connections where id = ${named.id}::uuid`;
+    expect(stored?.label).toBe("Team inbox");
   });
 
   test("Gateway creates converge and disconnect revokes every legacy active duplicate", async () => {
@@ -3280,6 +3399,13 @@ describe("connections routes", () => {
         required: true,
         secret: true,
       });
+      // A key doesn't say which account it is, so the person may name it.
+      expect(manual.nextAction.fields).toContainEqual({
+        name: "connection-label",
+        label: "Name (optional)",
+        required: false,
+        secret: false,
+      });
       const manualInput = {
         expectedRevision: manual.revision,
         idempotencyKey: randomUUID(),
@@ -3288,6 +3414,7 @@ describe("connections routes", () => {
           values: {
             mcpUrl: "https://mcp.fixture.invalid/tools",
             token: "synthetic-bearer-never-echoed",
+            "connection-label": "  Team inbox ",
           },
         },
       };
@@ -3303,6 +3430,7 @@ describe("connections routes", () => {
       expect(manualResult.state).toBe("complete");
       expect(manualResult.credentialsCommitted).toBe(true);
       expect(manualResult.integrationInstalled).toBe(false);
+      expect(manualResult.account.label).toBe("Team inbox");
       expect(JSON.stringify(manualResult)).not.toContain("synthetic-bearer-never-echoed");
       const replayedManual = await submitManual();
       expect(replayedManual.status).toBe(200);
@@ -3327,6 +3455,12 @@ describe("connections routes", () => {
       });
       expect(reconnectManual.status).toBe(200);
       const manualAgain = await reconnectManual.json();
+      expect(manualAgain.nextAction.fields).toContainEqual({
+        name: "connection-label",
+        label: "Name (optional, keeps the current one)",
+        required: false,
+        secret: false,
+      });
       for (const url of [
         "http://mcp.fixture.invalid/tools",
         "https://secret@mcp.fixture.invalid/tools",
@@ -3352,7 +3486,11 @@ describe("connections routes", () => {
           idempotencyKey: randomUUID(),
           action: {
             type: "credentials",
-            values: { mcpUrl: "https://mcp.fixture.invalid/tools", token: "synthetic-new-token" },
+            values: {
+              mcpUrl: "https://mcp.fixture.invalid/tools",
+              token: "synthetic-new-token",
+              "connection-label": " ",
+            },
           },
         }),
       });
@@ -3360,6 +3498,8 @@ describe("connections routes", () => {
       const replacedManual = await replaceManual.json();
       expect(replacedManual.account.id).toBe(manualResult.account.id);
       expect(replacedManual.account.version).toBeGreaterThan(manualResult.account.version);
+      // Replacing the key with the name left blank keeps the name.
+      expect(replacedManual.account.label).toBe("Team inbox");
     } finally {
       as.close();
       await mcp.close();
@@ -4683,6 +4823,166 @@ describe("connections routes", () => {
     }
   });
 
+  test.each([
+    {
+      name: "an allow-list refusal",
+      status: 400,
+      contentType: "application/json",
+      body: {
+        error: "invalid_redirect_uri",
+        error_description: `Redirect URI 'https://api.opengeni.test/v1/integrations/oauth/callback' is not allowed.\n${"x".repeat(400)}`,
+      },
+      expected: {
+        httpStatus: 422,
+        code: "validation_failed",
+        retryable: false,
+        providerRefusal: "app_not_allowed",
+        providerError: "invalid_redirect_uri",
+        message: "only accepts sign-ins from apps it has approved",
+      },
+    },
+    {
+      name: "a provider that admits only registered apps",
+      status: 403,
+      contentType: "application/problem+json",
+      body: { error: "access_denied", error_description: "Registration is closed." },
+      expected: {
+        httpStatus: 422,
+        code: "validation_failed",
+        retryable: false,
+        providerRefusal: "app_registration_required",
+        providerError: "access_denied",
+        message: "doesn't let apps register themselves",
+      },
+    },
+    {
+      name: "a provider outage",
+      status: 503,
+      contentType: "application/json",
+      body: { error: "temporarily_unavailable" },
+      expected: {
+        httpStatus: 502,
+        code: "upstream_unavailable",
+        retryable: true,
+        providerRefusal: "provider_unavailable",
+        providerError: "temporarily_unavailable",
+        message: "Try again later",
+      },
+    },
+    {
+      name: "a rate limit",
+      status: 429,
+      contentType: "application/json",
+      body: { error: "slow_down" },
+      expected: {
+        httpStatus: 429,
+        code: "upstream_unavailable",
+        retryable: true,
+        providerRefusal: "provider_unavailable",
+        providerError: "slow_down",
+        message: "Try again later",
+      },
+    },
+    {
+      name: "an outage reported with a 403",
+      status: 403,
+      contentType: "application/json",
+      body: { error: "server_error" },
+      expected: {
+        httpStatus: 502,
+        code: "upstream_unavailable",
+        retryable: true,
+        providerRefusal: "provider_unavailable",
+        providerError: "server_error",
+        message: "Try again later",
+      },
+    },
+  ])("oauth start passes on the provider's reason for $name at registration", async (scenario) => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const source = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        const origin = `http://127.0.0.1:${source.port}`;
+        if (url.pathname === "/mcp") {
+          return new Response("", {
+            status: 401,
+            headers: { "www-authenticate": `Bearer resource_metadata="${origin}/prm"` },
+          });
+        }
+        if (url.pathname === "/prm") {
+          return Response.json({
+            resource: `${origin}/mcp`,
+            authorization_servers: [`${origin}/as`],
+          });
+        }
+        if (url.pathname === "/.well-known/oauth-authorization-server/as") {
+          return Response.json({
+            issuer: `${origin}/as`,
+            authorization_endpoint: `${origin}/authorize`,
+            token_endpoint: `${origin}/token`,
+            registration_endpoint: `${origin}/register`,
+            code_challenge_methods_supported: ["S256"],
+            token_endpoint_auth_methods_supported: ["none"],
+          });
+        }
+        if (url.pathname === "/register") {
+          return new Response(JSON.stringify(scenario.body), {
+            status: scenario.status,
+            headers: { "content-type": scenario.contentType },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    try {
+      const response = await app({ environment: "test" }).request(
+        `/v1/workspaces/${workspace.workspaceId}/connections/oauth/start`,
+        {
+          method: "POST",
+          headers: {
+            authorization: await bearer(workspace, "subject-a", ["connections:write"]),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            providerDomain: "dcr-refused.example.com",
+            mcpUrl: `http://127.0.0.1:${source.port}/mcp`,
+          }),
+        },
+      );
+      const body = (await response.json()) as {
+        error: {
+          code: string;
+          message: string;
+          retryable: boolean;
+          details?: Record<string, string>;
+        };
+      };
+      const { expected } = scenario;
+      expect(response.status).toBe(expected.httpStatus);
+      expect(body.error).toMatchObject({ code: expected.code, retryable: expected.retryable });
+      expect(body.error.details).toMatchObject({
+        oauthStage: "client_registration",
+        providerRefusal: expected.providerRefusal,
+        providerError: expected.providerError,
+      });
+      expect(body.error.message).toContain(expected.message);
+      expect(body.error.message).toContain(expected.providerError);
+      expect(body.error.message).not.toContain(".).");
+      const description = body.error.details?.providerErrorDescription;
+      if (description !== undefined) {
+        expect(description).not.toContain("\n");
+        expect(Array.from(description).length).toBeLessThanOrEqual(300);
+      }
+      if (expected.providerError === "invalid_redirect_uri")
+        expect(description).toStartWith("Redirect URI 'https://api.opengeni.test/");
+    } finally {
+      source.stop(true);
+    }
+  });
+
   test.each(["personal", "workspace"] as const)(
     "Slack MCP uses configured operator credentials with %s ownership",
     async (ownership) => {
@@ -4878,6 +5178,65 @@ describe("connections routes", () => {
       expect(as.tokenRequests[0]!.has("client_secret")).toBe(false);
       expect(as.tokenRequestAuthHeaders[0]).toBeNull();
       expect(as.tokenRequests[0]!.get("resource")).toBe("urn:test:mcp");
+    } finally {
+      mcp.close();
+      as.close();
+    }
+  });
+
+  test("oauth start registers again when the provider forgot its stored DCR client", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const issuer = "https://forgetful-issuer.example.test";
+    const as = startFakeAuthorizationServer({
+      issuer,
+      clientIdMetadataDocumentSupported: false,
+      dcr: true,
+      scopesSupported: ["read"],
+      authorizeKnownClientsOnly: true,
+    });
+    const mcp = startTestMcpServer({
+      requiredAuthorization: "Bearer mcp-access-token",
+      unauthorizedAuthenticateHeader: `Bearer resource_metadata="${as.url}/.well-known/oauth-protected-resource", scope="read"`,
+    });
+    const start = async () => {
+      const response = await app().request(
+        `/v1/workspaces/${workspace.workspaceId}/connections/oauth/start`,
+        {
+          method: "POST",
+          headers: {
+            authorization: await bearer(workspace, "subject-a", ["connections:write"]),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ providerDomain: "forgetful.example.com", mcpUrl: mcp.url }),
+        },
+      );
+      const text = await response.clone().text();
+      expect(response.status, text).toBe(200);
+      const body = (await response.json()) as { authorizationUrl: string };
+      return new URL(body.authorizationUrl).searchParams.get("client_id");
+    };
+    try {
+      expect(await start()).toBe(`${as.url}/registered-client/1`);
+      // A client the provider still knows is reused, not registered again.
+      expect(await start()).toBe(`${as.url}/registered-client/1`);
+      expect(as.registrations).toHaveLength(1);
+      expect(as.authorizeRequests.map((request) => request.get("client_id"))).toEqual([
+        `${as.url}/registered-client/1`,
+      ]);
+
+      as.forgetRegisteredClients();
+      expect(await start()).toBe(`${as.url}/registered-client/2`);
+      expect(as.registrations).toHaveLength(2);
+      const stored = await loadIntegrationOAuthClient(
+        client.db,
+        settings,
+        new URL(issuer).toString(),
+      );
+      expect(stored?.clientId).toBe(`${as.url}/registered-client/2`);
+      // The new client is the one reused next time.
+      expect(await start()).toBe(`${as.url}/registered-client/2`);
+      expect(as.registrations).toHaveLength(2);
     } finally {
       mcp.close();
       as.close();

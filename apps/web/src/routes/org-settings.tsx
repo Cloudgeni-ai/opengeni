@@ -19,7 +19,10 @@ import {
   useOptionalOrganizationDirectory,
 } from "@/components/organization/organization-directory";
 import { useOrganizationNavigation } from "@/components/organization/organization-nav";
-import { OrganizationPeoplePage } from "@/components/organization/people-page";
+import {
+  OrganizationPeoplePage,
+  type ConsoleRolesView,
+} from "@/components/organization/people-page";
 import { OrganizationSecurityPage } from "@/components/organization/security-page";
 import { OrganizationWorkspacesPage } from "@/components/organization/workspaces-page";
 import { OrganizationIntegrationsSection } from "@/components/organization-integrations-section";
@@ -36,6 +39,7 @@ import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { orgLabel } from "@opengeni/react/app/lib/org";
 import {
   canInviteOrganizationRole,
@@ -58,6 +62,8 @@ import {
   deleteOrganizationWorkspaceWithReconciliation,
 } from "@opengeni/react/app/lib/workspace-deletion";
 import type { OrganizationMembershipRole } from "@opengeni/react/app/types";
+import { useConsoleMemberRoles } from "@/lib/console-access";
+import { useOrgAgentsFlag } from "@/lib/organization-agents";
 
 const CheckoutCreditsCelebration = lazy(async () => {
   const module =
@@ -168,6 +174,7 @@ export function OrgSettingsRoute({
   workspace?: string | undefined;
 }) {
   const context = useAppContext();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const navigate = useNavigate();
   const client = context.client;
   const activeWorkspace =
@@ -227,7 +234,7 @@ export function OrgSettingsRoute({
   // funnel event. The Stripe return is a full page load, so the event waits for
   // the analytics module instead of the not-yet-installed observer shim.
   useEffect(() => {
-    if (!checkout) return;
+    if (!checkout || !showPurchasePrompts) return;
     if (takeCheckoutReturn(checkout)) {
       void import("@/lib/analytics")
         .then(({ captureAnalyticsEvent }) =>
@@ -253,9 +260,11 @@ export function OrgSettingsRoute({
       search: requestedSection ? { section: requestedSection } : {},
       replace: true,
     });
-  }, [checkout, checkoutSession, navigate, requestedSection, workspaceId]);
+  }, [checkout, checkoutSession, navigate, requestedSection, showPurchasePrompts, workspaceId]);
   // Kept past the URL cleanup above, which drops the session id right away.
-  const [celebratedCheckout] = useState(() => checkoutSession ?? null);
+  const [celebratedCheckout] = useState(() =>
+    showPurchasePrompts ? (checkoutSession ?? null) : null,
+  );
 
   const createWorkspace = useCallback(
     async (name: string, operationId: string): Promise<string | null> => {
@@ -385,6 +394,22 @@ export function OrgSettingsRoute({
     (actorRole === "owner" || actorRole === "admin");
   const connectorPage =
     integrationsAdministrator && connectors !== undefined && connectors.kind !== "list";
+  // People shows a small "Console: Viewer" label for members with a Console role.
+  // Console roles exist only where Console agents are on for the organization.
+  const peopleConsoleRoles = section === "people" && integrationsAdministrator;
+  const orgAgentsOn = useOrgAgentsFlag(client, peopleConsoleRoles ? accountId || null : null);
+  const memberRoles = useConsoleMemberRoles(
+    client,
+    accountId || null,
+    peopleConsoleRoles && orgAgentsOn === true,
+  );
+  const appConsoleRoles = useMemo<ConsoleRolesView | undefined>(
+    () =>
+      memberRoles.data && orgAgentsOn === true
+        ? { mode: "app", roles: memberRoles.data.roles }
+        : undefined,
+    [memberRoles.data, orgAgentsOn],
+  );
   // Models is for owners and admins, account administrators (a key or service
   // with account:admin) and signed-in members; anyone else gets a plain refusal.
   const modelsRefused = requestedSection === "models" && !visibleSections.has("models");
@@ -463,6 +488,7 @@ export function OrgSettingsRoute({
               invitation={invitation}
               view={organizationView === "invite" ? "invite" : undefined}
               canManageBilling={canManageBilling}
+              consoleRoles={appConsoleRoles}
             />
           ) : null}
 
@@ -741,6 +767,7 @@ function OrganizationSettingsFrame({
   children: ReactNode;
 }) {
   const directory = useOptionalOrganizationDirectory();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const nav = useOrganizationNavigation(workspaceId);
   const organizationLabel = directory?.overview.value?.organization.name ?? fallbackLabel;
   let actions: ReactNode = null;
@@ -770,11 +797,13 @@ function OrganizationSettingsFrame({
           description={
             hideDescription
               ? undefined
-              : organizationSettingsDescription(
-                  section,
-                  organizationLabel,
-                  directory?.canAdminister ?? true,
-                )
+              : section === "billing" && !showPurchasePrompts
+                ? "Your plan, credit balance and workspace budgets."
+                : organizationSettingsDescription(
+                    section,
+                    organizationLabel,
+                    directory?.canAdminister ?? true,
+                  )
           }
           actions={actions}
         />

@@ -78,6 +78,10 @@ export type AppContextValue = {
   /** Creates or joins the one server-side prepare request for the bootstrapped bearer. */
   preparePendingSlackLink: (workspaceId: string) => Promise<SlackUserLinkAccessRequest | null>;
   clearSlackLinkContinuation: () => void;
+  /** The workspace whose Slack link just completed; kept until the link flow is cleared. */
+  slackLinkLinkedWorkspaceId?: string | null | undefined;
+  /** Ends the link flow as linked, keeping that outcome visible across access revalidation. */
+  completeSlackLinkContinuation?: ((workspaceId: string) => void) | undefined;
   accessKeyVersion: number;
   keyAuthRequired: boolean;
   model: string;
@@ -90,6 +94,10 @@ export type AppContextValue = {
   setLatencyMode: Dispatch<SetStateAction<LatencyMode>>;
   inspectorOpen: boolean;
   setInspectorOpen: Dispatch<SetStateAction<boolean>>;
+  /** Something new appeared in the closed workspace panel (a change, a pull
+   *  request or an artifact); the header toggle shows a small dot. */
+  inspectorHint?: boolean | undefined;
+  setInspectorHint?: Dispatch<SetStateAction<boolean>> | undefined;
   session: Session | null;
   setSession: Dispatch<SetStateAction<Session | null>>;
   /** Browser-only ownership of list/point-read channel projections. */
@@ -240,7 +248,12 @@ export type AppContextValue = {
     workspaceId: string,
     repository: PersonalGitHubRepositoryCatalogItem,
   ) => Promise<void>;
-  refreshWorkspaceMcpServers: (workspaceId: string, signal?: AbortSignal) => Promise<void>;
+  /** Re-read the workspace's tools; `reuseRecent` (a first load) may take a read a moment old. */
+  refreshWorkspaceMcpServers: (
+    workspaceId: string,
+    signal?: AbortSignal,
+    options?: { reuseRecent?: boolean | undefined },
+  ) => Promise<void>;
   startGitHubAppManifestFlow: (workspaceId: string) => Promise<void>;
   /** Resolves true when the unlink succeeded; failures self-toast and resolve false. */
   disconnectGitHubInstallation: (workspaceId: string, installationId: number) => Promise<boolean>;

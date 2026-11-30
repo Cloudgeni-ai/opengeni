@@ -1368,10 +1368,6 @@ export async function grantDeferredRuntimeAccess(
     GRANT EXECUTE ON FUNCTION opengeni_private.end_agent_call_rings_v1(uuid)
       TO ${grantee};
     GRANT EXECUTE ON FUNCTION
-      opengeni_private.session_content_garbage_candidates_v1(integer),
-      opengeni_private.collect_session_content_garbage_v1(uuid, uuid, integer)
-      TO ${grantee};
-    GRANT EXECUTE ON FUNCTION
       opengeni_private.cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)
       TO ${grantee};
   `);
@@ -1509,6 +1505,8 @@ export type RestrictedRuntimeTestDatabase = {
   ownerUrl: string;
   /** Superuser pool on the same database with `search_path` set to the schema. */
   admin: postgres.Sql;
+  /** Superuser URL for the same database (e.g. for a child process); set `search_path` to `schema`. */
+  adminUrl: string;
   /** Name of the NOSUPERUSER NOBYPASSRLS migration owner. */
   ownerRole: string;
   release: () => Promise<void>;
@@ -1554,6 +1552,7 @@ export async function acquireRestrictedRuntimeTestDatabase(
       appUrl: appUrl.toString(),
       ownerUrl: owner.ownerUrl,
       admin: pool,
+      adminUrl: owner.adminUrl,
       ownerRole: owner.ownerRole,
       release: async () => {
         await pool.end().catch(() => undefined);

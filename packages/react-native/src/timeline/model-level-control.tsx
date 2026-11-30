@@ -13,12 +13,14 @@ import {
   Animated,
   PanResponder,
   Text,
+  useWindowDimensions,
   View,
   type AccessibilityActionEvent,
   type LayoutChangeEvent,
 } from "react-native";
-import { Icon } from "./icon";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { Icon, useTextScale } from "./icon";
+import { fontStyle, useNativeTimelineTheme, useTextLayoutKey } from "./theme";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    The composer's level control, native. The web control's behaviour on
@@ -73,6 +75,11 @@ let holdHintSeen = false;
 
 function rubber(distance: number, limit: number) {
   return (limit * distance) / (limit + Math.abs(distance));
+}
+
+/** Every level's name has been measured (an item can lay out before the one before it). */
+function measuredAll(widths: readonly number[], count: number): boolean {
+  return widths.length === count && Array.from(widths).every((width) => width > 0);
 }
 
 function spring(value: Animated.Value, toValue: number, reduce: boolean) {
@@ -154,6 +161,8 @@ function LevelStrip(props: {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const reduce = useReduceMotion();
+  // The level marks sit beside the level's name and grow with it.
+  const scaled = useTextScale();
   const { view } = props;
   const count = view.levels.length;
   const custom = view.index < 0;
@@ -162,6 +171,10 @@ function LevelStrip(props: {
   const atEnd = index === count - 1;
 
   const [widths, setWidths] = useState<number[]>([]);
+  // The latest measured widths, read by layout callbacks before a re-render.
+  const widthsNow = useRef<number[]>([]);
+  // The level the reel shows; a different level slides, anything else jumps.
+  const shownIndex = useRef<number | null>(null);
   const x = useRef(new Animated.Value(0)).current;
   const windowWidth = useRef(new Animated.Value(0)).current;
   const charge = useRef(new Animated.Value(0)).current;
@@ -202,10 +215,14 @@ function LevelStrip(props: {
   };
 
   const offsetOf = (list: number[], i: number) => list.slice(0, i).reduce((sum, w) => sum + w, 0);
-  const measured = widths.length === count && widths.every((w) => w > 0);
+  const measured = measuredAll(widths, count);
 
+  // Choosing another level slides the reel to it. Measuring (the first
+  // layout, a text-size change) places it at once in onItemLayout instead,
+  // so the name never grows in after the strip has drawn.
   useEffect(() => {
-    if (!measured) return;
+    if (!measured || shownIndex.current === index) return;
+    shownIndex.current = index;
     spring(x, -offsetOf(widths, index), reduce);
     spring(windowWidth, widths[index] ?? 0, reduce);
   }, [index, measured, widths, reduce, x, windowWidth]);
@@ -353,17 +370,26 @@ function LevelStrip(props: {
 
   const onItemLayout = (i: number) => (event: LayoutChangeEvent) => {
     const width = Math.round(event.nativeEvent.layout.width);
-    setWidths((current) => {
-      if (current[i] === width) return current;
-      const next = [...current];
-      next[i] = width;
-      return next.slice(0, count);
-    });
+    const next = widthsNow.current.slice(0, count);
+    if (next[i] === width) return;
+    next[i] = width;
+    widthsNow.current = next;
+    if (measuredAll(next, count)) {
+      // Set before the re-render that binds the reel to these values, so its
+      // first measured frame already shows the current name at its width.
+      const at = live.current.index;
+      x.setValue(-offsetOf(next, at));
+      windowWidth.setValue(next[at] ?? 0);
+      shownIndex.current = at;
+    }
+    setWidths(next);
   };
 
   const current = view.levels[index]!.level.label;
+  // Off the levels the value is the chat's own model and effort, read as two
+  // phrases. The role stays adjustable: swiping still moves it onto a level.
   const valueText = custom
-    ? t("modelLevelPicker.outsideLevels", { label: view.customLabel })
+    ? view.customParts.join(", ")
     : view.ultrafast
       ? t("modelLevelPicker.levelWithUltrafast", { label: current })
       : current;
@@ -389,6 +415,14 @@ function LevelStrip(props: {
 
   const charged = view.ultrafast;
   const text = { ...fontStyle(theme, 500), fontSize: theme.size.sm, lineHeight: 18 };
+  // The level reel shows one line of `text`, whose line height grows with the
+  // system text size.
+  const { fontScale } = useWindowDimensions();
+  const reelHeight = Math.ceil(18 * (fontScale > 0 ? fontScale : 1));
+  // At accessibility sizes the control has its own line (see the composer),
+  // so it may take the line's width, and a label off the levels wraps between
+  // its whole parts instead of mid-label at a fixed width.
+  const wrapping = useTextLayoutKey() === "accessibility";
   const tint = (alpha: number) => withAlpha(c.charge, alpha);
 
   return (
@@ -414,7 +448,7 @@ function LevelStrip(props: {
         borderColor: charged ? tint(0.45) : "transparent",
         backgroundColor: charged ? tint(0.1) : "transparent",
         opacity: props.disabled ? 0.5 : 1,
-        flexShrink: 0,
+        ...(wrapping ? { flexShrink: 1, maxWidth: "100%" } : { flexShrink: 0 }),
       }}
     >
       <Animated.View
@@ -430,43 +464,89 @@ function LevelStrip(props: {
           opacity: charge.interpolate({ inputRange: [0, 0.15, 1], outputRange: [0, 0.5, 1] }),
         }}
       />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-        {view.levels.map((state, i) => {
-          const active = !custom && i === index;
-          return (
-            <Animated.View
-              key={state.level.id}
-              style={{
-                height: 4,
-                borderRadius: 2,
-                width: active
-                  ? charge.interpolate({ inputRange: [0, 1], outputRange: [11, 18] })
-                  : 4,
-                backgroundColor: active ? (charged ? c.charge : c.fg) : c["fg-subtle"],
-                opacity: active ? 1 : 0.5,
-              }}
-            />
-          );
-        })}
-      </View>
-      {custom ? (
-        <Text numberOfLines={1} style={{ ...text, color: c["fg-muted"], maxWidth: 140 }}>
+      {/* The marks place the chat among its levels. Off the levels, or with
+          one level, there is nothing to place: a lone grey mark read as a
+          stray dot. */}
+      {custom || view.levels.length < 2 ? null : (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: scaled(3) }}>
+          {view.levels.map((state, i) => {
+            const active = !custom && i === index;
+            return (
+              <Animated.View
+                key={state.level.id}
+                testID={`model-level-mark-${i}`}
+                style={{
+                  height: scaled(4),
+                  borderRadius: scaled(2),
+                  width: active
+                    ? charge.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [scaled(11), scaled(18)],
+                      })
+                    : scaled(4),
+                  backgroundColor: active ? (charged ? c.charge : c.fg) : c["fg-subtle"],
+                  opacity: active ? 1 : 0.5,
+                }}
+              />
+            );
+          })}
+        </View>
+      )}
+      {custom && wrapping ? (
+        // Each part whole on a line when they don't fit side by side, with no
+        // separator to strand at a line's start.
+        <View
+          testID="model-level-custom-parts"
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            columnGap: scaled(8),
+            flexShrink: 1,
+            minWidth: 0,
+          }}
+        >
+          {view.customParts.map((part) => (
+            <Text key={part} style={{ ...text, color: c["fg-muted"] }}>
+              {part}
+            </Text>
+          ))}
+        </View>
+      ) : custom ? (
+        <LabelText style={{ ...text, color: c["fg-muted"], maxWidth: 140 }}>
           {view.customLabel}
-        </Text>
+        </LabelText>
       ) : (
         <Animated.View
+          testID="model-level-reel"
           style={{
-            height: 18,
+            height: reelHeight,
             overflow: "hidden",
+            flexDirection: "row",
             width: measured ? windowWidth : undefined,
           }}
         >
+          {measured ? null : (
+            // Until every name is measured, the current one holds the reel's
+            // place at its own width: the first frame already shows it, at
+            // the size it keeps.
+            <Text
+              numberOfLines={1}
+              testID="model-level-placeholder"
+              style={{ ...text, color: c.fg, paddingHorizontal: 2 }}
+            >
+              {current}
+            </Text>
+          )}
           <Animated.View
+            // Out of flow from the start, so the names measure at their own
+            // widths and never widen the strip.
+            pointerEvents="none"
             style={{
               flexDirection: "row",
-              position: measured ? "absolute" : "relative",
+              position: "absolute",
               left: 0,
               top: 0,
+              opacity: measured ? 1 : 0,
               transform: [{ translateX: x }],
             }}
           >
@@ -506,23 +586,44 @@ function LevelStrip(props: {
       ) : null}
       {charged ? (
         <View style={{ flexDirection: "row" }} testID="model-level-ultrafast">
-          <Icon name="zap" size={13} color={c.charge} fill={c.charge} />
+          <Icon scaleWithText name="zap" size={13} color={c.charge} fill={c.charge} />
           <View style={{ marginLeft: -6 }}>
-            <Icon name="zap" size={13} color={c.charge} fill={c.charge} />
+            <Icon scaleWithText name="zap" size={13} color={c.charge} fill={c.charge} />
           </View>
         </View>
       ) : null}
       {note ? (
-        <Text
-          accessibilityLiveRegion="polite"
+        // A short-lived hint floats above the strip, so it never widens the
+        // toolbar row into the send button.
+        <View
+          pointerEvents="none"
+          testID="model-level-note"
           style={{
-            ...fontStyle(theme, 500),
-            fontSize: theme.size.xs,
-            color: note.tone === "charge" ? c.charge : c["fg-muted"],
+            position: "absolute",
+            bottom: "100%",
+            left: 0,
+            marginBottom: 4,
+            maxWidth: 260,
+            zIndex: 1,
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: c.border,
+            backgroundColor: c.bg,
           }}
         >
-          {note.text}
-        </Text>
+          <Text
+            accessibilityLiveRegion="polite"
+            style={{
+              ...fontStyle(theme, 500),
+              fontSize: theme.size.xs,
+              color: note.tone === "charge" ? c.charge : c["fg-muted"],
+            }}
+          >
+            {note.text}
+          </Text>
+        </View>
       ) : null}
       <Animated.View
         pointerEvents="none"

@@ -36,7 +36,6 @@ const legacyBrowserUnusedMethods = [
   "getLatestEventResult",
   "getLatestStartedTurn",
   // Shared Insights methods are adopted by the separately owned Insights UI.
-  "getWorkspaceInsightsUsage",
   "getOrganizationInsightsUsage",
   // The overloaded Insights call-list API predates this boundary too. Erasing
   // type signatures must not mistake its overloads for runtime consumers.
@@ -132,6 +131,23 @@ const integrationMethods = [
   "querySiteSql",
   "resetSiteSql",
   "runSiteSqlQuery",
+  // App data sync management for hosts and scripts; agents use the
+  // app_sync_* tools and Apps read status through the Site runtime.
+  "createAppSync",
+  "deleteAppSync",
+  "getAppSyncOptInReview",
+  "getAppSyncStatus",
+  "listAppSyncs",
+  "runAppSync",
+  "setAppSyncOptIn",
+  "updateAppSync",
+  // App webhook management for hosts and scripts; agents use the
+  // app_webhook_* tools. Apps notify through the Site runtime (site.notify).
+  "createAppWebhook",
+  "deleteAppWebhook",
+  "listAppWebhooks",
+  "notifyFromApp",
+  "updateAppWebhook",
   // The workspace default limit profile for published Sites, for hosts and
   // admin scripts; the web console sets limits per Site.
   "getSiteLimitProfile",
@@ -142,14 +158,20 @@ const integrationMethods = [
   "listOfficeWorkbooks",
 ];
 
-// The native app exchanges its sign-in code, signs out and manages its push
-// device through the public client. The web app only starts the authorization.
+// The native app exchanges its sign-in code, signs out and manages push and
+// AI processing consent through the public client. The web app only starts the
+// authorization (and approves a relayed one); Excel creates and polls its relay.
 const nativeAppMethods = [
   "answerAgentCall",
+  "createNativeAppRelay",
   "declineAgentCall",
   "exchangeNativeAppCode",
+  "getAiProcessingConsent",
+  "grantAiProcessingConsent",
+  "withdrawAiProcessingConsent",
   "getAgentCall",
   "getNativePushDevice",
+  "pollNativeAppRelay",
   "registerNativePushDevice",
   "signOutNativeApp",
   "unregisterNativePushDevice",
@@ -158,6 +180,10 @@ const nativeAppMethods = [
 // A product embedding Opengeni states, from its backend as the person, which
 // of their phones it rings for agent calls; no Opengeni browser surface uses it.
 const embeddingProductMethods = ["getAgentCallHostPhones", "setAgentCallHostPhones"];
+
+// App server code runs with logs are read by the app's chat agent
+// (`app_server_runs`) and SDK consumers; the console shows only the status line.
+const appServerRunMethods = ["listAppServerRuns"];
 
 // #3470 retired the preference editor and learning/onboarding hooks, not their
 // public SDK contracts. Preserve these existing browser methods for old bundles
@@ -228,6 +254,10 @@ const retiredLegacyAgentScreenMethods = [
 // person's links is offered to the agent and SDK callers, not a web screen yet.
 const chatShareLinkMethods = ["getSharedSession", "listSessionShareLinks"];
 
+// A chat's Linked items: agents add them with a tool and API callers with the
+// SDK; the web panel only lists and removes them.
+const sessionLinkApiMethods = ["addSessionLink"];
+
 // #6256 deleted the unreachable web components that called these (the Atlassian
 // source dialog, schedule Slack posting and sandbox artifact download). The
 // public SDK methods stay for existing callers.
@@ -278,6 +308,12 @@ async function readBrowserProductionSources(): Promise<string> {
 }
 
 describe("browser client runtime surface", () => {
+  test("session model defaults are on the public integration client, not the browser client", () => {
+    const options = { baseUrl: "https://api.example.test" };
+    expect(new OpenGeniClient(options).setSessionModelSettings).toBeFunction();
+    expect(new OpenGeniBrowserClient(options)).not.toHaveProperty("setSessionModelSettings");
+  });
+
   test.each(["getOrganizationApiKey", "updateOrganizationApiKey"] as const)(
     "keeps %s on all non-browser public clients but out of the browser client",
     (methodName) => {
@@ -309,6 +345,7 @@ describe("browser client runtime surface", () => {
         ...integrationMethods,
         ...nativeAppMethods,
         ...embeddingProductMethods,
+        ...appServerRunMethods,
         ...retiredSettingsMethods,
         ...retiredGoogleDriveNativeMethods,
         ...pendingModelAccountMethods,
@@ -317,6 +354,7 @@ describe("browser client runtime surface", () => {
         ...alwaysAvailableAgentSlackMethods,
         ...retiredLegacyAgentScreenMethods,
         ...chatShareLinkMethods,
+        ...sessionLinkApiMethods,
         ...retiredDeadWebComponentMethods,
       ].sort(),
     );

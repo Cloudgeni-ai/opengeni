@@ -2553,7 +2553,7 @@ describe("deriveMachineChip", () => {
       }),
     ).toEqual({
       state: "offline",
-      label: "Sleeping · saved 5m ago",
+      label: "Sleeping · saved 5\u00a0min ago",
       asOf: "2026-07-08T12:00:00.000Z",
     });
   });
@@ -2580,7 +2580,7 @@ describe("deriveMachineChip", () => {
     });
     expect(chip).toEqual({
       state: "offline",
-      label: "Sleeping · saved 5m ago",
+      label: "Sleeping · saved 5\u00a0min ago",
       asOf: "2026-07-08T12:00:00.000Z",
     });
   });
@@ -2593,7 +2593,7 @@ describe("deriveMachineChip", () => {
     });
     expect(chip.state).toBe("offline");
     expect(chip.asOf).toBe("2026-07-08T12:00:00.000Z");
-    expect(chip.label).toBe("Sleeping · saved 5m ago");
+    expect(chip.label).toBe("Sleeping · saved 5\u00a0min ago");
   });
 
   test("self-hosted offline is honest offline even if warm was requested", () => {

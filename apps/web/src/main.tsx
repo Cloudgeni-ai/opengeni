@@ -2,11 +2,16 @@
 import "./lib/content-security-boot";
 import "./lib/crypto-random-uuid";
 // Must evaluate before ./App creates the router from the current URL.
+import { iosAppContext } from "./lib/ios-app-context-boot";
 import "./lib/signup-attribution-boot";
+import "./lib/checkout-return-boot";
 import "./lib/console-host-boot";
+import "./lib/simplified-interface-landing-boot";
 // Backs the shared session UI with this app's router and API helpers.
 import "./app-host";
 import { AppearanceProvider } from "@opengeni/react/app/lib/appearance";
+import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
+import { SimplifiedInterfaceProvider } from "@opengeni/react/app/lib/simplified-interface";
 import { markClassicScrollbars } from "@opengeni/react/scrollbars";
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -29,12 +34,14 @@ import { retainIdentityLinkContinuation } from "./lib/identity-link-continuation
 import { setAnalyticsConsentDecisionSender } from "@opengeni/react/app/lib/analytics-consent";
 import { recordErrorToasts } from "@opengeni/react/app/lib/recent-errors";
 import { installFeedbackTrail } from "@opengeni/react/app/lib/feedback-trail";
+import { reportCaughtExceptionToAnalytics } from "./lib/caught-exception-analytics";
 import { ANALYTICS_CONSENT_PATH } from "@opengeni/contracts/analytics-consent-report";
 import {
   availableSessionStorage,
   currentViteBuildId,
   installVitePreloadRecovery,
 } from "./lib/vite-preload-recovery";
+import { SimplifiedInterfaceChrome } from "./components/simplified-interface-chrome";
 import "./styles.css";
 import { toast } from "sonner";
 
@@ -100,11 +107,24 @@ if (reportClientSignals) {
 }
 
 function renderApp() {
-  createRoot(document.getElementById("root")!).render(
+  createRoot(document.getElementById("root")!, {
+    // Boundaries keep their own fallback; this only adds the consented,
+    // scrubbed PostHog report (see lib/analytics.ts) to React's default log.
+    onCaughtError: (error, errorInfo) => {
+      console.error(error, errorInfo.componentStack);
+      reportCaughtExceptionToAnalytics(error, "react_boundary");
+    },
+  }).render(
     <React.StrictMode>
-      <AppearanceProvider>
-        <App />
-      </AppearanceProvider>
+      <PurchasePresentationProvider showPurchasePrompts={!iosAppContext}>
+        <SimplifiedInterfaceProvider>
+          <AppearanceProvider>
+            <SimplifiedInterfaceChrome>
+              <App />
+            </SimplifiedInterfaceChrome>
+          </AppearanceProvider>
+        </SimplifiedInterfaceProvider>
+      </PurchasePresentationProvider>
     </React.StrictMode>,
   );
 }

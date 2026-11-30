@@ -1,5 +1,597 @@
 # @opengeni/react-native
 
+## 6.43.0
+
+### Minor Changes
+
+- a72b937: A call's elapsed time no longer restarts when a minimized call is expanded again. The call screen counted from when it mounted, and minimizing unmounts it (on iOS and Android), so every expand started again at 0:00; a reconnect restarted it too. `useNativeRealtimeCall` now returns `connectedAt`, the moment voice first went live (when the system call is reported connected), and the time counts from there. The on-call pill from `NativeAgentCallProvider` shows the same running time, and `useNativeCallDuration(call)` with `formatNativeCallDuration` gives a host's own call indicator the same time.
+- 0411761: Minimizing a call from `NativeAgentCallProvider` on iOS always shows the screen underneath again. The full-screen call surface was a React Native `Modal`, a native presentation that competes with the app navigator's own modal screens: started while a native modal screen was up (such as a chat opened as a `fullScreenModal`), it could not present until that screen closed, and a minimize while that late presentation was still pending dismissed nothing, so the presentation then landed with no content and left a blank screen over the whole app. On iOS the surface is now a layer in the window instead (react-native-screens' `FullWindowOverlay`), mounted above every presented screen when it opens, so it also shows over modal screens right away, and minimizing slides it away and unmounts it. Android keeps the `Modal`, a dialog window of its own that never had this problem. `react-native-screens` (4 or later) is now a peer dependency.
+- 41949e8: `OpenGeniReactNativeProvider` takes `toolRows="static"`, the same option as `OpenGeniProvider` on the web: every tool-call row in the native timeline (and in `OpenGeniNativeSessionView`) stays a single line that never opens, except a row that shows a failure or one that opens on its result. The default, `"expandable"`, is unchanged. `@opengeni/react/timeline-model` now exports the shared rule, `isStaticToolRow`, and the `ToolRows` type.
+
+### Patch Changes
+
+- d0c547d: Android in-app calls start voice about 0.7 seconds sooner. The call no longer waits for the system to move its audio to the loudspeaker before voice setup begins; the route settles while the connection is set up, before any voice audio plays.
+- a5caeaa: Relative time labels are exact and follow one rule everywhere.
+
+  - Under a minute reads "Just now"; then whole minutes, whole hours, and
+    calendar days in the viewer's time zone ("Yesterday", "3 days ago",
+    "Tomorrow", "In 5 days") up to 6 days. From a week away the label is the
+    date ("14 Aug", or "3 Jan 2027" in another year). Labels never round to
+    weeks, months or years, so 13 days no longer reads "1 week ago" and 59 days
+    no longer reads "1 month ago". The tooltip still shows the exact time.
+  - The compact labels in chat rows, the timeline and machine cards ("now",
+    "7m", "3h", "2d", then the date) share the same rule, and no longer show
+    seconds. The native timeline age, the native inbox, the machine chip,
+    machine "updated" times, secret expiry and the web app's sign-in age and
+    invitation expiry do too.
+  - New `relativeTimeSpan` (and `RelativeTimeSpan`, `RELATIVE_DAYS_LIMIT`) gives
+    the unit and count a relative label shows, and `@opengeni/react/time-format`
+    exports the pure time formatters without React. `formatNativeRelativeTime`
+    takes an optional `text` for the date's month names; `relativeSeconds` is no
+    longer shown.
+  - Removed the unused `time.weeksAgo`, `time.inWeeks`, `time.monthsAgo`,
+    `time.inMonths`, `time.yearsAgo`, `time.inYears` and `lib.format.seconds`
+    messages, and the inbox and machine "ago" messages the shared formatter
+    replaces. `machineCard.updatedSampledagoAgo` is now `machineCard.updatedWhen`.
+
+- 91833aa: An approval card on the native session screen is now as tall as its review. Its rows scroll only when the card would not fit between the chat header and the composer (keyboard included), and its title and buttons stay in view. Before, the rows were capped by a share of the window height, so a five-row card scrolled even when the chat above it was empty. A floating `SessionComposer` is now never taller than its container, and content passed as `above` gives up height first.
+- 36c63f0: A turn read back from history keeps its collapsed work row ("Worked for …") in the native timeline. Its steps are read only when the row is opened, so until then the turn holds just its startup phases, and the rule that hides startup once the reply has output hid the whole row. Steps not read yet now count as work the reader can open, as on web; opening the row reads them and fills in the summary.
+
+  The chevrons, icons and icon spacers of work rows, tool rows, notes, agent rows and landmark pills now grow with the system text size, through one shared helper, so at the largest text sizes a row's chevron keeps its proportion to the label. `NativeToolRenderer`'s note now says that a renderer decides during the row's render: returning an element whose component draws nothing leaves an empty row instead of the shared one.
+
+- 27f1ee2: With `toolRows="static"`, `OpenGeniNativeSessionView` now opens a completed command that exited non-zero, so its error stays readable, and applies the setting to rows its `renderTool` callback draws. On the web and native alike, a failed custom row passed `expandable={false}` has no error body to show, so it now stays a static line too, even when its line is cut off.
+- 214dec3: Meetings can be imported from a text transcript: `POST /v1/workspaces/:workspaceId/recordings/import-transcript` (`ImportRecordingTranscriptRequest`, and `importRecordingTranscript` on `OpenGeniRecordingsClient`) makes a ready meeting with no audio, its speakers named as given, and the same built-in notes a recorded meeting gets. Its transcript version has `providerId: "import"` and `model: "text"` (`recordingTranscriptImported`); transcribing it again answers 409 `no_audio`. The web and phone meeting pages show "Imported transcript" where the model's name would be, and no player, audio notice or Transcribe again for it.
+- 0442824: Make the native UI hold up at the largest accessibility text sizes. Small glyphs next to text (session rows, work groups, landmarks, cards, inbox, model picker, meetings and composer chips) now scale with the system font scale through a new `scaleWithText` prop on `Icon` and `AgentIcon`. Meaningful one-line labels use the new `LabelText`, which wraps instead of truncating once the font scale reaches `ACCESSIBILITY_FONT_SCALE`. At those sizes the composer's model pill moves to its own line above the toolbar and shows its whole name. Controls with fixed heights now use minimum heights, and small controls get at least a 44 pt touch target through `touchTargetSlop`. The default text size looks the same as before.
+- 53967dd: Fix the remaining layout problems at the largest accessibility text sizes in the native chat.
+
+  - Model level control: the level marks scale with the text, the current level's name is
+    drawn on the first frame instead of appearing once every name has been measured, and the
+    "hold for" hint floats above the strip so it no longer widens the toolbar into the send
+    button on a narrow phone.
+  - Work group header: at accessibility sizes the status, facets and failure summary wrap as
+    one sentence instead of shrinking the failure to dots, and the open group's header scrolls
+    away instead of staying pinned over the conversation. The live-mark and rolling-activity
+    boxes grow with the text, so their glyphs are no longer clipped.
+  - Work rows: when a row's title wraps at accessibility sizes, its chevron and icon sit on the
+    title's first line instead of centring beside the second, and the rolling activity ticker
+    keeps its one line (truncated) instead of wrapping into its one-line frame.
+  - A number keeps the unit or word after it on its line: message interpolation turns the space
+    right after a numeric value into a no-break space, so "40 s" or "3 files" never wraps between
+    the number and its unit, in English and in host translations. Tests that match such text
+    exactly should expect the no-break space (U+00A0) or normalise whitespace.
+  - Text whose layout flips between a row and wrapped lines remounts when the text size crosses
+    into or out of the accessibility sizes, so a live text-size change no longer leaves a stale
+    layout until reload.
+  - Reply prose sets its line-break strategy explicitly on both platforms: words break between
+    words, never hyphenated, and are split only when one word alone is wider than the line.
+  - A failed or cancelled work row puts its chip (and media) under the title at accessibility
+    sizes, so the title keeps the row's width instead of wrapping one letter per line.
+  - Dragging on the pinned work header copy or on the jump-button lane scrolls the conversation,
+    as dragging the content beneath would, instead of being taken as a tap on the header.
+  - The composer field never takes more than a third of the window, so at accessibility sizes it
+    scrolls sooner instead of filling most of a small phone. Ordinary text sizes are unchanged.
+  - A model off the levels wraps between its whole name and effort at accessibility sizes, with no
+    stray separator, and a screen reader reads it as "name, effort". `ModelLevelsView` gains
+    `customParts`; the unused `modelLevelPicker.outsideLevels` message is removed.
+  - A message's footer (copy, host actions, time) wraps inside its column instead of pushing the
+    time past the screen's edge.
+  - On iOS a composer that mounts while the keyboard is already up lifts above it at once, instead
+    of leaving Send under the keyboard until the keyboard's next event.
+
+- efef8f1: The composer works at the largest accessibility text sizes. Its toolbar buttons (attach, dictate and any host `ToolbarButton`) have a whole 44 pt touch target around the same 36 pt circle, instead of a 36 pt button whose slop overlapped its neighbour's. On iOS an empty field now takes the lines its placeholder wraps to, so the whole prompt shows at large text sizes instead of its first line; at the default size a one-line placeholder keeps the field one line tall.
+- 2e7f085: A message spoken in a realtime voice call now shows "Voice request" (or "Voice handoff" when a call ends) with the audio icon in the shared web and React Native timelines, with the context the call sent behind a closed "Context sent to agent" disclosure. Before, only the Opengeni web app drew it, so products embedding `MessageTimeline` showed spoken messages as if they were typed. The marker sits outside the message text, so a custom `renderMessageText` keeps it. The new `messageTimeline.voiceContextSent` key translates the disclosure label.
+- 43e27d6: A skill row shows the skill's title whenever the timeline already holds it. A reference read (`paths` without `SKILL.md`) and a running read used to show the skill's folder name instead, so one skill could read as two. They now take the title from that skill's `SKILL.md` read elsewhere in the timeline, and a reference read also names the file it opened ("Working safely · site-plan.md"). `@opengeni/react/timeline-model` exports the shared `knownSkillTitles`.
+- Updated dependencies [a014445]
+- Updated dependencies [bc56bf0]
+- Updated dependencies [c115159]
+- Updated dependencies [a014445]
+- Updated dependencies [240a57e]
+- Updated dependencies [c6b17d6]
+- Updated dependencies [661c6c0]
+- Updated dependencies [78525b5]
+- Updated dependencies [2d054b6]
+- Updated dependencies [a5caeaa]
+- Updated dependencies [f4898c1]
+- Updated dependencies [8f3f365]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [27f1ee2]
+- Updated dependencies [41949e8]
+- Updated dependencies [279c829]
+- Updated dependencies [6f063e3]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [b72bfbe]
+- Updated dependencies [214dec3]
+- Updated dependencies [53967dd]
+- Updated dependencies [2e7f085]
+- Updated dependencies [3b59865]
+- Updated dependencies [a85a7d4]
+- Updated dependencies [a85a7d4]
+- Updated dependencies [991baf0]
+- Updated dependencies [d00f60c]
+- Updated dependencies [43e27d6]
+- Updated dependencies [047fd2a]
+- Updated dependencies [510af3b]
+  - @opengeni/react@6.43.0
+  - @opengeni/contracts@6.43.0
+  - @opengeni/sdk@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- Updated dependencies [801b167]
+  - @opengeni/react@6.42.1
+  - @opengeni/contracts@6.42.1
+  - @opengeni/sdk@6.42.1
+
+## 6.42.0
+
+### Minor Changes
+
+- 1363da9: `NativeAgentCallProvider` takes `beforeCall`, and `MeetingRecorderProvider` takes `beforeCapture`: each is awaited before a call, a recording or an audio import starts, and false starts nothing (an import then fails with an `AudioImportError` whose reason is `declined`, which `showAudioImportError` doesn't show). Apps use them to ask for the person's permission first, such as sharing with AI providers.
+
+### Patch Changes
+
+- d345405: A resolved approval notice no longer says "You responded to this approval." when no decision was recorded for it, for example when the turn moved on, was cancelled, replaced by a Steer or failed before it was answered. It now reads "Not answered." with no check mark, and reads as answered if an answer is recorded later. Answers match the question they were given for: its approval id, its turn and its MCP question round, the same way the server keys them (older decisions without a turn or round match the latest open question with that id). A question asked again while its first notice still waits (a worker restart) takes its answer on both notices, and answering an older notice no longer ends a newer one that still asks more. Older requests without an approvals list still read as answered once a decision for their turn, and for their approval id when they carry one, is recorded.
+
+  New export from `@opengeni/react/timeline-model`: `noticeApprovalAnswered(item)`, true for a resolved approval notice with a recorded answer.
+
+- 230b9c0: Keep the Android chat composer docked at the bottom when reopening a chat after leaving with the keyboard open.
+- 1363da9: `MessageTimeline` follows the surrounding `PurchasePresentationProvider` from `@opengeni/react`: an app that hides purchase prompts gets chat failures and credit stops that say what is missing without offering to buy it.
+- 76c072c: Use neutral funding and credit-refusal wording for iOS, without changing model availability or billing.
+- 1feaf67: Android recording and dictation start again in release builds with R8 optimization. The recorder's start options were an Expo `Record`, which Expo converts by Kotlin reflection, and that conversion fails in optimized builds, so every start was rejected before the microphone opened. The options are now read from the plain object.
+- Updated dependencies [826dcce]
+- Updated dependencies [d345405]
+- Updated dependencies [81c930e]
+- Updated dependencies [d8d2b46]
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [e66f170]
+- Updated dependencies [f1d319d]
+- Updated dependencies [cd461f0]
+- Updated dependencies [962c6d7]
+- Updated dependencies [27ba8d2]
+- Updated dependencies [31e2564]
+- Updated dependencies [76c072c]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [3ace70b]
+- Updated dependencies [1363da9]
+- Updated dependencies [b7064b0]
+- Updated dependencies [826dcce]
+- Updated dependencies [d8d2b46]
+- Updated dependencies [ebca2a8]
+- Updated dependencies [df9d061]
+  - @opengeni/react@6.42.0
+  - @opengeni/contracts@6.42.0
+  - @opengeni/sdk@6.42.0
+
+## 6.41.0
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+- Updated dependencies [dd6dd0b]
+  - @opengeni/contracts@6.41.0
+  - @opengeni/sdk@6.41.0
+  - @opengeni/react@6.41.0
+
+## 6.40.0
+
+### Patch Changes
+
+- 71fd8b6: Long chat messages in the native app render formatted again, like on the web: bold,
+  lists, links, math and inline `opengeni-html` / `opengeni-site` previews, instead of
+  raw text pages. A long message is cut where markdown-it starts a top-level block
+  (display math counted as one block), so each chunk parses to the same blocks as in the
+  whole message (apart from rare inputs where the math pass's simpler fence rule
+  disagrees with markdown-it). Each chunk is math-normalized and parsed on its own (at
+  most 8,192 characters per parse) and mounted one chunk-sized slice per frame. A visual
+  too long to share a chunk goes to the preview renderer whole; other code blocks longer
+  than one chunk show as pages. While a message streams, only its last blocks are parsed
+  again. Messages over 65,536 characters, and a single text block too long for one
+  chunk, still show as selectable plain-text pages.
+
+  Math in chat Markdown (web and native) finds display blocks in linear time: many
+  unclosed `$$` or `\[` openers no longer make the math pass quadratic. Output is
+  unchanged.
+
+- Updated dependencies [2a4f625]
+- Updated dependencies [71fd8b6]
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+- Updated dependencies [2a4f625]
+- Updated dependencies [2a4f625]
+  - @opengeni/react@6.40.0
+  - @opengeni/contracts@6.40.0
+  - @opengeni/sdk@6.40.0
+
+## 6.39.0
+
+### Patch Changes
+
+- Updated dependencies [e4598af]
+- Updated dependencies [e4598af]
+- Updated dependencies [6b4d423]
+- Updated dependencies [9012657]
+- Updated dependencies [7b76136]
+- Updated dependencies [d6f3b77]
+- Updated dependencies [fb71d94]
+- Updated dependencies [b8a49e1]
+  - @opengeni/contracts@6.39.0
+  - @opengeni/sdk@6.39.0
+  - @opengeni/react@6.39.0
+
+## 6.38.0
+
+### Patch Changes
+
+- Updated dependencies [de3d320]
+- Updated dependencies [f1289fa]
+- Updated dependencies [2148132]
+- Updated dependencies [f9b646c]
+- Updated dependencies [c498f66]
+- Updated dependencies [5b2cd0d]
+- Updated dependencies [b193d0c]
+- Updated dependencies [bfe5398]
+- Updated dependencies [fe66f1c]
+- Updated dependencies [4abb2b9]
+- Updated dependencies [c05ba68]
+- Updated dependencies [b76dd79]
+- Updated dependencies [47f4951]
+- Updated dependencies [4122dc5]
+- Updated dependencies [b902e4e]
+  - @opengeni/react@6.38.0
+  - @opengeni/contracts@6.38.0
+  - @opengeni/sdk@6.38.0
+
+## 6.37.3
+
+### Patch Changes
+
+- Updated dependencies [556abe5]
+- Updated dependencies [d12b623]
+- Updated dependencies [d12b623]
+  - @opengeni/contracts@6.37.3
+  - @opengeni/react@6.37.3
+  - @opengeni/sdk@6.37.3
+
+## 6.37.2
+
+### Patch Changes
+
+- Updated dependencies [3fc742f]
+- Updated dependencies [c78d62c]
+  - @opengeni/react@6.37.2
+  - @opengeni/contracts@6.37.2
+  - @opengeni/sdk@6.37.2
+
+## 6.37.1
+
+### Patch Changes
+
+- Updated dependencies [601f949]
+- Updated dependencies [a102af1]
+  - @opengeni/react@6.37.1
+  - @opengeni/contracts@6.37.1
+  - @opengeni/sdk@6.37.1
+
+## 6.37.0
+
+### Patch Changes
+
+- Updated dependencies [c778f4a]
+- Updated dependencies [9eee30c]
+- Updated dependencies [a2ad192]
+- Updated dependencies [36f5f96]
+- Updated dependencies [cf218c3]
+- Updated dependencies [daaaaae]
+- Updated dependencies [ee17f5d]
+- Updated dependencies [9f7efdb]
+- Updated dependencies [a0b9135]
+  - @opengeni/sdk@6.37.0
+  - @opengeni/contracts@6.37.0
+  - @opengeni/react@6.37.0
+
+## 6.36.0
+
+### Patch Changes
+
+- 1ecd2d1: When an agent asks for the same connection more than once, only the newest card stays a full card. Earlier copies from the same turn leave the timeline, Connected Machine requests included; copies from earlier turns are marked `AuthNeededItem.askedAgainLater`, which now applies to every connection card, and the stock chat and `AuthNeededRow` show them as one line. Cards with inputs are never folded.
+- b1abd39: The sidebar is edited in place: drag rows to reorder (or drop an app from the Sessions list), **+** on a group adds an app, and row menus rename, set an icon, set how many apps a list shows, and remove. A project app's menu has **Add to sidebar**. Apps, links and groups take an optional `icon` from a curated set of lucide names (`SIDEBAR_ITEM_ICONS`); outside links without one show the site's icon through `GET /v1/workspaces/:workspaceId/sidebar-layout/link-icon` (`client.getSidebarLinkIcon`). The phone app shows item icons and site icons, and leaves out hidden built-in entries (Automations in the side menu; Artifacts, Meetings or Inbox in the tab bar). Layouts gain `options` (the `options` change): `sessionsShowApps`, `hiddenNavEntries` and `settingsMore`, set as the workspace default or per person; unset keeps today's behaviour. While a deploy rolls out, a write from an older API replica can drop saved `options`; set them again afterwards. Recent apps now count opens and the last 90 days of edits (read through a new index on app versions by author), and no longer come back empty: the read ran without the person's identity, so row-level security hid every open.
+- Updated dependencies [f2c07c2]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [53320fa]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [8ace4d4]
+- Updated dependencies [27832fd]
+- Updated dependencies [23e52db]
+- Updated dependencies [27832fd]
+- Updated dependencies [7b90e00]
+- Updated dependencies [27832fd]
+- Updated dependencies [59235cb]
+- Updated dependencies [b1abd39]
+- Updated dependencies [837e58f]
+- Updated dependencies [e765d11]
+- Updated dependencies [e3a0a3d]
+- Updated dependencies [4e1a07f]
+- Updated dependencies [86bef5d]
+- Updated dependencies [55539f1]
+- Updated dependencies [1ecd2d1]
+- Updated dependencies [66fc51d]
+- Updated dependencies [db606a9]
+- Updated dependencies [27832fd]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [b1abd39]
+- Updated dependencies [837e58f]
+- Updated dependencies [188cef1]
+- Updated dependencies [267e190]
+- Updated dependencies [837e58f]
+- Updated dependencies [b7b28cf]
+- Updated dependencies [fa84236]
+- Updated dependencies [92fb3ca]
+- Updated dependencies [684587a]
+  - @opengeni/react@6.36.0
+  - @opengeni/contracts@6.36.0
+  - @opengeni/sdk@6.36.0
+
+## 6.35.0
+
+### Patch Changes
+
+- Updated dependencies [5fe41ba]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [fa938cd]
+- Updated dependencies [74f4771]
+- Updated dependencies [e7eb28c]
+- Updated dependencies [5c3c4e6]
+- Updated dependencies [8bf1ec2]
+  - @opengeni/contracts@6.35.0
+  - @opengeni/sdk@6.35.0
+  - @opengeni/react@6.35.0
+
+## 6.34.0
+
+### Patch Changes
+
+- 9a84b63: Assistant links in web and native chat no longer show or open with UTM tracking parameters. Other URL parameters, fragments, stored messages, and model inputs are unchanged.
+- Updated dependencies [9a84b63]
+- Updated dependencies [e292b4a]
+  - @opengeni/contracts@6.34.0
+  - @opengeni/react@6.34.0
+  - @opengeni/sdk@6.34.0
+
+## 6.33.0
+
+### Patch Changes
+
+- 13dd766: The mobile chat now shows the cards the web chat shows for long agent work. When the agent asks to use a machine you already connected, the card names it and offers Allow (or another machine), instead of only a link to open the chat on that computer. Goal changes, failed or skipped compaction, worker results, grouped machine updates and usage-limit notices get their own rows rather than plain dividers or nothing. The wording and grouping come from shared models that the web chat now uses too.
+- Updated dependencies [03d58fd]
+- Updated dependencies [3091618]
+- Updated dependencies [0d394ec]
+- Updated dependencies [a204fd7]
+- Updated dependencies [13dd766]
+  - @opengeni/contracts@6.33.0
+  - @opengeni/sdk@6.33.0
+  - @opengeni/react@6.33.0
+
+## 6.32.0
+
+### Patch Changes
+
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [01663b4]
+  - @opengeni/contracts@6.32.0
+  - @opengeni/sdk@6.32.0
+  - @opengeni/react@6.32.0
+
+## 6.31.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.31.1
+- @opengeni/react@6.31.1
+- @opengeni/sdk@6.31.1
+
+## 6.31.0
+
+### Patch Changes
+
+- ee2f414: The in-chat connect card on mobile now offers your own login the way the web card does. When you already have exactly one login of your own for the service and it isn't set up in this workspace yet, the card's main action is "Use my <service> here". One tap turns the connector on for each person's own account, turns your login on here if it was off, and adds it to the conversation, with no new sign-in and no "Who can use this connection?" question. "Connect an account for everyone instead" and "Connect a different account" stay as secondary choices.
+- 46d677b: When a Claude, ChatGPT or SuperGrok subscription account stops accepting its sign-in, the person who connected it now gets one inbox notice and phone notification, for example "Sign in to Claude again", with the account's email. If that person can no longer manage the account, the organization's owners and admins get it instead. The notice's "Sign in again" opens that account's own sign-in step. For Claude, the step names the email to sign in as, and the person signs in with Claude and pastes the code. The notice goes away once the account works again, and a later lapse gets a new notice.
+
+  Each account's page shows how long ago it was signed in. A Claude account signed in 25 or more days ago shows a warning with "Sign in again" before Claude stops accepting the sign-in, which tends to happen around 28 to 30 days.
+
+  `GET /v1/inbox` returns these notices in a new optional `notices` list (`InboxNotice`: shaped like a notification item, with `sessionId: null` and always a `link`). `items`, `needsYouCount` and `unreadCount` are unchanged. Subscription account listings carry an optional `signedInAt`. A phone notification about something other than a chat carries the address to open in `url`.
+
+- Updated dependencies [c2fe398]
+- Updated dependencies [f7a7736]
+- Updated dependencies [8db7a16]
+- Updated dependencies [9ecc26c]
+- Updated dependencies [047b487]
+- Updated dependencies [cafa73f]
+- Updated dependencies [890c910]
+- Updated dependencies [1f5ea5b]
+- Updated dependencies [993bd7b]
+- Updated dependencies [443b97b]
+- Updated dependencies [46d677b]
+  - @opengeni/contracts@6.31.0
+  - @opengeni/react@6.31.0
+  - @opengeni/sdk@6.31.0
+
+## 6.30.1
+
+### Patch Changes
+
+- Updated dependencies [e9692c2]
+- Updated dependencies [c3d6b66]
+  - @opengeni/react@6.30.1
+  - @opengeni/contracts@6.30.1
+  - @opengeni/sdk@6.30.1
+
+## 6.30.0
+
+### Patch Changes
+
+- Updated dependencies [133db2c]
+- Updated dependencies [df0c5ac]
+  - @opengeni/contracts@6.30.0
+  - @opengeni/sdk@6.30.0
+  - @opengeni/react@6.30.0
+
+## 6.29.2
+
+### Patch Changes
+
+- @opengeni/contracts@6.29.2
+- @opengeni/react@6.29.2
+- @opengeni/sdk@6.29.2
+
+## 6.29.1
+
+### Patch Changes
+
+- Updated dependencies [5b05b73]
+- Updated dependencies [b23ec3f]
+- Updated dependencies [825e714]
+  - @opengeni/contracts@6.29.1
+  - @opengeni/sdk@6.29.1
+  - @opengeni/react@6.29.1
+
+## 6.29.0
+
+### Patch Changes
+
+- Updated dependencies [6581a0f]
+  - @opengeni/react@6.29.0
+  - @opengeni/sdk@6.29.0
+  - @opengeni/contracts@6.29.0
+
+## 6.28.0
+
+### Patch Changes
+
+- d5cadac: Artifacts in the phone app. A bottom bar moves between Chats, Artifacts, Meetings and Inbox (with a count of what waits on you; Automations stays in the chats menu), and on iOS a swipe right from the left edge opens the chats menu. Artifacts lists the workspace's Sites, documents, presentations, spreadsheets, images and files as cards with a still, with search and type chips; a card opens a full-screen viewer with Share and the web library's menu (Open chat, Pin, Duplicate, Copy link, Download, Delete…). An artifact linked on its own line in a chat is a card that opens the same viewer.
+
+  `createWebMarkdownRenderer` takes `renderOpenGeniLink` to draw a standalone Opengeni object link as a block. The native icon set adds `presentation`, `share` and `link`. `SiteViewRoute` takes `embedded` to show the Site alone, without its toolbar or chat. The inbox row's snooze fade no longer crashes dev builds with a non-increasing range, and `useNativeInbox` starts empty when its client changes (another account) instead of showing the last account's items, and takes `enabled` to read nothing while signed out. The client page list adds `native-view`.
+
+- Updated dependencies [d5cadac]
+- Updated dependencies [515bc72]
+  - @opengeni/react@6.28.0
+  - @opengeni/contracts@6.28.0
+  - @opengeni/sdk@6.28.0
+
+## 6.27.1
+
+### Patch Changes
+
+- Updated dependencies [02804ec]
+  - @opengeni/contracts@6.27.1
+  - @opengeni/react@6.27.1
+  - @opengeni/sdk@6.27.1
+
+## 6.27.0
+
+### Patch Changes
+
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+  - @opengeni/react@6.27.0
+  - @opengeni/contracts@6.27.0
+  - @opengeni/sdk@6.27.0
+
+## 6.26.0
+
+### Patch Changes
+
+- Updated dependencies [6d7ea1e]
+- Updated dependencies [8fae328]
+- Updated dependencies [c8efcb0]
+- Updated dependencies [20e4937]
+  - @opengeni/contracts@6.26.0
+  - @opengeni/sdk@6.26.0
+  - @opengeni/react@6.26.0
+
+## 6.25.0
+
+### Patch Changes
+
+- Updated dependencies [e126cb5]
+- Updated dependencies [61abc98]
+- Updated dependencies [81570f9]
+- Updated dependencies [f99f940]
+- Updated dependencies [e126cb5]
+- Updated dependencies [f99f940]
+- Updated dependencies [bfd2970]
+  - @opengeni/contracts@6.25.0
+  - @opengeni/sdk@6.25.0
+  - @opengeni/react@6.25.0
+
+## 6.24.1
+
+### Patch Changes
+
+- Updated dependencies [f041392]
+- Updated dependencies [e5ce845]
+- Updated dependencies [5fd2c21]
+  - @opengeni/react@6.24.1
+  - @opengeni/sdk@6.24.1
+  - @opengeni/contracts@6.24.1
+
+## 6.24.0
+
+### Patch Changes
+
+- Updated dependencies [c0248a5]
+- Updated dependencies [0d981bd]
+  - @opengeni/contracts@6.24.0
+  - @opengeni/react@6.24.0
+  - @opengeni/sdk@6.24.0
+
+## 6.23.0
+
+### Patch Changes
+
+- f6f8c51: Links in chat replies are easy to see. A new `link` color token (`--og-color-link` on web, `link` in the native theme) colors every text link a calm blue in both themes, readable on every chat surface. The native chat now underlines links like the web chat, announces them as links and shows a soft wash while one is pressed. Web URLs, autolinked URLs, artifact, Site, chat and file links, and links in lists and tables all share the style. Hosts that rebranded links through `--og-color-accent-strong` set `--og-color-link` instead.
+- bce18b7: The native chat shows the animated thinking orb again while a reply is being prepared, next to the status text, as the web chat does. It had been replaced by a small spinner. The orb still disappears on the first useful output, the status stays stable and says when a start takes longer than usual, a failed preparation stays visible, and a host's `renderPreparing` still replaces the default visual.
+- Updated dependencies [c0089e1]
+- Updated dependencies [9dd96b0]
+- Updated dependencies [adc2409]
+- Updated dependencies [f6f8c51]
+- Updated dependencies [f6a7c28]
+- Updated dependencies [c0089e1]
+  - @opengeni/contracts@6.23.0
+  - @opengeni/react@6.23.0
+  - @opengeni/sdk@6.23.0
+
 ## 6.22.0
 
 ### Patch Changes

@@ -105,7 +105,10 @@ export const OrganizationAdministrationMember = /* @__PURE__ */ defineSchema(() 
     role: OrganizationMembershipRole,
     status: z.enum(["provisioning", "active", "suspended", "revoked"]),
     authorizationRevision: primitives.positiveInteger,
+    /** The member's first shared-workspace grants in name order (at most 50). */
     sharedWorkspaceAccess: z.array(OrganizationAdministrationMemberWorkspaceAccess).max(500),
+    /** How many shared workspaces the member can use; may exceed the preview. */
+    sharedWorkspaceCount: primitives.nonnegativeInteger,
     revokedAt: primitives.string.datetime({ offset: true }).nullable(),
     createdAt: primitives.string.datetime({ offset: true }),
     updatedAt: primitives.string.datetime({ offset: true }),
@@ -247,6 +250,13 @@ export const OrganizationWorkspaceAccessMember = /* @__PURE__ */ defineSchema(()
 );
 export type OrganizationWorkspaceAccessMember = z.infer<typeof OrganizationWorkspaceAccessMember>;
 
+/** Most workspaces one administration overview page returns. */
+export const ORGANIZATION_WORKSPACE_PAGE_MAX = 200;
+/** Most access rows one workspace carries in one page. */
+export const ORGANIZATION_WORKSPACE_MEMBER_PAGE_MAX = 200;
+/** Access rows per workspace when a request names no member limit. */
+export const ORGANIZATION_WORKSPACE_MEMBER_PAGE_DEFAULT = 100;
+
 export const OrganizationWorkspaceAccess = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -254,7 +264,15 @@ export const OrganizationWorkspaceAccess = /* @__PURE__ */ defineSchema(() =>
     slug: primitives.nullableString,
     createdAt: primitives.string.datetime({ offset: true }),
     updatedAt: primitives.string.datetime({ offset: true }),
-    members: z.array(OrganizationWorkspaceAccessMember).max(1000),
+    /** Every access row of the workspace; `members` is one page of them. */
+    memberCount: primitives.nonnegativeInteger,
+    /** One page of the roster in name order. */
+    members: z.array(OrganizationWorkspaceAccessMember).max(ORGANIZATION_WORKSPACE_MEMBER_PAGE_MAX),
+    /**
+     * Pass as `memberCursor` to read the roster's next page; null when this
+     * page ends it, or when the request asked for no members.
+     */
+    membersNextCursor: z.string().min(1).max(8192).nullable(),
   }),
 );
 export type OrganizationWorkspaceAccess = z.infer<typeof OrganizationWorkspaceAccess>;
@@ -275,10 +293,55 @@ export const OrganizationAdministrationOverview = /* @__PURE__ */ defineSchema((
   z.object({
     organization: OrganizationSummary,
     roles: z.array(OrganizationWorkspaceRoleDefinition).length(3),
-    workspaces: z.array(OrganizationWorkspaceAccess).max(500),
+    /** Every shared workspace in the organization, whatever the page or query. */
+    workspaceCount: primitives.nonnegativeInteger,
+    /** One page of shared workspaces in name order. */
+    workspaces: z.array(OrganizationWorkspaceAccess).max(ORGANIZATION_WORKSPACE_PAGE_MAX),
+    /** Pass as `cursor` (with the same query) for the next page; null at the end. */
+    nextCursor: z.string().min(1).max(8192).nullable(),
   }),
 );
 export type OrganizationAdministrationOverview = z.infer<typeof OrganizationAdministrationOverview>;
+
+/** Paging and filters of `GET /v1/organizations/:organizationId/overview`. */
+export const OrganizationAdministrationOverviewQuery = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      cursor: z.string().min(1).max(8192).optional(),
+      limit: z.coerce.number().int().min(0).max(ORGANIZATION_WORKSPACE_PAGE_MAX).optional(),
+      /** Case-insensitive part of a workspace name. */
+      query: z.string().trim().max(120).optional(),
+      memberLimit: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .max(ORGANIZATION_WORKSPACE_MEMBER_PAGE_MAX)
+        .optional(),
+      /** Only this organization member's access in each workspace's roster. */
+      organizationMembershipId: primitives.uuid.optional(),
+    })
+    .strict(),
+);
+export type OrganizationAdministrationOverviewQuery = z.infer<
+  typeof OrganizationAdministrationOverviewQuery
+>;
+
+/** Roster paging of `GET /v1/organizations/:organizationId/workspaces/:workspaceId`. */
+export const OrganizationWorkspaceAccessQuery = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      memberCursor: z.string().min(1).max(8192).optional(),
+      memberLimit: z.coerce
+        .number()
+        .int()
+        .min(0)
+        .max(ORGANIZATION_WORKSPACE_MEMBER_PAGE_MAX)
+        .optional(),
+      organizationMembershipId: primitives.uuid.optional(),
+    })
+    .strict(),
+);
+export type OrganizationWorkspaceAccessQuery = z.infer<typeof OrganizationWorkspaceAccessQuery>;
 
 export const CreateOrganizationWorkspaceRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -446,6 +509,10 @@ export const OrganizationRetentionDeletionObject = /* @__PURE__ */ defineSchema(
       "workspace_capture_manifest",
       "workspace_capture_tree_index",
       "workspace_capture_blob",
+      "site_file",
+      "site_sql",
+      "recording_chunk",
+      "app_package_export",
     ]),
     sourceId: z.string().min(1).max(2048),
     objectBucket: z.string().min(1).max(1024),
@@ -507,6 +574,12 @@ export const CreateOrganizationInvitationRequest = /* @__PURE__ */ defineSchema(
     role: OrganizationMembershipRole.default("member"),
     expiresAt: primitives.string.datetime({ offset: true }),
     operationId: primitives.uuid,
+    /**
+     * The invited member's Console role once they accept (owners and admins
+     * are always full there). Only an organization owner or admin, signed in
+     * as themselves, may set one other than `none`.
+     */
+    consoleRole: z.enum(["none", "viewer", "editor"]).optional(),
   }),
 );
 export type CreateOrganizationInvitationRequest = z.infer<

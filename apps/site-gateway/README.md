@@ -29,9 +29,13 @@ console's own Content-Security-Policy.
 | `/_og/auth/callback` | Verifies state, exchanges the code with signed `POST /v1/site-runtime/auth/exchange`, sets `__Host-og_session`, returns to a same-host relative path |
 | `/_og/auth/logout` | GET shows a script-free confirmation; the same-origin POST calls signed `POST /v1/site-runtime/auth/logout` (best effort) and clears the session |
 | `/_og/v/<versionId>` | Site HTML with the bridge bootstrap, the Site sandbox CSP and `frame-ancestors 'self'`, refused for requests whose `Sec-Fetch-Dest` says anything other than `iframe` (redirected to `/`); browsers that send no Fetch Metadata are served, still isolated by that CSP. `Cache-Control: private, no-cache` with an ETag derived from the Site, version and gateway runtime (never from the body); the current version is edge-cached for 60 seconds per host, generation, Site and version, after the access check. The page is streamed through a bounded rewrite (only the leading head and short client-script tags are held), read in pieces of up to 256 KB in one stage, so a large page never sits in Worker memory and costs little Worker CPU however the API sends it; a page the API reports as over 256 MB gets a "Site too large" page, and one that runs past 256 MB while streaming is cut off and never cached. Any unexpected gateway error returns a plain "Something went wrong" page (or a `site_gateway_error` JSON error under `/_og/api`) instead of Cloudflare's error page |
+| `/_og/a/<versionId>/<token>/<path>` | A file of a multi-file app version (JS chunks, CSS, fonts, images; docs/published-sites.md "Multi-file apps"). `GET`/`HEAD` only, no sign-in probe: the frame is opaque-origin and sends no cookies, so the version's unguessable token (named only in its access-checked HTML) is the capability, checked by signed `GET /v1/site-runtime/assets/...` against the version's manifest. The host check (unpublished, taken down) runs first. Served with the type for its extension, `Cache-Control: public, max-age=31536000, immutable`, the content ETag, `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin` (module scripts and fonts load with CORS from the opaque frame), `nosniff` and the sandbox CSP; edge-cached per host, Site, version, token and path |
 | `/_og/api/*` | Same-origin Site calls: re-checked against `matchSiteOperation` and `SITE_TOOL_METHODS`, rate-limited, size-capped, signed and forwarded to `${API_ORIGIN}/v1/site-runtime<suffix>`; SSE streams through |
 | `/_og/report` | Script-free abuse report form, posting a `SiteAbuseReportRequest` to signed `POST /v1/site-runtime/site/reports` (same-origin plus a form token); reports go to the Site's owners and the abuse team, and the pages show `ABUSE_EMAIL` |
 | `/_og/human` | Turnstile verification (only when both Turnstile values are set) |
+| `/_og/live` | WebSocket for the Site page's live data hints: same-origin, sign-in and flood brake like `/_og/api`, admitted by signed `POST /v1/site-runtime/live/admit`, then held by the Site's `SiteLive` Durable Object (Hibernation API). On `og.<domain>`, `/_og/live?ticket=` serves the console's view from the app origin. 404 without the `SITE_LIVE` binding |
+| `/_og/timing` | Same-origin, rate-limited `POST` of the shell's batched speed beacons (`SiteTimingBeacon`); answered 204 and sampled in the isolate (see "Speed measurement") |
+| `/_og/internal/site-live/<siteId>` | Signed `POST` from the API with a `SiteLiveNotice` (data change or new version), passed to the Site's `SiteLive` object |
 | `/_og/internal/site-db/<siteId>/<operation>` | Site SQL (optional per-Site storage): signed `POST` from the API only (see below), forwarded to the Site's `SiteDatabase` Durable Object; 404 without the `SITE_DB` binding |
 | anything else (GET) | The shell page: nonce'd bridge-host script, a full-viewport sandboxed iframe (`allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals`, never `allow-same-origin`) on `/_og/v/<versionId>`, and a Report link |
 
@@ -94,7 +98,13 @@ No domain is named in this app.
 ## Site SQL storage
 
 `src/site-database.ts` exports `SiteDatabase` (also exported from the Worker
-entry): one SQLite-backed Durable Object per Site, `SITE_DB.idFromName(siteId)`.
+entry): one SQLite-backed Durable Object per Site, in Cloudflare's EU
+jurisdiction (`SITE_DB.jurisdiction("eu").idFromName(siteId)`). A database
+created before that (plain `idFromName`) moves to the EU on first use and its
+old object is kept, frozen; `apps/site-gateway/scripts/move-site-databases-to-eu.ts` moves idle
+ones after a deploy. Local workerd has no jurisdictions, so development and
+tests emulate the EU namespace with `eu:<siteId>` names. See
+[Location](../../docs/site-data.md#location).
 Postgres keeps the definitions (migrations and named queries); the object
 holds the rows. `src/site-db.ts` serves the internal route the API calls:
 
@@ -167,6 +177,34 @@ waiting. A failed report keeps its id and is retried with the next one, and
 the API records each host once per report id, so a retry never counts twice.
 Counting never refuses or delays a request; an evicted isolate loses at most
 its unsent counts.
+
+## Speed measurement
+
+The gateway times its own handling per route, and the shell times app load,
+first data and each bridge call (operation and outcome only). Samples wait in
+the isolate, at most 100 per series and 300 series, and are reported in signed
+batches to `POST /v1/site-runtime/platform/timings` with the request counts'
+interval; the API records them as `opengeni_site_client_timing_seconds`. API
+responses carry `Server-Timing` (`auth`, `app`), and the gateway adds
+`upstream`. A lost isolate loses its samples; measuring never delays a
+request.
+
+## Live hints binding
+
+`SITE_LIVE` (class `SiteLive`, migration tag `v2`) is optional. Deployments
+add the binding next to `SITE_DB` in their Wrangler environment; the API sends
+notices through `SITES_GATEWAY_INTERNAL_ORIGIN` with the gateway secret.
+
+## App server code binding
+
+`LOADER` (a `[[worker_loaders]]` Dynamic Worker Loader) is optional. With it,
+`POST /_og/internal/app-server/<siteId>/run` (signed like the Site SQL route)
+loads an app version's server code into its own isolate, keyed by app,
+version and code digest, with `globalOutbound: null`, a CPU limit and a wall
+clock deadline. The code's only way out is the `AppServerHost` loopback
+entrypoint, which forwards its calls (tools, data, fetch) to the API's
+`/app-server/<site>/<version>/host` route with the run's token. See
+[docs/app-server-code.md](../../docs/app-server-code.md).
 
 ## Caching and takedown latency
 

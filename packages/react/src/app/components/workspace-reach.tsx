@@ -36,6 +36,8 @@ export type ReachWorkspace = {
   name: string;
   /** The viewer's own Personal workspace, listed like the others. */
   personal?: boolean | undefined;
+  /** False where the viewer can't start work, so can't share a meeting with it. */
+  shareable?: boolean | undefined;
 };
 
 /** Who owns a thing, and so who manages it. */
@@ -285,6 +287,7 @@ export function WorkspaceReachFields({
   personalWorkspaces,
   seedSelected,
   extraChoice,
+  allDescription,
   emptyText,
   error,
   disabled = false,
@@ -311,6 +314,8 @@ export function WorkspaceReachFields({
   /** The workspaces ticked when switching to Selected workspaces. None by default. */
   seedSelected?: (() => string[]) | undefined;
   extraChoice?: ReachExtraChoice | undefined;
+  /** Replaces the "All workspaces" choice's description, to say what it includes. */
+  allDescription?: string | undefined;
   emptyText?: string | undefined;
   error?: ReactNode;
   disabled?: boolean;
@@ -358,9 +363,10 @@ export function WorkspaceReachFields({
           value="all"
           title={person ? "All my workspaces" : `All workspaces in ${organizationName}`}
           description={
-            person
+            allDescription ??
+            (person
               ? `Every workspace you use in ${organizationName}, including new ones.`
-              : "Every shared workspace, including new ones."
+              : "Every shared workspace, including new ones.")
           }
         />
         <ChoiceCard

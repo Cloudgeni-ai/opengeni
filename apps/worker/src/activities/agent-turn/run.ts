@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { agentPrivateFileOwnerSubjectId, unboundGitHubRepositoryResources } from "@opengeni/core";
 import {
   getSessionAuthorityProjection,
@@ -9,8 +10,10 @@ import {
   getWorkspaceCredentialProvider,
   markSessionTurnModelTransportHttpOnly,
   readSessionAgentPrompt,
+  readSessionOrgAgentVersion,
   markOrganizationAnthropicApiKeyCreditRefused,
 } from "@opengeni/db";
+import { orgAgentEndUserSubject, resolveOrgAgentToolLogins } from "./org-agent-tool-logins";
 import { lazyProvisionEnabled, routingEnabled } from "../../sandbox-routing";
 import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createAttemptVaultAccess } from "./secret-resolver";
@@ -48,6 +51,7 @@ import {
   buildModelResolver,
   CODEX_CLIENT_VERSION,
   codexRequestStorage,
+  createCodexTurnState,
   withCodexRequestOverrides,
   withResponsesConversation,
   createResponsesTurn,
@@ -56,6 +60,7 @@ import {
 import { codexUpstreamModelSlugs } from "@opengeni/config";
 import {
   withAnthropicApiKeyRefusals,
+  withBedrockCaller,
   withClaudeUsageObserver,
   withInferenceResidency,
 } from "@opengeni/runtime";
@@ -89,7 +94,7 @@ import {
   runtimeMetricsHooksForObservability,
 } from "../../observability-metrics";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
-import { ToolResultSpill } from "./tool-result-spill";
+import { ToolResultStore } from "./tool-result-store";
 import { attendanceChangeNote } from "./unattended";
 import { createEagerOwnedSandboxSetup, hasEagerOwnedSandboxSetup } from "./owned-sandbox-setup";
 import { createTurnCredentialLeases } from "./credential-leases";
@@ -165,6 +170,7 @@ import { dropUnavailableOptionalRepositories } from "./optional-repositories";
 import { buildTurnAgent } from "./agent-build";
 import { assertTurnSandboxBackendServed, shouldDeferRepositorySkillIndex } from "./sandbox-route";
 import { runAuxiliaryProviderDispatch } from "../auxiliary-provider-dispatch";
+import { untilWorkerShutdown } from "./worker-shutdown-handoff";
 
 /**
  * Retain subscription credential/account authority for the title sidecar
@@ -463,7 +469,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       sha256: string;
       filename: string;
     }> = [];
-    const toolResultSpill = new ToolResultSpill({
+    const toolResultStore = new ToolResultStore({
       db,
       objectStorage,
       observability,
@@ -483,7 +489,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       getSetupBoxSession: () => sandboxState.setupBoxSession,
       getSdkOwnedSandboxSession: () => media.sdkOwnedSandboxSession,
       getSandboxGroupId: () => sandboxState.sandboxGroupId,
-      getTurnSandboxProvisioner: () => sandboxState.turnSandboxProvisioner,
       runWorkspaceMutation: runWorkspaceMutationForSandbox,
     });
     const historySink = createTurnHistorySink({
@@ -520,7 +525,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       assertRecoveryWindow();
     };
 
-    try {
+    const runClaimedTurn = async (): Promise<RunAgentTurnResult> => {
       const claimed = await claimTurnAttempt({
         input,
         settings,
@@ -910,6 +915,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                       session.scopeSubjectId,
                       input.sessionId,
                     ),
+                    // One attempt is one turn for the backend's sticky routing:
+                    // a retried or resumed attempt starts with fresh routing.
+                    turnState: createCodexTurnState(),
                     getToken: () => resolveTrackedToken(resolver.getToken),
                     refresh: () => resolveTrackedToken(resolver.refresh),
                     resolveModel: buildModelResolver(codexUpstreamModelSlugs(runSettings)),
@@ -1355,13 +1363,19 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               }),
             );
           };
+          // Amazon Bedrock bills the person who started the turn when the
+          // deployment configured per-user attribution (docs/amazon-bedrock.md).
           const withClaudeUsage = <T>(fn: () => Promise<T>): Promise<T> =>
-            withAnthropicApiKeyRefusals(recordAnthropicApiKeyRefusal, () =>
-              claudeCore ? withClaudeCoreLane("requests")(fn) : fn(),
+            withBedrockCaller(turn.initiatingHumanSubjectId, () =>
+              withAnthropicApiKeyRefusals(recordAnthropicApiKeyRefusal, () =>
+                claudeCore ? withClaudeCoreLane("requests")(fn) : fn(),
+              ),
             );
           const withClaudeTitleUsage = <T>(fn: () => Promise<T>): Promise<T> =>
-            withAnthropicApiKeyRefusals(recordAnthropicApiKeyRefusal, () =>
-              claudeCore ? withClaudeCoreLane("titleRequests")(fn) : fn(),
+            withBedrockCaller(turn.initiatingHumanSubjectId, () =>
+              withAnthropicApiKeyRefusals(recordAnthropicApiKeyRefusal, () =>
+                claudeCore ? withClaudeCoreLane("titleRequests")(fn) : fn(),
+              ),
             );
           const withCodex = <T>(fn: () => Promise<T>): Promise<T> =>
             codexContext ? codexRequestStorage.run(codexContext, fn) : fn();
@@ -1423,6 +1437,18 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           // The agent revision in this chat's system prompt, read once so every
           // compaction and the turn itself use the same instructions. The
           // turn's first attempt records it, so retries build the same prompt.
+          // The organization agent version this chat runs, frozen for every
+          // attempt of the turn (null for every other chat).
+          const orgAgentVersion = await readSessionOrgAgentVersion(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turn: {
+              turnId: attempt.turnId!,
+              expectedExecutionGeneration: attempt.executionGeneration!,
+              expectedAttemptId: input.attemptId,
+            },
+          });
           const agentPrompt = await readSessionAgentPrompt(db, {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
@@ -1686,6 +1712,37 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             attachCodemodeTokenRenewal,
             attachRunCredentialRenewal,
           } = runCredentials;
+          // An organization agent's tool servers get their logins (credential
+          // provider, the end user's stored login, the chat's headers, or the
+          // shared key); one without a login is attached as unavailable.
+          const orgAgentLogins = await resolveOrgAgentToolLogins({
+            db,
+            settings,
+            observability,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            orgAgent: orgAgentVersion,
+            endUserSubjectId: orgAgentEndUserSubject(
+              session.scopeSubjectId,
+              turn.initiatingHumanSubjectId,
+            ),
+            chat: {
+              sessionId: input.sessionId,
+              turnStarterSubjectId: turn.initiatingHumanSubjectId,
+              turnInitiatorSubjectId: turn.initiator.subjectId,
+            },
+            mcpServers: runSettings.mcpServers,
+            turnTools,
+            providerManaged: (serverId) => runMcpCredentials?.has(serverId) ?? false,
+            publishUnavailable: async (payload) => {
+              await eventing.publish!([{ type: "session.tool_server.unavailable", payload }], true);
+            },
+          });
+          if (orgAgentLogins) {
+            runSettings.mcpServers = orgAgentLogins.mcpServers;
+            turnTools.splice(0, turnTools.length, ...orgAgentLogins.turnTools);
+            unavailableMcpConnectors.connectors.push(...orgAgentLogins.unavailableMcpConnectors);
+          }
 
           await establishTurnSandbox({
             ...sandboxRoute,
@@ -1823,7 +1880,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             attempt,
             sandboxState,
             media,
-            toolResultSpill,
+            toolResultStore,
             turn,
             session,
             fileAuthoritySubjectId,
@@ -1880,6 +1937,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             sandboxState,
             providerTurn,
             media,
+            toolResultStore,
             leases,
             turn,
             session,
@@ -1933,6 +1991,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             promptToolAvailability: toolRuntime.promptToolAvailability,
             toolRouterInHistory: toolRuntime.toolRouterInHistory,
             toolRouterExpected: toolRuntime.toolRouterExpected,
+            firstRequestToolsRevision: toolRuntime.firstRequestToolsRevision,
             videoGenerationAcceptancesByCallId,
             activeSandboxBackend,
             groupBoxBackend,
@@ -1995,7 +2054,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             initialRunCredentialMaterial,
             sandboxCodemodeToken,
             media,
-            toolResultSpill,
             connectionScope,
             codemodeAuthority,
             rigVersion,
@@ -2273,7 +2331,6 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               historySink,
               checkpointBeforeProviderDispatch,
               media,
-              toolResultSpill,
               claimedResult,
               flushRuntimeBatcher,
               finalizeTurnOpStreamOps,
@@ -2341,6 +2398,11 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           }
         },
       );
+    };
+    try {
+      // A worker shutdown hands the attempt off even when the run is parked in
+      // a wait that never observes cancellation; see untilWorkerShutdown.
+      return await untilWorkerShutdown(cancellationSignal, runClaimedTurn());
     } catch (error) {
       // Stop new external wait mutations before asynchronous failure
       // persistence. Do not drain here: the original failure/cancellation and
@@ -2423,7 +2485,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         "opengeni.trigger_kind": input.trigger.kind,
         correlationId,
       },
-      { parent: null },
+      {
+        parent: null,
+        ...(sampleSegmentDatabaseSpans(input.attemptId)
+          ? { childSpanLimit: SEGMENT_DATABASE_CHILD_SPAN_LIMIT }
+          : {}),
+      },
     );
     try {
       return await withMcpTelemetry(resolvedServices.observability, correlationId, () =>
@@ -2456,4 +2523,17 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       span.end();
     }
   };
+}
+
+/**
+ * Child (database) spans for a deterministic sample of segments: the same
+ * statement names the API's request spans export, so heavy queries map to the
+ * worker code path that ran them. Only exported when OTLP is configured.
+ */
+const SEGMENT_DATABASE_SPAN_SAMPLE_PERCENT = 5;
+const SEGMENT_DATABASE_CHILD_SPAN_LIMIT = 2_048;
+
+export function sampleSegmentDatabaseSpans(attemptId: string): boolean {
+  const bucket = createHash("sha256").update(attemptId).digest().readUInt16BE(0) % 100;
+  return bucket < SEGMENT_DATABASE_SPAN_SAMPLE_PERCENT;
 }

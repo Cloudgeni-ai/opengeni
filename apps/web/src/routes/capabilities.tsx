@@ -6,6 +6,7 @@ import {
 } from "@opengeni/react/app/lib/drive-connect-return";
 import type { ChatClient } from "@opengeni/sdk";
 import { PERSONAL_INTEGRATION_SETUP_PERMISSION } from "@opengeni/contracts/personal-integration-setup";
+import { sameConnectorProviderDomain } from "@opengeni/contracts/nango";
 import type { SkillSummary } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import {
@@ -13,15 +14,17 @@ import {
   sortConnectorsForPresentation,
 } from "@/components/capabilities/catalog-presentation";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { parseReturnTo, returnToOf, returnToSearch } from "@opengeni/react/app/lib/return-to";
 import {
   ConnectionCatalog,
+  ConnectionInstalled,
   McpConnectionCard,
   type ConnectionCatalogService,
 } from "@opengeni/react/connect";
 import "@opengeni/react/connect.css";
-import { CapabilityMark } from "@/components/capabilities/capability-page";
+import { CapabilityMark } from "@opengeni/react/ui/capability-page";
 import { CatalogItemPage } from "@/components/capabilities/catalog-item-page";
-import { humanizeName } from "@/components/capabilities/skill-copy";
+import { humanizeName } from "@opengeni/react/app/lib/skill-names";
 import {
   CapabilityPageSlotContext,
   type CapabilityPageSlotValue,
@@ -37,6 +40,10 @@ import {
   OWNERSHIP_HELP,
 } from "@/components/capabilities/capability-copy";
 import { ConnectionAccessNotice } from "@/components/capabilities/connection-access-notice";
+import {
+  connectorRowHealth,
+  connectorRowRepairAction,
+} from "@/components/capabilities/connector-row-health";
 import {
   catalogServiceIdentity,
   collapseConnectionService,
@@ -80,16 +87,24 @@ import {
 } from "react";
 import { toast } from "sonner";
 
+import { useListScrollPosition, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { AddCustomDialog } from "@/components/capabilities/add-custom-dialog";
 import { BundlesSection } from "@/components/capabilities/bundles-section";
+import type {
+  CapabilitiesSection,
+  ReadyMadeKind,
+} from "@/components/capabilities/capabilities-section";
+import { ReadyMadeSection } from "@/components/capabilities/ready-made-section";
 import {
-  LineTabs,
-  LineTabsContent,
-  LineTabsList,
-  LineTabsTrigger,
-} from "@opengeni/react/ui/line-tabs";
+  capabilitiesListKey,
+  SetupTabs,
+  setupTabLabel,
+} from "@/components/capabilities/setup-tabs";
 import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
-import { SkillsPanel } from "./skills-panel";
+import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
+import { SKILL_OWNER_FILTER_OPTIONS, SkillsPanel, type SkillOwnerFilter } from "./skills-panel";
+import { partitionSimplifiedInterfaceServices } from "@/components/capabilities/simplified-interface-services";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { skillReleaseMessage } from "@/components/capabilities/skill-release-message";
 import { capabilityLogoSource } from "@opengeni/react/app/components/capabilities/capability-logo-source";
 import { type ConnectAction } from "@opengeni/react/app/components/capabilities/capability-detail-sheet";
@@ -114,6 +129,7 @@ import {
   useFinishUnfinishedConnectSetups,
 } from "@/components/capabilities/use-api-integration-accounts";
 import {
+  nativeCatalogItemCannotConnect,
   nativeCatalogItemNotice,
   nativeCatalogItemVisible,
   nativeIntegrationModel,
@@ -134,13 +150,23 @@ import {
   canManageSlackReactionSummon,
   useSlackIntegration,
 } from "@/components/capabilities/use-slack-integration";
-import { ListRow, RowList } from "@opengeni/react/ui/list-row";
+
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { SECTION_TITLE_CLASS } from "@opengeni/react/ui/section";
 import { WindowBarTitleBoundary } from "@opengeni/react/ui/window-bar-title";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { PrReviewAutomationCard } from "@/components/capabilities/pr-review-automation-card";
+import { desktopBridge } from "@opengeni/react/app/lib/desktop";
+import {
+  DESKTOP_CONNECT_POLL_MS,
+  desktopConnectAlreadyFinished,
+  finishedDesktopConnection,
+  rememberDesktopConnectFinished,
+  startDesktopConnectWatch,
+  type DesktopConnectWatch,
+} from "@/lib/desktop-connect-watch";
+import { catalogConnectReturnPath } from "@/lib/integrations-callback-return";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailPage } from "@opengeni/react/ui/detail-page";
 import { DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
@@ -156,10 +182,10 @@ import {
   connectionHealth,
   isConnectorCatalogItem,
   isMissingCredentialsError,
-  normalizeProviderDomain,
   oauthConnectionRef,
   catalogConnectionAccountSelection,
   oauthConnectionOwnership,
+  oauthServerFinish,
   oauthResumeAction,
   registryResultsForQuery,
   resolveSheetItem,
@@ -218,6 +244,13 @@ export { IntegrationsReturnRoute } from "@/routes/capabilities-legacy-redirect";
 
 /** About 30 popular providers before search; the registry long tail needs a search. */
 const POPULAR_LIMIT = 30;
+
+/** The catalog's search and the Skills owner filter, kept in the address. */
+const CAPABILITIES_LIST_PARAMS = ["q", "owner"] as const;
+
+function skillOwnerFilterOf(value: string): SkillOwnerFilter {
+  return value === "mine" || value === "workspace" || value === "organization" ? value : "all";
+}
 
 /** Row copy for integrations whose adapter description is written for the page, not the row. */
 const INTEGRATION_ROW_COPY: Record<string, string> = {
@@ -284,7 +317,9 @@ export function apiIntegrationAccess(
 
 type CapabilitiesRouteProps = {
   workspaceId: string;
-  initialSection?: "skills";
+  initialSection?: CapabilitiesSection | undefined;
+  /** `?kind=` of Ready-made, for example agents from the Agents page. */
+  readyMadeKind?: ReadyMadeKind | undefined;
   legacyRedirect?: boolean;
 };
 
@@ -296,7 +331,7 @@ export function CapabilitiesRoute(props: CapabilitiesRouteProps) {
   );
 }
 
-function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProps) {
+function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: CapabilitiesRouteProps) {
   const context = useAppContext();
 
   const client = context.client;
@@ -318,6 +353,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
     connections,
     connectionsLoadFailed,
     connectionsAccessDenied,
+    accounts,
     fetchConnections,
     apiIntegrationDefinitions,
     apiIntegrationInstances,
@@ -335,10 +371,30 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
 
   // now, so it scrolls that section into view instead.
   const [filter] = useState<CapabilityFilter>("all");
-  const [activeTab, setActiveTab] = useState(initialSection === "skills" ? "skills" : "all");
-  const [query, setQuery] = useState("");
+  // Each tab is its own address (`?section=`), so links and Back keep it.
+  const chosenTab: CapabilitiesSection = initialSection ?? "connections";
+  // The simplified interface shows one thing here: the apps to connect. Other
+  // tabs opened by their own address still show, with the full page around them.
+  const focused = useSimplifiedInterface().simplified && chosenTab === "connections";
+  const activeTab = chosenTab;
+  // Its own apps come first; the rest of the catalog waits behind one button.
+  const [moreAppsShown, setMoreAppsShown] = useState(false);
+  // The search and the Skills owner filter are the address's (`?q=`,
+  // `?owner=`), with the tab, so Back from anything opened here finds them.
+  const listSearch = useListSearch(capabilitiesListKey(workspaceId), CAPABILITIES_LIST_PARAMS);
+  const query = listSearch.values.q;
+  const setListSearch = listSearch.set;
+  const setQuery = useCallback((q: string) => setListSearch({ q }), [setListSearch]);
+  const skillOwner: SkillOwnerFilter = skillOwnerFilterOf(listSearch.values.owner);
+  const setSkillOwner = (owner: SkillOwnerFilter) =>
+    setListSearch({ owner: owner === "all" ? "" : owner });
   const hasQuery = query.trim().length > 0;
-  const searchingAll = activeTab === "all";
+  const catalogScrollRef = useListScrollPosition(
+    capabilitiesListKey(workspaceId),
+    // Per tab, and only for a filtered list: an unfiltered list opens at the top.
+    query || listSearch.values.owner ? { ...listSearch.values, section: activeTab } : {},
+    !loading,
+  );
 
   // Detail/connect sheet. We store the id (+ registry flag + a snapshot for
   // registry items not yet in the catalog), NOT the item object: the rendered
@@ -354,6 +410,12 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
   const navigate = useNavigate();
   const searchStr = useLocation({ select: (location) => location.searchStr });
   const openKey = new URLSearchParams(searchStr).get("open");
+  // Opened from a page's Connect step (Enable, Get started): Back, and a
+  // finished sign-in, return there.
+  const returnTo = useMemo(
+    () => returnToOf(parseReturnTo(Object.fromEntries(new URLSearchParams(searchStr)))),
+    [searchStr],
+  );
   const goTo = useCallback(
     (key: string | null, replace = false) => {
       const url = new URL(window.location.href);
@@ -363,13 +425,30 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
     },
     [navigate],
   );
-  // Strip one-shot return parameters (OAuth outcomes) but keep the open page.
-  const clearReturnParams = useCallback(() => {
-    const open = new URLSearchParams(window.location.search).get("open");
-    const next = open ? `?open=${encodeURIComponent(open)}` : "";
-    window.history.replaceState(window.history.state, "", `${window.location.pathname}${next}`);
-    void navigate({ href: `${window.location.pathname}${next}`, replace: true });
-  }, [navigate]);
+  // Strip one-shot return parameters (OAuth outcomes) but keep the tab and the open page.
+  // `search` puts that in the search box instead (a deep link that found nothing).
+  const clearReturnParams = useCallback(
+    (search?: string) => {
+      const current = new URLSearchParams(window.location.search);
+      const kept = new URLSearchParams();
+      for (const key of [
+        "section",
+        "kind",
+        "open",
+        "from",
+        "fromLabel",
+        ...CAPABILITIES_LIST_PARAMS,
+      ]) {
+        const value = current.get(key);
+        if (value) kept.set(key, value);
+      }
+      if (search) kept.set("q", search);
+      const next = kept.size > 0 ? `?${kept.toString()}` : "";
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${next}`);
+      void navigate({ href: `${window.location.pathname}${next}`, replace: true });
+    },
+    [navigate],
+  );
   const [selectionSnapshot, setSelectionSnapshot] = useState<SheetSelection | null>(null);
   const itemKey = openKey?.startsWith("item:") ? openKey.slice("item:".length) : null;
   const selected: SheetSelection | null = useMemo(() => {
@@ -417,15 +496,10 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
   const catalogToolbar = useMemo(
     () => ({
       target: catalogActionTarget,
-      activeTitle: searchingAll
-        ? ""
-        : activeTab === "connections"
-          ? "Connections"
-          : activeTab === "skills"
-            ? "Skills"
-            : "Plugins",
+      // Ready-made's one action is its plugins' Import plugin.
+      activeTitle: activeTab === "ready-made" ? "Plugins" : setupTabLabel(activeTab),
     }),
-    [catalogActionTarget, searchingAll, activeTab],
+    [catalogActionTarget, activeTab],
   );
   const [sheetError, setSheetError] = useState<string | null>(null);
   // A callback outcome that names no catalog item (for example a stale link
@@ -499,9 +573,11 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
       items.filter(
         (item) =>
           isConnectorCatalogItem(item) &&
-          nativeCatalogItemVisible(item, nativeConnectCatalog, nativeConnectionFacts),
+          nativeCatalogItemVisible(item, nativeConnectCatalog, nativeConnectionFacts, {
+            searching: hasQuery,
+          }),
       ),
-    [items, nativeConnectCatalog, nativeConnectionFacts],
+    [items, nativeConnectCatalog, nativeConnectionFacts, hasQuery],
   );
   // The Featured strip shows curated connectors when nothing narrows the list;
   // the grid then carries the long tail. A search or a non-MCP filter hides the
@@ -557,7 +633,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
     refresh,
     onRuntimeChanged,
   });
-  const github = useGitHubIntegration({ workspaceId });
+  const github = useGitHubIntegration({ workspaceId, pageOpen: openIntegration === "github" });
   // Outlook Mail/Calendar/Contacts and OneDrive: one row per provider, folding
   // every connected account into that row's Connected accounts block. Every
   // curated definition here is oauth2-only, so a single shared effect (below)
@@ -636,10 +712,25 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
     ),
   }));
   const connectorChip = (item: CapabilityCatalogItem) =>
-    connectionAccessChip(
-      capabilityStateChip(item, connectionHealth(item, connections ?? [], connectionsLoaded)),
-      connectionsAccessDenied,
-    );
+    !item.enabled && nativeCatalogItemCannotConnect(item)
+      ? { label: "Unavailable" as const, tone: "plain" as const }
+      : connectionAccessChip(
+          capabilityStateChip(item, connectionHealth(item, accounts ?? [], accounts !== null)),
+          connectionsAccessDenied,
+        );
+  // One state source with the item page: the reason names what needs fixing
+  // and the row offers that page's one repair.
+  const connectorRowStatus = (item: CapabilityCatalogItem) => {
+    const health = connectionHealth(item, accounts ?? [], accounts !== null);
+    return connectorRowHealth({
+      item,
+      health,
+      chip: connectorChip(item),
+      repairable: !connectionsAccessDenied,
+      busy: busyId !== null,
+      onRepair: () => repairFromList(item, health),
+    });
+  };
   const openIntegrationFrom = () => {
     integrationOpenerRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -694,8 +785,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
             description: personalExtensionOrigin(item)
               ? `From ${personalExtensionOrigin(item)}`
               : (capabilityDescription(item) ?? undefined),
-            status: connectorChip(item).label,
-            state: catalogStatusForChip(connectorChip(item)),
+            ...connectorRowStatus(item),
             connected: item.enabled,
             onOpen: () => openItem(item),
           },
@@ -723,12 +813,19 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
   // Connected first, then about 30 popular providers. The long tail of the
   // public registry is reached only by searching, labelled Community.
   const connectedServices = connectedConnectionServices(connectionServices);
-  const popularServices = featuredServices
-    .filter((service) => !connectedServices.includes(service))
-    .slice(0, POPULAR_LIMIT);
+  const availableFeaturedServices = featuredServices.filter(
+    (service) => !connectedServices.includes(service),
+  );
+  const popularServices = availableFeaturedServices.slice(0, POPULAR_LIMIT);
   const communityServices = remainingServices.filter(
     (service) => !connectedServices.includes(service),
   );
+  // The simplified interface's own apps first, wherever they rank among the popular.
+  const simplifiedPartition = partitionSimplifiedInterfaceServices(availableFeaturedServices);
+  const simplifiedApps = {
+    apps: simplifiedPartition.apps,
+    others: simplifiedPartition.others.slice(0, POPULAR_LIMIT),
+  };
   const openIntegrationModel =
     integrations.find((adapter) => adapter.model.id === openIntegration)?.model ?? null;
   // The item the sheet renders, always from the live catalog. Registry items
@@ -799,7 +896,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
         }
       : rawSelectedItem;
   const selectedHealth: ConnectionHealth = selectedItem
-    ? connectionHealth(selectedItem, connections ?? [], connectionsLoaded)
+    ? connectionHealth(selectedItem, accounts ?? [], accounts !== null)
     : { state: "none" };
   const currentWorkspace = context.workspaces.find((workspace) => workspace.id === workspaceId);
   const selectedConnectAccess = selectedItem
@@ -810,17 +907,29 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
         memberIntegrationSetup,
       )
     : null;
-  const selectedSetupUnavailable = selectedItem
-    ? (nativeCatalogItemNotice(
-        selectedItem,
+  const setupUnavailableFor = (item: CapabilityCatalogItem) => {
+    const connectAccess =
+      item === selectedItem
+        ? selectedConnectAccess
+        : catalogConnectAccess(
+            item,
+            context.accessContext?.workspaceGrants.find(
+              (grant) => grant.workspaceId === workspaceId,
+            ),
+            currentWorkspace?.kind,
+            memberIntegrationSetup,
+          );
+    return (
+      nativeCatalogItemNotice(
+        item,
         nativeConnectCatalog,
         () => void refresh(),
         nativeConnectionFacts,
       ) ??
-      (selectedConnectAccess?.blocked
-        ? { tone: "muted" as const, ...selectedConnectAccess.blocked }
-        : undefined))
-    : undefined;
+      (connectAccess?.blocked ? { tone: "muted" as const, ...connectAccess.blocked } : undefined)
+    );
+  };
+  const selectedSetupUnavailable = selectedItem ? setupUnavailableFor(selectedItem) : undefined;
   const selectedSocialConnections = selectedItem
     ? (() => {
         const plan = capabilityConnectPlan(selectedItem);
@@ -873,11 +982,13 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
         description:
           reason === "provider_denied"
             ? "The Fiken authorization was declined."
-            : reason === "no_api_company"
-              ? "The Fiken account has API access to no company. Order API module access in Fiken first."
-              : // An expired or reused link is not a reason to switch to a token.
-                (oauthCallbackReasonMessage(reason) ??
-                "Try again, or connect with a personal API token instead."),
+            : reason === "provider_error"
+              ? "Fiken refused the connection. Your Fiken user may not be approved for this app yet."
+              : reason === "no_api_company"
+                ? "The Fiken account has API access to no company. Order API module access in Fiken first."
+                : // An expired or reused link is not a reason to switch to a token.
+                  (oauthCallbackReasonMessage(reason) ??
+                  "Try again, or connect with a personal API token instead."),
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1177,14 +1288,36 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
   // --- Connect flows ---------------------------------------------------------
 
   async function handleAction(action: ConnectAction): Promise<boolean> {
-    // Removing one account is management of an existing row, never fresh setup.
+    // Removing or renaming one account is management of an existing row, never
+    // fresh setup.
     if (
       !selected ||
       !selectedItem ||
       busyId !== null ||
-      (selectedSetupUnavailable && action.type !== "remove_connection")
+      (selectedSetupUnavailable &&
+        action.type !== "remove_connection" &&
+        action.type !== "rename_connection" &&
+        action.type !== "turn_on_here")
     )
       return false;
+    return await runAction(selectedItem, selected.registry, action);
+  }
+
+  /** A list row's one repair; without one the item's page opens and offers it. */
+  function repairFromList(item: CapabilityCatalogItem, health: ConnectionHealth) {
+    const action = connectorRowRepairAction(item, health, {
+      setupUnavailable: setupUnavailableFor(item) !== undefined,
+    });
+    if (action) void runAction(item, false, action);
+    else openItem(item);
+  }
+
+  async function runAction(
+    targetItem: CapabilityCatalogItem,
+    registry: boolean,
+    action: ConnectAction,
+  ): Promise<boolean> {
+    if (busyId !== null) return false;
     // Social authorization starts a new provider attempt even when existing
     // rows are retained for management. Disconnect never needs this readiness.
     if (
@@ -1192,15 +1325,17 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
       !nativeProviderAvailable(nativeConnectCatalog, action.provider)
     )
       return false;
-    setBusyId(selectedItem.id);
+    setBusyId(targetItem.id);
     setSheetError(null);
+    // The id the sign-in returns to: a registry entry is saved first and gets its own.
+    let returnItemId = targetItem.id;
     try {
       await performCapabilityAction(
         {
           client,
           workspaceId,
-          item: selectedItem,
-          registry: selected.registry,
+          item: targetItem,
+          registry,
           connections: connectionsLoadFailed ? null : connections,
           canManageSkills,
           refresh,
@@ -1209,21 +1344,39 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
           onComplete: () => setSheetError(null),
           onSkillRemoval: setSkillRemoval,
           connectReturnUrl: window.location.href,
-          returnPathFor: (id) =>
-            `${window.location.pathname}?connect_item=${encodeURIComponent(id)}`,
-          redirect: (url) => window.location.assign(url),
+          returnPathFor: (id) => {
+            returnItemId = id;
+            // Back to this item, keeping the way back to Enable.
+            const path = catalogConnectReturnPath(window.location.pathname, id);
+            const back = new URLSearchParams(returnToSearch(returnTo) as Record<string, string>);
+            return back.size > 0 ? `${path}&${back.toString()}` : path;
+          },
+          redirect: (url) => {
+            watchDesktopConnect(targetItem, returnItemId, action);
+            window.location.assign(url);
+          },
         },
         action,
       );
-      if (action.type === "remove_connection") catalogConnectionAccounts.onRetry();
+      if (
+        action.type === "remove_connection" ||
+        action.type === "rename_connection" ||
+        action.type === "turn_on_here"
+      )
+        catalogConnectionAccounts.onRetry();
       return true;
     } catch (error) {
       await refresh();
-      if (action.type === "remove_connection") catalogConnectionAccounts.onRetry();
+      if (
+        action.type === "remove_connection" ||
+        action.type === "rename_connection" ||
+        action.type === "turn_on_here"
+      )
+        catalogConnectionAccounts.onRetry();
       const copy = capabilityErrorToast(error, "Something went wrong");
       setSheetError(
         isMissingCredentialsError(error)
-          ? "This integration needs credentials before it can be enabled."
+          ? "This connected tool needs credentials before it can be enabled."
           : copy.description,
       );
       toast.error(copy.title, { description: copy.description });
@@ -1330,7 +1483,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
       params.get("reason") === "google_drive_native_retired"
     ) {
       setCallbackNotice(
-        "The previous Google Drive integration is retired. Connect Google Drive MCP and use an automation for recurring work. Your imported documents and history are kept.",
+        "The previous Google Drive connected tool is retired. Connect Google Drive MCP and use an automation for recurring work. Your imported documents and history are kept.",
       );
       clearReturnParams();
     }
@@ -1386,29 +1539,48 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
   // ?integration_oauth=success|error; we read it once, strip it from the URL,
   // and either auto-enable with the fresh connection or reopen the sheet with a
   // human error + retry. Runs after the catalog loads so the item is resolvable.
-  const oauthHandled = useRef(false);
+  // Keyed by the search it read: the desktop app can bring a later outcome to
+  // this page while it is open, without a reload.
+  const oauthHandled = useRef<string | null>(null);
   useEffect(() => {
-    if (oauthHandled.current || loading) return;
-    const params = new URLSearchParams(window.location.search);
+    if (loading) return;
+    const search = window.location.search;
+    if (oauthHandled.current === search) return;
+    const params = new URLSearchParams(search);
     const outcome = params.get("integration_oauth");
     if (!outcome) return;
     // Provider-definition API integrations have their own immutable preview/install
     // continuation. Leave those callback parameters intact for the control
     // center instead of treating them as a legacy MCP catalog connection.
     if (params.has("api_integration_definition")) return;
-    oauthHandled.current = true;
+    oauthHandled.current = search;
 
     const itemId = params.get("connect_item");
     // Strip the OAuth params so a refresh doesn't reprocess them.
     clearReturnParams();
 
+    const connectionId = params.get("connectionId");
+    if (outcome === "success" && connectionId && desktopConnectAlreadyFinished(connectionId)) {
+      // The app finished this connection while the browser was still open.
+      void refresh();
+      return;
+    }
+    if (outcome === "success" && connectionId) {
+      // The hand-back arrived first: finish here, and stop watching for it.
+      rememberDesktopConnectFinished(connectionId);
+      setDesktopWatch(null);
+    }
     if (outcome === "success") {
+      const backTo = returnToOf(parseReturnTo(Object.fromEntries(params)));
       void resumeOAuthConnect(
         itemId,
-        params.get("connectionId"),
+        connectionId,
         params.get("providerDomain"),
         oauthConnectionOwnership(params.get("ownership")),
-      );
+        oauthServerFinish(params.get("capability")),
+      ).then((finished) => {
+        if (finished && backTo) void navigate({ href: backTo.path });
+      });
     } else {
       const reason = params.get("reason");
       const message = mcpOAuthCallbackFailureMessage(params.get("stage"), reason);
@@ -1429,7 +1601,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, items, setQuery]);
+  }, [loading, items, setQuery, searchStr]);
 
   // An agent recommendation deep-links to the same human-reviewed setup sheet
   // as a marketplace click. Loading the live catalog again prevents an old
@@ -1454,7 +1626,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
         true,
       );
     } else {
-      setQuery(capabilityId.replace(/^[^:]+:/, ""));
+      clearReturnParams(capabilityId.replace(/^[^:]+:/, ""));
       toast.error("That recommended capability is no longer available");
     }
   }, [loading, items, setQuery, setSelected, clearReturnParams]);
@@ -1472,12 +1644,11 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
     if (!domain) return;
     reconnectHandled.current = true;
     clearReturnParams();
-    const target = normalizeProviderDomain(domain);
     const item = items.find(
       (candidate) =>
         candidate.enabled &&
         candidate.connectionRef &&
-        normalizeProviderDomain(candidate.connectionRef.providerDomain) === target,
+        sameConnectorProviderDomain(candidate.connectionRef.providerDomain, domain),
     );
     if (item) {
       setSelected(
@@ -1490,7 +1661,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
         true,
       );
     } else {
-      setQuery(domain);
+      clearReturnParams(domain);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, items, setQuery]);
@@ -1500,6 +1671,9 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
     connectionId: string | null,
     providerDomain: string | null,
     ownership: ConnectionOwnership | null,
+    // What the sign-in callback already did with the capability. The callback
+    // turns it on itself, so this page usually only shows the result.
+    serverFinish: "enabled" | "on" | null = null,
   ) {
     setBusyId(itemId ?? "oauth-return");
     // Hoisted above the try so the catch can reopen the sheet from the freshly
@@ -1519,7 +1693,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
         // Connection was created but the catalog row is gone - never leave the
         // success half-handled silently; say plainly it wasn't enabled.
         toast.success(
-          "Connected - but this integration is no longer in the catalog, so it wasn't enabled.",
+          "Connected - but this connected tool is no longer in the catalog, so it wasn't enabled.",
         );
         return false;
       }
@@ -1529,13 +1703,16 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
       }
       if (action === "reconnect") {
         // Already enabled: the exact pinned row was refreshed in place, or a
-        // personal account (refreshed or newly added) joined the generic binding.
+        // personal account (refreshed or newly added) joined the generic binding,
+        // or the sign-in callback turned it on.
         onRuntimeChanged();
         catalogConnectionAccounts.onRetry();
         toast.success(
-          item!.connectionRef?.connectionId === connectionId
-            ? `Reconnected ${item!.name}`
-            : `Connected ${item!.name}`,
+          serverFinish === "enabled" && !items.find((candidate) => candidate.id === itemId)?.enabled
+            ? `Connected and enabled ${item!.name}`
+            : item!.connectionRef?.connectionId === connectionId && serverFinish !== "enabled"
+              ? `Reconnected ${item!.name}`
+              : `Connected ${item!.name}`,
         );
         return true;
       }
@@ -1579,6 +1756,20 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
       );
       return true;
     } catch (error) {
+      // The sign-in callback may have turned it on at the same moment (the
+      // desktop app sees the new account as soon as it is saved). If it is on
+      // with this account now, setup is done.
+      if (itemId && connectionId) {
+        const settled = await client.listCapabilities(workspaceId).catch(() => null);
+        const now = settled?.items.find((candidate) => candidate.id === itemId) ?? null;
+        if (settled && now && oauthResumeAction(now, connectionId) === "reconnect") {
+          setItems(settled.items);
+          onRuntimeChanged();
+          catalogConnectionAccounts.onRetry();
+          toast.success(`Connected ${now.name}`);
+          return true;
+        }
+      }
       const copy = capabilityErrorToast(error, "Couldn't finish connecting");
       setSheetError(copy.description);
       // Reopen the sheet on the item so the failure has a Retry, when resolvable.
@@ -1600,6 +1791,89 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
     } finally {
       setBusyId(null);
     }
+  }
+
+  // In the desktop app a connection's sign-in finishes in the person's
+  // browser. Watch for the new connection and finish here as soon as it
+  // appears, instead of waiting for the browser to hand the person back.
+  const [desktopWatch, setDesktopWatch] = useState<DesktopConnectWatch | null>(null);
+  const resumeFromWatch = useRef(resumeOAuthConnect);
+  resumeFromWatch.current = resumeOAuthConnect;
+  useEffect(() => {
+    if (!desktopWatch) return;
+    let stopped = false;
+    let checking = false;
+    const check = async () => {
+      if (stopped || checking) return;
+      if (Date.now() > desktopWatch.until) {
+        stopped = true;
+        setDesktopWatch(null);
+        return;
+      }
+      checking = true;
+      try {
+        const finished = finishedDesktopConnection(
+          desktopWatch,
+          await client.listConnections(workspaceId),
+          (id) => desktopConnectAlreadyFinished(id),
+        );
+        if (!finished || stopped) return;
+        stopped = true;
+        setDesktopWatch(null);
+        rememberDesktopConnectFinished(finished.id);
+        await resumeFromWatch.current(
+          desktopWatch.itemId,
+          finished.id,
+          finished.providerDomain,
+          desktopWatch.ownership,
+        );
+      } catch {
+        // Read again on the next tick.
+      } finally {
+        checking = false;
+      }
+    };
+    const timer = window.setInterval(() => void check(), DESKTOP_CONNECT_POLL_MS);
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [desktopWatch, client, workspaceId]);
+
+  function watchDesktopConnect(
+    item: CapabilityCatalogItem,
+    itemId: string,
+    action: ConnectAction,
+  ): void {
+    if (!desktopBridge || connections === null) return;
+    if (
+      action.type !== "oauth" &&
+      action.type !== "reconnect_oauth" &&
+      action.type !== "add_oauth_account"
+    )
+      return;
+    // Google Drive resumes through its own return step.
+    if ((item.mcpUrl ?? item.endpointUrl) === DRIVE_MCP_URL) return;
+    const plan = capabilityConnectPlan(item);
+    setDesktopWatch(
+      startDesktopConnectWatch({
+        itemId,
+        providerDomain:
+          plan.mode === "oauth"
+            ? plan.providerDomain
+            : (item.connectionRef?.providerDomain ?? null),
+        mcpUrl: plan.mode === "oauth" ? plan.mcpUrl : (item.mcpUrl ?? item.endpointUrl ?? null),
+        ownership: action.ownership,
+        viewerSubjectId: context.accessContext?.subjectId ?? null,
+        reconnectConnectionId: action.type === "reconnect_oauth" ? action.connectionId : null,
+        connections,
+      }),
+    );
   }
 
   async function submitAddCustom(form: CapabilityFormState) {
@@ -1696,7 +1970,9 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
     const service = serviceOf(optionId);
     return service
       ? { label: service.name, onBack: () => goTo(`service:${service.id}`) }
-      : { label: "Capabilities", onBack: () => goTo(null) };
+      : returnTo
+        ? { label: returnTo.label, onBack: () => void navigate({ href: returnTo.path }) }
+        : { label: "Capabilities", onBack: () => goTo(null) };
   };
   const servicePage = openService
     ? (allConnectionServices.find(
@@ -1755,7 +2031,18 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
           tokenAvailable: nativeProviderAvailable(nativeConnectCatalog, "fiken-token"),
         }}
         socialConnections={selectedSocialConnections}
-        connectionAccounts={catalogConnectionAccounts}
+        connectionAccounts={{
+          ...catalogConnectionAccounts,
+          ownReach: {
+            ...catalogConnectionAccounts.ownReach,
+            // Your login's switch turned this connector on here: show it on.
+            onConnectorTurnedOn: (target) => {
+              if (target !== workspaceId) return;
+              void refresh();
+              onRuntimeChanged();
+            },
+          },
+        }}
         accountManagement={{
           viewerSubjectId: context.accessContext?.subjectId ?? null,
           canWrite: hasWorkspacePermission(context.accessContext, workspaceId, "connections:write"),
@@ -1770,6 +2057,8 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
             hasWorkspacePermission(context.accessContext, accountWorkspaceId, "connections:write"),
           onRemove: (connection) =>
             handleAction({ type: "remove_connection", item: selectedItem, connection }),
+          onRename: (connection, label) =>
+            handleAction({ type: "rename_connection", item: selectedItem, connection, label }),
         }}
         canManageSocial={canManageSocial}
         socialSetupAvailable={selectedSocialSetupAvailable}
@@ -1899,7 +2188,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
           hidden={pageOpen}
           className="mx-auto w-full max-w-[1200px] px-4 pt-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-6 lg:px-8"
         >
-          <LineTabs value={activeTab} onValueChange={setActiveTab} className="min-w-0">
+          <div className="min-w-0">
             {/*
               The catalog stays mounted, hidden, under the pages it opens: its
               header names the macOS window bar only until an open page does.
@@ -1910,7 +2199,11 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
               <PageHeader
                 icon={<PlugIcon />}
                 title="Capabilities"
-                description="Tools, skills, and plugins your agents can use"
+                description={
+                  focused
+                    ? "Connect the tools you already use"
+                    : "What your agents can use and know"
+                }
                 actions={
                   <div
                     ref={setCatalogActionTarget}
@@ -1918,12 +2211,13 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                   />
                 }
                 tabs={
-                  <LineTabsList aria-label="Capability types">
-                    <LineTabsTrigger value="all">All</LineTabsTrigger>
-                    <LineTabsTrigger value="connections">Connections</LineTabsTrigger>
-                    <LineTabsTrigger value="skills">Skills</LineTabsTrigger>
-                    <LineTabsTrigger value="plugins">Plugins</LineTabsTrigger>
-                  </LineTabsList>
+                  focused ? undefined : (
+                    <SetupTabs
+                      workspaceId={workspaceId}
+                      active={activeTab}
+                      search={{ q: query, owner: listSearch.values.owner }}
+                    />
+                  )
                 }
               />
             </WindowBarTitleBoundary>
@@ -1949,8 +2243,10 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                     variant="outline"
                     onClick={() => {
                       setCallbackNotice(null);
-                      setQuery("");
-                      setActiveTab("connections");
+                      void navigate({
+                        to: "/workspaces/$workspaceId/plugins",
+                        params: { workspaceId },
+                      });
                     }}
                   >
                     Show connections
@@ -1971,38 +2267,41 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
               <ToolbarSearch
                 value={query}
                 onValueChange={setQuery}
-                placeholder={
-                  activeTab === "all"
-                    ? "Search connections, skills, and plugins"
-                    : `Search ${activeTab}`
-                }
+                placeholder={focused ? "Search apps" : `Search ${activeTab}`}
               />
+              {activeTab === "skills" ? (
+                <SegmentedControl
+                  aria-label="Whose skills"
+                  options={SKILL_OWNER_FILTER_OPTIONS}
+                  value={skillOwner}
+                  onValueChange={setSkillOwner}
+                />
+              ) : null}
             </Toolbar>
             <CatalogActionContext.Provider value={catalogToolbar}>
-              <div className="min-w-0">
-                <LineTabsContent value={activeTab} forceMount>
-                  <div hidden={!searchingAll && activeTab !== "connections"}>
-                    {!searchingAll ? (
-                      <CatalogHeader
-                        title="Connections"
-                        action={
-                          <Button type="button" onClick={() => setAddOpen(true)}>
-                            <PlusIcon />
-                            Add connection
-                          </Button>
-                        }
-                      />
-                    ) : null}
+              <div ref={catalogScrollRef} className="min-w-0">
+                <div>
+                  <div hidden={activeTab !== "connections"}>
+                    <CatalogHeader
+                      title="Connections"
+                      hidden={focused}
+                      action={
+                        <Button type="button" onClick={() => setAddOpen(true)}>
+                          <PlusIcon />
+                          Add connection
+                        </Button>
+                      }
+                    />
 
                     {nativeConnectCatalog.status === "loading" ? (
                       <p role="status" className="mt-4 text-sm text-fg-muted">
-                        Checking available integrations…
+                        Checking available connected tools…
                       </p>
                     ) : nativeConnectCatalog.status === "error" ? (
                       <Notice
                         className="mt-4"
                         tone="failed"
-                        title="Couldn't check available integrations"
+                        title="Couldn't check available connected tools"
                         action={
                           <Button
                             type="button"
@@ -2014,8 +2313,8 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                           </Button>
                         }
                       >
-                        Existing connections can still be managed. Try again to see which new
-                        integrations you can connect.
+                        Existing connections can still be managed. Try again to see which new tools
+                        you can connect.
                       </Notice>
                     ) : null}
                     {loading && items.length === 0 ? (
@@ -2030,18 +2329,11 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                             <ConnectionCatalog
                               grouped={false}
                               columns={2}
-                              {...(searchingAll
-                                ? { resultLimit: 6, onShowMore: () => setActiveTab("connections") }
-                                : {})}
-                              services={
-                                searchingAll
-                                  ? [...searchReviewed, ...searchCommunity]
-                                  : searchReviewed
-                              }
+                              services={searchReviewed}
                             />
                           </section>
                         ) : null}
-                        {!searchingAll && searchCommunity.length > 0 ? (
+                        {searchCommunity.length > 0 ? (
                           <section aria-label="Community" className="mt-6">
                             <h2 className={SECTION_TITLE_CLASS}>Community</h2>
                             <p className="mt-1 mb-2 text-xs leading-4.5 text-fg-muted">
@@ -2054,60 +2346,68 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                             />
                           </section>
                         ) : null}
-                        {searchReviewed.length === 0 &&
-                        (searchingAll || searchCommunity.length === 0) ? (
-                          searchingAll && searchCommunity.length > 0 ? (
-                            <section aria-label="Connections" className="mt-6">
-                              <h2 className={cn(SECTION_TITLE_CLASS, "mb-2")}>Connections</h2>
-                              <ConnectionCatalog
-                                grouped={false}
-                                columns={2}
-                                resultLimit={6}
-                                onShowMore={() => setActiveTab("connections")}
-                                services={searchCommunity}
-                              />
-                            </section>
-                          ) : (
-                            <p role="status" className="mt-6 text-sm leading-5 text-fg-muted">
-                              {`No connections match "${query.trim()}". `}
-                              <button
-                                type="button"
-                                className="font-medium og-link"
-                                onClick={() => setQuery("")}
-                              >
-                                Clear search
-                              </button>
-                            </p>
-                          )
+                        {searchReviewed.length === 0 && searchCommunity.length === 0 ? (
+                          <p role="status" className="mt-6 text-sm leading-5 text-fg-muted">
+                            {`No connections match "${query.trim()}". `}
+                            <button
+                              type="button"
+                              className="font-medium og-link"
+                              onClick={() => setQuery("")}
+                            >
+                              Clear search
+                            </button>
+                          </p>
                         ) : null}
                       </>
-                    ) : searchingAll ? (
-                      <section aria-label="Connections" className="mt-6">
-                        <h2 className={cn(SECTION_TITLE_CLASS, "mb-2")}>Connections</h2>
-                        <ConnectionCatalog
-                          grouped={false}
-                          columns={2}
-                          resultLimit={6}
-                          onShowMore={() => setActiveTab("connections")}
-                          services={[...connectedServices, ...popularServices]}
-                        />
-                      </section>
                     ) : (
                       <>
                         {connectedServices.length > 0 ? (
                           // What you have is a resource list (64px rows, one
                           // column); what you can add below is the catalog.
-                          <section aria-label="Connected" className="mt-6">
-                            <h2 className={cn(SECTION_TITLE_CLASS, "mb-2")}>Connected</h2>
+                          <div className="mt-6">
                             <ConnectedServiceList services={connectedServices} />
+                          </div>
+                        ) : null}
+                        {focused && simplifiedApps.apps.length > 0 ? (
+                          <section aria-label="Recommended" className="mt-6">
+                            <h2 className={cn(SECTION_TITLE_CLASS, "mb-2")}>Recommended</h2>
+                            <ConnectionCatalog
+                              grouped={false}
+                              columns={2}
+                              services={simplifiedApps.apps}
+                            />
                           </section>
                         ) : null}
-                        <section aria-label="Popular" className="mt-6">
-                          <h2 className={cn(SECTION_TITLE_CLASS, "mb-2")}>Popular</h2>
+                        {focused &&
+                        simplifiedApps.apps.length > 0 &&
+                        simplifiedApps.others.length > 0 &&
+                        !moreAppsShown ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="mt-6"
+                            onClick={() => setMoreAppsShown(true)}
+                          >
+                            Show more apps
+                          </Button>
+                        ) : null}
+                        <section
+                          aria-label={focused ? "More apps" : "Popular"}
+                          className="mt-6"
+                          hidden={
+                            focused &&
+                            (simplifiedApps.others.length === 0 ||
+                              (simplifiedApps.apps.length > 0 && !moreAppsShown))
+                          }
+                        >
+                          <h2 className={cn(SECTION_TITLE_CLASS, "mb-2")}>
+                            {focused ? "More apps" : "Popular"}
+                          </h2>
                           <ConnectionCatalog
                             grouped={false}
                             columns={2}
-                            services={popularServices}
+                            services={focused ? simplifiedApps.others : popularServices}
                           />
                           {communityServices.length > 0 ? (
                             <p className="mt-4 text-xs leading-4.5 text-fg-muted">
@@ -2124,8 +2424,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
           inside this element rather than beside it: otherwise the accessibility
           tree says they belong to no section at all.
         */}
-                    {!searchingAll &&
-                    (filter === "all" || filter === "api") &&
+                    {(filter === "all" || filter === "api") &&
                     visibleCustomApiInstances.length > 0 ? (
                       <CustomApiSection
                         instances={visibleCustomApiInstances}
@@ -2145,7 +2444,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                       />
                     ) : null}
 
-                    {hasQuery && !searchingAll ? (
+                    {hasQuery ? (
                       <div className="mt-4">
                         <p className="mb-3 text-xs leading-5 text-fg-muted">
                           Still can’t find it?{" "}
@@ -2197,10 +2496,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                       </div>
                     ) : null}
                   </div>
-                  <div
-                    className={searchingAll ? "capability-search-section" : "pt-6"}
-                    hidden={activeTab !== "skills"}
-                  >
+                  <div className="pt-6" hidden={activeTab !== "skills"}>
                     <SkillsPanel
                       refreshRevision={skillsRevision}
                       onSkillsChange={setCanonicalSkills}
@@ -2213,6 +2509,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                       key={workspaceId}
                       workspaceId={workspaceId}
                       query={query}
+                      owner={skillOwner}
                       onImportSkill={() => importSkillRef.current?.()}
                       onFindSkill={() => {
                         const search =
@@ -2224,10 +2521,27 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                       }}
                     />
                   </div>
+                  {activeTab === "ready-made" ? (
+                    <div className="pt-6">
+                      <ReadyMadeSection
+                        workspaceId={workspaceId}
+                        query={query}
+                        kind={readyMadeKind}
+                        canInstallSkills={canManageSkills}
+                        onSkillAdded={async () => {
+                          setSkillsRevision((value) => value + 1);
+                          await refresh();
+                          onRuntimeChanged();
+                        }}
+                      />
+                    </div>
+                  ) : null}
                   <div
                     ref={bundlesRef}
-                    className={searchingAll ? "capability-search-section" : "pt-6"}
-                    hidden={!searchingAll && activeTab === "connections"}
+                    className="pt-6"
+                    hidden={
+                      activeTab !== "skills" && !(activeTab === "ready-made" && !readyMadeKind)
+                    }
                   >
                     <BundlesSection
                       refreshRevision={skillsRevision}
@@ -2255,13 +2569,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                             openSkillRef.current?.(skill.id);
                           },
                         }))}
-                      discoveryEnabled={activeTab !== "connections"}
-                      {...(searchingAll
-                        ? {
-                            onShowCategory: (category: "skills" | "plugins") =>
-                              setActiveTab(category),
-                          }
-                        : {})}
+                      discoveryEnabled={activeTab === "skills" || activeTab === "ready-made"}
                       onSearchSkills={() => {
                         const search =
                           capabilityFocusFallbackRef.current?.querySelector<HTMLInputElement>(
@@ -2271,7 +2579,7 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                         search?.focus({ preventScroll: true });
                       }}
                       importSkillRef={importSkillRef}
-                      section={searchingAll ? "all" : activeTab === "skills" ? "skills" : "plugins"}
+                      section={activeTab === "skills" ? "skills" : "plugins"}
                       query={query}
                       client={client}
                       workspaceId={workspaceId}
@@ -2290,16 +2598,16 @@ function CapabilitiesBody({ workspaceId, initialSection }: CapabilitiesRouteProp
                         onRuntimeChanged();
                       }}
                     />
-                    {activeTab === "plugins" && eventTriggersEnabled ? (
+                    {activeTab === "ready-made" && eventTriggersEnabled ? (
                       <div className="mt-6 grid gap-4">
                         <PrReviewAutomationCard workspaceId={workspaceId} />
                       </div>
                     ) : null}
                   </div>
-                </LineTabsContent>
+                </div>
               </div>
             </CatalogActionContext.Provider>
-          </LineTabs>
+          </div>
         </div>
 
         {integrations.map((adapter) => (
@@ -2445,38 +2753,31 @@ export function integrationQuickConnect(
   return footer.onSetup;
 }
 
-/** Connections you have, as resource rows: logo, name, one line, and a chevron or what needs you. */
+/**
+ * Connections you have, in the same rows as the catalog under them: logo,
+ * name and one status line ("Connected"), and what needs you first.
+ */
 function ConnectedServiceList({ services }: { services: ConnectionCatalogService[] }) {
-  const rows = services.flatMap((service) =>
-    service.options.map((option) => ({
-      key: `${service.id}/${option.id}`,
-      name:
-        service.options.length > 1 && option.name !== service.name
-          ? `${service.name} · ${option.name}`
-          : service.name,
-      logo: service.logo,
-      option,
-    })),
-  );
   return (
-    <RowList label="Connected">
-      {rows.map(({ key, name, logo, option }) => (
-        <ListRow
-          key={key}
-          leading={logo ?? <LogoTile name={name} />}
-          title={name}
-          description={option.description}
-          indicator={
-            option.state === "attention" || option.state === "unavailable"
-              ? { kind: option.state, label: option.status }
-              : option.state === "loading"
-                ? "loading"
-                : "open"
-          }
-          onOpen={option.onOpen}
-        />
-      ))}
-    </RowList>
+    <ConnectionInstalled
+      title="Connected"
+      items={services.flatMap((service) =>
+        service.options.map((option) => {
+          const name =
+            service.options.length > 1 && option.name !== service.name
+              ? `${service.name} · ${option.name}`
+              : service.name;
+          return {
+            id: `${service.id}/${option.id}`,
+            name,
+            icon: service.logo ?? <LogoTile name={name} />,
+            status: option.status,
+            needsAttention: option.state === "attention" || option.state === "unavailable",
+            onOpen: option.onOpen,
+          };
+        }),
+      )}
+    />
   );
 }
 

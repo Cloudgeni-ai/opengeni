@@ -88,11 +88,12 @@ commits its reference before the blob can be judged unreferenced, and a reader
 never sees a snapshot whose blobs were deleted between two statements. Archived
 and archiving sessions are skipped; their blobs leave with the archive purge.
 
-Migration 1359 creates both routines without runtime `EXECUTE`, because the
-previous release rejects a grant on a definer it does not know. Until a later
-migration grants them, the maintenance pass reports the collector unavailable
-and collects nothing. An operator can run the same routines as the table owner,
-one transaction per call, for example:
+Migration 1359 created both routines without runtime `EXECUTE`, because the
+previous release rejected a grant on a definer it did not know; 1697 grants
+them. On a database between the two, the maintenance pass reports the
+collector unavailable and collects nothing. An operator can drain a backlog
+faster, or collect before 1697, by running the same routines as the table
+owner, one transaction per call, for example:
 
 ```sql
 DO $$
@@ -210,9 +211,12 @@ archived by a person qualifies when all of these hold for the idle period:
   sessions;
 - it is not marked keep-live, is not an imported archive, and has no session
   wait;
-- it has no pending human input request, active goal, pending machine input or
-  inbound outbox delivery, running background command, scheduled task that
-  reuses it, or site-authentication maintenance binding;
+- it has no pending human input request, active goal, pending machine input
+  that can start a turn, inbound outbox delivery, running background command,
+  scheduled task that reuses it, or site-authentication maintenance binding.
+  A finished background command's pending result does not block: without a
+  session wait it can only ride along on another turn. The idle archiver
+  stores the result unchanged, so it is still pending if the chat is restored;
 - no direct child is still active or recently active.
 
 ### What happens
@@ -222,7 +226,7 @@ archived by a person qualifies when all of these hold for the idle period:
    From that moment the database refuses new turns, attempts, history, goals,
    workflow wakes and machine inputs for the session (`SESSION_ARCHIVED_READ_ONLY`),
    the API refuses sends and steers with 409, and the agent tools
-   `session_send_message` and `session_steer` return a non-retryable
+   `session_queue_message` and `session_steer` return a non-retryable
    `<tool>_session_read_only` error that says to start a new session. A
    message cannot race the archive.
    The session's workflow treats the session as closed: its work peek

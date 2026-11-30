@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   CUA_DESKTOP_TOOLS,
   CUA_WINDOWS_DESKTOP_TOOLS,
@@ -1250,7 +1250,20 @@ describe("CUA desktop boundary", () => {
       expect(typed().every((call) => call.args.text !== "later" || call.args.x === undefined)).toBe(
         true,
       );
+
+      // A click long ago: the window may have changed by other means since
+      // (the person, a device's own tools), so nothing is clicked again at
+      // its point.
+      await click();
+      setSystemTime(new Date(Date.now() + 121_000));
+      await expect(type("stale")).rejects.toMatchObject(refusal);
+      expect(
+        typed()
+          .filter((call) => call.args.text === "stale")
+          .map((call) => call.args.x),
+      ).toEqual([undefined]);
     } finally {
+      setSystemTime();
       await backend.close();
     }
   });
@@ -3046,6 +3059,36 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("a macOS launch of an app it cannot find is a definite failure", async () => {
+    const fixture = new Fixture();
+    const original = fixture.callTool.bind(fixture);
+    fixture.callTool = async (name, json) =>
+      name === "launch_app"
+        ? {
+            ...result({ error: "APP_NOT_INSTALLED", bundle_id: "com.example.portable" }, true),
+            text: "No installed macOS app found for bundle_id 'com.example.portable'.",
+          }
+        : await original(name, json);
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    try {
+      const target = (await backend.targets())[0]!;
+      // macOS refused it before launching anything: a definite failure.
+      await expect(
+        backend.dispatch({
+          ...command(await backend.observe(target.id)),
+          action: { type: "launch", applicationId: "com.example.portable" },
+        }),
+      ).rejects.toMatchObject({
+        code: "invalid_action",
+        dispatched: false,
+        message:
+          "CUA launch_app refused the operation: No installed macOS app found for bundle_id 'com.example.portable'.",
+      });
+    } finally {
+      await backend.close();
+    }
+  });
+
   test("a launch observes the launched app's window, once it appears", async () => {
     // The launched app's window shows up in the second listing after launch.
     class LaunchFixture extends Fixture {
@@ -3693,28 +3736,33 @@ describe("CUA desktop boundary", () => {
     }
   });
 
-  test("another CUA worker's overlay is not a target", async () => {
-    const fixture = new Fixture();
-    const original = fixture.callTool.bind(fixture);
-    fixture.callTool = async (name, argumentsJson) => {
-      const response = await original(name, argumentsJson);
-      if (name !== "list_windows") return response;
-      const data = JSON.parse(response.structuredJson!);
-      data.windows.unshift({
-        pid: 77,
-        window_id: 9,
-        title: "",
-        app_name: "cua-driver",
-        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
-      });
-      response.structuredJson = JSON.stringify(data);
-      return response;
-    };
-    const backend = await CuaComputerBackend.open(fixture);
-    try {
-      expect((await backend.targets()).map((target) => target.id)).toEqual(["cua:window:42:1"]);
-    } finally {
-      await backend.close();
+  test("a CUA worker's overlay is not a target", async () => {
+    // Windows lists the worker by its executable, and CUA refuses to read it.
+    for (const [platform, fixture, appName] of [
+      ["macos", new Fixture(), "cua-driver"],
+      ["windows", new WindowsFixture(), "cua-driver.exe"],
+    ] as const) {
+      const original = fixture.callTool.bind(fixture);
+      fixture.callTool = async (name, argumentsJson) => {
+        const response = await original(name, argumentsJson);
+        if (name !== "list_windows") return response;
+        const data = JSON.parse(response.structuredJson!);
+        data.windows.unshift({
+          pid: 77,
+          window_id: 9,
+          title: "Cua.AgentCursorOverlay.default",
+          app_name: appName,
+          bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        });
+        response.structuredJson = JSON.stringify(data);
+        return response;
+      };
+      const backend = await CuaComputerBackend.open(fixture, platform);
+      try {
+        expect((await backend.targets()).map((target) => target.id)).toEqual(["cua:window:42:1"]);
+      } finally {
+        await backend.close();
+      }
     }
   });
 
@@ -6093,4 +6141,71 @@ describe("CUA desktop boundary", () => {
       });
     });
   });
+});
+
+test("a Windows launch of a packaged app observes the window it shows, not an old frame", async () => {
+  // Calculator runs in a frame owned by the frame host (1156). After it was
+  // minimized, its old frame stays parked far off screen; after it closed, a
+  // frame with nothing in it lingers a moment. Launching it again shows it
+  // in a new frame a moment later.
+  const shown = {
+    pid: 1156,
+    window_id: 328414,
+    title: "Calculator",
+    app_name: "ApplicationFrameHost.exe",
+    bounds: { x: 47, y: 32, width: 322, height: 534 },
+  };
+  const parked = {
+    ...shown,
+    window_id: 393476,
+    bounds: { x: -31993, y: -32000, width: 146, height: 28 },
+  };
+  const closed = { ...shown, window_id: 787828 };
+  for (const old of [parked, closed]) {
+    class PackagedAppFixture extends WindowsFixture {
+      launched = false;
+      listingsAfterLaunch = 0;
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        if (name === "launch_app") {
+          this.calls.push({ name, args });
+          this.launched = true;
+          return result({ pid: 1156, windows: [old] });
+        }
+        const response = await super.callTool(name, argumentsJson);
+        if (name === "list_windows") {
+          const data = JSON.parse(response.structuredJson!);
+          data.windows.push(old);
+          if (this.launched && ++this.listingsAfterLaunch > 2) data.windows.push(shown);
+          response.structuredJson = JSON.stringify(data);
+        }
+        if (name === "get_window_state" && args.pid === 1156) {
+          const data = JSON.parse(response.structuredJson!);
+          const window = args.window_id === parked.window_id ? parked : shown;
+          Object.assign(data, {
+            pid: 1156,
+            window_id: args.window_id,
+            window_bounds: window.bounds,
+          });
+          if (args.window_id === closed.window_id && data.elements) data.elements = [];
+          response.structuredJson = JSON.stringify(data);
+        }
+        return response;
+      }
+    }
+    const fixture = new PackagedAppFixture();
+    const backend = await CuaComputerBackend.open(fixture, "windows");
+    try {
+      const desktop = (await backend.targets()).find((target) => target.processId === 42)!;
+      const observation = await backend.observe(desktop.id);
+      const launched = await backend.dispatch({
+        ...command(observation),
+        action: { type: "launch", applicationId: "calc.exe" },
+      });
+      expect(launched?.target.id).toBe("cua:window:1156:328414");
+      expect(launched?.roots.length).toBeGreaterThan(0);
+    } finally {
+      await backend.close();
+    }
+  }
 });

@@ -1,5 +1,5 @@
 import type { ConsoleReviewLevel, ConsoleSessionSummary, ConsoleWorkspace } from "@opengeni/sdk";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { LockIcon, MessagesSquareIcon, ThumbsDownIcon, ThumbsUpIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -11,12 +11,14 @@ import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
+import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 
-import type { ConsoleSessionsSearch } from "@/lib/console-route";
+import { parseConsoleSessionsSearch } from "@/lib/console-route";
 import {
   ConsoleLoadError,
   ConsolePage,
-  endUserLabel,
+  EndUserName,
+  WorkspaceName,
   formatCount,
   formatMicros,
   isReviewOff,
@@ -26,6 +28,12 @@ import {
 
 const PAGE_SIZE = 50;
 const ALL = "all";
+const SESSIONS_LIST_PARAMS = ["q", "workspace"] as const;
+
+/** The Sessions list's key; a session's back link returns to its last search. */
+export function consoleSessionsListKey(organizationId: string): string {
+  return listSearchKey("console-sessions", organizationId);
+}
 
 type SessionsState = {
   key: string;
@@ -86,11 +94,17 @@ export function sessionTitle(
 }
 
 export function ConsoleSessionsRoute() {
-  const { client, organizationId, search } = useConsole();
+  const { client, organizationId, search, access } = useConsole();
   const navigate = useNavigate();
-  const { workspace: workspaceFilter } = useSearch({ strict: false }) as ConsoleSessionsSearch;
-  const [query, setQuery] = useState("");
-  const [debounced, setDebounced] = useState("");
+  // The search and workspace are the address's, so a session's "← Sessions"
+  // and Back find them.
+  const list = useListSearch(consoleSessionsListKey(organizationId), SESSIONS_LIST_PARAMS);
+  const query = list.values.q;
+  const setQuery = (q: string) => list.set({ q });
+  const { workspace: workspaceFilter } = parseConsoleSessionsSearch({
+    workspace: list.values.workspace,
+  });
+  const [debounced, setDebounced] = useState(() => query.trim());
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query.trim()), 300);
     return () => clearTimeout(timer);
@@ -196,20 +210,31 @@ export function ConsoleSessionsRoute() {
           variant="page"
           icon={<LockIcon />}
           title="Session review is off"
-          description="Turn it on to read your end users' sessions."
+          description={
+            access === "full"
+              ? "Turn it on to read your end users' sessions."
+              : "An owner or admin can turn it on."
+          }
           action={
-            <Button variant="outline" asChild>
-              <Link to="/console/settings" search={search}>
-                Data and privacy
-              </Link>
-            </Button>
+            access !== "full" ? undefined : (
+              <Button variant="outline" asChild>
+                <Link to="/console/settings" search={search}>
+                  Data and privacy
+                </Link>
+              </Button>
+            )
           }
         />
       </ConsolePage>
     );
   }
 
-  const searchable = state.reviewLevel === "full";
+  // People and workspace names are searchable at every review level; questions only with full review.
+  const searchable = state.reviewLevel !== null;
+  const searchPlaceholder =
+    state.reviewLevel === "full"
+      ? "Search questions, people and workspaces"
+      : "Search people and workspaces";
   const filtered = Boolean(workspaceFilter || debounced);
   const workspaceOptions = [
     { value: ALL, label: "All workspaces" },
@@ -225,7 +250,7 @@ export function ConsoleSessionsRoute() {
             <ToolbarSearch
               value={query}
               onValueChange={setQuery}
-              placeholder="Search questions and titles"
+              placeholder={searchPlaceholder}
               aria-label="Search sessions"
               wrapperClassName="min-w-56 flex-1"
             />
@@ -235,12 +260,7 @@ export function ConsoleSessionsRoute() {
               aria-label="Workspace"
               options={workspaceOptions}
               value={workspaceFilter ?? ALL}
-              onValueChange={(next) =>
-                void navigate({
-                  to: "/console/sessions",
-                  search: { ...search, ...(next === ALL ? {} : { workspace: next }) },
-                })
-              }
+              onValueChange={(next) => list.set({ workspace: next === ALL ? "" : next })}
               className="w-56"
               align="end"
             />
@@ -269,8 +289,8 @@ export function ConsoleSessionsRoute() {
             label="Sessions"
             nameLabel="Session"
             columns={[
-              { id: "workspace", label: "Workspace", width: 112 },
-              { id: "user", label: "End user", width: 104 },
+              { id: "workspace", label: "Workspace", width: 160 },
+              { id: "user", label: "End user", width: 176 },
               { id: "feedback", label: "Feedback", width: 60 },
               { id: "turns", label: "Turns", width: 44, align: "end" },
               { id: "cost", label: "Cost", width: 64, align: "end", leadsWhenFolded: true },
@@ -283,8 +303,8 @@ export function ConsoleSessionsRoute() {
                 title={sessionTitle(session)}
                 status={sessionStatus(session.status)}
                 cells={{
-                  workspace: session.workspaceName,
-                  user: endUserLabel(session.endUser),
+                  workspace: <WorkspaceName name={session.workspaceName} />,
+                  user: <EndUserName endUser={session.endUser} />,
                   feedback: (
                     <FeedbackCounts
                       positive={session.feedback.positive}

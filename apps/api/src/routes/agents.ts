@@ -4,7 +4,9 @@
  * The path workspace is the agent's home, where its chats run. Reading needs
  * what reading chats needs, and an Only me agent is visible only to its
  * owner. Making and changing agents needs what starting a chat needs; a
- * change also needs the agent's creator or a workspace admin. A shared agent
+ * change also needs the agent's creator or a workspace admin, or on a shared
+ * agent whose "Who can edit" is everyone, anyone in its workspace. Who can use
+ * or edit it, and deleting it, stay with its creator and admins. A shared agent
  * is available in every Slack workspace linked to its workspace, with no
  * separate step (see integrations/agent-slack-availability.ts), so the Slack
  * name rules apply when a shared agent is created, renamed or shared; open use
@@ -17,14 +19,21 @@ import {
   AgentResponse,
   AgentSlackAvailabilityResponse,
   AgentSlackIntroRequest,
+  CreateAgentFromTemplateRequest,
   CreateAgentRequest,
   DeleteAgentResponse,
+  ListAgentTemplatesResponse,
   ListAgentChatsResponse,
   ListAgentRevisionsResponse,
   ListAgentSlackInstallsResponse,
   ListAgentsResponse,
   PutAgentSlackAvailabilityRequest,
   SessionAvatar,
+  AgentReadinessListResponse,
+  SetupConnectionRequest,
+  SetupConnectionRequestResponse,
+  type SetupConnection,
+  SetupReadinessResponse,
   UpdateAgentRequest,
   AGENTS_PER_WORKSPACE_MAX,
   slackAgentNameKey,
@@ -34,6 +43,7 @@ import {
   type AgentErrorCode,
 } from "@opengeni/contracts";
 import {
+  AgentEditRefusedError,
   AgentLimitError,
   AgentPrivateOwnerError,
   createAgent,
@@ -49,13 +59,17 @@ import {
   listAgentSlackInstalls,
   listSlackInstallationBindings,
   putAgentSlackInstall,
+  requestSetupConnection,
   updateAgent,
   type AgentRecord,
   type AgentSlackInstallRecord,
 } from "@opengeni/db";
 import {
+  agentTemplateByKey,
+  agentTemplates,
   agentChatView,
   agentEditableBy,
+  agentManageableBy,
   agentRevisionView,
   agentSlackAvailabilityView,
   agentSummaryView,
@@ -65,19 +79,25 @@ import {
   agentVisibilityRecord,
   agentVisibilityValue,
   agentVisibleTo,
+  authorizationHoldsOrganizationAdministration,
   knowledgeContextForAccess,
+  MissingPermissionRefusal,
   requireAccessGrantAuthorization,
-  requireAccountAdminAuthorizationStamp,
   type AccessGrantAuthorization,
   type AgentViewContext,
   type AgentViewer,
   type ApiRouteDeps,
+  agentsReadinessPurposes,
+  setupReadinessFor,
+  setupReadinessForMany,
+  templateTriggerUsesGitHubEvents,
 } from "@opengeni/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
 import { ApiHttpError } from "../http/api-error";
+import { personLabel } from "../mcp/notification-tools";
 import { parseRequestJson } from "../http/request-body";
 import { ensureAgentMemoryCollection } from "../integrations/agent-memory-collection";
 import {
@@ -89,6 +109,7 @@ import {
   type AgentSlackNameRefusal,
 } from "../integrations/agent-slack-availability";
 import { slackAgentInstallationFor } from "../integrations/slack-agent-create";
+import { PublicSetupRateLimiter } from "./managed-onboarding";
 import { requireUsableSessionAvatar } from "./session-avatar";
 import { postSlackAgentIntro, slackAgentChannelList } from "./slack-agents";
 
@@ -188,6 +209,13 @@ async function ensureAgentMemory(
 export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db } = deps;
   const base = "/v1/workspaces/:workspaceId/agents";
+  // Ask an admin: five requests at once per person and workspace, then one a minute.
+  const setupRequestLimiter = new PublicSetupRateLimiter({
+    clientCapacity: 5,
+    clientRefillPerSecond: 1 / 60,
+    globalCapacity: 1_000,
+    globalRefillPerSecond: 50,
+  });
 
   async function requestContext(
     c: Context,
@@ -216,23 +244,31 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     return agent;
   }
 
+  const EDIT_REFUSED = "Only whoever made this agent, or a workspace admin, can change it.";
+  const MANAGE_REFUSED =
+    "Only whoever made this agent, or a workspace admin, can change who can use or edit it, or delete it.";
+
+  function forbidden(message: string): ApiHttpError {
+    return new ApiHttpError(403, { code: "forbidden", message, retryable: false });
+  }
+
   function requireEditable(context: RequestContext, agent: AgentRecord): void {
-    if (!agentEditableBy(context.viewer, agent)) {
-      throw new ApiHttpError(403, {
-        code: "forbidden",
-        message: "Only whoever made this agent, or a workspace admin, can change it.",
-        retryable: false,
-      });
-    }
+    if (!agentEditableBy(context.viewer, agent)) throw forbidden(EDIT_REFUSED);
+  }
+
+  /** Who can use or edit it, and deleting it: its creator or an admin. */
+  function requireManageable(context: RequestContext, agent: AgentRecord): void {
+    if (!agentManageableBy(context.viewer, agent)) throw forbidden(MANAGE_REFUSED);
   }
 
   /**
    * Letting anyone in the organization use an agent opens it beyond its
-   * workspace, so it takes an organization admin (as Slack's open use did).
+   * workspace, so it takes the organization's owner or one of its admins
+   * (organization administration, not the owner-only `account:admin`).
    * Narrowing it back does not.
    */
   function requireOrganizationAccessAdmin(context: RequestContext): void {
-    requireAccountAdminAuthorizationStamp(context.access);
+    if (!isOrganizationAdmin(context)) throw new MissingPermissionRefusal("account:admin");
   }
 
   async function memoryReviewFirst(context: RequestContext): Promise<boolean> {
@@ -247,13 +283,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
   }
 
+  /** The organization's owner or one of its admins, signed in as themselves. */
   function isOrganizationAdmin(context: RequestContext): boolean {
-    try {
-      requireAccountAdminAuthorizationStamp(context.access);
-      return true;
-    } catch {
-      return false;
-    }
+    return authorizationHoldsOrganizationAdministration(context.access);
   }
 
   /** Slack workspace names by installation, read from each installation's own workspace. */
@@ -262,11 +294,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     installs: readonly AgentSlackInstallRecord[],
   ): Promise<Map<string, string | null>> {
     const names = new Map<string, string | null>();
-    const homes = new Set(
-      installs.flatMap((install) =>
-        install.installWorkspaceId ? [install.installWorkspaceId] : [],
-      ),
-    );
+    const homes = new Set(installs.map((install) => install.installWorkspaceId));
     for (const workspaceId of homes) {
       const bindings = await listSlackInstallationBindings(db, { accountId, workspaceId }).catch(
         () => [],
@@ -314,6 +342,38 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
   });
 
+  /**
+   * Readiness of every agent the viewer can see, reading the catalog once
+   * (the Agents list). Registered before `/:agentId`.
+   */
+  app.get(`${base}/readiness`, async (c) => {
+    const context = await requestContext(c, "sessions:read");
+    c.header("cache-control", "private, no-store");
+    const agents = await listAgents(db, context.home, {
+      viewerSubjectId: context.viewer.subjectId,
+      filter: "all",
+    });
+    const readiness = await setupReadinessForMany(
+      deps,
+      context.grant,
+      agents.map((agent) =>
+        agent.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : undefined,
+      ),
+      // GitHub events only for agents whose own triggers run on them.
+      await agentsReadinessPurposes(
+        db,
+        context.grant.workspaceId,
+        context.grant.subjectId ?? null,
+        agents,
+      ),
+    );
+    return c.json(
+      AgentReadinessListResponse.parse({
+        agents: agents.map((agent, index) => ({ agentId: agent.id, readiness: readiness[index] })),
+      }),
+    );
+  });
+
   app.get(`${base}/:agentId`, async (c) => {
     const context = await requestContext(c, "sessions:read");
     c.header("cache-control", "private, no-store");
@@ -323,6 +383,191 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post(base, async (c) => {
     const context = await requestContext(c, "sessions:create");
     const request = await parseRequestJson(c, CreateAgentRequest);
+    return c.json(await agentBody(context, await createAgentFor(context, request, null)), 201);
+  });
+
+  // --- Ready-made agents ("Add an agent") --------------------------------
+
+  const templatesBase = "/v1/workspaces/:workspaceId/agent-templates";
+
+  app.get(templatesBase, async (c) => {
+    await requestContext(c, "sessions:read");
+    return c.json(ListAgentTemplatesResponse.parse({ templates: agentTemplates() }));
+  });
+
+  /**
+   * Add a ready-made agent: an ordinary agent with the template's
+   * Instructions, Memory, Can use and Skills. Its suggested triggers are not
+   * created; the agent page offers them to set up.
+   */
+  app.post(`${templatesBase}/:templateKey/agents`, async (c) => {
+    const context = await requestContext(c, "sessions:create");
+    const template = agentTemplateByKey(c.req.param("templateKey") ?? "");
+    if (!template) {
+      throw agentError(
+        404,
+        "agent_template_not_found",
+        "There is no ready-made agent with that key.",
+      );
+    }
+    const overrides = await parseRequestJson(c, CreateAgentFromTemplateRequest);
+    const request = CreateAgentRequest.parse({
+      name: overrides.name ?? template.name,
+      description: template.description,
+      avatar: template.avatar,
+      visibility: overrides.visibility ?? "workspace",
+      ...(overrides.editAccess ? { editAccess: overrides.editAccess } : {}),
+      instructions: template.instructions,
+      memoryEnabled: template.memoryEnabled,
+      toolPermissions: template.toolPermissions,
+      skills: template.skills,
+    });
+    return c.json(
+      await agentBody(context, await createAgentFor(context, request, template.key)),
+      201,
+    );
+  });
+
+  /**
+   * Readiness of a ready-made agent before it is added (the Enable page): its
+   * connections, which the viewer already has, and what keeps it off.
+   */
+  app.get(`${templatesBase}/:templateKey/readiness`, async (c) => {
+    const context = await requestContext(c, "sessions:read");
+    const template = agentTemplateByKey(c.req.param("templateKey") ?? "");
+    if (!template) {
+      throw agentError(
+        404,
+        "agent_template_not_found",
+        "There is no ready-made agent with that key.",
+      );
+    }
+    return c.json(
+      SetupReadinessResponse.parse({
+        readiness: await setupReadinessFor(deps, context.grant, template.setup, {
+          githubEvents: templateTriggerUsesGitHubEvents(template, c.req.query("trigger")),
+        }),
+      }),
+    );
+  });
+
+  /**
+   * "Ask an admin" on the Enable page: someone who can't connect what a setup
+   * needs asks the workspace's admins in their inbox, linking back to that
+   * Enable step. Asking again never asks twice. `unavailable` when no admin
+   * could be asked (a Personal workspace, or the database doesn't allow it
+   * yet); the page then shares a link instead.
+   */
+  app.post("/v1/workspaces/:workspaceId/setup-connection-requests", async (c) => {
+    const context = await requestContext(c, "sessions:read");
+    const requester = context.grant.subjectId;
+    if (!requester) {
+      throw new ApiHttpError(403, {
+        code: "forbidden",
+        message: "Only a person can ask an admin.",
+      });
+    }
+    const request = await parseRequestJson(c, SetupConnectionRequest);
+    const workspaceId = context.grant.workspaceId;
+    // The Enable step, on the Enable page or on Get started, in this workspace.
+    if (
+      !["enable", "get-started"].some((page) =>
+        request.returnPath.startsWith(`/workspaces/${workspaceId}/${page}?`),
+      )
+    ) {
+      throw new ApiHttpError(400, {
+        code: "validation_failed",
+        message: "returnPath must be an Enable step in this workspace.",
+      });
+    }
+    // Only a connection some ready-made item needs, named as that item names it.
+    const connection = readyMadeSetupConnection(request.provider);
+    if (!connection) {
+      throw new ApiHttpError(400, {
+        code: "validation_failed",
+        message: "No ready-made setup needs this connection.",
+      });
+    }
+    if (!setupRequestLimiter.take(`${context.grant.accountId}:${workspaceId}:${requester}`)) {
+      throw new ApiHttpError(429, {
+        code: "limit_exceeded",
+        message: "Too many requests. Try again in a minute.",
+        retryable: true,
+      });
+    }
+    // Someone who may connect it (or already has) connects it instead. GitHub
+    // is read for event triggers, the App only an admin installs.
+    const readiness = await setupReadinessFor(
+      deps,
+      context.grant,
+      { connections: [{ ...connection, required: true }] },
+      { githubEvents: true },
+    );
+    const state = readiness.connections[0];
+    if (state?.connected || state?.canConnect) {
+      throw new ApiHttpError(409, {
+        code: "conflict",
+        message: state.connected
+          ? `${connection.name} is already connected.`
+          : `You can connect ${connection.name} yourself.`,
+      });
+    }
+    const asked = await requestSetupConnection(db, {
+      accountId: context.grant.accountId,
+      workspaceId,
+      requesterSubjectId: requester,
+      requesterLabel: await personLabel(deps, workspaceId, requester),
+      provider: connection.provider,
+      name: connection.name,
+      link: request.returnPath,
+    });
+    return c.json(
+      SetupConnectionRequestResponse.parse(
+        asked === null
+          ? { status: "unavailable", adminsAsked: 0 }
+          : asked > 0
+            ? { status: "requested", adminsAsked: asked }
+            : { status: "already_asked", adminsAsked: 0 },
+      ),
+    );
+  });
+
+  /**
+   * Readiness of an agent for the viewer: an agent added from a ready-made
+   * one needs that template's required connections; any other is ready.
+   * Its triggers can't be turned on until it is (routes/scheduled-tasks.ts).
+   */
+  app.get(`${base}/:agentId/readiness`, async (c) => {
+    const context = await requestContext(c, "sessions:read");
+    const agent = await requireVisibleAgent(c, context);
+    const template = agent.templateKey ? agentTemplateByKey(agent.templateKey) : undefined;
+    return c.json(
+      SetupReadinessResponse.parse({
+        readiness: await setupReadinessFor(
+          deps,
+          context.grant,
+          template?.setup,
+          // A named trigger (Enable), else the agent's own triggers.
+          template && c.req.query("trigger")
+            ? { githubEvents: templateTriggerUsesGitHubEvents(template, c.req.query("trigger")) }
+            : ((
+                await agentsReadinessPurposes(
+                  db,
+                  context.grant.workspaceId,
+                  context.grant.subjectId ?? null,
+                  [agent],
+                )
+              )[0] ?? {}),
+        ),
+      }),
+    );
+  });
+
+  async function createAgentFor(
+    context: RequestContext,
+    request: z.output<typeof CreateAgentRequest>,
+    templateKey: string | null,
+  ): Promise<AgentRecord> {
     const { grant, viewer, home } = context;
     const access = agentVisibilityRecord(request.visibility);
     if (access.organizationAccess) requireOrganizationAccessAdmin(context);
@@ -361,12 +606,16 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           visibility: access.visibility,
           ownerSubjectId: access.visibility === "private" ? viewer.subjectId : null,
           organizationAccess: access.organizationAccess,
+          editAccess: request.editAccess,
           name: request.name,
           description: request.description,
           avatar: request.avatar,
           instructions: request.instructions,
           firstMessage: request.firstMessage,
           memoryEnabled: request.memoryEnabled,
+          toolPermissions: request.toolPermissions,
+          skills: request.skills,
+          templateKey,
           origin: "app",
           sourceSessionId: request.sourceSessionId,
           createdBySubjectId: viewer.subjectId,
@@ -381,13 +630,12 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     // Read it back with where it is available in Slack.
     await ensureAgentInLinkedSlack(deps, home, created);
-    const agent = await ensureAgentMemory(
+    return await ensureAgentMemory(
       deps,
       context,
       (await getAgent(db, home, created.id)) ?? created,
     );
-    return c.json(await agentBody(context, agent), 201);
-  });
+  }
 
   app.patch(`${base}/:agentId`, async (c) => {
     const context = await requestContext(c, "sessions:create");
@@ -399,6 +647,11 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const visibility = access.visibility;
     const changesVisibility = visibility !== current.visibility;
     const changesOrganizationAccess = access.organizationAccess !== current.organizationAccess;
+    const changesEditAccess =
+      request.editAccess !== undefined && request.editAccess !== current.editAccess;
+    // Who can use or edit it stays with its creator and admins.
+    const manages = changesVisibility || changesOrganizationAccess || changesEditAccess;
+    if (manages) requireManageable(context, current);
     if (access.organizationAccess && changesOrganizationAccess) {
       requireOrganizationAccessAdmin(context);
     }
@@ -441,6 +694,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       agentId: current.id,
       expectedVersion: request.expectedVersion,
       actorSubjectId: viewer.subjectId,
+      // Rechecked under the row lock: who can edit it may have just changed.
+      authorize: (locked) =>
+        manages ? agentManageableBy(viewer, locked) : agentEditableBy(viewer, locked),
       patch: {
         ...(request.name !== undefined ? { name: request.name } : {}),
         ...(request.description !== undefined ? { description: request.description } : {}),
@@ -448,7 +704,12 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         ...(request.instructions !== undefined ? { instructions: request.instructions } : {}),
         ...(request.firstMessage !== undefined ? { firstMessage: request.firstMessage } : {}),
         ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {}),
+        ...(request.toolPermissions !== undefined
+          ? { toolPermissions: request.toolPermissions }
+          : {}),
+        ...(request.skills !== undefined ? { skills: request.skills } : {}),
         ...(changesOrganizationAccess ? { organizationAccess: access.organizationAccess } : {}),
+        ...(changesEditAccess && request.editAccess ? { editAccess: request.editAccess } : {}),
         ...(changesVisibility
           ? {
               visibility,
@@ -465,6 +726,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           : {}),
       },
     }).catch((error: unknown) => {
+      if (error instanceof AgentEditRefusedError) {
+        throw forbidden(manages ? MANAGE_REFUSED : EDIT_REFUSED);
+      }
       throw privateOwnerError(error);
     });
     if (outcome.kind === "not_found") throw notFound();
@@ -495,8 +759,13 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.delete(`${base}/:agentId`, async (c) => {
     const context = await requestContext(c, "sessions:create");
     const agent = await requireVisibleAgent(c, context);
-    requireEditable(context, agent);
-    const deleted = await deleteAgent(db, context.home, agent.id);
+    requireManageable(context, agent);
+    const deleted = await deleteAgent(db, context.home, agent.id, (locked) =>
+      agentManageableBy(context.viewer, locked),
+    ).catch((error: unknown) => {
+      if (error instanceof AgentEditRefusedError) throw forbidden(MANAGE_REFUSED);
+      throw error;
+    });
     return c.json(DeleteAgentResponse.parse({ deleted }));
   });
 
@@ -533,6 +802,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       agentId: agent.id,
       viewerSubjectId: context.viewer.subjectId,
       filter: filter.success ? filter.data : "yours",
+      direct: c.req.query("direct") === "true",
       before: decodeChatCursor(c.req.query("cursor")),
       limit: limit + 1,
     });
@@ -566,6 +836,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         connectionId: installation.connectionId,
         slackTeamId: installation.slackTeamId,
         slackTeamName: installation.slackTeamName,
+        botDisplayName: installation.botDisplayName,
+        postsAsAgent: installation.postsAsAgent,
+        installWorkspaceId: installation.installHome.workspaceId,
         availability: install
           ? agentSlackAvailabilityView(
               agent,
@@ -777,4 +1050,13 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     const payload = await parseRequestJson(c, AgentSlackIntroRequest);
     return c.json(await postSlackAgentIntro(deps, context.grant, projection, payload));
   });
+}
+
+/** The connection some ready-made agent needs with this provider, as it names it. */
+export function readyMadeSetupConnection(provider: string): SetupConnection | undefined {
+  for (const template of agentTemplates()) {
+    const connection = template.setup?.connections.find((entry) => entry.provider === provider);
+    if (connection) return connection;
+  }
+  return undefined;
 }

@@ -75,7 +75,6 @@ import {
   measureTurnStartupPhase,
   runtimeMetricsHooksForObservability,
 } from "../../observability-metrics";
-import { ToolResultSpill } from "./tool-result-spill";
 import type { createTurnMediaArtifacts } from "./media-artifacts";
 
 import {
@@ -196,7 +195,6 @@ export type BindLazySandboxProvisionerDeps = EstablishTurnSandboxDeps & {
   initialRunCredentialMaterial: NormalizedRunCredentialMaterial | null;
   sandboxCodemodeToken: string | undefined;
   media: ReturnType<typeof createTurnMediaArtifacts>;
-  toolResultSpill: ToolResultSpill;
   connectionScope: { accountId: string; workspaceId: string };
   codemodeAuthority: SandboxCodemodeAuthority;
 };
@@ -778,6 +776,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 {
                   accountId: input.accountId,
                   workspaceId: input.workspaceId,
+                  actingSubjectId: fileAuthoritySubjectId,
                   sandboxGroupId: lazyGroupId,
                   sessionId: input.sessionId,
                   backend: groupBoxBackend,
@@ -863,6 +862,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 {
                   accountId: input.accountId,
                   workspaceId: input.workspaceId,
+                  actingSubjectId: fileAuthoritySubjectId,
                   sandboxGroupId: session.sandboxGroupId,
                   sessionId: input.sessionId,
                   // groupBoxBackend, not turn.sandboxBackend: a machine-home turn that
@@ -1060,7 +1060,6 @@ export async function bindLazySandboxProvisioner(
     initialRunCredentialMaterial,
     sandboxCodemodeToken,
     media,
-    toolResultSpill,
     connectionScope,
     codemodeAuthority,
     objectStorage,
@@ -1345,7 +1344,6 @@ export async function bindLazySandboxProvisioner(
                 provisioned.established.session,
               );
             }
-            await toolResultSpill.materializeDeferred();
             throwIfTurnOperationCancelled(sandboxResumeSignal);
           } catch (error) {
             // Nothing the model asked for has reached the box yet, and every

@@ -24,12 +24,55 @@ describe("integration names in a query", () => {
     expect(integrationVendorWord("x.ai")).toBeNull();
   });
 
+  test("the platform's own domain names none of its built-in integrations", () => {
+    expect(integrationVendorWord("opengeni.ai")).toBeNull();
+    expect(
+      kinds("count the issues in the current Opengeni app", "Connected Machine", "opengeni.ai"),
+    ).toEqual([]);
+    // Its own name still names it.
+    expect(kinds("set up a Connected Machine", "Connected Machine", "opengeni.ai")).toEqual([
+      "name",
+    ]);
+  });
+
   test("a subdomain word is never the vendor's word", () => {
     expect(kinds("read the docs for this API", "Voice Agents", "docs.synthflow.ai")).toEqual([]);
     expect(kinds("ask the developers", "Intercom", "developers.intercom.com")).toEqual([]);
     expect(kinds("call them with synthflow", "Voice Agents", "docs.synthflow.ai")).toEqual([
       "domain",
     ]);
+  });
+
+  test("a later name word that is the name's own domain word is the product's brand", () => {
+    const dynamics = (query: string) =>
+      integrationMentionsIn(query, {
+        name: "Microsoft Dynamics",
+        providerDomain: "dynamics.com",
+      });
+    expect(dynamics("open opportunities in Dynamics 365")).toEqual([
+      { kind: "product_word", capitalised: true },
+    ]);
+    expect(
+      dynamics("open opportunities in Dynamics 365").some((mention) =>
+        isDistinctiveIntegrationMention(mention, "Microsoft Dynamics"),
+      ),
+    ).toBe(true);
+    // In lower case it is an ordinary word.
+    const plain = dynamics("notes on team dynamics");
+    expect(plain.map((mention) => mention.kind)).toEqual(["product_word"]);
+    expect(
+      plain.some((mention) => isDistinctiveIntegrationMention(mention, "Microsoft Dynamics")),
+    ).toBe(false);
+    // A vendor word that opens the name names no product of it, and a domain
+    // several products share names none.
+    expect(kinds("open my Google inbox", "Google Calendar", "google.com")).toEqual([]);
+    expect(
+      integrationMentionsIn(
+        "open Dynamics",
+        { name: "Microsoft Dynamics", providerDomain: "dynamics.com" },
+        { sharedDomains: new Set(["dynamics.com"]) },
+      ),
+    ).toEqual([]);
   });
 
   test("spacing, case and near spellings name the integration", () => {

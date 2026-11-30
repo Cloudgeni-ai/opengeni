@@ -34,6 +34,32 @@ a connected subscription returns `403` with `subscription_api_unavailable`.
 See [billing origin](../../docs/billing-origin.md) for the internal legacy-account
 exception.
 
+### What each turn and call cost
+
+A turn's terminal event (`turn.completed`, `turn.failed`, `turn.cancelled`,
+`turn.superseded`), its webhook `data`, and each turn from `listTurns` carry
+`usage` (`TurnUsage`): `creditsMicros` is the Opengeni credits the turn
+charged, in USD micros, with `tokens` and a `breakdown` by kind. It is `null`
+when part of the turn has no known price, never a false 0. Chat completions
+return the per-call amount as OpenRouter's `usage.cost`, in dollars.
+
+```ts
+import type { OpenGeniClient, TurnUsage } from "@opengeni/sdk";
+
+async function turnCostsInDollars(client: OpenGeniClient, workspaceId: string, sessionId: string) {
+  for await (const event of client.streamEvents(workspaceId, sessionId)) {
+    if (event.type !== "turn.completed") continue;
+    const usage = (event.payload as { usage?: TurnUsage }).usage;
+    if (usage && usage.creditsMicros !== null) console.log(usage.creditsMicros / 1_000_000);
+  }
+}
+```
+
+Sub-agents are separate sessions and report on their own turns. Opengeni
+leaves both fields out of what the session proxy relays, and
+`sessionEventsToSseStream` drops turn `usage` unless you pass
+`includeCreditUsage: true`. See [what a turn cost](../../docs/workspace-integrations.md#what-a-turn-cost).
+
 ## Task usage limits
 
 `createSession(workspaceId, { initialMessage, usageLimitMicros })` sets an
@@ -1144,6 +1170,13 @@ Use the flat `OpenGeniClient` interaction methods when implementing a proxy or
 custom transport. Use `client.interaction` for application logic. Both are the
 same API and authority boundary.
 
+If `BrowserViewer` or `ComputerViewer` runs on your product's origin, set
+`interactionViewerOrigin` on the same-origin session proxy and include that
+exact origin in `OPENGENI_INTERACTION_VIEWER_ORIGINS` on the Opengeni API.
+This does not change credentialed console CORS. The user's `stream:view` and
+`sessions:control` grants still decide whether they can view frames and send
+input. The browser connects to the attachment's frame endpoint directly.
+
 ## Workspace artifacts
 
 Workspace artifacts are generic, immutable HTML publications. The SDK does not
@@ -1514,6 +1547,10 @@ and the Steer runs next with the full history. The session screens show it
 only as the person's message, and the queue snapshot does not list it.
 `steerQueueItem` with `interrupt: true` on the turn that `steerMessage`
 returned stops the running attempt now instead, including tool calls in flight.
+To steer several queued messages at once, call `steerQueueItem` on the oldest
+and list the others in `together` (`{ turnId, expectedTurnVersion }`). They keep
+their queue order and the agent reads them together, with no extra
+interruption; any that already left the queue are skipped.
 
 ```ts
 // Queue (default): stacks behind the running turn.
@@ -1768,7 +1805,7 @@ Every public endpoint group has typed methods:
 | --- | --- |
 | Access + workspaces | `getAccessContext`, `listWorkspaces`, `createWorkspace`, `ensureWorkspace`, `getWorkspace`, `updateWorkspace` |
 | Managed organizations | `createOrganization` for first-time compatibility; `createAdditionalOrganization` for an already-onboarded human; `listOrganizationMemberships`, `listOrganizationInvitations`, `acceptOrganizationInvitation` |
-| Sessions + events | `createSession`, `listSessions`, `listSessionPage`, `listAgentTopology`, `getSession`, `getSessionLineage`, `updateSession`, `listEvents`, `sendEvent`, `sendMessage`, `steerMessage`, `pauseSession`, `resumeSession`, `cancelSession`, `sendApprovalDecision`, `streamEvents`, `openEventStream` |
+| Sessions + events | `createSession`, `listSessions`, `listSessionPage`, `listAgentTopology`, `getSession`, `getSessionLineage`, `updateSession`, `setSessionModelSettings`, `listEvents`, `sendEvent`, `sendMessage`, `steerMessage`, `pauseSession`, `resumeSession`, `cancelSession`, `sendApprovalDecision`, `streamEvents`, `openEventStream` |
 | Machines (bring-your-own-compute) | `listMachines`, `machineMetricsSeries`, `swapActiveSandbox`, `mintEnrollToken`, `lookupDeviceEnrollment`, `approveDeviceEnrollment`, `denyDeviceEnrollment` |
 | Turn queue | `getQueue`, `moveQueueItem`, `editQueueItem`, `steerQueueItem`, `deleteQueueItem` |
 | Goal | `getGoal`, `findGoal`, `updateGoal`, `pauseGoal`, `resumeGoal`, `listGoalRevisions`, `listGoalRevisionPage`, `applyGoalRevision`, `rejectGoalRevision`, `rollbackGoalRevision` |
@@ -1838,8 +1875,9 @@ For the React conversation, use the packaged
 [`createSessionProxyHandler`](#embed-the-conversation-default). For a custom
 backend route, keep your organization API key on your server and re-emit the
 stream to your own browser clients. The re-emitted wire format is identical to Opengeni's SSE
-stream, so the browser side can consume it with this same SDK (or a plain
-`EventSource`), including resume via `?after=` / `Last-Event-ID`:
+stream, except that each turn's credit `usage` is left out, so the browser side
+can consume it with this same SDK (or a plain `EventSource`), including resume
+via `?after=` / `Last-Event-ID`:
 
 ```ts
 // Your server (Hono, Next.js route handler, Bun.serve, workers, ...):

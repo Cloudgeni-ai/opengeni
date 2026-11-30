@@ -33,7 +33,11 @@ its timeout.
 In the background, `type_text` types into a Chromium browser's own field (the
 address bar) with keystrokes posted to the browser, not an accessibility
 insert: the field shows inserted text but never takes it, so Return after it
-loaded nothing (`cu-browser-field-keys`). Each `run_steps` step reports the
+loaded nothing (`cu-browser-field-keys`). Whether the text goes to that field
+is decided once the window is key: a Chromium window in the background reports
+no focused element until then, so right after `cmd+T` the new tab's address
+bar was not recognised, took an accessibility insert, and Return loaded
+nothing while every step reported success. Each `run_steps` step reports the
 `effect` its tool could confirm, so a batch's key press that was only sent
 can be told from one the app was seen to take.
 Popup options are chosen without pressing their items (`cu-popup-options`,
@@ -60,6 +64,12 @@ key) and `cmd+v` as nothing, since its Command was only a flag on the `v`.
 Each character is now its own US-keyboard key with real Shift presses, a
 chord presses its modifier keys, and text with a character that has no such
 key fails before any key is sent.
+Typing at a point (`type_text`, `press_key` or `hotkey` with `x,y`) in such an
+app clicks the point to focus it. The device's fields are not in the app's
+accessibility tree, whose focused element is the device view covering every
+point, so an accessibility focus moved nothing on the device: text aimed at a
+Simulator sign-in sheet's password field went into its email field, or the
+focus step failed before any key was sent.
 On macOS `set_value` writes a text field's value as text even when it reads as
 a number (Chrome accepts a number written to a web text field and ignores it).
 In web content it writes any number as text: Chrome empties a number field

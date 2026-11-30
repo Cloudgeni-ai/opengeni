@@ -34,6 +34,7 @@ import { deniesRetainedView, useRetainedSessionView } from "./session-view-cache
 import { markTurnlessOutputGap } from "./turnless-output-gaps";
 import type { LatestQuestionOptions } from "./latest-question";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { isToolOutputPreviewEvent, useToolOutputReads } from "./tool-output-reads";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -117,11 +118,13 @@ export type UseSessionEventsResult = {
   error: Error | null;
 };
 
-// First paint stays inside the server's single-query page (255 rows plus its
-// one-row continuation lookahead). A larger request is read in sequential
-// 256-row database batches, and on a long conversation whose rows are no
-// longer cached that walk took tens of seconds before anything rendered.
-const SESSION_FIRST_WINDOW_PAGE_SIZE = 255;
+// Opening at the tip only needs the newest exchange and some scrollback.
+// The server can return 255 rows in one query, but that can give React many
+// screens of formatted answers to lay out before it can show the bottom.
+const SESSION_FIRST_WINDOW_PAGE_SIZE = 32;
+// If those rows all belong to one dense turn, look further back in one
+// server query for the prompt that owns them, rather than dropping the turn.
+const SESSION_FIRST_WINDOW_BOUNDARY_PAGE_SIZE = 255;
 // Pages the reader asks for by scrolling or catching up are larger and may
 // span a few database batches; they never block the first paint.
 const SESSION_HISTORY_PAGE_SIZE = 1000;
@@ -191,6 +194,7 @@ export function useSessionEvents(
   options: UseSessionEventsOptions = {},
 ): UseSessionEventsResult {
   const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const { client, workspaceId, reconcileSession } = useEmbeddedSession(options);
   const enabled = options.enabled ?? true;
   const pageLive = usePageLiveActivity();
@@ -961,6 +965,7 @@ export function useSessionEvents(
         targetGroups: Number.POSITIVE_INFINITY,
         maxFetches: INITIAL_FETCH_CAP,
         boundaryPageCap: BOUNDARY_PAGE_CAP,
+        boundaryPageSize: SESSION_FIRST_WINDOW_BOUNDARY_PAGE_SIZE,
         signal: scope.signal,
         ...(scope.progress ? { progress: scope.progress } : {}),
         filter: CONVERSATION_FILTER,
@@ -2024,6 +2029,7 @@ export function useSessionEvents(
         : EMPTY_EVENTS;
     const timelineOptions = {
       partialStart: visibleHasOlder || visibleTruncated || after > 0,
+      showPurchasePrompts,
       ...(turnSteps ? { turnSteps } : {}),
       ...(liveSteps ? { toolOutputs: toolOutputs.reader } : {}),
     };
@@ -2046,6 +2052,7 @@ export function useSessionEvents(
     turnSteps,
     liveSteps,
     toolOutputs.reader,
+    showPurchasePrompts,
     t,
   ]);
 
@@ -2318,6 +2325,8 @@ async function loadEventWindow(
     targetGroups: number;
     maxFetches: number;
     boundaryPageCap?: number;
+    /** Read further to find an owning prompt when the first page is mid-turn. */
+    boundaryPageSize?: number;
     /** Pages kept nothing of that do not count against the caps. */
     filteredPageCap?: number;
     signal?: AbortSignal;
@@ -2379,7 +2388,7 @@ async function loadEventWindow(
     snapPages < (options.boundaryPageCap ?? 0)
   ) {
     const page = await loadPreviousPage(client, workspaceId, sessionId, cursor, {
-      pageSize: options.pageSize,
+      pageSize: options.boundaryPageSize ?? options.pageSize,
       filter: options.filter,
       ...(options.signal ? { signal: options.signal } : {}),
     });

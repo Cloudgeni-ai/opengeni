@@ -1,5 +1,5 @@
 import type { ChatClient, OpenGeniClient } from "@opengeni/sdk";
-import { ToolDetailsProvider } from "./timeline/tool-details";
+import { ToolDetailsProvider, ToolRowsProvider, type ToolRows } from "./timeline/tool-details";
 import type { ToolDetails } from "./timeline/tool-presentation";
 import {
   OpenGeniApiContractMismatchError,
@@ -17,6 +17,7 @@ import { useRetainedReads } from "./hooks/shared-query";
 import { OpenGeniContext } from "./session-context";
 import { ErrorMessageContext, type ErrorMessageFormatter } from "./lib/error-message";
 import { joinClientConfigRead } from "./lib/client-config-read";
+import { MOUNT_READ_REUSE_MS } from "./lib/mount-read-reuse";
 import {
   OpenGeniMessagesProvider,
   useOpenGeniText,
@@ -78,6 +79,14 @@ export type OpenGeniProviderProps<Client extends ChatClient = OpenGeniClient> = 
    * whose people are not developers.
    */
   toolDetails?: ToolDetails | undefined;
+  /**
+   * Whether tool-call rows in the chat open. `"expandable"` (default) lets a row
+   * with details open to show them. `"static"` keeps every tool-call row, stock
+   * or custom, a single line that never opens, except a row that shows a failure,
+   * whose body is the only place its error shows, and a row its renderer opens by
+   * default because its body is the result (a generated image, a published file).
+   */
+  toolRows?: ToolRows | undefined;
   children?: ReactNode;
 };
 
@@ -99,6 +108,7 @@ export function OpenGeniProvider({
   messages,
   productName,
   toolDetails = "full",
+  toolRows = "expandable",
   children,
 }: OpenGeniProviderProps<ChatClient>) {
   const [workspaceControlEvent, setWorkspaceControlEvent] = useState<WorkspaceControlEvent | null>(
@@ -143,8 +153,12 @@ export function OpenGeniProvider({
   const verifyApiContract = useCallback(async (): Promise<void> => {
     try {
       // Joins a config read already in flight (the conversation flags read the
-      // same endpoint on mount) instead of sending a second request.
-      const config = await joinClientConfigRead(client);
+      // same endpoint on mount), or one a moment old (the host's startup read),
+      // instead of sending a second request. An older one is read again.
+      const config = await joinClientConfigRead(client, undefined, {
+        // A config read that settled moments ago (the host's startup read).
+        settledWithinMs: MOUNT_READ_REUSE_MS,
+      });
       if (strictContract && config.apiContractRevision !== OPENGENI_API_CONTRACT_REVISION) {
         throw new OpenGeniApiContractMismatchError(
           OPENGENI_API_CONTRACT_REVISION,
@@ -436,8 +450,10 @@ export function OpenGeniProvider({
       <ErrorMessageContext.Provider value={formatError}>
         <OpenGeniContext.Provider value={value}>
           <ToolDetailsProvider value={toolDetails}>
-            {children}
-            {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
+            <ToolRowsProvider value={toolRows}>
+              {children}
+              {contractMismatch ? <ApiContractMismatchScreen mismatch={contractMismatch} /> : null}
+            </ToolRowsProvider>
           </ToolDetailsProvider>
         </OpenGeniContext.Provider>
       </ErrorMessageContext.Provider>

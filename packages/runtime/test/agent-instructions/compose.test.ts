@@ -86,7 +86,8 @@ const MARKERS: Record<string, RegExp> = {
     /goal_(?:set|complete|update|pause|resume)|goal pause|active goal|goal is active|goal tools|goal\.completed|completing a goal/u,
   knowledge: /knowledge_|instruction_policy|task_note|Knowledge|durable storage/u,
   subagents: /session_(?:events|wait|get|send_message)|child worker|Session coordination|a child,/u,
-  artifacts: /documents|visualize|sites|document Artifact|\bSites?\b|artifact:<|Visuals in chat/u,
+  artifacts:
+    /documents|visualize|sites|document Artifact|an app reaches|saved as an app|a saved app|Apps and native|documents, apps|artifact:<|Visuals in chat/u,
   repositories: /repos\/<host>|pull request|git reset|dirty worktree|gh, glab/u,
   machines: /Connected Machine|\/home\/u\/proj|C:\/repo/u,
   admin: /capability_catalog_search|custom_mcp_setup_request|rig_propose_change|rig_get/u,
@@ -335,7 +336,7 @@ describe("modular composer: secrets module (AG-2)", () => {
       [
         "# Secrets",
         "",
-        "- Use saved passwords, keys and codes by reference: `{{secret:Item}}`, `{{secret:Item/field}}` or `{{secret:Vault/Item/field}}`, plus `/otp` for the current one-time code (`{{secret:GitHub/otp}}`). A reference is replaced by its value where something runs: shell commands, files, browser typing and connector tool calls. Built-in workspace tools that store or send text (messages to other sessions, schedules, goals, notes, Slack or social posts) keep the reference as text, and the work that receives it resolves it when it runs something. In a shell command or script, including `ogtool call`, write `\\{{secret:Item}}` to pass one on. Find saved items and their ready references with `secret_search`.",
+        "- Use saved passwords, keys and codes by reference: `{{secret:Item}}`, `{{secret:Item/field}}` or `{{secret:Vault/Item/field}}`, plus `/otp` for the current one-time code (`{{secret:GitHub/otp}}`). A reference is replaced by its value where something runs: shell commands, files, browser typing and connector tool calls. Built-in workspace tools that store or send text (messages to other sessions, schedules, goals, notes, Slack or social posts) keep the reference as text, and the work that receives it resolves it when it runs something. Write `\\{{secret:Item}}` to keep a reference as literal text, in files as well as commands, for example to document one or to pass one on through `ogtool call`. Find saved items and their ready references with `secret_search`.",
         "- Sign in yourself, in this order: reuse a saved browser session; sign in with the saved login and its `/otp` code; after signing in, enroll your own 2FA and save it with `secret_save`; get email or SMS codes through connected tools; when the task allows creating accounts, create the account without asking, saving a generated password with `secret_save` first.",
         '- Never ask for passwords, keys or codes in chat or in a plain text question. Ask only for what only the user has, with a `kind: "secret"` question in `request_human_input`; a tool error about a missing secret already contains that call, so make it, adjusting only `saveTo` or `prompt`, and continue with the returned reference.',
         "- Hand the browser to the user with `interaction_request_human` only for push approvals or hardware keys.",
@@ -454,7 +455,7 @@ describe("modular composer: renderer (AC15)", () => {
     // Delivery rules that do not depend on the renderer stay.
     expect(markdown.composed).toContain("Create a document Artifact only when");
     expect(markdown.composed).toContain(
-      "Sites and native documents keep their tool-returned canonical links.",
+      "Apps and native documents keep their tool-returned canonical links.",
     );
 
     const opengeni = compose(allAgentCapabilities(), ALL_RESOURCES, "opengeni");
@@ -468,7 +469,7 @@ describe("modular composer: text that needs attached compute", () => {
   const MACHINE: AgentPromptResources = { ...NO_RESOURCES, connectedMachine: true };
   // Sandbox files, publishing new files, workspace file links, sandbox paths,
   // background commands and CLI lists exist only with a sandbox or machine.
-  // Sites are created from inline HTML by the Site tools, so they stay.
+  // Apps are created from inline HTML by the app tools, so they stay.
   const COMPUTE_ONLY = [
     "edited in the sandbox with ordinary tools",
     "do not write a sandbox Markdown report first",
@@ -492,11 +493,11 @@ describe("modular composer: text that needs attached compute", () => {
     "Create a document Artifact only when",
     "## Visuals in chat",
     "Never substitute a storage URL",
-    "Inline HTML stays in chat unless explicitly saved as a Site.",
+    "Inline HTML stays in chat unless explicitly saved as an app.",
     "read the sites Skill",
-    "Sites and native documents keep their tool-returned canonical links.",
-    "documents, Sites, and visuals",
-    "a Site reaches the model and workspace tools",
+    "Apps and native documents keep their tool-returned canonical links.",
+    "documents, apps, and visuals",
+    "an app reaches the model and workspace tools",
     "# Session coordination",
     "Decide the design before building it.",
     "# Images and video",
@@ -541,7 +542,7 @@ describe("modular composer: text that needs attached compute", () => {
     const markdown = compose(allAgentCapabilities(), NO_RESOURCES, "markdown").composed;
     for (const text of COMPUTE_ONLY) expect(markdown).not.toContain(text);
     expect(markdown).toContain(
-      "Sites and native documents keep their tool-returned canonical links.",
+      "Apps and native documents keep their tool-returned canonical links.",
     );
     expect(markdown).not.toContain("Inline HTML stays in chat");
   });
@@ -718,10 +719,19 @@ describe("modular composer: prompt-cache stability", () => {
       gitCredentials: true,
       commandCompletionDelivery: true,
     });
+    // The kind of compute is the deployment's: moving the session to a
+    // Connected Machine leaves the facts (and the system prompt) unchanged.
     expect(
       agentPromptResourcesFor(settings, [{ kind: "repository", uri: "x" }] as never, {
         activeSandboxBackend: "selfhosted",
       }),
+    ).toEqual(agentPromptResourcesFor(settings, [{ kind: "repository", uri: "x" }] as never, {}));
+    expect(
+      agentPromptResourcesFor(
+        testSettings({ sandboxBackend: "selfhosted" }),
+        [{ kind: "repository", uri: "x" }] as never,
+        { activeSandboxBackend: "selfhosted" },
+      ),
     ).toEqual({
       managedSandbox: false,
       connectedMachine: true,
@@ -729,6 +739,10 @@ describe("modular composer: prompt-cache stability", () => {
       gitCredentials: false,
       commandCompletionDelivery: true,
     });
+    // Compute itself still follows the turn.
+    expect(
+      agentPromptResourcesFor(settings, [], { activeSandboxBackend: "none" }).managedSandbox,
+    ).toBe(false);
     expect(
       agentPromptResourcesFor(settings, [{ kind: "repository", uri: "x" }] as never, {}),
     ).toEqual(

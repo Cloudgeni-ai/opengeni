@@ -25,6 +25,7 @@ import {
   GitHubAppConfigurationError,
   getGitHubAppWebhookSetup,
   getGitHubAppInstallationSummary,
+  githubAppMissingSettings,
   listGitHubAppRepositories,
   listGitHubAppRepositoryBranches,
   setGitHubAppWebhookUrl,
@@ -104,6 +105,37 @@ const workspaceGitHubRepositoryBranchServices: WorkspaceGitHubRepositoryBranchSe
         ? null
         : await listGitHubAppRepositoryBranches(deps.settings, input),
 };
+
+/**
+ * Whether the workspace's GitHub App binding is active, as the GitHub
+ * integration page reads it: the App fully configured and an installation
+ * whose lifecycle is active (not suspended, removed or unverified). The
+ * readiness check of ready-made agents reads GitHub through this.
+ * `null` when GitHub couldn't be reached to check a stored installation, so
+ * the caller falls back to the stored binding and an outage never blocks.
+ */
+export function githubAppBoundReader(
+  deps: ApiRouteDeps,
+): (workspaceId: string) => Promise<boolean | null> {
+  return async (workspaceId) => {
+    if (githubAppMissingSettings(deps.settings).length > 0) return false;
+    const { installations, liveById, lifecycleVerified } = await readWorkspaceGitHubInstallations(
+      deps,
+      workspaceId,
+    );
+    if (installations.length === 0) return false;
+    if (!lifecycleVerified) return null;
+    return installations.some(
+      (installation) =>
+        githubInstallationBindingLifecycle(
+          installation,
+          liveById,
+          installation.installationId,
+          true,
+        ) === "active",
+    );
+  };
+}
 
 export async function listWorkspaceGitHubInstallationBindings(
   deps: ApiRouteDeps,
@@ -554,6 +586,47 @@ async function followGitHubRepositoryLists(
         }),
       );
     }
+  }
+}
+
+/**
+ * Whether GitHub shows a workspace App repository without any branch, which is
+ * what a repository nobody has pushed to yet looks like. False when that
+ * cannot be told (a provider port without branch listing, or a GitHub
+ * failure); such a repository is attached best effort, and the sandbox clone
+ * handles an empty remote itself.
+ *
+ * GitHub's repository `size` (`sizeKb`) cannot answer this: GitHub computes it
+ * lazily, and it can stay 0 long after the first push.
+ */
+export async function isGitHubRepositoryProvenEmpty(
+  deps: ApiRouteDeps,
+  repository: Pick<GitHubRepository, "id" | "installationId">,
+): Promise<boolean> {
+  try {
+    const page = await workspaceGitHubRepositoryBranchServices.listProviderBranches(deps, {
+      installationId: repository.installationId,
+      repositoryId: repository.id,
+      page: 1,
+      limit: 1,
+    });
+    return (
+      page !== null &&
+      page.installationId === repository.installationId &&
+      page.repositoryId === repository.id &&
+      page.branches.length === 0
+    );
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        message: "GitHub repository branch check failed",
+        githubInstallationId: repository.installationId,
+        githubRepositoryId: repository.id,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return false;
   }
 }
 

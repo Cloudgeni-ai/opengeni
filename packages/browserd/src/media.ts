@@ -23,6 +23,10 @@ export type BrowserImageFrame = Readonly<{
   /** A full-page capture could not keep some scrollbars' space, so content
    * next to them may be up to a scrollbar's width off. Not frame metadata. */
   inexactScrollbars?: true;
+  /** A full-page capture leaves out content the page scrolls inside its own
+   * areas: the most, in CSS px, that one such area holds below what it shows.
+   * Not frame metadata. */
+  hiddenScrolledHeight?: number;
 }>;
 
 export type BrowserScreenshotOptions = Readonly<{
@@ -87,7 +91,7 @@ export function decodeBoundedBase64Image(value: unknown): Uint8Array {
   if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(value) || value.length % 4 !== 0) {
     throw new Error("browser media response contains invalid base64");
   }
-  const data = Uint8Array.from(Buffer.from(value, "base64"));
+  const data = new Uint8Array(Buffer.from(value, "base64"));
   if (data.byteLength === 0 || data.byteLength > BROWSER_MEDIA_MAX_BYTES) {
     throw new Error("browser media response exceeds its byte bound");
   }

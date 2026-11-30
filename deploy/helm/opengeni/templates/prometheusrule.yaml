@@ -15,6 +15,9 @@
 {{- $providerTtftRecentMinSamples := int (default 30 ((.Values.observability).prometheusRule).providerTtftRecentMinSamples) }}
 {{- $providerTtftBaselineMinSamples := int (default 200 ((.Values.observability).prometheusRule).providerTtftBaselineMinSamples) }}
 {{- $sessionEventMinSamples := int (default 100 ((.Values.observability).prometheusRule).sessionEventMinSamples) }}
+{{- $apiEventLoopBlockedSeconds := float64 (default 5 ((.Values.observability).prometheusRule).apiEventLoopBlockedSeconds) }}
+{{- $apiEventLoopBlockedMinBlocks := int (default 2 ((.Values.observability).prometheusRule).apiEventLoopBlockedMinBlocks) }}
+{{- $scrapeInterval := ((.Values.observability).serviceMonitor).interval | default "30s" }}
 {{- $reaperPeriodMs := int (default "30000" (index .Values.config "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS")) }}
 {{- $fullName := include "opengeni.fullname" . }}
 {{- $opensandboxEnabled := eq (default "none" (index .Values.config "OPENGENI_SANDBOX_BACKEND")) "opensandbox" }}
@@ -30,6 +33,9 @@
 {{- end }}
 {{- if le $sessionEventMinSamples 0 }}
 {{- fail "observability.prometheusRule.sessionEventMinSamples must be positive" }}
+{{- end }}
+{{- if or (le $apiEventLoopBlockedSeconds 0.0) (le $apiEventLoopBlockedMinBlocks 0) }}
+{{- fail "observability.prometheusRule.apiEventLoopBlockedSeconds and apiEventLoopBlockedMinBlocks must be positive" }}
 {{- end }}
 {{- if lt (mul $inventoryFreshnessSeconds 1000) (mul $reaperPeriodMs 3) }}
 {{- fail "observability.prometheusRule.inventoryFreshnessSeconds must cover at least three sandbox reaper periods" }}
@@ -214,6 +220,29 @@ spec:
           expr: |
             max by (node) (
               rate(node_pressure_io_stalled_seconds_total[2m])
+              * on (instance) group_left (node)
+              opengeni:node_exporter_instance:info{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            )
+        # Node I/O PSI also counts one pod waiting on its own attached volume
+        # (a PVC on a separate disk), which slows only that pod. Host-wide
+        # stalls come from the disks behind the OS, boot, kubelet, and
+        # container-runtime filesystems, so this records how busy the busiest
+        # of those disks is. Filesystem devices are partitions (sda1,
+        # nvme0n1p1) while node-exporter reports whole disks (sda, nvme0n1),
+        # so the partition suffix is stripped before the join. "/" is shown as
+        # /dev/root when the kernel mounts it without an initramfs (common on
+        # cloud images); /boot and /boot/efi then still identify the OS disk.
+        - record: opengeni:node_system_disk_busy_ratio
+          expr: |
+            max by (node) (
+              (
+                max by (instance, device) (rate(node_disk_io_time_seconds_total[2m]))
+                and on (instance, device)
+                label_replace(
+                  node_filesystem_size_bytes{mountpoint=~"/|/boot|/boot/efi|/var|/var/log|/var/lib/kubelet|/var/lib/containerd|/var/lib/docker|/var/lib/containers|/var/lib/rancher"},
+                  "device", "$1", "device", "/dev/((?:[hsv]|xv)d[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+|dm-[0-9]+|md[0-9]+)(?:p?[0-9]+)?"
+                )
+              )
               * on (instance) group_left (node)
               opengeni:node_exporter_instance:info{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
             )
@@ -430,17 +459,17 @@ spec:
           expr: |
             (
               (
-                sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="completed"}[15m]))
+                sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="completed"}[15m]))
                 or on(provider)
-                0 * sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m]))
+                0 * sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m]))
               )
               /
-              clamp_min(sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])), 1)
+              clamp_min(sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])), 1)
             ) < {{ $turnStartupFirstByteAvailabilityRatio }}
             and on(provider)
-            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])) >= {{ $turnStartupMinSamples }}
+            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])) >= {{ $turnStartupMinSamples }}
             and on(provider)
-            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m])) > 0
+            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m])) > 0
           for: 15m
           labels:
             severity: warning
@@ -468,12 +497,12 @@ spec:
         - alert: OpenGeniTurnFailureRatioHigh
           expr: |
             (
-              sum(increase(opengeni_turns_total{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="failed"}[10m]))
+              sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="failed"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_turns_total{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
+              clamp_min(sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_turns_total{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
+            sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -488,7 +517,7 @@ spec:
         - alert: OpenGeniTurnRecoveryRatioHigh
           expr: |
             (
-              sum(increase(opengeni_turn_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},cause!~"provider|route_change"}[10m]))
+              sum(increase(opengeni_turn_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},cause!~"provider|route_change|organization_limit"}[10m]))
               /
               clamp_min(sum(increase(opengeni_turns_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
@@ -498,12 +527,12 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: 'More than 20% of agent turns needed an automatic retry for a reason other than the model provider or a deliberate sandbox move over the last 10 minutes.'
+            summary: 'More than 20% of agent turns needed an automatic retry for a reason other than the model provider, a deliberate sandbox move or an organization at its running-box limit over the last 10 minutes.'
             headline: 'Many agent turns needing automatic retries'
             value: '{{ "{{ $value | humanizePercentage }}" }} of turns retried (10 min)'
             user_impact: 'Replies are slower and may pause briefly while turns retry automatically; no work is lost.'
             next_step: 'Split opengeni_turn_recoveries_total by cause (sandbox, tool, worker, database, control, other) and follow the matching sandbox, MCP, worker or Postgres evidence.'
-            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits, subscription capacity and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too. Inspect the dominant remaining cause.
+            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits, subscription capacity and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. Inspect the dominant remaining cause.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniTurnWorkerRestarted
           expr: |
@@ -576,12 +605,12 @@ spec:
         - alert: OpenGeniModelCallFailureRatioHigh
           expr: |
             (
-              sum by (provider) (increase(opengeni_model_calls_total{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="failed"}[10m]))
+              sum by (provider) (increase(opengeni_model_calls_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="failed"}[10m]))
               /
-              clamp_min(sum by (provider) (increase(opengeni_model_calls_total{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
+              clamp_min(sum by (provider) (increase(opengeni_model_calls_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
             and on(provider)
-            sum by (provider) (increase(opengeni_model_calls_total{failure_origin!="customer_provider",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
+            sum by (provider) (increase(opengeni_model_calls_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -595,7 +624,7 @@ spec:
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniMcpStrictConnectFailed
           expr: |
-            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="strict",outcome="failed"}[5m])) > 0
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="strict",outcome=~"failed|refused_by_policy|auth_needed"}[5m])) > 0
           for: 1m
           labels:
             severity: critical
@@ -625,10 +654,10 @@ spec:
             (
               sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome="failed"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort"}[10m])), 1)
+              clamp_min(sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort"}[10m])) >= 5
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -637,8 +666,8 @@ spec:
             headline: 'Optional tool connections failing'
             value: '{{ "{{ $value | humanizePercentage }}" }} of connections failed (10 min)'
             user_impact: 'Agents keep working but without some connected tools (for example a user''s integrations), so answers may be less capable.'
-            next_step: 'Check which connector is failing in the MCP lifecycle logs; usually an expired login or an outage on the connector''s side.'
-            description: Turns may continue with missing tools, but users are losing capabilities. Check connector authentication, endpoint health, and bounded MCP lifecycle logs.
+            next_step: 'Check which connector is failing in the MCP lifecycle logs; usually an outage or a rejected credential on the connector''s side.'
+            description: Turns may continue with missing tools, but users are losing capabilities. Check endpoint health, credentials the server rejects, and bounded MCP lifecycle logs. Accounts whose sign-in Opengeni already refused (outcome auth_needed, shown to the person as needing a reconnect) and destinations refused by policy are counted separately and never page.
         - alert: OpenGeniMcpToolFailureRatio
           expr: |
             (
@@ -709,6 +738,27 @@ spec:
             user_impact: 'Opening workspaces and session lists feels slow in the app.'
             next_step: 'Check database CPU and slow queries before adding API pods.'
             description: Workspace or session reads have stayed slow (p95 over 2 seconds in every 5-minute window for 10 minutes) and degrade the interactive control plane. A few-second burst, such as one page load during a slow query or pod start, does not page. Inspect database CPU, active queries, event append latency, and request volume before scaling API pods.
+        # Requests that hang on a blocked event loop are often cut off by a
+        # liveness restart before they complete, so the latency histogram above
+        # never records them. The event-loop delay gauge reports the worst
+        # block since the previous scrape, so count blocked scrapes per pod.
+        - alert: OpenGeniApiEventLoopBlocked
+          expr: |
+            max by (pod) (
+              count_over_time(
+                (max by (pod) (opengeni_nodejs_eventloop_lag_max_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api"}) > {{ $apiEventLoopBlockedSeconds }})[10m:{{ $scrapeInterval }}]
+              )
+            ) >= {{ $apiEventLoopBlockedMinBlocks }}
+          labels:
+            severity: warning
+          annotations:
+            summary: 'API pod {{ "{{ $labels.pod }}" }} froze for more than {{ $apiEventLoopBlockedSeconds }} seconds at least {{ $apiEventLoopBlockedMinBlocks }} times in 10 minutes.'
+            headline: 'API freezing'
+            value: '{{ "{{ printf `%.0f` $value }}" }} freezes over {{ $apiEventLoopBlockedSeconds }}s (10 min)'
+            user_impact: 'Every request on that pod waits while it is frozen; pages and chats hang for seconds, and the pod may fail its health checks and restart.'
+            next_step: 'Find what blocks the API on that pod (a large response, parse or synchronous work) from its logs and traces around the freezes; check whether it began with a deploy.'
+            description: opengeni_nodejs_eventloop_lag_max_seconds is the longest event-loop delay since the previous scrape. Repeated multi-second blocks stall every in-flight request on the pod and its liveness probe, and requests killed by the resulting restart never reach opengeni_http_request_duration_seconds, so the latency alerts stay quiet. Correlate the freeze times with API logs, traces and request routes.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # Product-level failure safety net: a route whose refusals (401/403/409/422)
         # jump against its own one-day baseline, or that refuses most of its
         # traffic. Use the classified rejection counter so an ended attempt's
@@ -1008,6 +1058,32 @@ spec:
             value: '{{ "{{ printf `%.0f` $value }}" }} timeout(s) (15 min)'
             user_impact: 'Some users'' agent turns waited and then failed because their sandbox did not become ready in time.'
             next_step: 'Check the sandbox provider''s capacity and status; occasional timeouts usually clear on their own.'
+        # Unpaid fleet limits (docs/deployment.md, "Unpaid fleet limits"). The
+        # reaper counts its passes by the unpaid fleet's state, so these stop
+        # on their own when the state clears or the reaper moves replicas.
+        - alert: OpenGeniUnpaidSandboxDailyBudgetExhausted
+          expr: sum(increase(opengeni_sandbox_unpaid_fleet_checks_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="daily_budget_exhausted"}[10m])) > 0
+          labels:
+            severity: critical
+            notification_policy: page
+          annotations:
+            summary: 'Unpaid organizations used the whole day''s fleet sandbox time; no new Free sandbox starts until 00:00 UTC.'
+            headline: 'Free sandbox fleet budget exhausted'
+            value: '{{ "{{ printf `%.0f` $value }}" }} reaper pass(es) over budget (10 min)'
+            user_impact: 'New Free and plan-less users cannot start sandboxes until midnight UTC; paid, Enterprise and embedded organizations are unaffected.'
+            next_step: 'Find which unpaid organizations used the box time (opengeni_sandbox_unpaid_fleet_box_seconds_today, usage_events sandbox.warm_seconds) and stop abuse; raise unpaidBoxSecondsPerDay in OPENGENI_SANDBOX_FLEET_LIMITS_JSON only if the use is legitimate.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#unpaid-fleet-limits
+        - alert: OpenGeniSandboxFleetPressureEngaged
+          expr: sum(increase(opengeni_sandbox_unpaid_fleet_checks_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="pressure"}[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'More boxes are warm than the fleet-pressure threshold, so new Free sandboxes are limited automatically.'
+            headline: 'Free sandboxes limited by fleet pressure'
+            value: '{{ "{{ printf `%.0f` $value }}" }} reaper pass(es) under pressure (10 min)'
+            user_impact: 'New Free and plan-less users may be refused a sandbox until the warm count falls; paid organizations are unaffected.'
+            next_step: 'Check which accounts hold the warm boxes (opengeni_sandbox_fleet_warm_boxes); pressure releases on its own below pressureReleaseWarmBoxes.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#unpaid-fleet-limits
         {{- if $opensandboxEnabled }}
         - alert: OpenGeniOpenSandboxApiThrottled
           expr: |
@@ -1158,6 +1234,20 @@ spec:
             description: The bounded inventory reports at least one BatchSandbox beyond the 180-second provider TTL cleanup bound. Verify controller health, finalizers, and exact resource ownership in Kubernetes.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#observability
         {{- end }}
+        - alert: OpenGeniAccountDeletionBlocked
+          expr: |
+            max by (state) (opengeni_account_deletion_requests{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state=~"terminal|overdue|stalled"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+            notification_policy: investigate
+          annotations:
+            summary: 'A requested account deletion is blocked or overdue.'
+            headline: 'Account deletion needs attention'
+            user_impact: 'The person has been signed out, but some data may not yet have been erased.'
+            next_step: 'Use the request inventory to inspect the blocked reason, fix the underlying dependency, and retry the exact request.'
+            description: 'Counts terminal failures, requests without progress in 24 hours, and requests not completed within 30 days. This global gauge is replicated, so use the maximum rather than a sum.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/account-deletion.md#deployment-and-operations
         - alert: OpenGeniSandboxOperationFailureRatio
           expr: |
             (
@@ -1401,6 +1491,22 @@ spec:
             user_impact: 'Affected users'' next turn may hit a lost sandbox and continue from a checkpoint.'
             next_step: 'Check the lease''s capture and drain progress and provider-missing recovery.'
             description: A warm lease names an exact Modal instance that complete app listings keep not showing (draining leases are excluded; they lose their box mid-drain). The lease may keep metering warm time and its next turn or drain will hit provider loss. Check the lease's capture/drain progress and provider-missing recovery.
+        - alert: OpenGeniModalCreateOutcomeUnknown
+          # The reaper checks each expired warming lease whose create reply was
+          # lost about every 30 s. A receipt normally turns up within minutes;
+          # 15 minutes of checks held for 30 more means one stays unknown.
+          expr: |
+            sum(increase(opengeni_sandbox_modal_create_recovery_checks_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="unresolved"}[15m])) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A Modal sandbox create has had an unknown outcome for over 45 minutes.'
+            headline: 'Sandbox create stuck with unknown outcome'
+            value: '{{ "{{ printf `%.0f` $value }}" }} unresolved check(s) in 15m'
+            user_impact: 'The affected chat waits for its sandbox and does not continue until the create settles, at most 25 hours after it started.'
+            next_step: 'Find the lease in the reaper''s "Modal create remains fenced pending discovery" warnings and check the Modal app for a sandbox named opengeni-create-<operation id>.'
+            description: A warming Modal lease recorded a create whose reply never arrived, and the reaper cannot find an exact provider receipt for it. The lease stays fenced so no second box is created, and it postpones every Modal orphan termination meanwhile. Once the attempt is older than Modal's 24-hour maximum sandbox lifetime plus an hour, the reaper settles it (outcome settled_expired) and the next turn creates a fresh box from the archive.
         - alert: OpenGeniModalInventoryStale
           expr: |
             min(
@@ -1481,6 +1587,32 @@ spec:
             headline: '{{ "{{ $labels.job }}" }}: service down'
             user_impact: 'If this is the API or web service, users may be unable to use the app; if it is a worker, agent turns may stall.'
             next_step: 'Check the {{ "{{ $labels.job }}" }} pods (crash, OOM, failed deploy) and their health endpoint; roll back if it followed a deploy.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # A liveness kill or crash restarts the container in place, so the pod
+        # keeps its Service endpoint and OpenGeniServiceDown never fires. Turn
+        # workers have their own restart alerts above; Job pods report through
+        # KubeJobFailed.
+        - alert: OpenGeniServiceRestarted
+          expr: |
+            max by (pod, container) (
+              increase(kube_pod_container_status_restarts_total{namespace={{ .Release.Namespace | quote }}}[10m])
+              * on(namespace, pod) group_left()
+              max by (namespace, pod) (
+                kube_pod_labels{namespace={{ .Release.Namespace | quote }},label_app_kubernetes_io_instance={{ .Release.Name | quote }},label_app_kubernetes_io_component!="",label_app_kubernetes_io_component!="worker-turns"}
+              )
+              * on(namespace, pod) group_left()
+              max by (namespace, pod) (kube_pod_owner{namespace={{ .Release.Namespace | quote }},owner_kind!="Job"})
+            ) > 0
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Container {{ "{{ $labels.container }}" }} in {{ "{{ $labels.pod }}" }} restarted in the last 10 minutes.'
+            headline: '{{ "{{ $labels.container }}" }} restarted'
+            value: '{{ "{{ printf `%.0f` $value }}" }} restart(s) in 10 min'
+            user_impact: 'Requests on that pod failed or hung until it came back; if it is the API, users saw stalled pages or chats.'
+            next_step: 'Check the container''s last termination reason (liveness probe failure, OOMKilled, crash) and its logs just before the restart.'
+            description: The container restarted in place, which a liveness probe failure, an out-of-memory kill or a crash causes. A liveness restart usually follows a blocked event loop or a hung dependency, so check OpenGeniApiEventLoopBlocked and the pod's previous logs. Deploy rollouts replace pods instead of restarting them and do not trigger this.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # ── Worker memory headroom ───────────────────────────────────────────
         - alert: OpenGeniTurnWorkerMemoryHeadroomLow
@@ -1577,20 +1709,35 @@ spec:
             description: Sustained memory PSI indicates reclaim or swap contention across the node, even when no pod has a finite memory limit.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniNodeIoPressureStalled
+          # PSI alone also fires while a single pod saturates its own PVC and
+          # the rest of the node is unaffected. Require a busy system disk as
+          # well. Nodes whose system disk cannot be identified (for example
+          # LVM by mapper name) keep the plain PSI condition rather than losing
+          # the alert.
           expr: |
             opengeni:node_io_psi_stall_ratio{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} > 0.1
+            and on (node)
+            (
+              opengeni:node_system_disk_busy_ratio{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} > 0.5
+              or on (node)
+              (
+                opengeni:node_io_psi_stall_ratio{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+                unless on (node)
+                opengeni:node_system_disk_busy_ratio{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+              )
+            )
             and on (node)
             opengeni:workload_node:present{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
           for: 2m
           labels:
             severity: critical
           annotations:
-            summary: 'Server {{ "{{ $labels.node }}" }} is losing more than 10% of its time waiting on disk.'
-            headline: 'Server {{ "{{ $labels.node }}" }}: stalled on disk'
+            summary: 'Server {{ "{{ $labels.node }}" }} is losing more than 10% of its time waiting on disk while its system disk is busy.'
+            headline: 'Server {{ "{{ $labels.node }}" }}: system disk saturated'
             value: '{{ "{{ $value | humanizePercentage }}" }} of time stalled'
             user_impact: 'Everything on this server slows down; agents, the API and background services may stall.'
-            next_step: 'Find what is hammering the disk on the node (logs, images, databases) and move it, or replace the node.'
-            description: Sustained I/O PSI can stall the container runtime, DNS, NATS, Temporal, and every worker together on a single node.
+            next_step: 'Find what is hammering the OS/container disk on the node (container logs, image pulls, emptyDir or host-path writes) and move it, or replace the node.'
+            description: Sustained I/O PSI while the disk behind the OS, kubelet, or container-runtime filesystem is more than 50% busy can stall the container runtime, DNS, NATS, Temporal, and every worker together on a single node. A pod saturating only its own attached volume does not trigger this alert.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniNodeSwapThrashing
           expr: |
@@ -1612,7 +1759,7 @@ spec:
         - alert: OpenGeniNodeContainerRuntimeErrors
           expr: |
             sum by (node, operation_type) (
-              increase(kubelet_runtime_operations_errors_total[5m])
+              increase(kubelet_runtime_operations_errors_total{operation_type=~"create_container|start_container|stop_container|pull_image|run_podsandbox|stop_podsandbox"}[5m])
               * on (job, instance) group_left (node)
               opengeni:kubelet_instance:info{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
             ) > 0
@@ -1627,7 +1774,7 @@ spec:
             value: '{{ "{{ printf `%.0f` $value }}" }} error(s) (5 min)'
             user_impact: 'Pods on this server may fail to start or restart, making services look down.'
             next_step: 'Check the operation type and node health; confirm affected pods before replacing the node.'
-            description: Runtime errors have kept recurring on this node for at least 10 minutes. Persistent runtime errors during node pressure can make unrelated services appear unavailable and can prevent clean replacement capacity from starting. A single burst, such as kubelet retrying the removal of a container the runtime is already removing during a rollout, does not page.
+            description: A container lifecycle, pod sandbox lifecycle, or image pull operation has kept failing on this node for at least 10 minutes. Status lookups and exec probes do not page on their own because they can fail during normal container turnover.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniNodeNotReady
           expr: |
@@ -1886,6 +2033,76 @@ spec:
             user_impact: 'No user impact; we cannot measure Codex cache efficiency.'
             next_step: 'Not urgent: an engineer should check whether the Codex usage format changed.'
             description: For 15m, at least 3 Codex-subscription calls and over 5% of those reporting usage in 30m have omitted cached-token fields, or active HTTP-success traffic has produced no call that reported usage. Calls without any usage count as status="no_usage", not missing. Cache-hit ratio remains unknown rather than being fabricated as zero; inspect provider usage payload compatibility, stream failures and worker usage persistence.
+        # ── Prompt-cache prefix stability ───────────────────────────────────
+        # A cache hit ratio cannot see a defect that rewrites a session's
+        # prefix once: the median call stays warm. These read the per-call
+        # warm-miss classification instead (opengeni_model_prompt_cache_*),
+        # which compares each call with the previous call of the same model in
+        # the same session.
+        - alert: OpenGeniPromptCachePrefixChanged
+          # Within one deployment a session's tools and system prompt must not
+          # change: every transition (goals, compute, connectors, Skills, ...)
+          # is designed to keep them byte-identical. A release that edits
+          # model-facing text is classed release_changed and never counts here.
+          # Five in a day is far above noise and catches a defect that hits
+          # only some sessions once each.
+          expr: |
+            sum by (provider, model) (increase(opengeni_model_prompt_cache_warm_misses_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},class=~"tools_changed|system_changed"}[24h])) >= 5
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Sessions on {{ "{{ $labels.model }}" }} are changing their tools or system prompt mid-session.'
+            headline: 'Prompt cache prefix changing'
+            value: '{{ "{{ $value | humanize }}" }} misses in 24h'
+            user_impact: 'Affected turns re-send their whole prompt uncached: slower replies and higher model cost.'
+            next_step: 'Find the calls whose prompt_cache_diagnostics warmMiss class is tools_changed or system_changed and diff their requests; the prompt prefix invariant test should reproduce the transition.'
+            description: At least 5 model calls in 24h read much less prompt cache than the previous call of the same model in the same session made warm, and their request fingerprints prove the tools or system prompt changed within one deployment. That is a prompt-cache stability defect, not provider behaviour. Inspect model_call_facts.prompt_cache_diagnostics for the affected sessions.
+        - alert: OpenGeniPromptCacheHistoryRewriteLossHigh
+          # Rewritten history (an item an earlier request already sent changed,
+          # or signed thinking newly dropped) has a known baseline, so it alerts
+          # on its share of prompt tokens the cache served rather than a count.
+          expr: |
+            (
+              sum by (provider) (increase(opengeni_model_prompt_cache_missed_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},class=~"history_rewritten|thinking_dropped"}[6h]))
+              /
+              clamp_min(sum by (provider) (increase(opengeni_model_cached_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[6h])), 1)
+            ) > 0.02
+            and
+            sum by (provider) (increase(opengeni_model_cached_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[6h])) >= 10000000
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Rewritten history is costing {{ "{{ $labels.provider }}" }} over 2% of its cached prompt tokens.'
+            headline: 'Prompt cache lost to history rewrites'
+            value: '{{ "{{ $value | humanizePercentage }}" }} of cached tokens'
+            user_impact: 'Affected turns re-send part of their history uncached: slower replies and higher model cost.'
+            next_step: 'Group the affected calls by warmMiss class and divergedWithinItems in prompt_cache_diagnostics to find which projection rewrites earlier items.'
+            description: Over 6h, prompt tokens lost to history_rewritten and thinking_dropped warm misses exceed 2% of the tokens the provider served from cache, with at least 10M cached tokens. An earlier request's items are being sent differently on a later request.
+        - alert: OpenGeniPromptCacheDiagnosticsBlind
+          # A warm miss with no request fingerprint on either call cannot be
+          # explained, so a defect that rewrites prefixes would go unseen.
+          # Most misses unobserved means the fingerprint path is broken for
+          # that provider's transport.
+          expr: |
+            (
+              sum by (provider) (increase(opengeni_model_prompt_cache_warm_misses_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},class="unobserved"}[24h]))
+              /
+              clamp_min(sum by (provider) (increase(opengeni_model_prompt_cache_warm_misses_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[24h])), 1)
+            ) > 0.5
+            and
+            sum by (provider) (increase(opengeni_model_prompt_cache_warm_misses_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[24h])) >= 20
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Most prompt-cache misses on {{ "{{ $labels.provider }}" }} have no request fingerprint.'
+            headline: 'Prompt cache diagnostics blind'
+            value: '{{ "{{ $value | humanizePercentage }}" }} of misses unobserved'
+            user_impact: 'No direct impact; prompt-cache defects on this provider would go undetected.'
+            next_step: 'Check that the provider transport passes its request body to the prompt-cache fingerprint observer.'
+            description: Over 24h more than half of this provider's warm prompt-cache misses (at least 20) lack a request fingerprint on the call or its predecessor, so tools, system prompt and history changes cannot be told apart from provider eviction.
         # ── Connected Machines (op-outcome plane) ────────────────────────────
         - alert: OpenGeniMachineOpInfraFailuresHigh
           # Only infrastructure faults count (infrastructure="true": offline,

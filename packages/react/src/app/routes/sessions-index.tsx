@@ -102,6 +102,7 @@ import {
   type SessionUsageLimitDraft,
 } from "../lib/session-usage-limit";
 import { ModelPicker, type SessionToolSelection } from "../components/pickers";
+import { useSimplifiedInterface } from "../lib/simplified-interface";
 import {
   RepositoryContextMenuBody,
   type RepositoryContextPickerProps,
@@ -116,6 +117,7 @@ import {
 } from "../components/credits/own-subscription-plan-notice";
 import { useDismissedNotice } from "../components/agents/agent-notices";
 import { coveredModelChoice, creditRefusalGap, freeCreditGap } from "../lib/free-credit-gap";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import {
   pickerPolicyRunnable,
   ComposerSendBlockerNotice,
@@ -135,7 +137,10 @@ import {
   isPaymentRequiredError,
   type CreditRefusalRecord,
 } from "../lib/model-access";
-import { composerSubmissionErrorMessage } from "../../lib/format";
+import {
+  composerSubmissionErrorMessage,
+  isConnectionAccountSubmissionError,
+} from "../../lib/format";
 import { isTransientServiceFailure, OPENGENI_UPDATING_NOTICE } from "../lib/transient-retry";
 import { useConnectionAccounts } from "../components/capabilities/use-connection-accounts";
 import { StatusDot } from "../../ui/status-dot";
@@ -296,6 +301,7 @@ function SessionsIndexRouteContent({
   const starters = useSessionUiFeature("starters");
   const hostStarters = useAppHost().starters;
   const addCredits = useSessionUiFeature("addCredits");
+  const showPurchasePrompts = useShowPurchasePrompts();
   // Without the chat list, the new-chat page shows no other chats either: no
   // recent chats and no project picker that files the chat among them.
   const chatList = useSessionUiFeature("chatList");
@@ -413,6 +419,17 @@ function SessionsIndexRouteContent({
         agentCapabilities: requestFromDraft(next, agentAvailability),
       })),
   };
+  // The simplified interface has no capability choice: a new chat always gets
+  // the workspace's capabilities, so a choice made in the full console is dropped.
+  const { simplified: simplifiedInterface } = useSimplifiedInterface();
+  const draftHasOwnCapabilities = draft.agentCapabilities !== undefined;
+  useEffect(() => {
+    if (!simplifiedInterface || !draftHasOwnCapabilities) return;
+    setDraft((current) => {
+      const { agentCapabilities: _dropped, ...rest } = current;
+      return rest;
+    });
+  }, [simplifiedInterface, draftHasOwnCapabilities]);
   // "+" > Secrets: which vaults this chat may use. Shown only while its agent
   // can use secrets (the workspace default or this chat's own capabilities).
   const draftSecretsOn =
@@ -1129,7 +1146,7 @@ function SessionsIndexRouteContent({
       workspaceId,
       sent: sentSignature,
       current: currentSendSignature(),
-      message: composerSubmissionErrorMessage(t, error),
+      message: composerSubmissionErrorMessage(t, error, true, showPurchasePrompts),
     });
     if (!failure) return false;
     setCreateFailure(failure);
@@ -1476,58 +1493,100 @@ function SessionsIndexRouteContent({
             let draftConflict = false;
             let draftChangedElsewhere = false;
             let outcomeUnknown = false;
-            const created = await context.startSession(
-              workspaceId,
-              {
-                text,
-                resources: submittedResources,
-                tools: submittedSnapshot.tools,
-                model,
-                reasoningEffort,
-                latencyMode,
-                ...submission.extras,
-                connectionAccounts: connectionAccounts.selections,
-              },
-              {
-                targetSandboxId: submission.options.targetSandboxId,
-                workingDir: submission.options.workingDir,
-                channelId: selectedChannelId,
-                omitWorkspaceResources: submission.omitWorkspaceResources,
-                installedSkillIds: launch.skillCapabilityId
-                  ? [launch.skillCapabilityId]
-                  : undefined,
-                agent: newSessionAgent,
-                expectedNewSessionDraftRevision: flushed.revision,
-                newSessionDraftToolPolicy: persistedToolPolicy,
-                agentLearning: draft.agentLearning,
-                usageLimitMicros,
-                visibility: newSessionCreateVisibility(
-                  personalWorkspace,
-                  submission.options.visibility ?? "workspace",
-                  tenancyCapabilities?.canCreatePrivate === true,
-                ),
-                onFailure: ({ error, request, outcomeUnknown: uncertain }) => {
-                  // Only an older server still refuses a Send over its draft.
-                  draftConflict = newSessionDraft.captureConflict(error);
-                  if (draftConflict) {
-                    draftChangedElsewhere =
-                      newSessionDraftConflictRevision(error) !== flushed.revision;
-                  }
-                  outcomeUnknown = uncertain;
-                  recoverPersonalResourceAttachment(error, request);
-                  connectionAccounts.onSelectionError(error);
-                  // A brief outage shows the updating notice, not a toast.
-                  // An unconfirmed create keeps its idempotency key, so the
-                  // person's next Send cannot start a second session.
-                  return (
-                    draftConflict ||
-                    newSessionDraft.reportUnavailable(error) ||
-                    noteCreditRefusal(error, request) ||
-                    noteCreateFailure(error, sentSignature)
-                  );
+            // A first refusal over connector accounts is held back: the send
+            // goes again once without accounts that stopped working, and only
+            // a refusal that stands is shown.
+            let accountRefusal: { error: Error; request: unknown } | null = null;
+            const sentAccounts = connectionAccounts.selections;
+            const create = (accounts: typeof sentAccounts, retrying: boolean) =>
+              context.startSession(
+                workspaceId,
+                {
+                  text,
+                  resources: submittedResources,
+                  tools: submittedSnapshot.tools,
+                  model,
+                  reasoningEffort,
+                  latencyMode,
+                  ...submission.extras,
+                  connectionAccounts: accounts,
                 },
-              },
-            );
+                {
+                  targetSandboxId: submission.options.targetSandboxId,
+                  workingDir: submission.options.workingDir,
+                  channelId: selectedChannelId,
+                  omitWorkspaceResources: submission.omitWorkspaceResources,
+                  installedSkillIds: launch.skillCapabilityId
+                    ? [launch.skillCapabilityId]
+                    : undefined,
+                  agent: newSessionAgent,
+                  expectedNewSessionDraftRevision: flushed.revision,
+                  newSessionDraftToolPolicy: persistedToolPolicy,
+                  agentLearning: draft.agentLearning,
+                  usageLimitMicros,
+                  visibility: newSessionCreateVisibility(
+                    personalWorkspace,
+                    submission.options.visibility ?? "workspace",
+                    tenancyCapabilities?.canCreatePrivate === true,
+                  ),
+                  onFailure: ({ error, request, outcomeUnknown: uncertain }) => {
+                    // Only an older server still refuses a Send over its draft.
+                    draftConflict = newSessionDraft.captureConflict(error);
+                    if (draftConflict) {
+                      draftChangedElsewhere =
+                        newSessionDraftConflictRevision(error) !== flushed.revision;
+                    }
+                    outcomeUnknown = uncertain;
+                    if (
+                      !retrying &&
+                      !draftConflict &&
+                      !uncertain &&
+                      isConnectionAccountSubmissionError(error)
+                    ) {
+                      accountRefusal = { error, request };
+                      return true;
+                    }
+                    recoverPersonalResourceAttachment(error, request);
+                    connectionAccounts.onSelectionError(error);
+                    // A brief outage shows the updating notice, not a toast.
+                    // An unconfirmed create keeps its idempotency key, so the
+                    // person's next Send cannot start a second session.
+                    return (
+                      draftConflict ||
+                      newSessionDraft.reportUnavailable(error) ||
+                      noteCreditRefusal(error, request) ||
+                      noteCreateFailure(error, sentSignature)
+                    );
+                  },
+                },
+              );
+            let created = await create(sentAccounts, false);
+            const refused = accountRefusal as { error: Error; request: unknown } | null;
+            if (!created && refused) {
+              const revised = await connectionAccounts.reviseRefusedAccounts(
+                refused.error,
+                sentAccounts,
+              );
+              if (revised) {
+                created = await create(revised, true);
+              } else {
+                recoverPersonalResourceAttachment(
+                  refused.error,
+                  refused.request as Parameters<typeof recoverPersonalResourceAttachment>[1],
+                );
+                connectionAccounts.onSelectionError(refused.error);
+                if (!noteCreateFailure(refused.error, sentSignature)) {
+                  toast.error("Failed to start session", {
+                    description: composerSubmissionErrorMessage(
+                      t,
+                      refused.error,
+                      true,
+                      showPurchasePrompts,
+                    ),
+                  });
+                }
+              }
+            }
             if (!created) {
               if (draftConflict) {
                 await preserveNewerLocalDraft();
@@ -1850,6 +1909,7 @@ function SessionsIndexRouteContent({
   // turn off addCredits (side panes) get the notice's billing link instead of
   // the dialog.
   const canTopUpCredits =
+    showPurchasePrompts &&
     addCredits &&
     context.clientConfig.billingMode === "stripe" &&
     Boolean(workspace?.accountId) &&
@@ -2173,7 +2233,7 @@ function SessionsIndexRouteContent({
                       }
                     : {})}
                 />
-                {composerAgentCapabilities.customized ? (
+                {composerAgentCapabilities.customized && !simplifiedInterface ? (
                   <ComposerCapabilitiesChip
                     summary={capabilitySummary(
                       composerAgentCapabilities.draft.values,
@@ -2588,6 +2648,10 @@ function SessionModelControl({
   onPolicyChosen: () => void;
 }) {
   const context = useAppContext();
+  const { simplified } = useSimplifiedInterface();
+  // The simplified interface has one model policy (see
+  // lib/simplified-interface-model), so there is nothing to pick.
+  if (simplified) return null;
   return (
     <ModelPicker
       hasImageAttachments={hasImageAttachments}

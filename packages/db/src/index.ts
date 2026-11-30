@@ -9,30 +9,43 @@ import {
 } from "./personal-connection-approval";
 export { continueSessionWaitingWork, getSessionMachineAccess } from "./session-machine-access";
 export { canonicalSecretPermissions } from "./canonical-secret-permissions";
-import { agentInstructionsSql } from "./agents";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
 import { measureJsonObjectText } from "./json-object-text-measurement";
 import { listWorkspaceBackgroundCommandsInScope } from "./session-background-commands";
 import { automationRunPresentation } from "./automation-run-presentation";
 import { resolveSessionAppActionAuthority } from "./session-admin-access";
 export * from "./site-session-access";
+export * from "./app-sync";
+export * from "./app-webhooks";
+export * from "./setup-connection-requests";
+export * from "./app-server";
+export * from "./site-tool-data";
+export * from "./app-package-exports";
+export * from "./app-package-installs";
 export * from "./organization-connectors";
 import {
   organizationConnectorLogin,
   type OrganizationConnectorRow,
 } from "./organization-connectors";
 import { siteSessionAccessFilter } from "./site-session-access";
+import { terminalTurnContentPayload, withTurnUsage } from "./turn-credit-usage";
+export { turnUsageByTurn, withTurnUsage } from "./turn-credit-usage";
 import {
   decodeActivityXid,
   encodeActivityXid,
   isActivityXidToken,
   normalizeActivityToken,
 } from "./session-activity-xid";
-import { syncGitHubEventRoutes, wakeScheduledTaskEventSubscriptions } from "./event-triggers";
+import {
+  scheduledTaskRunOwnerOnly,
+  syncGitHubEventRoutes,
+  wakeScheduledTaskEventSubscriptions,
+} from "./event-triggers";
 export {
   listExhaustedScheduledTasks,
   retireExhaustedScheduledTask,
   listScheduledTaskScheduleReconciliations,
+  enqueueScheduledTaskScheduleReconciliation,
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
@@ -41,11 +54,19 @@ export * from "./session-target";
 export * from "./session-resource-removal";
 export * from "./session-repository-attach";
 import { admitRequestedRepositories } from "./session-resource-removal";
+import {
+  droppedPersonalGitHubOwner,
+  lacksPersonalGitHubForResources,
+  ownPersonalGitHubDelegation,
+  projectPersonalGitHubDelegationsOntoResources,
+} from "./personal-github-delegation-projection";
 export * from "./github-gateway";
 import { isGitHubGatewayApprovalId } from "./github-gateway";
 export * from "./active-session-history";
 import type { ActiveSessionHistoryFootprint } from "./active-session-history";
 export * from "./session-search-records";
+export * from "./session-first-request-tools";
+export * from "./console-sign-in-audit";
 export * from "./model-call-timing";
 export * from "./sandbox-stop-notice";
 export * from "./turn-timing-profile";
@@ -66,10 +87,7 @@ export * from "./disconnect-audit";
 import { type ActiveSandboxPointer } from "./active-sandbox";
 import { ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS, sessionRetentionFromRow } from "./session-archive";
 import { sessionQueueIsEmptyInTransaction } from "./empty-session-queue";
-import {
-  subscriptionCapacityWaitReasonText,
-  subscriptionCapacityWaitNeedsAction,
-} from "@opengeni/subscriptions";
+import type { SubscriptionWaitAccount } from "@opengeni/contracts/subscription-capacity-wait";
 import {
   applyPreparedSecretAnswersInTransaction,
   type PreparedSecretAnswer,
@@ -96,6 +114,17 @@ import {
 export * from "./organization-slack-bots";
 export * from "./slack-agents";
 export * from "./agents";
+export * from "./organization-agent-runtime";
+import {
+  inheritedSessionOrgAgentInTransaction,
+  orgAgentConfigSharesInstructions,
+  readOrgAgentKeysInTransaction,
+  readOrgAgentVersion,
+  withOrgAgentsVisible,
+} from "./organization-agent-runtime";
+export * from "./organization-agents";
+export * from "./organization-agent-compute";
+export { WorkspaceNotFoundError } from "./database";
 export * from "./slack-agent-proposals";
 export * from "./slack-agent-updates";
 export * from "./voice-transcription-settlement";
@@ -123,10 +152,16 @@ export {
 export { readCreditPromotionPolicy } from "./credit-promotion-policy";
 export * from "./subscription-plans";
 export * from "./billing-auto-top-up";
+export * from "./card-verification";
 export * from "./billing-auto-top-up-notifications";
 export { applyCreditLedgerEntry, applyCreditLedgerEntryOnce } from "./credit-ledger";
 export { getBillingCustomer } from "./billing-customer";
 import { beginPlanCreditSettlement } from "./subscription-plans";
+import {
+  readCardVerificationGate,
+  readCardVerificationInTransaction,
+  subjectVerifiedCardInTransaction,
+} from "./card-verification";
 export * from "./subscription-plan-maintenance";
 import {
   byokFeeFunding,
@@ -143,6 +178,8 @@ export {
   apiSpendableCreditMicros,
   byokFeeSpendableMicros,
   chargeBillingOrigin,
+  checkCreditLedgerAccountTotals,
+  type CreditLedgerTotalsCheck,
   getBillingBalance,
   getByokFeeSpendableBalance,
   getSpendableCreditBalance,
@@ -151,6 +188,11 @@ export {
   VOICE_CREDIT_USAGE,
   type CreditUsage,
 } from "./credit-balances";
+export {
+  checkSessionTurnCreditTotals,
+  type SessionTurnCreditTotalsCheck,
+  type SessionTurnCreditTotalsCheckBounds,
+} from "./session-turn-credit-totals";
 import {
   lockTurnAttemptWriteFenceTx,
   type TurnAttemptFenceRejectReason,
@@ -223,6 +265,7 @@ import {
   connectorActionPoliciesForAccountRoutes,
   connectorToolPolicyRevision,
   ConnectorToolPermissionConflictError,
+  withMinimumConnectorDecision,
   type ResolvedConnectorActionPolicy,
 } from "./connector-action-policy";
 export {
@@ -232,6 +275,7 @@ export {
   connectorActionPoliciesForAccountRoutes,
   connectorToolPolicyRevision,
   ConnectorToolPermissionConflictError,
+  withMinimumConnectorDecision,
   type ResolvedConnectorActionPolicy,
 } from "./connector-action-policy";
 import {
@@ -320,6 +364,14 @@ import type { GoalAdmissionPausedReason } from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
+import {
+  SessionLinkList as SessionLinkListSchema,
+  SessionLink as SessionLinkSchema,
+  SESSION_LINKS_MAX,
+  SessionWaitingOn as SessionWaitingOnSchema,
+  type SessionLink,
+  type SessionWaitingOn,
+} from "@opengeni/contracts";
 import { SubscriptionPersonalAuthorityV2 } from "@opengeni/contracts";
 import { subscriptionExecutionAuthorityFromTurn } from "./accepted-subscription-authority";
 import {
@@ -376,6 +428,7 @@ import {
 } from "./organization-api-key-access";
 export { OrganizationApiKeyWorkspaceScopeError } from "./organization-api-key-access";
 export * from "./personal-api-keys";
+export * from "./account-deletion";
 export * from "./organization-privacy-preferences";
 export * from "./organization-inference-residency";
 export * from "./workspace-content-flow";
@@ -455,6 +508,9 @@ import {
   WORKSPACE_GOVERNANCE_NONE,
   readWorkspaceGovernanceContext,
   workspaceGovernanceContextItem,
+  WORKSPACE_FILESYSTEM_CONTEXT_PREFIX,
+  readWorkspaceFilesystemContext,
+  workspaceFilesystemContextItem,
   AGENT_INSTRUCTIONS_CONTEXT_PREFIX,
   agentInstructionsContextItem,
   agentInstructionsContextText,
@@ -630,6 +686,7 @@ import {
 export { pinSubscriptionCoreSessionCodexAccount } from "./subscription-core-codex-compat";
 export * from "./scheduled-task-access";
 export { buildSlackApiRateLimiter } from "./slack-api-rate-limits";
+export { admitMcpConnectionRateLimit } from "./mcp-connection-rate-limits";
 export * from "./scheduled-human-wait";
 import {
   CODEX_CAPACITY_RECOVERY_KEY,
@@ -698,6 +755,8 @@ import {
 export { SessionMessageSearchCursorError } from "./session-message-search";
 export * from "./artifact-catalog";
 export * from "./site-data";
+export * from "./app-activity-events";
+export * from "./sidebar-layouts";
 export * from "./site-publishing";
 export { withSiteRuntimeAdmission } from "./site-runtime-admission";
 export * from "./site-platform";
@@ -708,7 +767,11 @@ export * from "./site-sql";
 export * from "./usage-analytics";
 export * from "./slack-file-uploads";
 import { grantWorkspaceAccess } from "./workspace-membership-access";
-export { grantWorkspaceAccess, listWorkspaceMembers } from "./workspace-membership-access";
+export {
+  grantWorkspaceAccess,
+  insertWorkspaceMembershipIfAbsent,
+  listWorkspaceMembers,
+} from "./workspace-membership-access";
 import { codexSelectionDiagnostics } from "./codex-selection-diagnostics";
 export { codexSelectionDiagnostics } from "./codex-selection-diagnostics";
 import { z } from "zod";
@@ -801,6 +864,8 @@ import {
   SESSION_GOAL_TEXT_MAX_BYTES,
   SESSION_SYSTEM_UPDATE_WAKE_CLASS,
   SessionNotificationPostedPayload,
+  ToolAuthNeededPayload,
+  connectionCardNotice,
   SessionSystemUpdateKind as SessionSystemUpdateKindSchema,
   isChildLifecycleSystemUpdateKind,
   type ChildLifecycleSystemUpdateKind,
@@ -1098,6 +1163,9 @@ import {
 } from "@opengeni/contracts";
 import {
   environmentsEncryptionKeyBytes,
+  paidSandboxPlanLimit,
+  sandboxPlanTierUnpaid,
+  UNPAID_SANDBOX_PLAN_TIERS,
   SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS,
   SANDBOX_DEADLINE_COMMAND_STOP_GRACE_MS,
   WORKSPACE_OPENROUTER_CONNECTION_DOMAIN,
@@ -1108,6 +1176,9 @@ import {
   WORKSPACE_OPPER_CONNECTION_ROLE,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   VERCEL_AI_GATEWAY_CONNECTION_ROLE,
+  type SandboxFleetLimits,
+  type SandboxPlanLimit,
+  type SandboxPlanLimits,
   type Settings,
 } from "@opengeni/config";
 import { SandboxTransitionWaitBudget } from "./sandbox-transition-wait";
@@ -1145,12 +1216,13 @@ import {
   ne,
   notInArray,
   or,
+  Param,
   sql,
   type SQL,
   type SQLWrapper,
 } from "drizzle-orm";
 import { anyOf } from "./sql-arrays";
-import type { PgTransactionConfig } from "drizzle-orm/pg-core";
+import { unionAll, type PgTransactionConfig } from "drizzle-orm/pg-core";
 import { getLiveSessionAttemptTurn } from "./live-session-attempt";
 import {
   contextForCausalTurn,
@@ -1173,6 +1245,7 @@ import { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-
 import {
   fromPostgresLosslessJson,
   fromPostgresLosslessText,
+  isStoredVerbatimAsLosslessJsonString,
   LOSSLESS_CONTENT_CODEC_VERSION,
   toPostgresLosslessText,
   withLosslessContentWriteVersion,
@@ -1276,14 +1349,19 @@ import {
 } from "./session-realtime-ledger";
 import {
   mirrorSessionRealtimeContextInTransaction,
+  mirrorRealtimeToolApprovalRequestsInTransaction,
+  realtimeToolApprovalsFromRequiresAction,
   renderRealtimeHumanInputRequestContext,
   renderRealtimeHumanInputResponseContext,
+  renderRealtimeToolApprovalResponseContext,
 } from "./session-realtime-mirror";
 import {
   listSessionRealtimeContinuityEntriesInTransaction,
   type SessionRealtimeContinuityEntry,
 } from "./session-realtime-context";
 import * as schema from "./schema";
+import { isPauseResponseEventType, pauseResponseTrigger } from "./pause-response-trigger";
+export { pauseResponseTrigger } from "./pause-response-trigger";
 import {
   boundedChildProgressNote,
   buildChildRequiresActionPayload,
@@ -1296,6 +1374,7 @@ import {
   childRequiresActionSummary,
   childWaitingCapacityDedupeKey,
   childWaitingCapacitySummary,
+  humanInputQuestionIsPersonOnly,
 } from "./child-lifecycle-notices";
 import {
   CAPACITY_WAIT_NOTICE_KEY,
@@ -1306,6 +1385,9 @@ import {
   capacityWaitNoticeWithdrawal,
   capacityWaitNotificationPayload,
   readCapacityWaitNotice,
+  subscriptionCapacityWaitNeedsAction,
+  subscriptionCapacityWaitHasOwnExplanation,
+  subscriptionCapacityWaitReasonText,
   withoutCapacityWaitNotice,
 } from "./capacity-wait-attention";
 import { codeSearchDeploymentPolicyForCreate } from "./code-search-policy";
@@ -1350,8 +1432,12 @@ import {
 export { sql as dbSql } from "drizzle-orm";
 export * from "./child-lifecycle-notices";
 export * from "./child-terminal-wake-repair";
-export type { QuiescenceReceiptWakeRepairCursor } from "./quiescence-receipt-wake-repair";
+export type {
+  QuiescenceReceiptWakeRepairCursor,
+  QuiescenceReceiptWakeRepairFailure,
+} from "./quiescence-receipt-wake-repair";
 export {
+  classifyQuiescenceReceiptWakeRepairFailure,
   QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
   QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS,
 } from "./quiescence-receipt-wake-repair";
@@ -1416,10 +1502,13 @@ export * from "./session-share-links";
 export * from "./work-claims";
 export * from "./managed-human-provisioning";
 export * from "./managed-user-setup";
+export * from "./signup-heedeo";
 export * from "./signup-network";
 export * from "./verified-signup-trial-switch";
 export * from "./managed-auth-new-signups-switch";
 export * from "./nango-integrations";
+export * from "./oauth-grant-siblings";
+import { oauthGrantReauthSiblings } from "./oauth-grant-siblings";
 export * from "./organization-membership-backfill";
 export * from "./connection-tenancy-backfill";
 export * from "./generated-images";
@@ -1449,6 +1538,7 @@ export * from "./inbox";
 export * from "./vaults";
 export * from "./persistence-errors";
 export * from "./runtime-posture";
+export * from "./ai-processing-consent";
 export * from "./capability-integrations";
 export * from "./integration-bindings";
 import { IntegrationChangeRequiresAdminError } from "./integration-bindings";
@@ -1457,10 +1547,23 @@ export * from "./insights";
 export * from "./insights-model-bundle";
 export * from "./insights-usage-bundle";
 export * from "./insights-unified";
+export * from "./sandbox-viewer-only-drain";
+export * from "./sandbox-fleet-limits";
+import {
+  lockSandboxUnpaidFleet,
+  sandboxUnpaidFleetAvailable,
+  readSandboxFleetPressure,
+  readSandboxUnpaidFleet,
+  readSandboxUnpaidFleetBoxSecondsToday,
+  type SandboxFleetPressure,
+  type SandboxUnpaidFleetCounts,
+} from "./sandbox-fleet-limits";
+import { VIEWER_ONLY_OPEN_SESSION_STATUSES } from "./sandbox-viewer-only-drain";
 export * from "./organization-membership-lifecycle";
 import {
   assertActiveManagedHumanOrganizationMembership,
-  getOrganizationAdministrationOverview,
+  assertOrganizationAdministrationAuthority,
+  listAllOrganizationAdministrationWorkspaces,
 } from "./organization-membership-lifecycle";
 // Deliberately NOT `export *`: `accountIdInRlsScope` is an internal convenience
 // for seams already inside an RLS scope, and publishing it would put a helper
@@ -1511,6 +1614,7 @@ import {
   setRlsContext,
   setSubjectRlsContext,
   withAccountRls,
+  withDatabaseQueryCancellation,
   withRlsContext,
   withRestoredSessionActivityRlsContext,
   withSessionActivityRlsContext,
@@ -1542,6 +1646,7 @@ export {
   setRlsContext,
   setSubjectRlsContext,
   withAccountRls,
+  withDatabaseQueryCancellation,
   withDatabaseStatementTimeout,
   withRlsContext,
   withSessionActivityRlsContext,
@@ -4480,6 +4585,9 @@ export async function deleteWorkspaceIfQuiescent(
     workspaceId: string;
     observer?: WorkspaceDeleteObserver;
     organizationAdministratorSubjectId?: string;
+    /** Internal closure only; checked against the locked account row. */
+    accountDeletionRequestId?: string;
+    beforeClosureCascade?: (tx: Database) => Promise<unknown>;
   },
 ): Promise<DeleteWorkspaceIfQuiescentResult> {
   const transactionStartedAt = performance.now();
@@ -4539,7 +4647,14 @@ export async function deleteWorkspaceIfQuiescent(
           // the same way; FOR UPDATE here deadlocked those writers against the
           // workspace locks below.
           const [account] = await tx
-            .select({ id: schema.managedAccounts.id })
+            .select({
+              id: schema.managedAccounts.id,
+              closedByDeletion: input.accountDeletionRequestId
+                ? sql<
+                    string | null
+                  >`to_jsonb(${schema.managedAccounts}) ->> 'closed_by_account_deletion'`
+                : sql<null>`null`,
+            })
             .from(schema.managedAccounts)
             .where(eq(schema.managedAccounts.id, input.accountId))
             .for("no key update")
@@ -4602,7 +4717,11 @@ export async function deleteWorkspaceIfQuiescent(
             });
             return { status: "not_found" as const };
           }
-          if (accountWorkspaces.length <= 1) {
+          if (
+            accountWorkspaces.length <= 1 &&
+            (!input.accountDeletionRequestId ||
+              account.closedByDeletion !== input.accountDeletionRequestId)
+          ) {
             observeWorkspaceDeletePhase(input.observer, {
               phase: "account_workspace_lock",
               outcome: "only_workspace",
@@ -4961,6 +5080,12 @@ export async function deleteWorkspaceIfQuiescent(
           // cascade, not between rows. Activity and retention constraint
           // triggers stay immediate.
           await tx.execute(sql`select opengeni_private.defer_workspace_cascade_foreign_keys()`);
+          if (
+            input.accountDeletionRequestId &&
+            account.closedByDeletion === input.accountDeletionRequestId
+          ) {
+            await input.beforeClosureCascade?.(tx);
+          }
           const deleted = await tx
             .delete(schema.workspaces)
             .where(
@@ -7968,6 +8093,10 @@ export type CreateConnectionInput = {
   verifiedInstallAt?: Date | null;
   verifiedInstallVersion?: number | null;
   metadata?: Record<string, unknown>;
+  /** See connectionAccountIdentityKey; omit when the account is unverified. */
+  accountIdentityKey?: string | null;
+  /** The person's own name for the connection (already normalized). */
+  label?: string | null;
   createdBySubjectId?: string | null;
   updatedBySubjectId?: string | null;
 };
@@ -8034,6 +8163,28 @@ export type UpdateConnectionInput = {
   verifiedInstallAt?: Date | null;
   verifiedInstallVersion?: number | null;
   metadata?: Record<string, unknown>;
+  /**
+   * See connectionAccountIdentityKey. Undefined keeps the stored key, unless
+   * the update replaces the credential: then the key is cleared.
+   */
+  accountIdentityKey?: string | null;
+  /**
+   * The key the writer derives from the stored row's own verified account,
+   * for a row saved before keys existed. With `accountIdentityKey` equal to
+   * it (and no scope lost) the reconnect keeps `authorityGeneration`.
+   */
+  previousAccountIdentityKey?: string | null;
+  /**
+   * The new credential's verified account key, when the writer cannot store
+   * it on this row (another live row of the same owner already holds it, as
+   * for a legacy duplicate). It counts like `accountIdentityKey` for keeping
+   * `authorityGeneration`, but the row stays without a key. Pass it only
+   * after verifying the new credential is that account; it is ignored when
+   * `accountIdentityKey` is given (including null, an unverified account).
+   */
+  vouchedAccountIdentityKey?: string | null;
+  /** Rename: display only, so it changes neither `version` nor authority. */
+  label?: string | null;
   updatedBySubjectId?: string | null;
 };
 
@@ -8705,6 +8856,11 @@ export type SessionTurnForExecution = SessionTurn & {
   xaiProviderAccountAuthoritySnapshot: XaiProviderAccountAuthoritySnapshotV1;
   claudeProviderAccountAuthoritySnapshot: ClaudeProviderAccountAuthoritySnapshotV1;
   goalSnapshot: SessionGoalSnapshot;
+  /**
+   * Set when this claim resumed the turn from an approval or question pause:
+   * the execution generation advanced, but nothing was interrupted.
+   */
+  resumedFromPause?: true;
 };
 
 export async function createFileUpload(
@@ -9299,7 +9455,21 @@ export async function resolveDocumentOriginalFileForSubject(
 }
 
 /** Batch form of requireFileForSubject; unauthorized or missing ids are omitted. */
-/** Ready originals, filtered by owner RLS and provider ACL before pagination. */
+/**
+ * Ready originals the caller can see here, newest first, filtered by owner RLS
+ * and provider ACL before pagination.
+ *
+ * A page costs about its size, not the organization's file count. The files
+ * the caller can see are disjoint sets, and each is read newest first from its
+ * own index, stopping after one page (`fileListCandidates`). Row-level
+ * security still applies to every read. Another person's private file is
+ * readable only through a capability that one function call holds for its
+ * own duration, so no listing returns one.
+ *
+ * The provider ACL function writes a capability row per call, so it runs only
+ * for the page's candidates after they are ordered and limited. A rejected
+ * candidate is skipped and the walk continues after it.
+ */
 export async function listFilesForSubject(
   db: Database,
   input: {
@@ -9309,12 +9479,14 @@ export async function listFilesForSubject(
     scope?: "all" | "workspace" | "personal";
     limit?: number;
     cursor?: string | undefined;
+    /** Cancels the running statement when the caller has gone away. */
+    signal?: AbortSignal | undefined;
   },
 ): Promise<{ files: FileAsset[]; nextCursor: string | null }> {
   const limit = input.limit ?? 30;
   if (!Number.isInteger(limit) || limit < 1 || limit > 50)
     throw new RangeError("Invalid file page size");
-  let after: { id: string; at: string } | null = null;
+  let after: FileListPosition | null = null;
   if (input.cursor) {
     try {
       after = z
@@ -9325,49 +9497,168 @@ export async function listFilesForSubject(
       throw new z.ZodError([{ code: "custom", path: ["cursor"], message: "Invalid file cursor" }]);
     }
   }
-  const reaching = filesReachingWorkspace(input);
-  return withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (tx) => {
-      if (input.subjectId) await setSubjectRlsContext(tx, input.subjectId);
-      const rows = await tx
-        .select({
-          file: schema.files,
-          position: sql<string>`to_char(${schema.files.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-        })
-        .from(schema.files)
-        .where(
-          and(
-            eq(schema.files.accountId, input.accountId),
-            eq(schema.files.status, "ready"),
-            reaching,
-            input.scope === "workspace"
-              ? isNull(schema.files.privateOwnerSubjectIds)
-              : input.scope === "personal"
-                ? isNotNull(schema.files.privateOwnerSubjectIds)
-                : undefined,
-            sql`google_drive_file_authorized(${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.subjectId}::text, ${schema.files.id})`,
-            after
-              ? sql`(${schema.files.createdAt}, ${schema.files.id}) < (${after.at}::text::timestamptz, ${after.id}::uuid)`
-              : undefined,
-          ),
-        )
-        .orderBy(desc(schema.files.createdAt), desc(schema.files.id))
-        .limit(limit + 1);
-      const page = rows.slice(0, limit),
-        last = page.at(-1);
-      return {
-        files: page.map((row) => mapFile(row.file)),
-        nextCursor:
-          rows.length > limit && last
-            ? Buffer.from(JSON.stringify({ id: last.file.id, at: last.position })).toString(
-                "base64url",
-              )
-            : null,
-      };
-    },
+  return withDatabaseQueryCancellation(db, input.signal, () =>
+    withRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: input.workspaceId },
+      async (tx) => {
+        if (input.subjectId) await setSubjectRlsContext(tx, input.subjectId);
+        // A person sees all their own files in their Personal workspace. A
+        // read without a person keeps to what reaches this workspace.
+        const personalWorkspace =
+          input.subjectId !== null && input.scope !== "workspace"
+            ? (
+                await rawRows<{ kind: string }>(
+                  tx,
+                  sql`select get_workspace_kind(${input.accountId}::uuid, ${input.workspaceId}::uuid) as kind`,
+                )
+              )[0]?.kind === "personal"
+            : false;
+        const rows: FileListCandidate[] = [];
+        for (let from = after; ;) {
+          const wanted = limit + 1 - rows.length;
+          const candidates = await fileListCandidates(
+            tx,
+            { ...input, personalWorkspace },
+            from,
+            wanted,
+          );
+          const authorized = await providerAuthorizedFileIds(
+            tx,
+            input,
+            candidates.map((row) => row.file.id),
+          );
+          rows.push(...candidates.filter((row) => authorized.has(row.file.id)));
+          const last = candidates.at(-1);
+          if (!last || candidates.length < wanted || rows.length > limit) break;
+          from = { id: last.file.id, at: last.position };
+        }
+        const page = rows.slice(0, limit),
+          last = page.at(-1);
+        return {
+          files: page.map((row) => mapFile(row.file)),
+          nextCursor:
+            rows.length > limit && last
+              ? Buffer.from(JSON.stringify({ id: last.file.id, at: last.position })).toString(
+                  "base64url",
+                )
+              : null,
+        };
+      },
+    ),
   );
+}
+
+type FileListPosition = { id: string; at: string };
+type FileListCandidate = { file: typeof schema.files.$inferSelect; position: string };
+
+/**
+ * The next `limit` files the caller may see, newest first, before the provider
+ * ACL. Each branch is an ordered walk of one index (migrations 1409-1412) that
+ * stops after `limit` rows:
+ *
+ * - shared: this workspace's shared files;
+ * - own files, keyed on their one owner (1431) and the owner the row-level
+ *   security policy reads; a read without an owner sees none. In a Personal
+ *   workspace that is every own file: those that may reach other workspaces
+ *   (reach null or listed) and those that stay where they were made. Elsewhere
+ *   it is the own files made here, plus own files made elsewhere whose reach
+ *   includes here.
+ *
+ * Owner and status are index conditions because subscripting and text
+ * equality are leakproof, which row-level security requires; array operators
+ * and `coalesce` are not. Reach is a partial-index predicate for the same
+ * reason. A walk skips only rows whose explicit reach list leaves this
+ * workspace out.
+ */
+async function fileListCandidates(
+  tx: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    scope?: "all" | "workspace" | "personal";
+    personalWorkspace: boolean;
+  },
+  after: FileListPosition | null,
+  limit: number,
+): Promise<FileListCandidate[]> {
+  const newestFirst = [desc(schema.files.createdAt), desc(schema.files.id)] as const;
+  const walk = (where: SQL | undefined) =>
+    tx
+      .select({
+        file: schema.files,
+        position: sql<string>`to_char(${schema.files.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      })
+      .from(schema.files)
+      .where(
+        and(
+          eq(schema.files.accountId, input.accountId),
+          eq(schema.files.status, "ready"),
+          after
+            ? sql`(${schema.files.createdAt}, ${schema.files.id}) < (${after.at}::text::timestamptz, ${after.id}::uuid)`
+            : undefined,
+          where,
+        ),
+      )
+      .orderBy(...newestFirst)
+      .limit(limit);
+  const own = sql`${schema.files.privateOwnerSubjectIds} IS NOT NULL AND ${schema.files.privateOwnerSubjectIds}[1] = nullif(current_setting('opengeni.private_file_owner', true), '')`;
+  const roaming = sql`(${schema.files.reachWorkspaceIds} IS NULL OR cardinality(${schema.files.reachWorkspaceIds}) > 0)`;
+  const branches = [];
+  if (input.scope !== "personal")
+    branches.push(
+      walk(
+        and(
+          eq(schema.files.workspaceId, input.workspaceId),
+          isNull(schema.files.privateOwnerSubjectIds),
+        ),
+      ),
+    );
+  if (input.scope !== "workspace" && input.personalWorkspace)
+    branches.push(
+      walk(and(own, roaming)),
+      walk(
+        and(
+          own,
+          sql`${schema.files.reachWorkspaceIds} IS NOT NULL AND cardinality(${schema.files.reachWorkspaceIds}) = 0`,
+        ),
+      ),
+    );
+  if (input.scope !== "workspace" && !input.personalWorkspace)
+    branches.push(
+      walk(and(own, eq(schema.files.workspaceId, input.workspaceId))),
+      walk(
+        and(
+          own,
+          roaming,
+          ne(schema.files.workspaceId, input.workspaceId),
+          or(
+            isNull(schema.files.reachWorkspaceIds),
+            sql`${input.workspaceId}::uuid = ANY(${schema.files.reachWorkspaceIds})`,
+          ),
+        ),
+      ),
+    );
+  const [first, second, ...rest] = branches;
+  if (!second) return await first!;
+  return await unionAll(first!, second, ...rest)
+    .orderBy(...newestFirst)
+    .limit(limit);
+}
+
+/** The candidates the Google Drive provider ACL allows, one function call each. */
+async function providerAuthorizedFileIds(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; subjectId: string | null },
+  fileIds: readonly string[],
+): Promise<Set<string>> {
+  if (fileIds.length === 0) return new Set();
+  const rows = await rawRows<{ id: string }>(
+    tx,
+    sql`select candidate.id from unnest(${new Param([...fileIds])}::uuid[]) as candidate(id)
+      where google_drive_file_authorized(${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.subjectId}::text, candidate.id)`,
+  );
+  return new Set(rows.map((row) => row.id));
 }
 
 export async function getFilesForSubject(
@@ -12517,6 +12808,42 @@ export async function removeCapabilityInstallation(
   );
 }
 
+/**
+ * Deletes a workspace's own catalog entry and its installation here, if any,
+ * in one transaction: for example a custom MCP server whose first Connect
+ * failed. Connections are separate and stay. Returns whether the entry
+ * existed.
+ */
+export async function deleteWorkspaceCatalogItem(
+  db: Database,
+  input: { accountId: string; workspaceId: string; capabilityId: string },
+): Promise<boolean> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      await scopedDb
+        .delete(schema.capabilityInstallations)
+        .where(
+          and(
+            eq(schema.capabilityInstallations.workspaceId, input.workspaceId),
+            eq(schema.capabilityInstallations.capabilityId, input.capabilityId),
+          ),
+        );
+      const deleted = await scopedDb
+        .delete(schema.capabilityCatalogItems)
+        .where(
+          and(
+            eq(schema.capabilityCatalogItems.workspaceId, input.workspaceId),
+            eq(schema.capabilityCatalogItems.id, input.capabilityId),
+          ),
+        )
+        .returning({ id: schema.capabilityCatalogItems.id });
+      return deleted.length > 0;
+    },
+  );
+}
+
 export async function disableCapabilityInstallation(
   db: Database,
   workspaceId: string,
@@ -13493,10 +13820,13 @@ async function createConnectionInScope(
       verifiedInstallAt: input.verifiedInstallAt ?? null,
       verifiedInstallVersion: input.verifiedInstallVersion ?? null,
       metadata: input.metadata ?? {},
+      accountIdentityKey: input.accountIdentityKey ?? null,
+      label: input.label ?? null,
       createdBySubjectId: input.createdBySubjectId ?? null,
       updatedBySubjectId: input.updatedBySubjectId ?? input.createdBySubjectId ?? null,
     })
-    .returning(connectionMetadataColumns);
+    .returning(connectionMetadataColumns)
+    .catch(rethrowAccountIdentityConflict);
   if (!row) {
     throw new Error("Failed to create connection");
   }
@@ -13599,6 +13929,44 @@ export async function createConnectionIdempotently(
       return connection;
     },
   );
+}
+
+/**
+ * The key that makes a connection one verified provider account of one
+ * integration: `parts` name the integration (backend, provider, resource) and
+ * then the account as the provider identifies it. Each owner (a person within
+ * an organization, or a workspace) holds at most one live connection per key;
+ * a second insert or reactivation fails with ConnectionAccountAlreadyConnectedError.
+ * Writers stamp it only for an account they verified: an unknown account is
+ * never deduplicated on a guess.
+ */
+export function connectionAccountIdentityKey(parts: readonly string[]): string {
+  if (parts.length < 2 || parts.some((part) => typeof part !== "string" || !part))
+    throw new Error("A connection account identity needs its integration and account");
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+/** Another live connection of the same owner already holds this account. */
+export class ConnectionAccountAlreadyConnectedError extends Error {
+  constructor() {
+    super("This account is already connected");
+    this.name = "ConnectionAccountAlreadyConnectedError";
+  }
+}
+
+/** Whether an error is the live-account uniqueness check (migration 1481). */
+export function isConnectionAccountIdentityConflict(error: unknown): boolean {
+  if (error instanceof ConnectionAccountAlreadyConnectedError) return true;
+  return (
+    nestedPostgresSqlState(error) === "23505" &&
+    safeDatabaseErrorFacts(error).constraint === "connections_live_account_identity_uq"
+  );
+}
+
+function rethrowAccountIdentityConflict(error: unknown): never {
+  throw isConnectionAccountIdentityConflict(error)
+    ? new ConnectionAccountAlreadyConnectedError()
+    : error;
 }
 
 export async function createConnection(
@@ -14076,6 +14444,15 @@ export async function persistProviderOAuthConnection(
           sql`select pg_advisory_xact_lock(hashtextextended(${`provider-oauth-connection:${input.workspaceId}:${ownerKey}:${input.providerDomain}:${input.providerFamily}:${input.providerPrincipalId}`}, 0))`,
         );
         const exactOwner = connectionExactSubject(input.subjectId ?? null);
+        // One live connection per owner, workspace and provider principal.
+        const accountIdentityKey = connectionAccountIdentityKey([
+          "provider-oauth",
+          input.workspaceId,
+          input.providerDomain,
+          input.providerFamily,
+          input.credentialRole,
+          input.providerPrincipalId,
+        ]);
         const requested = input.requestedConnectionId
           ? (
               await tx
@@ -14121,12 +14498,18 @@ export async function persistProviderOAuthConnection(
                   sql`${schema.connections.metadata} ->> 'providerPrincipalId' = ${input.providerPrincipalId}`,
                 ),
               )
-              .orderBy(desc(schema.connections.updatedAt), desc(schema.connections.id))
+              // A live row first: reactivating a revoked duplicate would
+              // collide with the live row that holds the account.
+              .orderBy(
+                sql`${schema.connections.status} = 'revoked'`,
+                desc(schema.connections.updatedAt),
+                desc(schema.connections.id),
+              )
               .for("update")
               .limit(1)
           )[0];
         if (!existing) {
-          const created = await createConnectionInScope(tx, input);
+          const created = await createConnectionInScope(tx, { ...input, accountIdentityKey });
           if (input.requireLiveUserAuthority && !created.authorityId) {
             throw new Error("Connection owner authority was not bound");
           }
@@ -14165,6 +14548,9 @@ export async function persistProviderOAuthConnection(
           credentialEncrypted: input.credentialEncrypted,
           grantedScopes: input.grantedScopes ?? [],
           expiresAt: input.expiresAt ?? null,
+          accountIdentityKey,
+          // Matched on the same provider principal: the same account.
+          previousAccountIdentityKey: accountIdentityKey,
           metadata: {
             ...existing.metadata,
             ...(input.metadata ?? {}),
@@ -14325,6 +14711,39 @@ export async function verifyPersonalGitHubRepositorySelections(
   return await mutatePersonalGitHubRepositorySelections(db, input, true);
 }
 
+/**
+ * A new credential advances the connection's authority generation, so work
+ * accepted with the old one stops using it, unless it is the same verified
+ * account signing in again: the stored row already holds this account's key,
+ * and the new grant keeps every scope the row had. Then it is a fresh token
+ * for the same authority, and accepted turns keep working through the
+ * reconnect. A different account, a narrower grant, an unverified account, a
+ * status change (the connections trigger advances it) or an owner change
+ * (immutable) still advance it.
+ */
+function sameAccountReconnectGeneration(input: UpdateConnectionInput) {
+  const next = sql`${schema.connections.authorityGeneration} + 1`;
+  const incoming =
+    input.accountIdentityKey !== undefined
+      ? input.accountIdentityKey
+      : input.vouchedAccountIdentityKey;
+  if (!incoming) return next;
+  // A row saved before keys existed carries none; the writer then vouches
+  // for the stored row's account with the key it derives from that row.
+  const stored = input.previousAccountIdentityKey
+    ? sql`coalesce(${schema.connections.accountIdentityKey}, ${input.previousAccountIdentityKey})`
+    : sql`${schema.connections.accountIdentityKey}`;
+  const keepsScopes =
+    input.grantedScopes === undefined
+      ? sql`true`
+      : sql`${JSON.stringify(input.grantedScopes)}::jsonb @> ${schema.connections.grantedScopes}`;
+  return sql`case
+    when ${stored} = ${incoming} and ${keepsScopes}
+      then ${schema.connections.authorityGeneration}
+    else ${next}
+  end`;
+}
+
 async function updateConnectionInScope(
   db: Database,
   input: UpdateConnectionInput,
@@ -14339,7 +14758,7 @@ async function updateConnectionInScope(
       ? {
           credentialEncrypted: input.credentialEncrypted,
           version: sql`${schema.connections.version} + 1`,
-          authorityGeneration: sql`${schema.connections.authorityGeneration} + 1`,
+          authorityGeneration: sameAccountReconnectGeneration(input),
           lastError: null,
         }
       : {}),
@@ -14352,6 +14771,14 @@ async function updateConnectionInScope(
       ? { verifiedInstallVersion: input.verifiedInstallVersion }
       : {}),
     ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+    // A credential replaced by a writer that verified no account no longer
+    // vouches for the stored one: it loses the key (and its unique slot).
+    ...(input.accountIdentityKey !== undefined
+      ? { accountIdentityKey: input.accountIdentityKey }
+      : input.credentialEncrypted !== undefined
+        ? { accountIdentityKey: null }
+        : {}),
+    ...(input.label !== undefined ? { label: input.label } : {}),
     ...(input.updatedBySubjectId !== undefined
       ? { updatedBySubjectId: input.updatedBySubjectId }
       : {}),
@@ -14369,7 +14796,8 @@ async function updateConnectionInScope(
           : []),
       ),
     )
-    .returning(connectionMetadataColumns);
+    .returning(connectionMetadataColumns)
+    .catch(rethrowAccountIdentityConflict);
   return row ? mapConnectionMetadata(row) : null;
 }
 
@@ -16673,6 +17101,63 @@ export async function reopenSlackInteractionDelivery(
   });
 }
 
+/**
+ * Reopen a settled Slack thread delivery so the chat's next answer posts in
+ * the thread again, skipping everything up to `afterSequence` (what the chat
+ * did elsewhere meanwhile). Used when a one-time automation wakes a chat that
+ * started in Slack, with `afterSequence` just before the wake's
+ * `system.update.pending` event. A delivery that is still open (an earlier
+ * answer is still being delivered) is marked instead: when a pass settles a
+ * turn, it stays open while the wake still waits for a turn or went to a turn
+ * that has not ended yet, and closes as usual once the wake's turn ended (see
+ * closeSlackInteractionDelivery). Returns "reopened", "marked", or null when
+ * the delivery is gone.
+ */
+export async function reopenSlackInteractionDeliveryAfter(
+  db: Database,
+  input: Pick<SlackInteraction, "id" | "accountId" | "workspaceId"> & { afterSequence: number },
+): Promise<"reopened" | "marked" | null> {
+  const afterSequence = Math.max(0, Math.trunc(input.afterSequence));
+  return await withRlsContext(db, input, async (scopedDb) => {
+    const reopenSettled = async () =>
+      await scopedDb
+        .update(schema.slackInteractions)
+        .set({
+          terminalDeliveryState: "open",
+          deliveryReopenAfterSequence: null,
+          deliveryAttemptCount: 0,
+          deliveryRetryAt: null,
+          deliveryLastErrorCode: null,
+          lastDeliveredSessionEventSequence: sql`greatest(${schema.slackInteractions.lastDeliveredSessionEventSequence}, ${afterSequence})`,
+          updatedAt: sql`now()`,
+        })
+        .where(
+          and(
+            eq(schema.slackInteractions.id, input.id),
+            sql`${schema.slackInteractions.terminalDeliveryState} <> 'open'`,
+          ),
+        )
+        .returning({ id: schema.slackInteractions.id });
+    if ((await reopenSettled()).length === 1) return "reopened";
+    const marked = await scopedDb
+      .update(schema.slackInteractions)
+      .set({
+        deliveryReopenAfterSequence: sql`greatest(coalesce(${schema.slackInteractions.deliveryReopenAfterSequence}, 0), ${afterSequence})`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(schema.slackInteractions.id, input.id),
+          eq(schema.slackInteractions.terminalDeliveryState, "open"),
+        ),
+      )
+      .returning({ id: schema.slackInteractions.id });
+    if (marked.length === 1) return "marked";
+    // It settled between the two statements: reopen it now.
+    return (await reopenSettled()).length === 1 ? "reopened" : null;
+  });
+}
+
 export async function advanceSlackInteractionDelivery(
   db: Database,
   input: Pick<SlackInteraction, "id" | "accountId" | "workspaceId"> & {
@@ -16767,6 +17252,17 @@ export async function closeSlackInteractionDelivery(
     sequence: number;
     state: Exclude<SlackInteraction["terminalDeliveryState"], "open">;
     errorCode?: string | null;
+    /**
+     * The pass settled a turn (its terminal event is at or before `sequence`).
+     * If a wake was marked meanwhile (see reopenSlackInteractionDeliveryAfter)
+     * and its update is still pending, or went to a turn that has not ended
+     * by `sequence`, the delivery stays open for the woken answer, skipping to
+     * the wake. A wake whose turn already ended here closes as usual. The
+     * database decides that (trigger slack_interactions_delivery_stays_open_for_wake_v1,
+     * migration 1532), so every release's close behaves the same; a close
+     * with an `errorCode` (a failed delivery) always closes. Kept for callers.
+     */
+    settledTurn?: boolean;
   },
 ): Promise<boolean> {
   return await withRlsContext(db, input, async (scopedDb) => {
@@ -16775,6 +17271,7 @@ export async function closeSlackInteractionDelivery(
       .set({
         lastDeliveredSessionEventSequence: input.sequence,
         terminalDeliveryState: input.state,
+        deliveryReopenAfterSequence: null,
         deliveryClaimHolderId: null,
         deliveryClaimExpiresAt: null,
         deliveryRetryAt: null,
@@ -18500,6 +18997,7 @@ export async function loadConnectionCredentialForBroker(
         version: row.version,
         authorityGeneration: row.authorityGeneration,
         metadata: row.metadata,
+        lastError: row.lastError,
       };
     },
   );
@@ -22063,6 +22561,12 @@ export async function listScheduledTasks(
    * null reads shared schedules only.
    */
   viewerSubjectId?: string | null,
+  /**
+   * Only automations whose runs are chats with this agent, or one of these
+   * (`agentConfig.agentId`). `activeFirst` lists active ones before paused
+   * ones, so paused rows never use up the limit ahead of active ones.
+   */
+  filters: { agentId?: string; agentIds?: readonly string[]; activeFirst?: boolean } = {},
 ): Promise<ScheduledTask[]> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const rows = await scopedDb
@@ -22072,6 +22576,18 @@ export async function listScheduledTasks(
         and(
           eq(schema.scheduledTasks.workspaceId, workspaceId),
           isNull(schema.scheduledTasks.deletedAt),
+          ...(filters.agentId
+            ? [sql`${schema.scheduledTasks.agentConfig} ->> 'agentId' = ${filters.agentId}`]
+            : []),
+          ...(filters.agentIds
+            ? [
+                filters.agentIds.length > 0
+                  ? inArray(sql`${schema.scheduledTasks.agentConfig} ->> 'agentId'`, [
+                      ...filters.agentIds,
+                    ])
+                  : sql`false`,
+              ]
+            : []),
           ...(viewerSubjectId === undefined
             ? []
             : [
@@ -22090,7 +22606,11 @@ export async function listScheduledTasks(
             : []),
         ),
       )
-      .orderBy(desc(schema.scheduledTasks.createdAt), desc(schema.scheduledTasks.id))
+      .orderBy(
+        ...(filters.activeFirst ? [sql`(${schema.scheduledTasks.status} = 'active') DESC`] : []),
+        desc(schema.scheduledTasks.createdAt),
+        desc(schema.scheduledTasks.id),
+      )
       .limit(limit)
       .offset(offset);
     return rows.map(mapScheduledTask);
@@ -22358,29 +22878,58 @@ export type ScheduledTaskAdmissionRefusalReason =
   | "allowance_exhausted"
   | "monthly_model_cost_limit"
   | "monthly_agent_run_limit"
-  | "session_usage_limit";
+  | "session_usage_limit"
+  | "owner_only_event";
+
+export const SCHEDULED_TASK_DISPATCH_EXHAUSTED = "scheduled_dispatch_exhausted";
+
+type ScheduledTaskRefusalIdentity = {
+  workspaceId: string;
+  taskId: string;
+  producerKey: string;
+  scheduledAt?: Date | null;
+};
+
+type ScheduledTaskAdmissionRefusalInput = ScheduledTaskRefusalIdentity & {
+  taskAuthorityRevision: number;
+  taskExecutionDigest: string;
+  triggerType: ScheduledTaskTriggerType;
+  reason: ScheduledTaskAdmissionRefusalReason;
+  retryable: boolean;
+};
+
+type ScheduledTaskExhaustedDispatchInput = ScheduledTaskRefusalIdentity & {
+  triggerType: "scheduled" | "event";
+  reason: typeof SCHEDULED_TASK_DISPATCH_EXHAUSTED;
+  retryable: true;
+  /** Same-transaction settlement for a new receipt, never a replay. */
+  onRecorded?: (
+    tx: Database,
+    run: ScheduledTaskRun,
+    ownerSubjectId: string | null,
+  ) => Promise<void>;
+};
 
 /**
  * Record a refused occurrence as an immutable run receipt under its producer
- * identity (migration 0539). A transient refusal is `skipped`, a terminal one
- * `failed`; neither carries accepted execution. An existing receipt for the
- * producer wins, so redelivery never duplicates a run: the caller replays it.
+ * identity. An exhausted dispatch can use the same path if nothing has been
+ * accepted: this occurrence failed, but future ones may work. An existing
+ * receipt always wins, including a dispatch whose result was lost in transit.
  */
+export function recordScheduledTaskAdmissionRefusal(
+  db: Database,
+  input: ScheduledTaskAdmissionRefusalInput,
+): Promise<ScheduledTaskRun>;
+export function recordScheduledTaskAdmissionRefusal(
+  db: Database,
+  input: ScheduledTaskExhaustedDispatchInput,
+): Promise<ScheduledTaskRun | null>;
 export async function recordScheduledTaskAdmissionRefusal(
   db: Database,
-  input: {
-    workspaceId: string;
-    taskId: string;
-    taskAuthorityRevision: number;
-    taskExecutionDigest: string;
-    triggerType: ScheduledTaskTriggerType;
-    producerKey: string;
-    scheduledAt?: Date | null;
-    reason: ScheduledTaskAdmissionRefusalReason;
-    retryable: boolean;
-  },
-): Promise<ScheduledTaskRun> {
+  input: ScheduledTaskAdmissionRefusalInput | ScheduledTaskExhaustedDispatchInput,
+): Promise<ScheduledTaskRun | null> {
   if (!input.producerKey.trim()) throw new Error("scheduled refusal requires producer identity");
+  const dispatchExhausted = input.reason === SCHEDULED_TASK_DISPATCH_EXHAUSTED;
   const refusal = ScheduledTaskAdmissionRefusal.parse({
     version: 1,
     reason: input.reason,
@@ -22398,7 +22947,10 @@ export async function recordScheduledTaskAdmissionRefusal(
       )
       .for("update")
       .limit(1);
-    if (!task) throw new Error("Scheduled task not found");
+    if (!task) {
+      if (dispatchExhausted) return null;
+      throw new Error("Scheduled task not found");
+    }
     const readPrior = async () => {
       const [prior] = await tx
         .select()
@@ -22417,11 +22969,13 @@ export async function recordScheduledTaskAdmissionRefusal(
     };
     const prior = await readPrior();
     if (prior) return mapScheduledTaskRun(prior);
+    if (dispatchExhausted && (task.status !== "active" || task.deletedAt)) return null;
     if (
-      task.status !== "active" ||
-      task.deletedAt ||
-      task.authorityRevision !== input.taskAuthorityRevision ||
-      task.executionDigest !== input.taskExecutionDigest
+      !dispatchExhausted &&
+      (task.status !== "active" ||
+        task.deletedAt ||
+        task.authorityRevision !== input.taskAuthorityRevision ||
+        task.executionDigest !== input.taskExecutionDigest)
     ) {
       throw new Error("scheduled task changed before refusal recording");
     }
@@ -22432,15 +22986,17 @@ export async function recordScheduledTaskAdmissionRefusal(
         accountId: task.accountId,
         workspaceId: input.workspaceId,
         taskId: task.id,
-        taskAuthorityRevision: input.taskAuthorityRevision,
-        taskExecutionDigest: input.taskExecutionDigest,
+        taskAuthorityRevision: task.authorityRevision,
+        taskExecutionDigest: task.executionDigest,
         triggerType: input.triggerType,
         producerKey: input.producerKey,
         scheduledAt: input.scheduledAt ?? null,
         firedAt: now,
         completedAt: now,
-        actionKind: "agent_turn",
-        status: refusal.retryable ? "skipped" : "failed",
+        actionKind: dispatchExhausted
+          ? ((task.action as ScheduledTaskAction | null)?.kind ?? "agent_turn")
+          : "agent_turn",
+        status: dispatchExhausted || !refusal.retryable ? "failed" : "skipped",
         error: refusal.reason,
         admissionRefusal: refusal,
       })
@@ -22451,7 +23007,9 @@ export async function recordScheduledTaskAdmissionRefusal(
       .returning();
     const result = inserted ?? (await readPrior());
     if (!result) throw new Error("scheduled refusal receipt missing");
-    return mapScheduledTaskRun(result);
+    const run = mapScheduledTaskRun(result);
+    if (dispatchExhausted && inserted) await input.onRecorded?.(tx, run, task.ownerSubjectId);
+    return run;
   });
 }
 
@@ -23625,12 +24183,14 @@ function organizationComputeReach(row: {
   workspaceId: string;
   allowedWorkspaceIds: string[] | null;
   allowPersonalWorkspaces: boolean;
+  allowManagedWorkspaces: boolean;
 }): OrganizationComputeReach | null {
   if (row.authorityScope !== "organization") return null;
   return {
     homeWorkspaceId: row.workspaceId,
     allowedWorkspaceIds: row.allowedWorkspaceIds ?? null,
     allowPersonalWorkspaces: row.allowPersonalWorkspaces,
+    allowManagedWorkspaces: row.allowManagedWorkspaces,
   };
 }
 
@@ -24221,6 +24781,8 @@ export type OrganizationComputeReachInput = {
   homeWorkspaceId: string;
   allowedWorkspaceIds: string[] | null;
   allowPersonalWorkspaces: boolean;
+  /** Every workspace the product manages (1512); omitted keeps the current setting. */
+  allowManagedWorkspaces?: boolean | undefined;
   subjectId: string;
 };
 
@@ -24283,6 +24845,7 @@ export async function updateOrganizationRigReach(
         .select({
           allowedWorkspaceIds: schema.rigs.allowedWorkspaceIds,
           allowPersonalWorkspaces: schema.rigs.allowPersonalWorkspaces,
+          allowManagedWorkspaces: schema.rigs.allowManagedWorkspaces,
         })
         .from(schema.rigs)
         .where(where)
@@ -24294,6 +24857,9 @@ export async function updateOrganizationRigReach(
         .set({
           allowedWorkspaceIds: normalized.allowedWorkspaceIds,
           allowPersonalWorkspaces: input.allowPersonalWorkspaces,
+          ...(input.allowManagedWorkspaces !== undefined
+            ? { allowManagedWorkspaces: input.allowManagedWorkspaces }
+            : {}),
           updatedAt: new Date(),
         })
         .where(where)
@@ -24311,6 +24877,7 @@ export async function updateOrganizationRigReach(
           to: {
             allowedWorkspaceIds: row.allowedWorkspaceIds,
             allowPersonalWorkspaces: row.allowPersonalWorkspaces,
+            allowManagedWorkspaces: row.allowManagedWorkspaces,
           },
         },
       });
@@ -24320,6 +24887,7 @@ export async function updateOrganizationRigReach(
           homeWorkspaceId: row.workspaceId,
           allowedWorkspaceIds: row.allowedWorkspaceIds ?? null,
           allowPersonalWorkspaces: row.allowPersonalWorkspaces,
+          allowManagedWorkspaces: row.allowManagedWorkspaces,
         },
       };
     },
@@ -24400,7 +24968,7 @@ export class ChannelNotFoundError extends Error {
  * (1161), so nothing in it is ever visible to anyone else.
  */
 export class ChannelAudienceMismatchError extends Error {
-  constructor(kind: "chat" | "Site") {
+  constructor(kind: "chat" | "app") {
     super(`An Only me project holds only your own Only me ${kind}s.`);
     this.name = "ChannelAudienceMismatchError";
   }
@@ -24862,7 +25430,7 @@ export async function moveSiteToProject(
           limit 1`,
       );
       if (!site || (!site.inAudience && input.sessionIds.length === 0))
-        throw new WorkspaceArtifactNotFoundError("Site not found");
+        throw new WorkspaceArtifactNotFoundError("App not found");
       if (input.fromChannelId === input.channelId) return { siteMoved: false, movedSessionIds: [] };
       if (input.channelId !== null) {
         const [channel] = await scoped
@@ -24883,7 +25451,7 @@ export async function moveSiteToProject(
         // An Only me project takes only its owner's Only me Site, and the
         // conversations that move with a row must fit it too.
         if (channel.visibility === "user_private") {
-          if (!fitsProject(channel, site)) throw new ChannelAudienceMismatchError("Site");
+          if (!fitsProject(channel, site)) throw new ChannelAudienceMismatchError("app");
           const misfits =
             input.sessionIds.length === 0
               ? []
@@ -25588,7 +26156,11 @@ export async function claimRigVersionProviderImageBuild(
   });
 }
 
-/** Finalize only the exact claimed build request; late callbacks are fenced. */
+/** Finalize only the exact claimed build request; late callbacks are fenced.
+ * A build that takes over an abandoned claim of the same content keeps the
+ * deterministic build request id, so the claim's start time tells the two
+ * builds apart: the stopped build cannot publish over the one that replaced
+ * it. */
 export async function finalizeRigVersionProviderImageBuild(
   db: Database,
   input: {
@@ -25618,12 +26190,14 @@ export async function finalizeRigVersionProviderImageBuild(
     if (
       current?.status !== "building" ||
       current.buildRequestId !== finalized.buildRequestId ||
+      current.startedAt !== finalized.startedAt ||
       current.contentHash !== finalized.contentHash ||
       current.setupHash !== finalized.setupHash
     ) {
       return (
         current?.status === finalized.status &&
         current.buildRequestId === finalized.buildRequestId &&
+        current.startedAt === finalized.startedAt &&
         current.contentHash === finalized.contentHash
       );
     }
@@ -26775,12 +27349,11 @@ async function withOrganizationCodexAdministrator<T>(
         subjectId: input.actorSubjectId,
       });
       if (!accountAdministrator) {
-        await scopedDb.execute(sql`
-          select get_organization_administration_overview(
-            ${input.organizationId}::uuid,
-            ${input.actorSubjectId}
-          )
-        `);
+        await assertOrganizationAdministrationAuthority(
+          scopedDb,
+          input.organizationId,
+          input.actorSubjectId,
+        );
       }
       return await use(scopedDb);
     },
@@ -26853,14 +27426,17 @@ export async function resolveOrganizationCodexRedemptionWorkspace(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
 ): Promise<string | null> {
-  const { workspaces } = await getOrganizationAdministrationOverview(db, input);
+  // Each workspace's roster holds only the actor's own access.
+  const workspaces = await listAllOrganizationAdministrationWorkspaces(db, {
+    ...input,
+    memberLimit: 1,
+    subjectId: input.actorSubjectId,
+  });
   const ordered = [...workspaces].sort(
     (left, right) =>
       left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
   );
-  const own = ordered.find((workspace) =>
-    workspace.members.some((member) => member.subjectId === input.actorSubjectId),
-  );
+  const own = ordered.find((workspace) => workspace.members.length > 0);
   return (own ?? ordered[0])?.id ?? null;
 }
 
@@ -27586,6 +28162,7 @@ export type ArmSubscriptionCoreCapacityWaitInput = {
   goalId?: string | null;
   goalVersion?: number | null;
   waitReason: string;
+  waitAccount?: SubscriptionWaitAccount;
   earliestResetAt: Date | null;
   healthRetryAt?: Date | null;
   /** From a fresh failover-aware accepted-turn evaluation; never caller authority.
@@ -27753,6 +28330,10 @@ export async function armSubscriptionCoreCapacityWait(
         };
         // A long wait is announced once, as it starts: a worker's parent gets
         // child_waiting_capacity, a top-level chat's person an inbox notice.
+        const explanation = subscriptionCapacityWaitHasOwnExplanation(input.waitReason)
+          ? (subscriptionCapacityWaitReasonText(input.waitReason, label, input.waitAccount) ??
+            undefined)
+          : undefined;
         const attention = capacityWaitAttention({
           waitReason: input.waitReason,
           earliestResetAt: input.earliestResetAt,
@@ -27767,6 +28348,7 @@ export async function armSubscriptionCoreCapacityWait(
                   provider,
                   resetsAt: attention.resetsAt,
                   waitReason: input.waitReason,
+                  ...(input.waitAccount ? { waitAccount: input.waitAccount } : {}),
                 }),
               )
             : null;
@@ -27782,6 +28364,7 @@ export async function armSubscriptionCoreCapacityWait(
                 [CAPACITY_WAIT_NOTICE_KEY]: capacityWaitNoticeMarker(
                   personNotice.key,
                   attention!.resetsAt,
+                  explanation,
                 ),
               }
             : {}),
@@ -27887,6 +28470,13 @@ export async function armSubscriptionCoreCapacityWait(
                   payload: {
                     ...input.failurePayload,
                     ...vocabulary.waitingPayload,
+                    ...(explanation
+                      ? {
+                          error: explanation,
+                          waitReason: input.waitReason,
+                          actionRequired: subscriptionCapacityWaitNeedsAction(input.waitReason),
+                        }
+                      : {}),
                     waiterId: waiter.waiterId,
                     generation: waiter.generation,
                     goalId,
@@ -27958,6 +28548,7 @@ export async function armSubscriptionCoreCapacityWait(
                         waiterId: waiter.waiterId,
                       }),
                       attention.resetsAt,
+                      explanation,
                     ),
                   }
                 : waitingMetadata,
@@ -28000,6 +28591,8 @@ export async function armSubscriptionCoreCapacityWait(
             provider,
             nextCheckAt,
             resetsAt: attention.resetsAt,
+            waitReason: input.waitReason,
+            ...(explanation ? { explanation } : {}),
           });
         }
         if (input.leaseFence) {
@@ -28024,6 +28617,7 @@ export type SubscriptionCoreCodexWaitEvaluation =
   | {
       kind: "wait";
       waitReason: string;
+      waitAccount?: SubscriptionWaitAccount;
       earliestResetAt: Date | null;
       healthRetryAt: Date | null;
       /** Entire freshly derived candidate set, not a union with stored hints. */
@@ -28036,8 +28630,40 @@ export type SubscriptionCoreCodexWaitEvaluation =
 
 export type ReconcileSubscriptionCoreCodexCapacityWaitResult =
   | { action: "waiting"; waiter: SubscriptionCoreCodexCapacityWait; events: SessionEvent[] }
-  | { action: "resumed" | "superseded"; events: SessionEvent[] }
+  | {
+      action: "resumed";
+      events: SessionEvent[];
+      /** When the turn parked: its waiting attempt's close (null if unknown). */
+      parkedAt: Date | null;
+    }
+  | {
+      action: "superseded";
+      events: SessionEvent[];
+      /** Why, when this call ended the wait (deleted its waiter). */
+      reason?: string;
+      parkedAt?: Date | null;
+    }
   | { action: "paused" | "stale"; events: SessionEvent[] };
+
+/**
+ * When a parked turn's current capacity wait began: the close of its latest
+ * attempt that parked (outcome `waiting_capacity`), as the turn hold
+ * summary (1485) reads it. Null when no such attempt is visible.
+ */
+async function readCapacityWaitParkedAtInTransaction(
+  tx: SessionActivityDatabase,
+  input: { workspaceId: string; sessionId: string; turnId: string },
+): Promise<Date | null> {
+  const [row] = await rawRows<{ parked_at: Date | string | null }>(
+    tx,
+    sql`select max(closed_at) as parked_at from session_turn_attempts
+      where workspace_id = ${input.workspaceId}::uuid
+        and session_id = ${input.sessionId}::uuid
+        and turn_id = ${input.turnId}::uuid
+        and outcome = 'waiting_capacity'`,
+  );
+  return row?.parked_at == null ? null : new Date(row.parked_at);
+}
 
 /**
  * Row-lock and settle one core waiter after the caller evaluated placement
@@ -28278,10 +28904,14 @@ export async function reconcileSubscriptionCoreCapacityWait(
               returning ${SUBSCRIPTION_CORE_CODEX_WAITER_COLUMNS}`,
           );
           if (!row) return { action: "stale", events: [] } as const;
-          const changedReasonText =
-            waiter.waitReason !== waitEvaluation.waitReason
-              ? subscriptionCapacityWaitReasonText(waitEvaluation.waitReason, vocabulary.label)
-              : null;
+          const reasonText = subscriptionCapacityWaitReasonText(
+            waitEvaluation.waitReason,
+            vocabulary.label,
+            waitEvaluation.waitAccount,
+          );
+          const explanation = subscriptionCapacityWaitHasOwnExplanation(waitEvaluation.waitReason)
+            ? (reasonText ?? undefined)
+            : undefined;
           // Whoever was told when the wait ends (a top-level chat's person,
           // or a worker's parent) is told again once the reset they heard no
           // longer holds (it passed without capacity, or a longer limit
@@ -28290,22 +28920,27 @@ export async function reconcileSubscriptionCoreCapacityWait(
           // the reset that now holds. Only an evaluation that found no
           // capacity says when it returns; a held false-resumption delay or
           // legacy evaluation restates nothing.
-          const attention =
-            evaluation.kind !== "wait"
-              ? null
-              : capacityWaitAttention({
-                  waitReason: waitEvaluation.waitReason,
-                  earliestResetAt: waitEvaluation.earliestResetAt,
-                  healthRetryAt: waitEvaluation.healthRetryAt,
-                  now,
-                });
           const toldKey = session.parentSessionId
             ? CAPACITY_WAIT_PARENT_NOTICE_KEY
             : CAPACITY_WAIT_NOTICE_KEY;
           const told = readCapacityWaitNotice(blockedTurn.metadata, toldKey);
+          const attention =
+            evaluation.kind !== "wait"
+              ? null
+              : (capacityWaitAttention({
+                  waitReason: waitEvaluation.waitReason,
+                  earliestResetAt: waitEvaluation.earliestResetAt,
+                  healthRetryAt: waitEvaluation.healthRetryAt,
+                  now,
+                }) ?? (told?.explanation ? { resetsAt: waitEvaluation.earliestResetAt } : null));
+          const explanationChanged = attention !== null && told?.explanation !== explanation;
+          const changedReason =
+            waiter.waitReason !== waitEvaluation.waitReason || explanationChanged;
           const restate =
             attention !== null &&
-            (!told || capacityWaitNoticeNeedsRestating(told, attention.resetsAt));
+            (!told ||
+              explanationChanged ||
+              capacityWaitNoticeNeedsRestating(told, attention.resetsAt));
           // What agents see (a worker's parent woken by a notice, the
           // session's own timeline) is restated only for a real change: the
           // first long wait, a told time that passed without capacity, a
@@ -28319,6 +28954,7 @@ export async function reconcileSubscriptionCoreCapacityWait(
           const restateToAgents =
             restate &&
             (!told ||
+              explanationChanged ||
               toldTimePassed ||
               waitEvaluation.earliestResetAt !== null ||
               attention!.resetsAt === null);
@@ -28331,16 +28967,15 @@ export async function reconcileSubscriptionCoreCapacityWait(
                     provider: waiter.provider,
                     resetsAt: attention!.resetsAt,
                     waitReason: waitEvaluation.waitReason,
+                    ...(waitEvaluation.waitAccount
+                      ? { waitAccount: waitEvaluation.waitAccount }
+                      : {}),
                   }),
                   // Same key: the open notification is updated in place, silently.
                   replaced: openNotice !== null,
                 })
               : null;
-          const waitingText =
-            changedReasonText ??
-            (restateToAgents
-              ? subscriptionCapacityWaitReasonText(waitEvaluation.waitReason, vocabulary.label)
-              : null);
+          const waitingText = changedReason || restateToAgents ? reasonText : null;
           const restated = [
             ...(waitingText
               ? [
@@ -28404,12 +29039,17 @@ export async function reconcileSubscriptionCoreCapacityWait(
           // A worker's parent hears the restated reset in a new notice (the
           // system-update outbox delivers it), keyed by that reset so it never
           // collides with the arm's notice or an earlier restatement.
+          const restatedReasonSequence = explanationChanged ? session.lastSequence + 1 : undefined;
+          const restatement = {
+            ...(restatedReasonSequence === undefined ? {} : { restatedReasonSequence }),
+            restatedResetsAt: attention?.resetsAt?.toISOString() ?? null,
+          };
           const parentNoticeKey =
             restateToAgents && session.parentSessionId
               ? childWaitingCapacityDedupeKey({
                   childSessionId: session.id,
                   waiterId: waiter.waiterId,
-                  restatedResetsAt: attention!.resetsAt?.toISOString() ?? null,
+                  ...restatement,
                 })
               : null;
           if (parentNoticeKey) {
@@ -28419,7 +29059,9 @@ export async function reconcileSubscriptionCoreCapacityWait(
               provider: waiter.provider,
               nextCheckAt,
               resetsAt: attention!.resetsAt,
-              restated: true,
+              waitReason: waitEvaluation.waitReason,
+              restatement,
+              ...(explanation ? { explanation } : {}),
             });
           }
           const noticeKey = personNotice?.key ?? parentNoticeKey;
@@ -28431,7 +29073,7 @@ export async function reconcileSubscriptionCoreCapacityWait(
               .set({
                 metadata: {
                   ...blockedTurn.metadata,
-                  [toldKey]: capacityWaitNoticeMarker(noticeKey, attention!.resetsAt),
+                  [toldKey]: capacityWaitNoticeMarker(noticeKey, attention!.resetsAt, explanation),
                 },
                 version: blockedTurn.version + 1,
                 updatedAt: now,
@@ -28571,7 +29213,12 @@ export async function reconcileSubscriptionCoreCapacityWait(
         if (!recoveringSession) {
           throw new Error(`Core ${vocabulary.label} capacity session changed during atomic resume`);
         }
-        return { action: "resumed", events: events.map(mapEvent) } as const;
+        const parkedAt = await readCapacityWaitParkedAtInTransaction(tx, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: blockedTurn.id,
+        });
+        return { action: "resumed", events: events.map(mapEvent), parkedAt } as const;
       }),
   );
 }
@@ -28585,7 +29232,12 @@ async function supersedeSubscriptionCoreCodexCapacityWaitInTransaction(
     reason: string;
     now: Date;
   },
-): Promise<{ action: "superseded"; events: SessionEvent[] }> {
+): Promise<{
+  action: "superseded";
+  events: SessionEvent[];
+  reason?: string;
+  parkedAt?: Date | null;
+}> {
   const vocabulary = subscriptionCoreWaitVocabulary(input.waiter.provider);
   const deleted = await rawRows<{ waiter_id: string }>(
     tx,
@@ -28596,6 +29248,11 @@ async function supersedeSubscriptionCoreCodexCapacityWaitInTransaction(
       returning waiter_id::text as waiter_id`,
   );
   if (deleted.length !== 1) return { action: "superseded", events: [] };
+  const parkedAt = await readCapacityWaitParkedAtInTransaction(tx, {
+    workspaceId: input.session.workspaceId,
+    sessionId: input.session.id,
+    turnId: input.blockedTurn.id,
+  });
   const turnWasCurrent = input.session.activeTurnId === input.blockedTurn.id;
   const terminalTurnStatus = input.session.status === "cancelled" ? "cancelled" : "superseded";
   if (input.blockedTurn.status === "waiting_capacity") {
@@ -28702,7 +29359,7 @@ async function supersedeSubscriptionCoreCodexCapacityWaitInTransaction(
     .returning({ id: schema.sessions.id });
   if (!updatedSession)
     throw new Error(`Core ${vocabulary.label} capacity session changed during supersession`);
-  return { action: "superseded", events: inserted.map(mapEvent) };
+  return { action: "superseded", events: inserted.map(mapEvent), reason: input.reason, parkedAt };
 }
 
 /**
@@ -30891,10 +31548,13 @@ export type ConnectorActionInvocation = {
   /** Legacy recommendation or capability-authorized mutation ledger mode. */
   approvalMode?: "session_mcp" | "connector_write";
   /**
-   * Ask even when the policy allows: destructive or unrecognised requests
-   * (the personal GitHub gateway). An explicit Block still blocks.
+   * Ask (or block) even when the policy allows: destructive or unrecognised
+   * requests (the personal GitHub gateway), or an agent's Can use rule. An
+   * explicit Block still blocks; nothing here loosens a decision.
    */
-  minimumDecision?: "ask";
+  minimumDecision?: "ask" | "block";
+  /** The agent's Can use rule behind `minimumDecision`, recorded on its request. */
+  minimumDecisionBy?: import("@opengeni/contracts").ToolReviewAgentRule;
   /**
    * This execution only tells the provider that the person declined the
    * question it asked mid-call (MCP elicitation). It is admitted once, from
@@ -30911,6 +31571,8 @@ export type PrepareConnectorActionApprovalResult =
       requestId?: string;
       approvalStatus?: string;
       actionFingerprint: string;
+      /** The agent's Can use rule that made it ask or blocked it. */
+      agentRule?: import("@opengeni/contracts").ToolReviewAgentRule;
     };
 
 export type BeginConnectorActionExecutionResult =
@@ -30933,6 +31595,8 @@ export type BeginConnectorActionExecutionResult =
         | "not_executed";
       requestId: string;
       actionFingerprint: string;
+      /** With `blocked`, the agent's Can use rule that blocked it. */
+      agentRule?: import("@opengeni/contracts").ToolReviewAgentRule;
     };
 
 const CONNECTOR_ACTION_POLICY_SNAPSHOT_MAX = 2048;
@@ -31274,6 +31938,7 @@ async function insertConnectorActionRequest(
       policyVersion: entry?.version ?? null,
       policySource: input.resolved.source,
       policyDecision: connectorActionPolicyDecision(input.resolved),
+      agentRule: input.resolved.source === "default" ? (input.resolved.agentRule ?? null) : null,
       actionFingerprint: input.invocation.actionFingerprint!,
       ...(input.status === "pending"
         ? {
@@ -31806,6 +32471,7 @@ async function priorConnectorActionPreparation(
     approvalStatus: row.status,
     requestId: row.id,
     actionFingerprint: row.actionFingerprint,
+    ...(row.agentRule ? { agentRule: row.agentRule } : {}),
   };
 }
 
@@ -31843,6 +32509,7 @@ async function runConnectorActionLedgerTransaction<T>(
           if (locked === key) return;
           if (locked) throw new Error("connector ledger transaction spans two attempts");
           await lockSessionEventWriteRows(tx, {
+            rowProjection: "event",
             workspaceId: input.workspaceId,
             controlLock: "none",
             sessionLock: "key_share",
@@ -31877,15 +32544,20 @@ export async function prepareConnectorActionApproval(
       const snapshot = await connectorActionAttemptSnapshot(tx, identity);
       const prior = await priorConnectorActionPreparation(tx, identity, normalized);
       if (prior) return prior;
-      const resolved = resolveConnectorActionPolicy(snapshot, {
-        connectionId: normalized.connectionId!,
-        serverId: normalized.serverId,
-        toolName: normalized.toolName,
-        actionName: normalized.policyActionSelector,
-        ...(normalized.defaultDecision !== undefined
-          ? { defaultDecision: normalized.defaultDecision }
-          : {}),
-      });
+      const resolved = withMinimumConnectorDecision(
+        resolveConnectorActionPolicy(snapshot, {
+          connectionId: normalized.connectionId!,
+          serverId: normalized.serverId,
+          toolName: normalized.toolName,
+          actionName: normalized.policyActionSelector,
+          ...(normalized.defaultDecision !== undefined
+            ? { defaultDecision: normalized.defaultDecision }
+            : {}),
+        }),
+        invocation.minimumDecision,
+        normalized.toolName,
+        invocation.minimumDecisionBy,
+      );
       if (!resolved.managed) return { managed: false, decision: "unmanaged" } as const;
       const durable = durableConnectorActionInvocation(
         identity,
@@ -31923,6 +32595,7 @@ export async function prepareConnectorActionApproval(
         approvalStatus: row.status,
         requestId: row.id,
         actionFingerprint: row.actionFingerprint,
+        ...(row.agentRule ? { agentRule: row.agentRule } : {}),
       } as const;
     },
   );
@@ -31945,15 +32618,20 @@ export async function previewConnectorActionApproval(
       const snapshot = await connectorActionAttemptSnapshot(scopedDb, identity);
       const prior = await priorConnectorActionPreparation(scopedDb, identity, normalized);
       if (prior) return prior;
-      const resolved = resolveConnectorActionPolicy(snapshot, {
-        connectionId: normalized.connectionId!,
-        serverId: normalized.serverId,
-        toolName: normalized.toolName,
-        actionName: normalized.policyActionSelector,
-        ...(normalized.defaultDecision !== undefined
-          ? { defaultDecision: normalized.defaultDecision }
-          : {}),
-      });
+      const resolved = withMinimumConnectorDecision(
+        resolveConnectorActionPolicy(snapshot, {
+          connectionId: normalized.connectionId!,
+          serverId: normalized.serverId,
+          toolName: normalized.toolName,
+          actionName: normalized.policyActionSelector,
+          ...(normalized.defaultDecision !== undefined
+            ? { defaultDecision: normalized.defaultDecision }
+            : {}),
+        }),
+        invocation.minimumDecision,
+        normalized.toolName,
+        invocation.minimumDecisionBy,
+      );
       if (!resolved.managed) return { managed: false, decision: "unmanaged" } as const;
       const durable = durableConnectorActionInvocation(
         identity,
@@ -31964,6 +32642,9 @@ export async function previewConnectorActionApproval(
         managed: true,
         decision: connectorActionPolicyDecision(resolved),
         actionFingerprint: durable.actionFingerprint,
+        ...(resolved.source === "default" && resolved.agentRule
+          ? { agentRule: resolved.agentRule }
+          : {}),
       } as const;
     },
   );
@@ -32023,19 +32704,12 @@ export async function beginConnectorActionExecution(
         ? { defaultDecision: normalized.defaultDecision }
         : {}),
     });
-    if (
-      invocation.minimumDecision === "ask" &&
-      (!resolved.managed || connectorActionPolicyDecision(resolved) === "allow")
-    ) {
-      return {
-        managed: true,
-        source: "default",
-        entry: null,
-        decision: "ask",
-        actionName: normalized.toolName,
-      } as const satisfies ResolvedConnectorActionPolicy;
-    }
-    return resolved;
+    return withMinimumConnectorDecision(
+      resolved,
+      invocation.minimumDecision,
+      normalized.toolName,
+      invocation.minimumDecisionBy,
+    );
   };
   return await runConnectorActionLedgerTransaction(
     db,
@@ -32218,6 +32892,7 @@ export async function beginConnectorActionExecution(
         reason,
         requestId: row.id,
         actionFingerprint: row.actionFingerprint,
+        ...(reason === "blocked" && row.agentRule ? { agentRule: row.agentRule } : {}),
       } as const;
     },
   );
@@ -32586,9 +33261,22 @@ export type SessionCreateInput = {
   /**
    * The agent the chat is started with. It runs on the agent's current
    * revision (`agent_prompt_revision`); the agent must be one of this
-   * workspace's that the creating person can see.
+   * workspace's that the creating person can see. `subjectId` names that
+   * person when the creating subject is not one (an automation run is
+   * created as its task; its owner's Only me agents count).
    */
-  agent?: { id: string } | null;
+  agent?: { id: string; subjectId?: string | null } | null;
+  /**
+   * The organization agent version the chat runs (`agent_version`), the
+   * version whose Instructions are in its prompt, and what the create changed.
+   * Absent for every other chat; a child chat inherits its parent's.
+   */
+  orgAgent?: {
+    agentId: string;
+    version: number;
+    promptVersion: number | null;
+    overrides: Record<string, { agent: unknown; chat: unknown }> | null;
+  } | null;
   /**
    * No person will see or answer a question until the task ends. Recorded only
    * under the reserved metadata key, which a caller-supplied value never sets.
@@ -33305,15 +33993,17 @@ export class SessionAgentNotFoundError extends Error {
 
 /**
  * The agent and revision a new chat binds to, read in the chat's workspace.
- * Only me agents count only for their owner, in their Only me chats; a child
- * session never binds.
+ * Only me agents count only for their owner, in their Only me chats. A child
+ * session binds too: that is an agent delegating to another agent by name,
+ * checked against the person the creating chat acts for (`subjectId`).
  */
 async function sessionAgentBinding(
   tx: Database,
   input: Pick<SessionCreateInput, "workspaceId" | "parentSessionId" | "subjectId" | "visibility">,
   agentId: string,
+  /** The Only me chat's owner, when it is one. */
+  privateOwnerSubjectId: string | null = null,
 ): Promise<{ agentId: string; revision: number }> {
-  if (input.parentSessionId) throw new SessionAgentNotFoundError(agentId, "child_chat");
   const subjectId = input.subjectId ?? null;
   const [row] = await rawRows<{ id: string; current_revision: number; visibility: string }>(
     tx,
@@ -33327,6 +34017,11 @@ async function sessionAgentBinding(
   // Others in a shared chat would run on the owner's private Instructions.
   if (row.visibility !== "workspace" && input.visibility !== "user_private") {
     throw new SessionAgentNotFoundError(agentId, "requires_private_chat");
+  }
+  // An Only me agent runs only in its owner's own Only me chat, whoever's
+  // access (`agent.subjectId`, such as an Only me automation's owner) found it.
+  if (row.visibility !== "workspace" && privateOwnerSubjectId !== subjectId) {
+    throw new SessionAgentNotFoundError(agentId);
   }
   return { agentId: row.id, revision: Number(row.current_revision) };
 }
@@ -33549,11 +34244,19 @@ async function createSessionInTransaction(
           // accepted run was admitted for. The capability below re-proves that
           // person may still create Only me chats here.
           const taskOwner = acceptedRun.task.ownerSubjectId;
-          if (
+          // So does a new chat for an event only the owner may see (their
+          // private meeting or chat), whatever the automation's visibility.
+          const onlyMeTask =
             acceptedRun.task.visibility === "private" &&
-            taskOwner &&
             (acceptedRun.task.runMode === "new_session_per_run" ||
-              acceptedRun.task.runMode === "reusable_session") &&
+              acceptedRun.task.runMode === "reusable_session");
+          const ownerOnlyEventRun =
+            !onlyMeTask &&
+            acceptedRun.task.runMode === "new_session_per_run" &&
+            (await scheduledTaskRunOwnerOnly(tx, input.workspaceId, input.scheduledSourceRunId));
+          if (
+            (onlyMeTask || ownerOnlyEventRun) &&
+            taskOwner &&
             acceptedRun.causalHumanSubjectId === taskOwner &&
             acceptedRun.causalHumanAuthority?.subjectId === taskOwner
           )
@@ -33621,8 +34324,26 @@ async function createSessionInTransaction(
     ? await childSessionRemovedRepositories(tx as unknown as Database, input, input.parentSessionId)
     : [];
   const agentBinding = input.agent
-    ? await sessionAgentBinding(tx as unknown as Database, input, input.agent.id)
+    ? await sessionAgentBinding(
+        tx as unknown as Database,
+        input.agent.subjectId ? { ...input, subjectId: input.agent.subjectId } : input,
+        input.agent.id,
+        privateCreateOwnerSubjectId,
+      )
     : null;
+  if (agentBinding && input.orgAgent) {
+    throw new Error("A chat runs a workspace agent or an organization agent, not both");
+  }
+  // An organization agent chat: named on create, or inherited by a worker chat.
+  const orgAgentBinding = input.orgAgent
+    ? input.orgAgent
+    : input.parentSessionId && !agentBinding
+      ? await inheritedSessionOrgAgentInTransaction(tx as unknown as Database, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          parentSessionId: input.parentSessionId,
+        })
+      : null;
   try {
     const insertValues: typeof schema.sessions.$inferInsert = withLosslessContentWriteVersion(
       {
@@ -33631,6 +34352,14 @@ async function createSessionInTransaction(
         workspaceId: input.workspaceId,
         ...(agentBinding
           ? { agentId: agentBinding.agentId, agentPromptRevision: agentBinding.revision }
+          : {}),
+        ...(orgAgentBinding
+          ? {
+              agentId: orgAgentBinding.agentId,
+              agentVersion: orgAgentBinding.version,
+              agentPromptVersion: orgAgentBinding.promptVersion,
+              agentOverrides: orgAgentBinding.overrides,
+            }
           : {}),
         initialMessage: input.initialMessage,
         initialModelContext: input.initialModelContext ?? null,
@@ -34234,6 +34963,43 @@ export async function getSession(
   return readSession(db, workspaceId, sessionId, "full");
 }
 
+/** The tool configuration of sessions a schedule runs in, read in one
+ * workspace-scoped pass: the same row visibility as {@link getSession}, without
+ * its control, event-cursor and effective-model reads. Missing ids are absent. */
+export async function getSessionToolConfigs(
+  db: Database,
+  workspaceId: string,
+  sessionIds: readonly string[],
+): Promise<Map<string, Pick<Session, "id" | "tools" | "toolPolicy" | "mcpServers">>> {
+  const configs = new Map<string, Pick<Session, "id" | "tools" | "toolPolicy" | "mcpServers">>();
+  const ids = [...new Set(sessionIds)];
+  if (ids.length === 0) return configs;
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const rows = await scopedDb
+      .select({
+        id: schema.sessions.id,
+        tools: schema.sessions.tools,
+        toolPolicy: schema.sessions.toolPolicy,
+      })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.workspaceId, workspaceId), inArray(schema.sessions.id, ids)));
+    const servers = await sessionMcpServerMetadataForSessions(
+      scopedDb,
+      workspaceId,
+      rows.map((row) => row.id),
+    );
+    for (const row of rows) {
+      configs.set(row.id, {
+        id: row.id,
+        tools: row.tools as ToolRef[],
+        toolPolicy: row.toolPolicy as SessionToolPolicy,
+        mcpServers: servers.get(row.id) ?? [],
+      });
+    }
+    return configs;
+  });
+}
+
 /** Fresh admission read; retain canonical control/policy/row validation without UI decorations. */
 export async function getSessionModelGate(
   db: Database,
@@ -34315,14 +35081,18 @@ export type DiscardUninitializedSessionShellResult =
  * transaction. When that second step fails for a create without an
  * idempotency key, the caller receives an error and has no way to resume
  * that session, so the bare row must not stay visible as a queued session
- * that nothing will ever run. A keyed shell is kept: a retry with the same
- * key repairs it with the parameters it was first accepted with. The row lock
- * serializes with the initializer, so a shell that gained any event or turn
- * (including an outcome-unknown initializer commit) is left untouched.
+ * that nothing will ever run. A keyed shell is kept, because a retry with the
+ * same key repairs it with the parameters it was first accepted with, unless
+ * `discardKeyed` says the server refused its start: then there is nothing to
+ * repair, and 1501's definer deletes it together with the key's guard row, so
+ * a retry with that key evaluates the request again. Until that definer is
+ * granted a refused keyed shell is kept too. The row lock serializes with the
+ * initializer, so a shell that gained any event or turn (including an
+ * outcome-unknown initializer commit) is left untouched.
  */
 export async function discardUninitializedSessionShell(
   db: Database,
-  input: { accountId: string; workspaceId: string; sessionId: string },
+  input: { accountId: string; workspaceId: string; sessionId: string; discardKeyed?: boolean },
 ): Promise<DiscardUninitializedSessionShellResult> {
   try {
     return await withSessionActivityRlsContext(
@@ -34332,11 +35102,27 @@ export async function discardUninitializedSessionShell(
         await scopedDb.transaction(async (txRaw) => {
           const tx = txRaw as unknown as Database;
           await lockWorkspaceInferenceControl(tx, input.workspaceId, "share");
+          // Read the key without a row lock: a keyed shell is locked only
+          // after its key's admission lock, as keyed creates take them.
+          const [keyed] = await tx
+            .select({ createIdempotencyKey: schema.sessions.createIdempotencyKey })
+            .from(schema.sessions)
+            .where(
+              and(
+                eq(schema.sessions.workspaceId, input.workspaceId),
+                eq(schema.sessions.id, input.sessionId),
+              ),
+            )
+            .limit(1);
+          if (!keyed) return "not_found" as const;
+          if (keyed.createIdempotencyKey !== null) {
+            if (input.discardKeyed !== true) return "keyed" as const;
+            return await discardRefusedKeyedSessionShell(tx, input);
+          }
           const [shell] = await tx
             .select({
               id: schema.sessions.id,
               lastSequence: schema.sessions.lastSequence,
-              createIdempotencyKey: schema.sessions.createIdempotencyKey,
             })
             .from(schema.sessions)
             .where(
@@ -34348,7 +35134,6 @@ export async function discardUninitializedSessionShell(
             .for("update")
             .limit(1);
           if (!shell) return "not_found" as const;
-          if (shell.createIdempotencyKey !== null) return "keyed" as const;
           if (shell.lastSequence !== 0) return "initialized" as const;
           const [[event], [turn], [child]] = await Promise.all([
             tx
@@ -34408,6 +35193,39 @@ export async function discardUninitializedSessionShell(
         : undefined;
     if (code === "23503" || causeCode === "23503") return "referenced";
     throw error;
+  }
+}
+
+const DISCARD_REFUSED_SESSION_CREATE_ROUTINE =
+  "opengeni_private.discard_refused_session_create_v1(uuid, uuid)";
+
+/**
+ * Delete a refused keyed shell and release its key through 1501's definer (the
+ * runtime cannot write the key's guard row). While the definer is withheld the
+ * shell is kept, as before.
+ */
+async function discardRefusedKeyedSessionShell(
+  tx: Database,
+  input: { workspaceId: string; sessionId: string },
+): Promise<DiscardUninitializedSessionShellResult> {
+  const [privilege] = await rawRows<{ granted: boolean | null }>(
+    tx,
+    sql`select has_function_privilege(
+      to_regprocedure(${DISCARD_REFUSED_SESSION_CREATE_ROUTINE})::oid, 'EXECUTE') as granted`,
+  );
+  if (privilege?.granted !== true) return "keyed";
+  const [row] = await rawRows<{ result: string }>(
+    tx,
+    sql`select opengeni_private.discard_refused_session_create_v1(
+      ${input.workspaceId}::uuid, ${input.sessionId}::uuid) as result`,
+  );
+  switch (row?.result) {
+    case "discarded":
+    case "initialized":
+    case "not_found":
+      return row.result;
+    default:
+      throw new Error(`unexpected refused session create discard result: ${row?.result}`);
   }
 }
 
@@ -34679,7 +35497,7 @@ export async function deleteSessionTreeIfQuiescent(
                 .where(
                   and(
                     inArray(schema.sandboxRetainedProcesses.leaseId, leaseIds),
-                    eq(schema.sandboxRetainedProcesses.state, "active"),
+                    retainedProcessEvidenceKeptSql(sql`sandbox_retained_processes`),
                   ),
                 )
                 .for("update", { noWait: true }),
@@ -34702,6 +35520,13 @@ export async function deleteSessionTreeIfQuiescent(
             ) {
               return { status: "live_sandboxes" as const };
             }
+            await deleteSettledRetainedProcessesOfLeasesTx(
+              tx,
+              sql`(${sql.join(
+                leaseIds.map((id) => sql`${id}::uuid`),
+                sql`, `,
+              )})`,
+            );
             await tx.delete(schema.sandboxLeases).where(inArray(schema.sandboxLeases.id, leaseIds));
           }
 
@@ -35883,9 +36708,13 @@ function mapSessionPin(
 
 type SessionRow = typeof schema.sessions.$inferSelect & {
   currentInputWait?: Session["inputWait"];
+  /** Who the chat waits on now; see {@link withCurrentSessionWaitingOn}. */
+  currentWaitingOn?: SessionWaitingOn | null;
   meaningfulSequence?: number;
   /** See sessionFailureHandledByParentSql. */
   failureHandled?: boolean;
+  /** See sessionQuestionsWithAgentSql. */
+  questionWithAgent?: boolean;
 };
 
 /** A session row with its Skill folders, which a complete `Session` carries. */
@@ -35988,7 +36817,8 @@ const SESSION_INPUT_WAIT_RETIRING_UPDATE_KINDS = (
  *
  * A person's turn consumes awaited machine input in two ways: its claim
  * delivered a pending immediate-class update to it, or its model read a
- * child's complete answer (`CONSUMED_CHILD_ANSWERS_METADATA_KEY`) that is a
+ * child's complete answer (`CONSUMED_CHILD_ANSWERS_METADATA_KEY`, or
+ * `CODEMODE_CHILD_ANSWER_READS_METADATA_KEY` for a Codemode read) that is a
  * part of a child result then superseded as `consumed_by_parent_read`: the
  * answer, a goal continuation, or an omitted earlier part (see
  * `childTerminalResultFinalAnswerSequences`). That result never wakes the
@@ -36014,9 +36844,12 @@ function sessionInputWaitDecidingTurnSql(
   waitTurnId: SQLWrapper | string,
 ): SQL {
   const consumedAnswersKey = CONSUMED_CHILD_ANSWERS_METADATA_KEY;
+  const codemodeReadsKey = CODEMODE_CHILD_ANSWER_READS_METADATA_KEY;
   const consumedAnswers = (metadata: SQLWrapper) =>
     sql`jsonb_array_elements(case when jsonb_typeof(${metadata} -> ${consumedAnswersKey}) = 'array'
-      then ${metadata} -> ${consumedAnswersKey} else '[]'::jsonb end)`;
+      then ${metadata} -> ${consumedAnswersKey} else '[]'::jsonb end
+      || case when jsonb_typeof(${metadata} -> ${codemodeReadsKey}) = 'array'
+      then ${metadata} -> ${codemodeReadsKey} else '[]'::jsonb end)`;
   // By its unique (workspace, id) key: the declaring turn is this session's.
   const waitDeclaredAt = sql`(select declaring.finished_at from ${schema.sessionTurns} declaring
     where declaring.workspace_id = ${turn.workspaceId} and declaring.id = ${waitTurnId})`;
@@ -36074,6 +36907,123 @@ function sessionInputWaitDecidingTurnSql(
 
 /** One bounded query in the caller's RLS scope; never infer waits from history text. */
 async function withCurrentSessionInputWait<Row extends SessionRow>(
+  db: Database,
+  workspaceId: string,
+  rows: readonly Row[],
+): Promise<Row[]> {
+  return await withCurrentSessionWaitingOn(
+    db,
+    workspaceId,
+    await withCurrentSessionInputWaitOnly(db, workspaceId, rows),
+  );
+}
+
+/**
+ * Who each chat waits on now. An open question or approval waits on the
+ * person its turn works for; otherwise the agent's own `set_waiting_on` holds
+ * while the chat is idle and the turn that said it is still its latest, so a
+ * reply, an approval or the agent continuing clears it without a write. Two
+ * bounded queries, only for rows that could be waiting.
+ */
+async function withCurrentSessionWaitingOn<Row extends SessionRow>(
+  db: Database,
+  workspaceId: string,
+  rows: readonly Row[],
+): Promise<Row[]> {
+  const inputTurnIds = rows
+    .filter((row) => row.status === "requires_action" && row.activeTurnId)
+    .map((row) => row.activeTurnId!);
+  const agentCandidates = rows.filter(
+    (row) => row.status === "idle" && !row.activeTurnId && row.waitingOn?.turnId,
+  );
+  if (inputTurnIds.length === 0 && agentCandidates.length === 0) {
+    return rows.map((row) => ({ ...row, currentWaitingOn: null }));
+  }
+  const initiators = new Map<string, string | null>();
+  if (inputTurnIds.length > 0) {
+    const turns = await db
+      .select({
+        id: schema.sessionTurns.id,
+        subjectId: schema.sessionTurns.initiatingHumanSubjectId,
+      })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, workspaceId),
+          anyOf(schema.sessionTurns.id, [...new Set(inputTurnIds)]),
+        ),
+      );
+    for (const turn of turns) initiators.set(turn.id, turn.subjectId ?? null);
+  }
+  const latestTurnBySession = new Map<string, string>();
+  if (agentCandidates.length > 0) {
+    const latest = db
+      .select({ id: schema.sessionTurns.id })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, workspaceId),
+          eq(schema.sessionTurns.sessionId, schema.sessions.id),
+        ),
+      )
+      .orderBy(desc(schema.sessionTurns.position))
+      .limit(1)
+      .as("latest_waiting_turn");
+    const matches = await db
+      .select({ id: schema.sessions.id, turnId: latest.id })
+      .from(schema.sessions)
+      .leftJoinLateral(latest, sql`true`)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, workspaceId),
+          anyOf(
+            schema.sessions.id,
+            agentCandidates.map((row) => row.id),
+          ),
+        ),
+      );
+    for (const match of matches) if (match.turnId) latestTurnBySession.set(match.id, match.turnId);
+  }
+  return rows.map((row) => ({
+    ...row,
+    currentWaitingOn: currentSessionWaitingOn(row, {
+      initiatorSubjectId: row.activeTurnId ? (initiators.get(row.activeTurnId) ?? null) : null,
+      latestTurnId: latestTurnBySession.get(row.id) ?? null,
+    }),
+  }));
+}
+
+/**
+ * Who one chat waits on, from its row and two facts read for it: the subject
+ * its active turn works for and its latest turn. Exported for tests.
+ */
+export function currentSessionWaitingOn(
+  row: Pick<SessionRow, "status" | "activeTurnId" | "waitingOn" | "updatedAt">,
+  facts: { initiatorSubjectId: string | null; latestTurnId: string | null },
+): SessionWaitingOn | null {
+  if (row.status === "requires_action" && row.activeTurnId) {
+    return {
+      source: "input",
+      person: null,
+      subjectId: facts.initiatorSubjectId,
+      reason: null,
+      since: row.updatedAt.toISOString(),
+    };
+  }
+  const stored = row.waitingOn;
+  if (
+    stored?.turnId &&
+    row.status === "idle" &&
+    !row.activeTurnId &&
+    facts.latestTurnId === stored.turnId
+  ) {
+    const { turnId: _turnId, ...waitingOn } = stored;
+    return waitingOn;
+  }
+  return null;
+}
+
+async function withCurrentSessionInputWaitOnly<Row extends SessionRow>(
   db: Database,
   workspaceId: string,
   rows: readonly Row[],
@@ -36172,6 +37122,7 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
     );
   const cursorBySessionId = new Map(cursors.map((cursor) => [cursor.sessionId, cursor]));
   const handledFailures = await sessionIdsWithHandledFailure(db, workspaceId, rows);
+  const questionsWithAgent = await sessionIdsWithQuestionsWithAgent(db, workspaceId, rows);
   const canonical = (await withCurrentSessionInputWait(db, workspaceId, rows)).map((row) => {
     const cursor = cursorBySessionId.get(row.id);
     if (
@@ -36187,6 +37138,7 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
       lastSequence: cursor.lastSequence,
       meaningfulSequence: cursor.meaningfulSequence,
       ...(handledFailures.has(row.id) ? { failureHandled: true } : {}),
+      ...(questionsWithAgent.has(row.id) ? { questionWithAgent: true } : {}),
     };
   });
   return includeEffectivePolicy
@@ -36382,6 +37334,84 @@ async function sessionIdsWithHandledFailure(
 }
 
 /**
+ * Whether a session waits only on questions still with the agent that
+ * started it (`held_for_agent`, see migration 1553): their notice is on its
+ * way, queued, or in a turn that has not ended, and that agent can act.
+ * Person-facing attention leaves such a session out.
+ */
+function sessionQuestionsWithAgentSql(workspaceId: string | SQL, sessionId: SQL): SQL {
+  return sql`(exists (
+      select 1 from ${schema.sessionHumanInputRequests} asked
+      where asked.workspace_id = ${workspaceId}
+        and asked.session_id = ${sessionId}
+        and asked.status = 'pending'
+    )
+    and not exists (
+      select 1 from ${schema.sessionHumanInputRequests} asked
+      where asked.workspace_id = ${workspaceId}
+        and asked.session_id = ${sessionId}
+        and asked.status = 'pending'
+        and not (asked.held_for_agent and exists (
+          select 1
+          from ${schema.sessionSystemUpdateOutbox} notice
+          join ${schema.sessions} agent
+            on agent.workspace_id = notice.workspace_id
+           and agent.id = notice.target_session_id
+          left join ${schema.sessionSystemUpdates} received
+            on received.workspace_id = notice.workspace_id
+           and received.session_id = notice.target_session_id
+           and received.dedupe_key = notice.dedupe_key
+          where notice.workspace_id = ${workspaceId}
+            and notice.dedupe_key = ${childRequiresActionDedupeKeySql(
+              sql`asked.session_id`,
+              sql`asked.turn_id`,
+              sql`asked.turn_generation`,
+            )}
+            and agent.status not in ('failed', 'cancelled', 'waiting_capacity')
+            and (
+              received.state = 'pending'
+              or (received.id is null and notice.status = 'pending')
+              or (received.state = 'delivered' and exists (
+                select 1 from ${schema.sessionTurns} answering
+                where answering.workspace_id = ${workspaceId}
+                  and answering.session_id = notice.target_session_id
+                  and answering.id = received.delivered_turn_id
+                  and answering.finished_at is null
+              ))
+            )
+        ))
+    ))`;
+}
+
+/** `requires_action` sessions among `rows` whose questions are with their agent. */
+async function sessionIdsWithQuestionsWithAgent(
+  db: Database,
+  workspaceId: string,
+  rows: readonly Pick<SessionRow, "id" | "status" | "parentSessionId">[],
+): Promise<Set<string>> {
+  const waitingChildIds = [
+    ...new Set(
+      rows
+        .filter((row) => row.status === "requires_action" && row.parentSessionId)
+        .map((row) => row.id),
+    ),
+  ];
+  if (waitingChildIds.length === 0) return new Set();
+  const withAgent = await rawRows<{ id: string }>(
+    db,
+    sql`
+      select child.id
+      from ${schema.sessions} child
+      where child.workspace_id = ${workspaceId}
+        and ${anyOf(sql`child.id`, waitingChildIds, "uuid")}
+        and child.status = 'requires_action'
+        and ${sessionQuestionsWithAgentSql(workspaceId, sql`child.id`)}
+    `,
+  );
+  return new Set(withAgent.map((row) => row.id));
+}
+
+/**
  * Remove control metadata derived from sessions other than the exact target.
  * Effective state and the opaque OCC etag remain usable without exposing
  * ancestor ids/titles/actors/reasons or descendant settlement facts.
@@ -36568,6 +37598,7 @@ export async function sessionTreeStatsForSessions(
           active_turn_id,
           input_wait_until,
           input_wait_turn_id,
+          awaiting_connection_since,
           last_sequence,
           effective_pause_revision,
           depth
@@ -36579,6 +37610,7 @@ export async function sessionTreeStatsForSessions(
             root.active_turn_id,
             root.input_wait_until,
             root.input_wait_turn_id,
+            root.awaiting_connection_since,
             root_cursor.last_meaningful_sequence,
             greatest(
               case
@@ -36608,6 +37640,7 @@ export async function sessionTreeStatsForSessions(
             child.active_turn_id,
             child.input_wait_until,
             child.input_wait_turn_id,
+            child.awaiting_connection_since,
             child_cursor.last_meaningful_sequence,
             greatest(
               case
@@ -36642,7 +37675,8 @@ export async function sessionTreeStatsForSessions(
           -- PostgreSQL evaluates the recursive producer only as far as this
           -- unsorted LIMIT is consumed. One extra descendant is lookahead.
           select id, parent_session_id, status, active_turn_id, input_wait_until,
-            input_wait_turn_id, last_sequence, effective_pause_revision, depth
+            input_wait_turn_id, awaiting_connection_since, last_sequence,
+            effective_pause_revision, depth
           from descendants
           limit ${SESSION_TREE_STATS_MAX_DESCENDANTS + 2}
         ), numbered as (
@@ -36675,7 +37709,11 @@ export async function sessionTreeStatsForSessions(
                 workspaceId,
                 sql`numbered.id`,
                 sql`numbered.parent_session_id`,
-              )} else false end as failure_handled
+              )} else false end as failure_handled,
+            case when numbered.status = 'requires_action' then not ${sessionQuestionsWithAgentSql(
+              workspaceId,
+              sql`numbered.id`,
+            )} else false end as awaits_person
           from numbered
           left join ${schema.sessionPins} personal
             on ${subjectId ?? null}::text is not null
@@ -36718,7 +37756,10 @@ export async function sessionTreeStatsForSessions(
                 order by finished.finished_at desc, finished.position desc, finished.created_at desc limit 1
               )
           )::int as "waitingDescendants",
-          count(*) filter (where status = 'requires_action')::int as "attentionDescendants",
+          count(*) filter (
+            where awaits_person
+              or ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
+          )::int as "attentionDescendants",
           count(*) filter (where effective_pause_revision is not null)::int as "pausedDescendants",
           count(*) filter (
             where effective_pause_revision is not null
@@ -36737,17 +37778,22 @@ export async function sessionTreeStatsForSessions(
           )::int as "unreadFailedDescendants",
           count(*) filter (where unread and not failure_handled)::int as "unreadDescendants",
           count(*) filter (where actively_working)::int as "activelyWorkingDescendants",
-          -- Oldest still-open requires_action turn among the counted attention
-          -- descendants. The correlated lookup runs only for rows passing the
-          -- FILTER and walks session_turns_workspace_queue_idx
-          -- (workspace_id, session_id, status, position).
-          min((
-            select min(waiting_turn.updated_at)
-            from ${schema.sessionTurns} waiting_turn
-            where waiting_turn.workspace_id = ${workspaceId}
-              and waiting_turn.session_id = counted.id
-              and waiting_turn.status = 'requires_action'
-          )) filter (where status = 'requires_action') as "attentionSince",
+          -- Oldest still-open requires_action turn, or connection card wait,
+          -- among the counted attention descendants. The correlated lookup
+          -- runs only for rows passing the FILTER and walks
+          -- session_turns_workspace_queue_idx (workspace_id, session_id, status, position).
+          least(
+            min((
+              select min(waiting_turn.updated_at)
+              from ${schema.sessionTurns} waiting_turn
+              where waiting_turn.workspace_id = ${workspaceId}
+                and waiting_turn.session_id = counted.id
+                and waiting_turn.status = 'requires_action'
+            )) filter (where awaits_person),
+            min(awaiting_connection_since) filter (
+              where ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
+            )
+          ) as "attentionSince",
           (
             -- The lookahead row proves more descendants than the budget.
             exists (
@@ -36926,24 +37972,42 @@ function sessionRelatedListScope(scope: SessionAuthorizationListScope | undefine
 /** Exact target grants never imply visibility of relatives. */
 function sessionNeedsYouSql(scope: SessionAuthorizationListScope | undefined): SQL {
   return sql`(
-    ${schema.sessions.status} in ('requires_action', 'failed')
+    ${schema.sessions.status} = 'failed'
+    or (
+      ${schema.sessions.status} = 'requires_action'
+      and not ${sessionQuestionsWithAgentSql(sql`${schema.sessions.workspaceId}`, sql`${schema.sessions.id}`)}
+    )
+    or ${sessionAwaitsConnectionSql(schema.sessions.status, schema.sessions.awaitingConnectionSince)}
     or (
       ${schema.sessions.parentSessionId} is null
       and ${sessionRelatedListScope(scope)}
       and exists (
-        with recursive attention_tree(id, status) as (
-          select child.id, child.status from ${schema.sessions} child
+        with recursive attention_tree(id, status, awaiting_connection_since) as (
+          select child.id, child.status, child.awaiting_connection_since
+          from ${schema.sessions} child
           where child.workspace_id = ${schema.sessions.workspaceId}
             and child.parent_session_id = ${schema.sessions.id}
           union
-          select child.id, child.status from attention_tree parent
+          select child.id, child.status, child.awaiting_connection_since from attention_tree parent
           join ${schema.sessions} child on child.parent_session_id = parent.id
           where child.workspace_id = ${schema.sessions.workspaceId}
         )
-        select 1 from attention_tree where status = 'requires_action'
+        select 1 from attention_tree
+        where (status = 'requires_action'
+            and not ${sessionQuestionsWithAgentSql(sql`${schema.sessions.workspaceId}`, sql`attention_tree.id`)})
+          or ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
       )
     )
   )`;
+}
+
+/**
+ * An idle session whose agent waits on a connection card (connect, reconnect
+ * or more access) needs the person, as an approval does. Its status stays
+ * idle: nothing runs and new messages are admitted as usual.
+ */
+function sessionAwaitsConnectionSql(status: SQLWrapper, awaitingSince: SQLWrapper): SQL {
+  return sql`(${status} = 'idle' and ${awaitingSince} is not null)`;
 }
 
 /**
@@ -37072,6 +38136,7 @@ async function sessionListTotalsInScope(
         ${schema.sessions.activeTurnId} as active_turn_id,
         ${schema.sessions.inputWaitUntil} as input_wait_until,
         ${schema.sessions.inputWaitTurnId} as input_wait_turn_id,
+        ${schema.sessions.awaitingConnectionSince} as awaiting_connection_since,
         ${schema.sessions.siteId} as site_id,
         ${schema.sessions.siteAccessRootId} is not null as site_conversation,
         ${schema.sessions.updatedAt} as updated_at,
@@ -37093,7 +38158,8 @@ async function sessionListTotalsInScope(
       -- Retain each child's RLS check and materialize once, so depth cannot
       -- multiply base-table or personal-state scans.
       select child.id, child.parent_session_id, child.account_id, child.status, child.active_turn_id,
-        child.input_wait_until, child.input_wait_turn_id, child.subtree_run_override_revision,
+        child.input_wait_until, child.input_wait_turn_id, child.awaiting_connection_since,
+        child.subtree_run_override_revision,
         child.direct_control_state, child.direct_pause_revision,
         coalesce(personal.pinned, false) as pinned,
         coalesce(case when personal.manually_unread_through is not null then -1
@@ -37106,10 +38172,11 @@ async function sessionListTotalsInScope(
       where child.workspace_id = ${workspaceId} and child.parent_session_id is not null
         and exists (select 1 from roots root where root.related and root.id = child.root_session_id)
     ), nodes(root_id, channel_id, id, parent_session_id, account_id, status, active_turn_id,
-        input_wait_until, input_wait_turn_id, pause_revision, pinned_path, related,
-        acknowledged_sequence, actively_working) as (
+        input_wait_until, input_wait_turn_id, awaiting_connection_since, pause_revision,
+        pinned_path, related, acknowledged_sequence, actively_working) as (
       select root.id, root.channel_id, root.id, null::uuid, root.account_id, root.status,
         root.active_turn_id, root.input_wait_until, root.input_wait_turn_id,
+        root.awaiting_connection_since,
         greatest(
           case when control.workspace_state = 'paused' and
             (root.subtree_run_override_revision is null or
@@ -37124,6 +38191,7 @@ async function sessionListTotalsInScope(
       select parent.root_id, parent.channel_id, child.id, child.parent_session_id,
         child.account_id, child.status,
         child.active_turn_id, child.input_wait_until, child.input_wait_turn_id,
+        child.awaiting_connection_since,
         greatest(
           case when child.subtree_run_override_revision is null or
               child.subtree_run_override_revision <= parent.pause_revision
@@ -37136,11 +38204,15 @@ async function sessionListTotalsInScope(
         on child.parent_session_id = parent.id
       where parent.related
     ), attention_roots as (
-      select root_id, bool_or(status = 'requires_action') as attention
+      select root_id, bool_or(case when status = 'requires_action'
+        then not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
+        else ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)} end) as attention
       from nodes group by root_id
     ), root_attention as materialized (
       select root.id, not root.archived and (
-        root.status in ('requires_action', 'failed') or coalesce(attention.attention, false)
+        root.status in ('requires_action', 'failed')
+        or ${sessionAwaitsConnectionSql(sql`root.status`, sql`root.awaiting_connection_since`)}
+        or coalesce(attention.attention, false)
       ) as needs_you
       from roots root left join attention_roots attention on attention.root_id = root.id
     ), measured as (
@@ -37162,7 +38234,12 @@ async function sessionListTotalsInScope(
           select min(turn.updated_at) from ${schema.sessionTurns} turn
           where turn.workspace_id = ${workspaceId} and turn.session_id = nodes.id
             and turn.status = 'requires_action'
-        ) end as attention_since,
+        ) when ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
+          then nodes.awaiting_connection_since end as attention_since,
+        case when nodes.status = 'requires_action'
+          then not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
+          else ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
+          end as needs_person,
         nodes.status = 'idle' and nodes.active_turn_id is null
           and nodes.input_wait_until is not null
           and nodes.input_wait_turn_id = (
@@ -37201,8 +38278,8 @@ async function sessionListTotalsInScope(
         }
     ), grouped as (
       select channel_id as "channelId", count(*)::int as total,
-        count(*) filter (where status = 'requires_action')::int as attention,
-        min(attention_since) as "attentionSince",
+        count(*) filter (where needs_person)::int as attention,
+        min(attention_since) filter (where needs_person) as "attentionSince",
         count(*) filter (where status = 'failed' and unread and not failure_handled)::int as failed,
         count(*) filter (where pause_revision is null and
           (status in ('running', 'recovering') or input_wait))::int as active,
@@ -37335,8 +38412,8 @@ async function sessionListTotalsInScope(
     ), site_status as (
       -- Status counts follow project totals: active, unpinned trees only.
       select conv.site_id, conv.row_channel_id, count(*)::int as total,
-        count(*) filter (where node.status = 'requires_action')::int as attention,
-        min(node.attention_since) as "attentionSince",
+        count(*) filter (where node.needs_person)::int as attention,
+        min(node.attention_since) filter (where node.needs_person) as "attentionSince",
         count(*) filter (where node.status = 'failed' and node.unread
           and not node.failure_handled)::int as failed,
         count(*) filter (where node.pause_revision is null and
@@ -38258,7 +39335,7 @@ async function readSessionListForSubject(
             options.originSiteId ||
             options.siteAccessId)
         )
-          throw new SessionListCursorError("Site rows require an ordinary, non-archived root page");
+          throw new SessionListCursorError("App rows require an ordinary, non-archived root page");
         // Site rows are a complete section like pins: read once, with page one.
         const siteGroupsRequested = groupSites && !options.cursor;
         const completeTotals =
@@ -39010,12 +40087,16 @@ export async function getSessionForSubject(
     const handledFailure = (
       await sessionIdsWithHandledFailure(scopedDb, workspaceId, [row.session])
     ).has(sessionId);
+    const questionWithAgent = (
+      await sessionIdsWithQuestionsWithAgent(scopedDb, workspaceId, [row.session])
+    ).has(sessionId);
     const [session] = await withCurrentSessionInputWait(scopedDb, workspaceId, [
       {
         ...row.session,
         lastSequence: row.cursor.lastSequence,
         meaningfulSequence: row.cursor.lastMeaningfulSequence,
         ...(handledFailure ? { failureHandled: true } : {}),
+        ...(questionWithAgent ? { questionWithAgent: true } : {}),
       },
     ]);
     if (!session) throw new Error(`Session event cursor missing for session ${sessionId}`);
@@ -40425,7 +41506,7 @@ export async function listSessionDiscoverySummaries(
   const filterHash = relevanceRequested ? sessionDiscoveryFilterHash(filters) : null;
   const readPage = async (scopedDb: Database) => {
     if (options.cursor && (options.cursor.originSiteId ?? null) !== filters.originSiteId) {
-      throw new Error("sessions_list cursor Site filter does not match the request");
+      throw new Error("sessions_list cursor app filter does not match the request");
     }
     const requestedUpdatedAfter = options.updatedAfter ?? options.cursor?.updatedAfter ?? null;
     const updatedAfter =
@@ -42384,6 +43465,143 @@ export async function listSessionEvents(
   });
 }
 
+/**
+ * The recorded model responses of a session (optionally one turn, one attempt
+ * or a recent window) whose deferred ledger writes have not finished, in
+ * session order. A response's usage event (or, for a fenced attempt, its
+ * `turn.event.rejected_late` audit row) records the settlement's charges and
+ * the idempotency key of its last ledger write (`completionKey`); a response
+ * is owed while no usage or credit ledger row has that key. One query; a
+ * settled response costs one index probe per table and no write.
+ *
+ * The candidates, with their completion keys, are a materialized CTE so the
+ * ledger anti-joins compare two plain text columns. Under row-level security
+ * PostgreSQL uses a join clause as an index condition only when it is
+ * leakproof, and the JSON operators that read the key out of the payload are
+ * not: written in the anti-join itself, they turned each probe into a scan of
+ * every usage row the tenant can see, with its row policy, per event. Every
+ * idle, failure and worker-death boundary and every attempt's first model
+ * request runs this read, so its cost must follow the session's own responses,
+ * never the size of the ledger.
+ */
+export async function listOwedModelUsageSettlements(
+  db: Database,
+  workspaceId: string,
+  input: { sessionId: string; turnId?: string; attemptId?: string; since?: Date },
+): Promise<
+  Array<{
+    id: string;
+    accountId: string;
+    turnId: string | null;
+    turnAttemptId: string | null;
+    /** A fenced attempt's `turn.event.rejected_late` audit row. */
+    rejected: boolean;
+    /** The usage event's payload (unwrapped from a rejected audit row). */
+    payload: unknown;
+  }>
+> {
+  const events = schema.sessionEvents;
+  const usagePayload = sql`(case when ${events.type} = 'agent.model.usage' then ${events.payload} else ${events.payload} -> 'rejectedPayload' end)`;
+  const completionKey = sql`(${usagePayload} -> 'settlement' -> 'charges' ->> 'completionKey')`;
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const filters: SQL[] = [
+      eq(events.workspaceId, workspaceId),
+      eq(events.sessionId, input.sessionId),
+      or(
+        and(eq(events.type, "agent.model.usage"), eq(events.turnAssociation, "current")),
+        and(
+          eq(events.type, "turn.event.rejected_late"),
+          sql`${events.payload} ->> 'rejectedType' = 'agent.model.usage'`,
+        ),
+      )!,
+      sql`${completionKey} is not null`,
+    ];
+    if (input.turnId) filters.push(eq(events.turnId, input.turnId));
+    if (input.attemptId) filters.push(eq(events.turnAttemptId, input.attemptId));
+    if (input.since) filters.push(gte(events.createdAt, input.since));
+    const rows = await rawRows<{
+      id: string;
+      accountId: string;
+      turnId: string | null;
+      turnAttemptId: string | null;
+      rejected: boolean;
+      payload: unknown;
+      payloadCodecVersion: number | null;
+    }>(
+      scopedDb,
+      sql`with candidates as materialized (
+          select ${events.id} as id, ${events.accountId} as account_id,
+            ${events.turnId} as turn_id, ${events.turnAttemptId} as turn_attempt_id,
+            ${events.sequence} as sequence,
+            (${events.type} <> 'agent.model.usage') as rejected,
+            ${usagePayload} as payload,
+            ${events.payloadCodecVersion} as payload_codec_version,
+            ${completionKey} as completion_key
+          from ${events}
+          where ${and(...filters)}
+        )
+        select candidates.id::text as "id", candidates.account_id::text as "accountId",
+          candidates.turn_id::text as "turnId", candidates.turn_attempt_id::text as "turnAttemptId",
+          candidates.rejected as "rejected", candidates.payload as "payload",
+          candidates.payload_codec_version as "payloadCodecVersion"
+        from candidates
+        where not exists (
+            select 1 from ${schema.usageEvents}
+            where ${schema.usageEvents.idempotencyKey} = candidates.completion_key
+          )
+          and not exists (
+            select 1 from ${schema.creditLedgerEntries}
+            where ${schema.creditLedgerEntries.idempotencyKey} = candidates.completion_key
+          )
+        order by candidates.sequence`,
+    );
+    // The payload is read through SQL, so restore the logical values here: a
+    // source key the codec stored encoded must reach settlement as the
+    // original key, or its receipt identity is encoded a second time.
+    const decoded = rows.map(({ payloadCodecVersion, ...row }) => ({
+      ...row,
+      payload: fromPostgresLosslessJson(row.payload, payloadCodecVersion),
+    }));
+    // Such a key's completion key is encoded in the payload but written to the
+    // ledger as given, so the anti-join above cannot see its ledger row.
+    // Check those few keys as written.
+    const encodedKeys = new Map<(typeof decoded)[number], string>();
+    for (const row of decoded) {
+      const key = owedCompletionKey(row.payload);
+      if (key !== null && !isStoredVerbatimAsLosslessJsonString(key)) encodedKeys.set(row, key);
+    }
+    if (encodedKeys.size === 0) return decoded;
+    const keys = [...new Set(encodedKeys.values())];
+    const settled = new Set(
+      [
+        ...(await scopedDb
+          .select({ key: schema.usageEvents.idempotencyKey })
+          .from(schema.usageEvents)
+          .where(inArray(schema.usageEvents.idempotencyKey, keys))),
+        ...(await scopedDb
+          .select({ key: schema.creditLedgerEntries.idempotencyKey })
+          .from(schema.creditLedgerEntries)
+          .where(inArray(schema.creditLedgerEntries.idempotencyKey, keys))),
+      ].map((row) => row.key),
+    );
+    if (settled.size === 0) return decoded;
+    // Compare as the database stored both sides.
+    const stored = (key: string) => Buffer.from(key, "utf8").toString("utf8");
+    const settledStored = new Set([...settled].map(stored));
+    return decoded.filter((row) => {
+      const key = encodedKeys.get(row);
+      return key === undefined || !settledStored.has(stored(key));
+    });
+  });
+}
+
+function owedCompletionKey(payload: unknown): string | null {
+  const settlement = (payload as { settlement?: { charges?: { completionKey?: unknown } } } | null)
+    ?.settlement;
+  const key = settlement?.charges?.completionKey;
+  return typeof key === "string" ? key : null;
+}
+
 function normalizeEventSequence(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value)) {
     return fallback;
@@ -42437,7 +43655,7 @@ export async function cancelSiteRuntimeConversation(
 ) {
   // Own the complete transaction, including activity finalization. A nested
   // activity gate could otherwise outlive the exact-root visibility witness.
-  if (isTransactionHandle(db)) throw new Error("Site cancellation requires its own transaction");
+  if (isTransactionHandle(db)) throw new Error("App cancellation requires its own transaction");
   return await runIdempotentPersistenceTransaction(
     {
       stage: "site_lifecycle.cancel",
@@ -42489,7 +43707,7 @@ export async function cancelSiteRuntimeConversation(
             for (const eventId of affected.eventIds) {
               const event = await getSessionEvent(tx, input.workspaceId, eventId);
               if (!event || event.sessionId !== affected.sessionId)
-                throw new Error("Site cancellation lost its committed event");
+                throw new Error("App cancellation lost its committed event");
               events.push(event);
             }
           }
@@ -43941,8 +45159,10 @@ export async function acceptSessionHumanInputResponse(
     requestId: string;
     response: unknown;
     respondedBy: string;
-    /** API-owned verified managed/local browser stamp, never a submitted principal shape. */
+    /** API-owned sign-in proof for Skill review and existing native secret answers. */
     canonicalHumanSession?: boolean;
+    /** API-owned proof for saving a secret answer to Only me. Not a proof for any other card. */
+    privateSecretAnswerAuthorized?: boolean;
     /**
      * API-owned: the response comes from the person's own Opengeni sign-in
      * (browser, desktop or phone app), not an agent, personal key or
@@ -44299,7 +45519,8 @@ export async function acceptSessionHumanInputResponse(
         if (response.outcome === "answered" && secretAnswers.length > 0) {
           if (
             secretAnswers.some((answer) => answer.saveTo === "user") &&
-            input.canonicalHumanSession !== true
+            input.canonicalHumanSession !== true &&
+            input.privateSecretAnswerAuthorized !== true
           ) {
             throw new HumanInputResponseValidationError(
               "HUMAN_AUTH_REQUIRED",
@@ -44645,6 +45866,8 @@ export async function adoptManagedSessionBackgroundCommand(
     processId: string;
     expected: SandboxRetainedProcessIdentity;
     command: string;
+    /** Turn shell marker path of an unsupervised command (migration 1560). */
+    processGroupMarker?: string | undefined;
   },
 ) {
   return await withRlsContext(
@@ -44698,6 +45921,7 @@ export async function adoptManagedSessionBackgroundCommand(
           commandId: input.processId,
           retainedProcessId: input.processId,
           command: input.command,
+          processGroupMarker: input.processGroupMarker,
           turnId: input.turnId,
           attemptId: input.attemptId,
           executionGeneration: input.executionGeneration,
@@ -44942,6 +46166,14 @@ const WORKSPACE_GOVERNANCE_CHANNEL: SessionContextChannel = {
   item: workspaceGovernanceContextItem,
 };
 
+const WORKSPACE_FILESYSTEM_CHANNEL: SessionContextChannel = {
+  label: "Workspace filesystem",
+  metadataKey: "opengeniWorkspaceFilesystemHistoryId",
+  contentPrefix: WORKSPACE_FILESYSTEM_CONTEXT_PREFIX,
+  read: readWorkspaceFilesystemContext,
+  item: workspaceFilesystemContextItem,
+};
+
 const AGENT_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
   label: "Agent instructions",
   metadataKey: "opengeniAgentInstructionsHistoryId",
@@ -45047,6 +46279,33 @@ export async function ensureSessionWorkspaceGovernance(
 }
 
 /**
+ * Persist the active workspace's filesystem layout once per logical turn, as
+ * a history item before the turn that first sees a new layout (for example
+ * after the session moved to another machine). Retries reuse the turn
+ * snapshot. Null means the turn has no sandbox: nothing is written and the
+ * model keeps the layout it last read. Returns the model-visible layout.
+ */
+export async function ensureSessionWorkspaceFilesystem(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    expectedExecutionGeneration: number;
+    expectedAttemptId: string;
+    layout: string | null;
+  },
+): Promise<string | null> {
+  const { layout, ...scope } = input;
+  return await ensureSessionContextSnapshot(
+    db,
+    { ...scope, text: layout },
+    WORKSPACE_FILESYSTEM_CHANNEL,
+  );
+}
+
+/**
  * The agent revision baked into a chat's system prompt
  * (`sessions.agent_prompt_revision`) and its instructions. Null for every chat
  * not bound to an agent revision, which never gets the agent layer. A deleted
@@ -45057,10 +46316,107 @@ export type SessionAgentPrompt = {
   agentId: string | null;
   revision: number;
   instructions: string | null;
+  /**
+   * Organization agent chats only: the version the chat runs this turn
+   * (`agent_version`, frozen per turn). `revision` is then the version whose
+   * Instructions are in the system prompt (`agent_prompt_version`).
+   */
+  orgVersion?: number;
+  /**
+   * Organization agent worker chats only (a chat started by another chat):
+   * after a move they get the new version's Instructions only when that
+   * version shares them with workers.
+   */
+  workerChat?: true;
 };
 
 /** Turn metadata key freezing the prompt revision for every attempt of a turn. */
 const AGENT_PROMPT_REVISION_METADATA_KEY = "opengeniAgentPromptRevision";
+/** Turn metadata key freezing the organization agent version for every attempt of a turn. */
+export const ORG_AGENT_VERSION_METADATA_KEY = "opengeniOrgAgentVersion";
+
+/**
+ * Freeze a positive integer in the turn's metadata on its first attempt;
+ * later attempts read the frozen value back. Fenced to the live attempt.
+ */
+async function freezeTurnMetadataInteger(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+  turn: { turnId: string; expectedExecutionGeneration: number; expectedAttemptId: string },
+  key: string,
+  value: number,
+): Promise<number> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      scopedDb.transaction(async (tx) => {
+        const fence = await lockTurnAttemptWriteFenceTx(tx, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: turn.turnId,
+          executionGeneration: turn.expectedExecutionGeneration,
+          attemptId: turn.expectedAttemptId,
+        });
+        if (!fence.allowed) throw new Error("Agent prompt attempt is fenced");
+        const frozen = fence.turn.metadata[key];
+        if (frozen !== undefined) {
+          if (typeof frozen !== "number" || !Number.isSafeInteger(frozen) || frozen < 1)
+            throw new Error(`Invalid ${key} receipt`);
+          return frozen;
+        }
+        await tx
+          .update(schema.sessionTurns)
+          .set({ metadata: { ...fence.turn.metadata, [key]: value }, updatedAt: new Date() })
+          .where(
+            and(
+              eq(schema.sessionTurns.workspaceId, input.workspaceId),
+              eq(schema.sessionTurns.id, turn.turnId),
+            ),
+          );
+        return value;
+      }),
+  );
+}
+
+/**
+ * The organization agent version a chat runs, read once per turn: the first
+ * attempt records it in the turn's metadata (`opengeniOrgAgentVersion`) and
+ * retries reuse it, so a publish move between attempts never changes a turn's
+ * tools or logins. Null for every chat that runs no organization agent.
+ */
+export async function readSessionOrgAgentVersion(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turn?: { turnId: string; expectedExecutionGeneration: number; expectedAttemptId: string };
+  },
+): Promise<{ agentId: string; version: number } | null> {
+  const [row] = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    (scopedDb) =>
+      rawRows<{ agent_id: string | null; agent_version: number | null }>(
+        scopedDb,
+        sql`select s.agent_id::text as agent_id, s.agent_version
+          from sessions s
+          where s.workspace_id = ${input.workspaceId}::uuid and s.id = ${input.sessionId}::uuid`,
+      ),
+  );
+  if (!row?.agent_id || row.agent_version === null || row.agent_version === undefined) return null;
+  const version = input.turn
+    ? await freezeTurnMetadataInteger(
+        db,
+        input,
+        input.turn,
+        ORG_AGENT_VERSION_METADATA_KEY,
+        Number(row.agent_version),
+      )
+    : Number(row.agent_version);
+  return { agentId: row.agent_id, version };
+}
 
 /**
  * An Only me agent serves only its owner's Only me chats. A chat shared
@@ -45112,14 +46468,38 @@ export async function readSessionAgentPrompt(
 ): Promise<SessionAgentPrompt | null> {
   const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
   const session = await withRlsContext(db, scope, async (scopedDb) => {
-    const [row] = await rawRows<{ agent_id: string | null; revision: number | null }>(
+    const [row] = await rawRows<{
+      agent_id: string | null;
+      revision: number | null;
+      agent_version: number | null;
+      agent_prompt_version: number | null;
+      worker_chat: boolean | null;
+    }>(
       scopedDb,
-      sql`select s.agent_id::text as agent_id, s.agent_prompt_revision as revision
+      sql`select s.agent_id::text as agent_id, s.agent_prompt_revision as revision,
+          s.agent_version, s.agent_prompt_version,
+          (s.parent_session_id is not null) as worker_chat
         from sessions s
         where s.workspace_id = ${input.workspaceId}::uuid and s.id = ${input.sessionId}::uuid`,
     );
     return row;
   });
+  if (
+    session &&
+    session.agent_id &&
+    session.agent_version !== null &&
+    session.agent_version !== undefined
+  ) {
+    return await readSessionOrgAgentPrompt(db, input, {
+      agentId: session.agent_id,
+      version: Number(session.agent_version),
+      promptVersion:
+        session.agent_prompt_version === null || session.agent_prompt_version === undefined
+          ? null
+          : Number(session.agent_prompt_version),
+      workerChat: session.worker_chat === true,
+    });
+  }
   if (!session || session.revision === null || session.revision === undefined) return null;
   let revision = Number(session.revision);
   const turn = input.turn;
@@ -45161,7 +46541,7 @@ export async function readSessionAgentPrompt(
     ? await readBoundAgentRows<{ instructions: string }>(
         db,
         scope,
-        sql`select ${agentInstructionsSql("r")} as instructions
+        sql`select r.instructions
           from agent_revisions r
           join agents a on a.workspace_id = r.workspace_id and a.id = r.agent_id
           where r.workspace_id = ${input.workspaceId}::uuid
@@ -45171,6 +46551,61 @@ export async function readSessionAgentPrompt(
       )
     : undefined;
   return { agentId, revision, instructions: row?.instructions ?? null };
+}
+
+/**
+ * An organization agent chat's prompt layer: the Instructions of
+ * `agent_prompt_version` (null = no agent layer, a worker chat whose agent
+ * does not share them), with both versions frozen for every attempt of the
+ * turn. Versions are immutable, so an archived agent keeps its Instructions.
+ */
+async function readSessionOrgAgentPrompt(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turn?: { turnId: string; expectedExecutionGeneration: number; expectedAttemptId: string };
+  },
+  session: {
+    agentId: string;
+    version: number;
+    promptVersion: number | null;
+    workerChat: boolean;
+  },
+): Promise<SessionAgentPrompt | null> {
+  if (session.promptVersion === null) return null;
+  let revision = session.promptVersion;
+  let orgVersion = session.version;
+  if (input.turn) {
+    revision = await freezeTurnMetadataInteger(
+      db,
+      input,
+      input.turn,
+      AGENT_PROMPT_REVISION_METADATA_KEY,
+      revision,
+    );
+    orgVersion = await freezeTurnMetadataInteger(
+      db,
+      input,
+      input.turn,
+      ORG_AGENT_VERSION_METADATA_KEY,
+      orgVersion,
+    );
+  }
+  const row = await readOrgAgentVersion(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    agentId: session.agentId,
+    version: revision,
+  });
+  return {
+    agentId: session.agentId,
+    revision,
+    instructions: row?.instructions ?? null,
+    orgVersion,
+    ...(session.workerChat ? { workerChat: true } : {}),
+  };
 }
 
 /**
@@ -45197,11 +46632,46 @@ export async function ensureSessionAgentInstructions(
   },
 ): Promise<string | null> {
   const { prompt, ...scope } = input;
+  if (prompt.orgVersion !== undefined && prompt.agentId) {
+    // An organization agent chat moved to a newer version: its Instructions
+    // arrive as a history item until compaction folds them into the prompt.
+    const current = await readOrgAgentVersion(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      agentId: prompt.agentId,
+      version: prompt.orgVersion,
+    }).catch(() => null);
+    // A worker chat keeps the Instructions it has when the version it moved
+    // to does not share them with workers; nothing new is written.
+    const shared =
+      current !== null &&
+      (prompt.workerChat !== true || orgAgentConfigSharesInstructions(current.config));
+    return await ensureSessionContextSnapshot(
+      db,
+      {
+        ...scope,
+        text:
+          shared && current
+            ? agentInstructionsContextText({
+                kind: "revision",
+                revision: current.version,
+                instructions: current.instructions,
+              })
+            : null,
+        baselineText: agentInstructionsContextText(
+          prompt.instructions === null
+            ? { kind: "deleted" }
+            : { kind: "revision", revision: prompt.revision, instructions: prompt.instructions },
+        ),
+      },
+      AGENT_INSTRUCTIONS_CHANNEL,
+    );
+  }
   const current = prompt.agentId
     ? await readBoundAgentRows<{ revision: number; instructions: string | null }>(
         db,
         input,
-        sql`select a.current_revision as revision, ${agentInstructionsSql("r")} as instructions
+        sql`select a.current_revision as revision, r.instructions
           from agents a
           left join agent_revisions r
             on r.workspace_id = a.workspace_id
@@ -46250,6 +47720,34 @@ export async function listTurnOpenSuffixToolCalls(
 }
 
 /**
+ * Whether any tool-call receipt of the turn remains, interrupted or not. None
+ * means every call the turn made is settled in durable history (an open
+ * call's item lives only in its receipt until it is paired with a result), so
+ * there is nothing left for an approval or human-input resume to settle.
+ */
+export async function turnHasPendingToolCalls(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<boolean> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({ id: schema.sessionPendingToolCalls.id })
+      .from(schema.sessionPendingToolCalls)
+      .where(
+        and(
+          eq(schema.sessionPendingToolCalls.workspaceId, workspaceId),
+          eq(schema.sessionPendingToolCalls.sessionId, sessionId),
+          eq(schema.sessionPendingToolCalls.turnId, turnId),
+        ),
+      )
+      .limit(1);
+    return row !== undefined;
+  });
+}
+
+/**
  * The interaction_request_human calls of a turn that hold an intervention: a
  * request recorded at a pause, or a wait attached to one. Any status counts;
  * a call not listed was refused (or never reached a pause).
@@ -46522,6 +48020,34 @@ export async function getSessionRealtimeContinuityEntries(
 }
 
 /**
+ * The session's own agent text a realtime voice speaks for: the agent
+ * identity frozen in its agent configuration and the session instructions.
+ * Null when the session does not exist.
+ */
+export async function getSessionRealtimeAgentText(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<{ identity: string | null; instructions: string | null } | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [session] = await scopedDb
+      .select({
+        instructions: schema.sessions.instructions,
+        agentConfig: schema.sessions.agentConfig,
+      })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+      .limit(1);
+    if (!session) return null;
+    const identity = (session.agentConfig as { identity?: unknown } | null)?.identity;
+    return {
+      identity: typeof identity === "string" ? identity : null,
+      instructions: session.instructions ?? null,
+    };
+  });
+}
+
+/**
  * Count of ACTIVE (live, model-facing) history rows for a session. This is the
  * length of the history the next turn is seeded from — the dual-write slice
  * index — which after a compaction is far smaller than the total persisted-row
@@ -46669,6 +48195,37 @@ function retainedRowTurnId(
   return typeof turnId === "string" && sessionTurnIds.has(turnId) ? turnId : null;
 }
 
+/** Whether the chat runs an organization agent that has this version. */
+async function sessionHasOrgAgentVersion(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+  version: number,
+): Promise<boolean> {
+  return await withoutSessionRlsActor(() =>
+    withRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: input.workspaceId },
+      async (scopedDb) =>
+        withOrgAgentsVisible(scopedDb, async () => {
+          const [row] = await rawRows<{ found: number }>(
+            scopedDb,
+            sql`select 1 as found
+              from sessions s
+              join agent_revisions r
+                on r.account_id = s.account_id
+                and r.workspace_id is null
+                and r.agent_id = s.agent_id
+                and r.revision = ${version}::integer
+              where s.workspace_id = ${input.workspaceId}::uuid
+                and s.id = ${input.sessionId}::uuid
+                and s.agent_version is not null`,
+          );
+          return Boolean(row);
+        }),
+    ),
+  );
+}
+
 /**
  * Atomically install the Codex-style replacement history for one exact turn
  * attempt. The old active rows remain as inactive audit evidence; the retained
@@ -46719,6 +48276,8 @@ export async function applyContextCompaction(
     throw new Error("Compaction replacement turn ids must align with replacement items");
   }
   let agentPromptRevision = input.agentPromptRevision;
+  // Organization agent chats: the version folded into `agent_prompt_version`.
+  let orgAgentPromptVersion: number | undefined;
   if (agentPromptRevision !== undefined) {
     if (!Number.isSafeInteger(agentPromptRevision) || agentPromptRevision < 1)
       throw new Error("Invalid agent prompt revision");
@@ -46737,6 +48296,9 @@ export async function applyContextCompaction(
         where s.workspace_id = ${input.workspaceId}::uuid and s.id = ${input.sessionId}::uuid`,
     );
     if (!ownRevision) agentPromptRevision = undefined;
+    if (!ownRevision && (await sessionHasOrgAgentVersion(db, input, input.agentPromptRevision!))) {
+      orgAgentPromptVersion = input.agentPromptRevision;
+    }
   }
   return await withSessionActivityRlsContext(
     db,
@@ -46929,6 +48491,21 @@ export async function applyContextCompaction(
               and id = ${input.sessionId}::uuid
               and agent_id is not null
               and agent_prompt_revision < ${agentPromptRevision}::integer
+          `);
+        }
+        if (orgAgentPromptVersion !== undefined) {
+          // An organization agent chat whose prompt has an agent layer folds
+          // the version its history showed; never past the version it runs.
+          // A rollback publish moves to a lower version, so "forward" is
+          // toward agent_version, not toward a higher number.
+          await tx.execute(sql`
+            update sessions set agent_prompt_version = ${orgAgentPromptVersion}::integer
+            where workspace_id = ${input.workspaceId}::uuid
+              and id = ${input.sessionId}::uuid
+              and agent_id is not null
+              and agent_version = ${orgAgentPromptVersion}::integer
+              and agent_prompt_version is not null
+              and agent_prompt_version <> ${orgAgentPromptVersion}::integer
           `);
         }
         return {
@@ -48942,7 +50519,24 @@ export interface LiveModalSandboxLeaseAttribution {
   liveness: SandboxLeaseLiveness;
 }
 
-export interface AcquireLeaseInput {
+/**
+ * The named, explicit opt-out from the organization plan limits. Only a test
+ * fixture that exercises lease mechanics without plan bounds may use it;
+ * every product caller passes the deployment's limits (sandboxPlanLimits).
+ */
+export type SandboxPlanLimitsOptOut = "unbounded_test_fixture";
+
+/**
+ * acquireLease input. `sandboxPlanLimits` is required, so no caller can start
+ * or keep a box outside the plan, standing and fleet bounds by omission.
+ */
+export type AcquireLeaseInput = Omit<AcquireLeaseAdmissionInput, "sandboxPlanLimits"> & {
+  /** Organization-wide limits by plan tier (sandboxPlanLimits(settings)), or
+   * the named test-fixture opt-out. */
+  sandboxPlanLimits: SandboxPlanLimits | SandboxPlanLimitsOptOut;
+};
+
+interface AcquireLeaseAdmissionInput {
   accountId: string;
   workspaceId: string;
   // The group's identity (sessions.sandbox_group_id; == session id for a
@@ -49001,15 +50595,62 @@ export interface AcquireLeaseInput {
   /** Optional owner cancellation for the transition wait. No holder exists
    * while a capture/rotation fence is observed, so cancellation is leak-free. */
   waitSignal?: AbortSignal;
+  /** Viewer holders only: the most boxes this workspace may keep warm with a
+   * viewer and no turn holder. A new viewer that would start, re-arm or adopt
+   * one more such box is refused with SandboxViewerBoxLimitError; joining a box
+   * another viewer or a turn already holds is always admitted. Omitted or 0 =
+   * no limit. */
+  viewerOnlyBoxLimit?: number;
+  /** Organization-wide limits by plan tier (resolveSandboxPlanTier). Viewer
+   * holders are refused beyond the tier's viewer-only limits with
+   * SandboxViewerBoxLimitError; electing a new box beyond its running-box
+   * limit is refused (non-turn holders) or capacity-blocked (turns). Omitted
+   * only for the explicit test-fixture opt-out (AcquireLeaseInput). */
+  sandboxPlanLimits?: SandboxPlanLimits;
+  /** Whether this deployment has subscription plans
+   * (settings.subscriptionPlansEnabled). Without them a plan-less
+   * organization (`none`) is not unpaid: none of the unpaid-only bounds or
+   * fleet limits apply to it (sandboxPlanTierUnpaid). Omitted = on. */
+  subscriptionPlansEnabled?: boolean;
+  /** Fleet-wide bounds on unpaid compute (OPENGENI_SANDBOX_FLEET_LIMITS_JSON),
+   * applied with sandboxPlanLimits to a new box of an unpaid organization:
+   * the young-organization running limit, the unpaid running cap and box-time
+   * budget, and fleet pressure. Omitted = none. */
+  sandboxFleetLimits?: SandboxFleetLimits;
+  /** The person on whose behalf the box is held (`user:<id>`): the viewer,
+   * the terminal or browser user, or the human who started the turn. With
+   * sandboxPlanLimits, their other organizations count toward the per-person
+   * bounds and a restricted one restricts this organization too
+   * (resolveSandboxComputeStanding). Defaults to viewerSubjectId. */
+  actingSubjectId?: string | null;
+  /** Called when a standing read failed and admission fell back (fails
+   * open); callers record it. Without it the fallback is logged. */
+  onComputeStandingFallback?: SandboxComputeStandingFallback | undefined;
+  /** Viewer holders only: for this long after the reaper released a box's
+   * viewers for the viewer idle window, refuse (`viewer_idle`) an attach to
+   * it unless the attach reports interaction after that release or a turn
+   * used the session since. After it, any attach is admitted, so an older
+   * client or another person can warm the box again. The person-facing attach
+   * route sets it to the idle window when the idle drain is on; 0 or omitted
+   * never refuses. */
+  viewerIdleReattachRefusalMs?: number;
+  /** Viewer holders only: how long ago the attaching page last saw real user
+   * interaction, when the client reports it (see
+   * normalizeViewerInteractionAgeMs). Recorded on the holder. */
+  viewerInteractionAgeMs?: number | null;
 }
 
 export type AcquireLeaseResult =
   // Caller WON the cold->warming CAS: it is the spawner (any pool worker). Must
   // resume-by-id from resume_state, expose the stream port, then call
   // commitWarmingToWarm. No owner process is started.
-  | { role: "spawner"; lease: LeaseSnapshot }
+  //
+  // `sandboxPlanTier` is the organization's plan tier when the admission
+  // resolved it (sandboxPlanLimits given): the spawner creates the box with
+  // that tier's resource ceilings (settingsForSandboxPlanTier).
+  | { role: "spawner"; lease: LeaseSnapshot; sandboxPlanTier?: string; sandboxPaidHistory?: true }
   // Box live or being built by someone else: attach (and, for warming, wait).
-  | { role: "attached"; lease: LeaseSnapshot }
+  | { role: "attached"; lease: LeaseSnapshot; sandboxPlanTier?: string; sandboxPaidHistory?: true }
   // Re-armed a draining lease back to warm (box never torn down).
   | { role: "rearmed"; lease: LeaseSnapshot }
   // Durable recovery truth says this cold group cannot safely materialize. No
@@ -49028,8 +50669,14 @@ export type AcquireLeaseResult =
         | "superseded"
         | "capture_in_progress"
         | "rotation_in_progress"
-        | "provider_recovery_in_progress";
+        | "provider_recovery_in_progress"
+        // A turn electing a new box while its organization already runs the
+        // most boxes its plan allows. No holder is registered and no provider
+        // create is licensed; the turn parks and retries later.
+        | "organization_sandbox_capacity";
       lease: LeaseSnapshot;
+      /** organization_sandbox_capacity only: the plan's running-box limit. */
+      organizationBoxLimit?: number;
       /** Remaining durable capture budget from PostgreSQL's clock. Present only
        * for an exact active capture; callers cap it at the lifecycle ceiling. */
       captureRemainingMs?: number;
@@ -49362,10 +51009,13 @@ export class SandboxLeaseTransitionError extends Error {
     public readonly reason:
       | "capture_in_progress"
       | "rotation_in_progress"
-      | "provider_recovery_in_progress",
+      | "provider_recovery_in_progress"
+      | "organization_sandbox_capacity",
     public readonly backend: string,
     public readonly instanceId: string | null,
     public readonly liveness: SandboxLeaseLiveness,
+    /** organization_sandbox_capacity only: the plan's running-box limit. */
+    public readonly organizationBoxLimit?: number,
   ) {
     super(
       `Sandbox lifecycle transition still in progress for group ${sandboxGroupId} ` +
@@ -49383,14 +51033,1039 @@ export class SandboxViewerAdmissionBlockedError extends Error {
   constructor(
     public readonly workspaceId: string,
     public readonly sandboxGroupId: string,
-    public readonly reason: SandboxViewerForceDrainReason,
+    public readonly reason: SandboxViewerForceDrainReason | "viewer_idle",
   ) {
     super(
       reason === "balance"
         ? "Sandbox viewer admission is blocked because the workspace has no managed credits"
-        : "Sandbox viewer admission is blocked because the workspace warm allowance is exhausted",
+        : reason === "viewer_idle"
+          ? "Sandbox viewer admission is blocked because the sandbox was stopped after its page went unused; interact with the page to resume it"
+          : "Sandbox viewer admission is blocked because the workspace warm allowance is exhausted",
     );
   }
+}
+
+/**
+ * A viewer would start or re-arm one more box that no turn holds, and the
+ * workspace already keeps `limit` such viewer-only boxes warm. Turn-held boxes
+ * never count and are never refused: this bounds compute a viewer alone keeps
+ * running, not agent work.
+ */
+export type SandboxViewerBoxLimitScope = "workspace" | "organization" | "member";
+
+export class SandboxViewerBoxLimitError extends Error {
+  readonly name = "SandboxViewerBoxLimitError";
+
+  constructor(
+    public readonly workspaceId: string,
+    public readonly sandboxGroupId: string,
+    public readonly limit: number,
+    public readonly scope: SandboxViewerBoxLimitScope = "workspace",
+  ) {
+    super(
+      `Sandbox viewer admission is blocked because the ${
+        scope === "member" ? "member" : scope
+      } already keeps ${limit} sandboxes warm with no running task`,
+    );
+  }
+}
+
+/**
+ * Why a sandbox was refused under the plan's compute bounds:
+ *
+ * - `running`: one more box would exceed the organization's running-box
+ *   limit (`limit` boxes);
+ * - `person_running`: the same across the acting person's limited
+ *   organizations (`limit` boxes);
+ * - `closed`: the tier allows no sandbox (a held or denied organization that
+ *   has not paid);
+ * - `daily_budget`: the organization or the acting person used today's box
+ *   time (`limit` seconds), until the next UTC day;
+ * - `young_running`: an unpaid organization in its first day (fleet limits)
+ *   already runs `limit` boxes;
+ * - `young_box_time`: an unpaid organization in its first day used the box
+ *   time new organizations get (`limit` seconds);
+ * - `young_turnless`: an unpaid organization in its first day that never
+ *   started a turn used the box time it gets before one (`limit` seconds);
+ *   only holders other than a turn are refused, and only to start a box that
+ *   is not running (joining a running box works), so starting a chat works;
+ * - `fleet_busy`: unpaid organizations together already run as many boxes as
+ *   the fleet allows (`limit`), or the fleet is under pressure;
+ * - `fleet_daily_budget`: unpaid organizations together used today's fleet
+ *   box time (`limit` seconds), until the next UTC day;
+ * - `card_required`: the card verification gate is on and this unpaid
+ *   organization has no verified card (its own, or one its acting owner
+ *   verified in another organization they run); only starting a box that is
+ *   not running is refused, so joining a running box works.
+ */
+export type SandboxOrganizationBoxLimitReason =
+  | "running"
+  | "person_running"
+  | "closed"
+  | "daily_budget"
+  | "young_running"
+  | "young_box_time"
+  | "young_turnless"
+  | "fleet_busy"
+  | "fleet_daily_budget"
+  | "card_required";
+
+/** Refusals that come from the shared capacity of every unpaid organization
+ * rather than the organization's own limits. */
+export const SANDBOX_FLEET_REFUSAL_REASONS: readonly SandboxOrganizationBoxLimitReason[] = [
+  "fleet_busy",
+  "fleet_daily_budget",
+];
+
+/** The person-facing explanation of a SandboxOrganizationBoxLimitError. */
+export function sandboxOrganizationBoxLimitMessage(
+  reason: SandboxOrganizationBoxLimitReason,
+  limit: number,
+): string {
+  switch (reason) {
+    case "closed":
+      return "Sandboxes aren't available for this organization. Add credit or choose a paid plan to use them.";
+    case "daily_budget":
+      return `This organization (or you, across your organizations) has used today's ${Math.round(
+        limit / 3600,
+      )} sandbox hours on the Free plan. Sandboxes start again after midnight UTC; add credit or choose a paid plan to keep working now.`;
+    case "person_running":
+      return `You already run ${limit} sandboxes across your organizations, the most the Free plan allows; close one or wait for a task to finish`;
+    case "running":
+      return `Your organization already runs ${limit} sandboxes, the most its plan allows; close one or wait for a task to finish`;
+    case "young_running":
+      return `New organizations on the Free plan run ${limit === 1 ? "one sandbox" : `${limit} sandboxes`} at a time during their first day; close one or wait for a task to finish, or add credit to run more`;
+    case "young_box_time":
+      return `New organizations on the Free plan can use ${Math.round(
+        limit / 3600,
+      )} sandbox hours during their first day, and this one has. Sandboxes start again when it is a day old; add credit or choose a paid plan to keep working now.`;
+    case "young_turnless":
+      return `New organizations on the Free plan get ${Math.max(
+        1,
+        Math.round(limit / 60),
+      )} minutes of sandbox time before their first chat. Start a chat to keep using the sandbox, or add credit or choose a paid plan.`;
+    case "fleet_busy":
+      return "Free sandboxes are at capacity right now. Try again in a few minutes, or add credit or choose a paid plan to start one now.";
+    case "fleet_daily_budget":
+      return "Free sandboxes have reached today's limit. They start again after midnight UTC; add credit or choose a paid plan to start one now.";
+    case "card_required":
+      return "Sandboxes on the Free plan need a verified card. Add a card to continue; you won't be charged.";
+  }
+}
+
+/**
+ * A sandbox refused under the plan's compute bounds (see
+ * SandboxOrganizationBoxLimitReason). Raised for holders that cannot wait
+ * (viewer, direct, interaction) and, for `closed` and `daily_budget`, for a
+ * turn that does not already hold the box: those do not free on their own,
+ * so the turn fails with this message. A turn beyond a running-box limit
+ * instead parks until a slot frees.
+ */
+export class SandboxOrganizationBoxLimitError extends Error {
+  readonly name = "SandboxOrganizationBoxLimitError";
+  /** `sandbox_capacity_unpaid_busy` for the shared unpaid capacity, which
+   * frees later; `sandbox_card_required` until the owner verifies a card;
+   * `sandbox_compute_unavailable` for the organization's other bounds. */
+  readonly code:
+    | "sandbox_compute_unavailable"
+    | "sandbox_capacity_unpaid_busy"
+    | "sandbox_card_required";
+
+  constructor(
+    public readonly workspaceId: string,
+    public readonly sandboxGroupId: string,
+    public readonly limit: number,
+    public readonly reason: SandboxOrganizationBoxLimitReason = "running",
+    /** When the refusal lifts on its own, when known (a young organization's
+     * first day ending). */
+    public readonly liftsAt?: Date,
+  ) {
+    super(sandboxOrganizationBoxLimitMessage(reason, limit));
+    this.code = SANDBOX_FLEET_REFUSAL_REASONS.includes(reason)
+      ? "sandbox_capacity_unpaid_busy"
+      : reason === "card_required"
+        ? "sandbox_card_required"
+        : "sandbox_compute_unavailable";
+  }
+}
+
+/** An organization's plan standing for one admission plus what the
+ * free-compute bounds need beyond its own lease rows, read once before
+ * admission (resolveSandboxComputeStanding) and reused under the lease lock. */
+export type SandboxComputeStanding = {
+  /** The plan tier admission applies, including a linked restriction. */
+  tier: string;
+  /** Bought credit or had a paid subscription: a paying customer, outside the
+   * unpaid-only bounds and on the standard resource class. */
+  paidHistory: boolean;
+  /** The unpaid-only bounds (per person, daily box time, idle drain) apply. */
+  bounded: boolean;
+  /** The acting person owns or administers this organization and another
+   * unpaid one that its own held or denied decision restricts. */
+  linkedRestricted: boolean;
+  /** The acting person owns this organization, so its boxes and box time are
+   * theirs for the per-person bounds. */
+  personOwnsOrganization: boolean;
+  /** Running boxes in the other unpaid organizations the acting person owns. */
+  personOtherRunningBoxes: number;
+  /** Metered box seconds since the start of the UTC day. */
+  organizationBoxSecondsToday: number;
+  /** The same across the unpaid organizations the acting person owns. */
+  personBoxSecondsToday: number;
+  /** When the organization was created (null when unknown). */
+  organizationCreatedAt: Date | null;
+  /** The card verification gate is on, the organization is bounded and
+   * neither it nor its acting owner (in another organization they run) has a
+   * verified card: starting a box is refused. */
+  cardRequired: boolean;
+  /** The card is required, but its tier's `cardTrialBoxSeconds` is not used
+   * yet: an agent turn may still start one box (see acquireLease). A failed
+   * read leaves it false. */
+  cardTrial: boolean;
+  /** The card is required, its tier sets a card trial and it is used: no
+   * new holder joins a box no turn holds either. */
+  cardTrialSpent: boolean;
+};
+
+/** Called when a standing read failed and admission fell back (fails open):
+ * `organization` to the in-transaction tier only, `person` to the
+ * organization's own bounds. */
+export type SandboxComputeStandingFallback = (
+  error: unknown,
+  part: "organization" | "person" | "fleet",
+) => void;
+
+function reportSandboxComputeStandingFallback(
+  onFallback: SandboxComputeStandingFallback | undefined,
+  error: unknown,
+  part: "organization" | "person" | "fleet",
+): void {
+  if (onFallback) {
+    try {
+      onFallback(error, part);
+    } catch {
+      // Reporting never changes admission.
+    }
+    return;
+  }
+  console.warn("sandbox compute standing read failed; admission falls back", {
+    part,
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+/** The most other organizations of one person the standing reads. */
+const SANDBOX_STANDING_PERSON_ORGANIZATION_LIMIT = 25;
+/** The most further owned organizations searched for the owner's card. */
+const SANDBOX_STANDING_CARD_ORGANIZATION_LIMIT = 500;
+
+function sandboxDailyBoxTimeSpent(limit: SandboxPlanLimit, standing: SandboxComputeStanding) {
+  return (
+    (limit.boxSecondsPerOrganizationPerDay !== undefined &&
+      standing.organizationBoxSecondsToday >= limit.boxSecondsPerOrganizationPerDay) ||
+    (limit.boxSecondsPerPersonPerDay !== undefined &&
+      standing.personBoxSecondsToday >= limit.boxSecondsPerPersonPerDay)
+  );
+}
+
+function sandboxDailyBoxTimeLimitSeconds(
+  limit: SandboxPlanLimit,
+  standing: SandboxComputeStanding | null,
+): number {
+  if (
+    standing !== null &&
+    limit.boxSecondsPerOrganizationPerDay !== undefined &&
+    standing.organizationBoxSecondsToday >= limit.boxSecondsPerOrganizationPerDay
+  ) {
+    return limit.boxSecondsPerOrganizationPerDay;
+  }
+  return limit.boxSecondsPerPersonPerDay ?? limit.boxSecondsPerOrganizationPerDay ?? 0;
+}
+
+/** Metered box seconds of one organization since the start of the UTC day.
+ * Needs the organization's account-only RLS context (no workspace), so every
+ * workspace's meter counts. */
+async function organizationBoxSecondsToday(tx: Database, accountId: string): Promise<number> {
+  const [row] = await rawRows<{ seconds: string | number | null }>(
+    tx,
+    sql`select coalesce(sum(quantity), 0)::bigint as seconds
+      from usage_events
+      where account_id = ${accountId}::uuid
+        and event_type = 'sandbox.warm_seconds'
+        and occurred_at >= (date_trunc('day', now() at time zone 'UTC') at time zone 'UTC')`,
+  );
+  return Number(row?.seconds ?? 0);
+}
+
+/** Metered box seconds of one organization over its whole life (the card
+ * trial budget). Needs the organization's account-only RLS context. */
+async function organizationBoxSecondsTotal(tx: Database, accountId: string): Promise<number> {
+  const [row] = await rawRows<{ seconds: string | number | null }>(
+    tx,
+    sql`select coalesce(sum(quantity), 0)::bigint as seconds
+      from usage_events
+      where account_id = ${accountId}::uuid
+        and event_type = 'sandbox.warm_seconds'`,
+  );
+  return Number(row?.seconds ?? 0);
+}
+
+/** What a suspended organization is told when a cost path refuses it. */
+export const ORGANIZATION_SUSPENDED_MESSAGE =
+  "This organization is suspended after review, so it can't use paid resources. Add credit or contact support if you think this is a mistake.";
+
+/** Suspension is read on every cost path; reuse it briefly per process. */
+const ORGANIZATION_SUSPENSION_TTL_MS = 30_000;
+const organizationSuspensionCache = new Map<string, { at: number; value: Promise<boolean> }>();
+
+/** Forget cached suspensions (tests). */
+export function resetOrganizationSuspensionCache(): void {
+  organizationSuspensionCache.clear();
+}
+
+/**
+ * Whether an organization is suspended: a Free or plan-less organization with
+ * no paid history (never bought credit, never had a paid subscription) whose
+ * own promotion decision is `denied` while promotion enforcement is on, or one
+ * the acting person (`user:<id>`) owns or administers while they own or
+ * administer such a suspended organization. Derived from the decision, so it
+ * applies as soon as the organization is denied and clears as soon as the
+ * decision is reversed or the organization pays; nothing is deleted and no
+ * ledger is touched. Paid, Enterprise and host-provisioned organizations are
+ * never suspended. A suspended organization's people can still sign in and buy
+ * credit, which lifts it.
+ */
+export async function resolveOrganizationSuspension(
+  db: Database,
+  input: { accountId: string; subjectId?: string | null },
+): Promise<boolean> {
+  const subjectId = input.subjectId?.startsWith("user:") ? input.subjectId : null;
+  const key = `${input.accountId}\u0000${subjectId ?? ""}`;
+  const now = Date.now();
+  const cached = organizationSuspensionCache.get(key);
+  if (cached && now - cached.at < ORGANIZATION_SUSPENSION_TTL_MS) return await cached.value;
+  if (organizationSuspensionCache.size >= SANDBOX_PERSON_STANDING_CACHE_LIMIT) {
+    organizationSuspensionCache.clear();
+  }
+  const value = readOrganizationSuspension(db, { accountId: input.accountId, subjectId });
+  organizationSuspensionCache.set(key, { at: now, value });
+  value.catch(() => organizationSuspensionCache.delete(key));
+  return await value;
+}
+
+async function readOrganizationSuspension(
+  db: Database,
+  input: { accountId: string; subjectId: string | null },
+): Promise<boolean> {
+  const own = await withAccountRls(db, input.accountId, (tx) =>
+    resolveSandboxPlanStanding(tx, input.accountId),
+  );
+  if (own.suspended) return true;
+  if (own.paidHistory || (own.tier !== "free" && own.tier !== "none")) return false;
+  if (input.subjectId === null) return false;
+  const subjectId = input.subjectId;
+  const memberships = await db.transaction(async (tx) => {
+    await setSubjectRlsContext(tx as unknown as Database, subjectId);
+    const [row] = await rawRows<{ result: unknown }>(
+      tx,
+      sql`select list_self_organization_memberships(${subjectId}) as result`,
+    );
+    return Array.isArray(row?.result)
+      ? (row.result as Array<{ organizationId?: unknown; role?: unknown; status?: unknown }>)
+      : [];
+  });
+  const administered = memberships.filter(
+    (membership) =>
+      membership.status === "active" &&
+      (membership.role === "owner" || membership.role === "admin") &&
+      typeof membership.organizationId === "string",
+  );
+  if (!administered.some((membership) => membership.organizationId === input.accountId)) {
+    return false;
+  }
+  for (const organizationId of administered
+    .map((membership) => membership.organizationId as string)
+    .filter((candidate) => candidate !== input.accountId)
+    .sort()
+    .slice(0, SANDBOX_STANDING_PERSON_ORGANIZATION_LIMIT)) {
+    const other = await withAccountRls(db, organizationId, (tx) =>
+      resolveSandboxPlanStanding(tx, organizationId),
+    );
+    if (other.suspended) return true;
+  }
+  return false;
+}
+
+/** Metered box seconds of one organization since the start of the UTC day
+ * (maintenance callers). */
+export async function readOrganizationBoxSecondsToday(
+  db: Database,
+  accountId: string,
+): Promise<number> {
+  return await withAccountRls(db, accountId, (tx) => organizationBoxSecondsToday(tx, accountId));
+}
+
+/**
+ * An organization's standing for one admission (see SandboxComputeStanding):
+ * its plan tier, whether it has paid, its box time today when its tier bounds
+ * that and, for an acting person (`user:<id>`), the organizations they own or
+ * administer. Only an unpaid-tier organization that never paid reads more than
+ * its own tier: paid plans, `enterprise` and `embedded` read no ledger, no box
+ * time and no person.
+ *
+ * The person's other organizations are read each under its own RLS context,
+ * outside the admission transaction, so the cross-organization counts are a
+ * snapshot: two simultaneous admissions in two organizations of one person can
+ * both pass. The per-organization limits stay exact. A failed person read
+ * falls back to the organization's own bounds (reported through
+ * `onFallback`); a failed organization read throws, and acquireLease falls
+ * back to the tier it reads under the lease lock.
+ */
+export async function resolveSandboxComputeStanding(
+  db: Database,
+  input: {
+    accountId: string;
+    limits: SandboxPlanLimits;
+    actingSubjectId?: string | null;
+    onFallback?: SandboxComputeStandingFallback | undefined;
+    /** Whether this deployment has subscription plans
+     * (settings.subscriptionPlansEnabled; default on). Without them a
+     * plan-less organization (`none`) is not unpaid (sandboxPlanTierUnpaid). */
+    subscriptionPlansEnabled?: boolean | undefined;
+  },
+): Promise<SandboxComputeStanding> {
+  const plans = { subscriptionPlansEnabled: input.subscriptionPlansEnabled };
+  const own = await withAccountRls(db, input.accountId, async (tx) => {
+    const standing = await resolveSandboxPlanStanding(tx, input.accountId, input.limits);
+    const bounded = sandboxPlanTierUnpaid(standing.tier, plans) && !standing.paidHistory;
+    // A Free or plan-less organization that never paid can be restricted
+    // through its acting person, whether or not its tier is unpaid: without
+    // subscription plans a plan-less organization is unbounded, but the
+    // promotion decisions of its people still apply.
+    const restrictable = UNPAID_SANDBOX_PLAN_TIERS.includes(standing.tier) && !standing.paidHistory;
+    const limit = sandboxPlanLimitFor(input.limits, standing.tier);
+    const needsSeconds =
+      bounded &&
+      (limit.boxSecondsPerOrganizationPerDay !== undefined ||
+        limit.boxSecondsPerPersonPerDay !== undefined);
+    return {
+      standing,
+      bounded,
+      restrictable,
+      seconds: needsSeconds ? await organizationBoxSecondsToday(tx, input.accountId) : 0,
+      cardTrialBoxSeconds: limit.cardTrialBoxSeconds ?? 0,
+    };
+  });
+  // Card verification gate (migration 1494): only a bounded organization,
+  // only while the switch is on. A failed read fails open.
+  let cardRequired = false;
+  let cardTrial = false;
+  let cardTrialSpent = false;
+  if (own.bounded && (await readCardVerificationGate(db))) {
+    try {
+      cardRequired =
+        (await withAccountRls(db, input.accountId, (tx) =>
+          readCardVerificationInTransaction(tx, input.accountId),
+        )) === null;
+    } catch (error) {
+      reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
+    }
+    // The tier's card trial: box time its agent gets before the card. A
+    // failed read grants no trial (the card is still asked for).
+    if (cardRequired && own.cardTrialBoxSeconds > 0) {
+      try {
+        const used = await withAccountRls(db, input.accountId, (tx) =>
+          organizationBoxSecondsTotal(tx, input.accountId),
+        );
+        cardTrial = used < own.cardTrialBoxSeconds;
+        cardTrialSpent = !cardTrial;
+      } catch (error) {
+        reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
+      }
+    }
+  }
+  const result: SandboxComputeStanding = {
+    tier: own.standing.tier,
+    paidHistory: own.standing.paidHistory,
+    bounded: own.bounded,
+    linkedRestricted: false,
+    personOwnsOrganization: false,
+    personOtherRunningBoxes: 0,
+    organizationBoxSecondsToday: own.seconds,
+    personBoxSecondsToday: 0,
+    organizationCreatedAt: own.standing.organizationCreatedAt,
+    cardRequired,
+    cardTrial,
+    cardTrialSpent,
+  };
+  const subjectId = input.actingSubjectId ?? null;
+  if (!own.restrictable || subjectId === null || !subjectId.startsWith("user:")) return result;
+  // A restricted organization needs no person facts: it is already closed.
+  if (own.standing.tier === "restricted") return result;
+  let person: SandboxPersonStanding;
+  try {
+    person = await cachedSandboxPersonStanding(db, {
+      accountId: input.accountId,
+      subjectId,
+      limits: input.limits,
+      ...plans,
+    });
+  } catch (error) {
+    reportSandboxComputeStandingFallback(input.onFallback, error, "person");
+    return result;
+  }
+  result.linkedRestricted = person.linkedRestricted;
+  if (person.linkedRestricted) {
+    result.tier = "restricted";
+    result.cardTrial = false;
+    result.cardTrialSpent = false;
+  }
+  // Another organization of the same owner inherits the card they verified
+  // for sandboxes (never for Free credit: one Free grant per card and person).
+  if (result.cardRequired && person.ownsOrganization && person.cardVerifiedElsewhere) {
+    result.cardRequired = false;
+    result.cardTrial = false;
+    result.cardTrialSpent = false;
+  }
+  result.personOwnsOrganization = person.ownsOrganization;
+  result.personOtherRunningBoxes = person.otherRunningBoxes;
+  result.personBoxSecondsToday =
+    (person.ownsOrganization ? own.seconds : 0) + person.otherBoxSecondsToday;
+  return result;
+}
+
+type SandboxPersonStanding = {
+  linkedRestricted: boolean;
+  ownsOrganization: boolean;
+  /** The person verified a card in another organization they own or
+   * administer. */
+  cardVerifiedElsewhere: boolean;
+  otherRunningBoxes: number;
+  otherBoxSecondsToday: number;
+};
+
+/** A person's standing is read for every admission of their requests, and a
+ * terminal or file browser makes many; reuse it briefly per process. */
+const SANDBOX_PERSON_STANDING_TTL_MS = 15_000;
+const SANDBOX_PERSON_STANDING_CACHE_LIMIT = 2_000;
+const sandboxPersonStandingCache = new Map<
+  string,
+  { at: number; value: Promise<SandboxPersonStanding> }
+>();
+
+/** Forget cached person standings (tests). */
+export function resetSandboxPersonStandingCache(): void {
+  sandboxPersonStandingCache.clear();
+  organizationPurchasedCreditCache.clear();
+}
+
+async function cachedSandboxPersonStanding(
+  db: Database,
+  input: {
+    accountId: string;
+    subjectId: string;
+    limits: SandboxPlanLimits;
+    subscriptionPlansEnabled?: boolean | undefined;
+  },
+): Promise<SandboxPersonStanding> {
+  const key = `${input.accountId}\u0000${input.subjectId}`;
+  const now = Date.now();
+  const cached = sandboxPersonStandingCache.get(key);
+  if (cached && now - cached.at < SANDBOX_PERSON_STANDING_TTL_MS) return await cached.value;
+  if (sandboxPersonStandingCache.size >= SANDBOX_PERSON_STANDING_CACHE_LIMIT) {
+    sandboxPersonStandingCache.clear();
+  }
+  const value = readSandboxPersonStanding(db, input);
+  sandboxPersonStandingCache.set(key, { at: now, value });
+  value.catch(() => sandboxPersonStandingCache.delete(key));
+  return await value;
+}
+
+/**
+ * The acting person's other organizations. A restriction follows them from
+ * any organization they own or administer into this one, when they also own
+ * or administer this one. Boxes and box time count toward their per-person
+ * bounds only from organizations they own (the ones they created), so an
+ * admin invited into a busy team organization is not bounded by their
+ * teammates' work.
+ */
+async function readSandboxPersonStanding(
+  db: Database,
+  input: {
+    accountId: string;
+    subjectId: string;
+    limits: SandboxPlanLimits;
+    subscriptionPlansEnabled?: boolean | undefined;
+  },
+): Promise<SandboxPersonStanding> {
+  const subjectId = input.subjectId;
+  const result: SandboxPersonStanding = {
+    linkedRestricted: false,
+    ownsOrganization: false,
+    cardVerifiedElsewhere: false,
+    otherRunningBoxes: 0,
+    otherBoxSecondsToday: 0,
+  };
+  const cardGate = await readCardVerificationGate(db);
+  const memberships = await db.transaction(async (tx) => {
+    await setSubjectRlsContext(tx as unknown as Database, subjectId);
+    const [row] = await rawRows<{ result: unknown }>(
+      tx,
+      sql`select list_self_organization_memberships(${subjectId}) as result`,
+    );
+    return Array.isArray(row?.result)
+      ? (row.result as Array<{ organizationId?: unknown; role?: unknown; status?: unknown }>)
+      : [];
+  });
+  const administered = memberships.filter(
+    (membership) =>
+      membership.status === "active" &&
+      (membership.role === "owner" || membership.role === "admin") &&
+      typeof membership.organizationId === "string",
+  );
+  const administersThis = administered.some(
+    (membership) => membership.organizationId === input.accountId,
+  );
+  result.ownsOrganization = administered.some(
+    (membership) => membership.organizationId === input.accountId && membership.role === "owner",
+  );
+  const others = administered
+    .filter((membership) => membership.organizationId !== input.accountId)
+    .sort((left, right) => String(left.organizationId).localeCompare(String(right.organizationId)))
+    .slice(0, SANDBOX_STANDING_PERSON_ORGANIZATION_LIMIT);
+  for (const membership of others) {
+    const organizationId = membership.organizationId as string;
+    const owned = membership.role === "owner";
+    const other = await withAccountRls(db, organizationId, async (tx) => {
+      if (
+        cardGate &&
+        !result.cardVerifiedElsewhere &&
+        (await subjectVerifiedCardInTransaction(tx, organizationId, subjectId))
+      ) {
+        result.cardVerifiedElsewhere = true;
+      }
+      const standing = await resolveSandboxPlanStanding(tx, organizationId, input.limits);
+      if (!sandboxPlanTierUnpaid(standing.tier, input) || standing.paidHistory) {
+        return null;
+      }
+      const counts = owned
+        ? await organizationWarmSandboxCounts(tx, {
+            accountId: organizationId,
+            subjectId: null,
+            excludeLeaseId: null,
+          })
+        : null;
+      return {
+        restricted:
+          standing.tier === "restricted" &&
+          standing.ownDecision !== null &&
+          standing.ownDecisionFollowsPerson,
+        runningBoxes: counts?.runningBoxes ?? 0,
+        seconds: owned ? await organizationBoxSecondsToday(tx, organizationId) : 0,
+      };
+    });
+    if (other === null) continue;
+    // Only a person who runs this organization carries another one's
+    // restriction into it; a member invited into someone else's organization
+    // does not restrict it.
+    if (other.restricted && administersThis) result.linkedRestricted = true;
+    result.otherRunningBoxes += other.runningBoxes;
+    result.otherBoxSecondsToday += other.seconds;
+  }
+  // The card follows its owner into every organization they own, not only
+  // the ones the bounded loop above read.
+  if (cardGate && !result.cardVerifiedElsewhere) {
+    const remaining = administered
+      .filter(
+        (membership) =>
+          membership.organizationId !== input.accountId &&
+          membership.role === "owner" &&
+          !others.includes(membership),
+      )
+      .slice(0, SANDBOX_STANDING_CARD_ORGANIZATION_LIMIT);
+    for (const membership of remaining) {
+      const organizationId = membership.organizationId as string;
+      if (
+        await withAccountRls(db, organizationId, (tx) =>
+          subjectVerifiedCardInTransaction(tx, organizationId, subjectId),
+        )
+      ) {
+        result.cardVerifiedElsewhere = true;
+        break;
+      }
+    }
+  }
+  return result;
+}
+
+/** The organization-wide count definer (1475, granted by 1479). */
+export const ORGANIZATION_WARM_SANDBOX_COUNTS_ROUTINE =
+  "opengeni_private.organization_warm_sandbox_counts_v1(uuid, text, uuid)";
+
+/** The tier of a host-provisioned organization (a configured deployment, an
+ * embedding host or the SDK bootstrap); unbounded unless configured. See
+ * resolveSandboxPlanTier. */
+export const SANDBOX_EMBEDDED_PLAN_TIER = "embedded";
+
+/** Tiers outside the per-workspace viewer-only limit
+ * (`OPENGENI_SANDBOX_MAX_VIEWER_ONLY_BOXES_PER_WORKSPACE`) and the reaper's
+ * viewer-only drains: host-provisioned organizations and the `enterprise`
+ * plan, which operators assign to organizations that must not be bounded.
+ * Their plan-limit table entries still apply at admission. */
+export function sandboxPlanTierExemptFromViewerOnlyBounds(tier: string): boolean {
+  return tier === SANDBOX_EMBEDDED_PLAN_TIER || tier === "enterprise";
+}
+
+/** The tier of a young Free self-serve organization, while the
+ * `new` tier sets `organizationsYoungerThanMs`. */
+export const SANDBOX_NEW_PLAN_TIER = "new";
+
+/** managed_accounts.external_source values of self-serve organizations: a
+ * person's signup and an additional organization they create. Any other
+ * source is a host's. A guard test fails when a new account-creating path
+ * introduces a source that is in neither this list nor its known host list. */
+export const SELF_SERVE_ACCOUNT_SOURCES: readonly string[] = [
+  "better-auth:user",
+  "opengeni:additional-organization",
+];
+
+/**
+ * The plan tier whose sandbox limits apply to an organization:
+ *
+ * - `embedded` for an organization a host provisioned: its external source is
+ *   not a self-serve one (a configured or local deployment, an embedding
+ *   host or the SDK bootstrap). Nobody self-serve can set it, unlike a
+ *   workspace's external source, which never counts. Operators put any other
+ *   organization that must not be bounded on the `enterprise` plan.
+ * - otherwise its plan key (a paid plan only while active, trialing or past
+ *   due), `none` without a plan row;
+ * - `restricted` for a Free or plan-less organization whose promotion
+ *   decision is `held` or `denied`, while promotion enforcement is on, or
+ *   whose acting person owns or administers such an organization
+ *   (`linkedRestricted`), unless it bought credit (a top-up) or ever had a
+ *   paid subscription;
+ * - `new` for any other Free organization created less than the `new` tier's
+ *   `organizationsYoungerThanMs` ago (only when `limits` is given and sets it).
+ *
+ * The tier is the organization's, whatever credential the caller holds
+ * (browser session, API key, native token or service).
+ *
+ * Reads only the caller's own organization's rows under the current account
+ * context.
+ */
+export async function resolveSandboxPlanTier(
+  tx: Database,
+  accountId: string,
+  limits?: SandboxPlanLimits,
+  options: { linkedRestricted?: boolean } = {},
+): Promise<string> {
+  return (await resolveSandboxPlanStanding(tx, accountId, limits, options)).tier;
+}
+
+/** An organization's plan tier plus the facts the free-compute bounds need. */
+export type SandboxPlanStanding = {
+  tier: string;
+  /** Bought credit (a top-up) or ever had a paid subscription. Never
+   * restricted or suspended. */
+  paidHistory: boolean;
+  /** Its own promotion decision is held or denied while enforcement is on. */
+  ownDecision: "held" | "denied" | null;
+  /** Whether that decision follows the person into the other organizations
+   * they own or administer. A detector hold on an additional organization
+   * (the rapid or linked rule, or a signup rule) holds only that
+   * organization; a denial or any reviewer's decision follows the person. */
+  ownDecisionFollowsPerson: boolean;
+  /** Restricted because its own decision is denied (not only held and not
+   * only linked): the organization is suspended. See
+   * resolveSandboxSuspension. */
+  suspended: boolean;
+  /** When the organization was created (null when unknown); the fleet limits
+   * bound a young unpaid organization's running boxes. */
+  organizationCreatedAt: Date | null;
+};
+
+/** resolveSandboxPlanTier with the facts behind it. `linkedRestricted`
+ * restricts a Free or plan-less organization with no paid history because the
+ * acting person owns or administers another restricted organization. */
+/** Whether an organization ever bought credit is read for unpaid-tier
+ * organizations on admission paths; a purchase never un-happens, so a yes is
+ * kept for the process's life (bounded) and a no for a minute. */
+const ORGANIZATION_PURCHASED_CREDIT_NEGATIVE_TTL_MS = 60_000;
+const ORGANIZATION_PURCHASED_CREDIT_CACHE_LIMIT = 5_000;
+const organizationPurchasedCreditCache = new Map<string, { at: number; value: Promise<boolean> }>();
+
+/** Forget cached purchase facts (tests). */
+export function resetOrganizationPurchasedCreditCache(): void {
+  organizationPurchasedCreditCache.clear();
+}
+
+/** Any positive credit top-up (a purchase, never a grant) in the ledger. Needs
+ * the organization's RLS context. */
+async function organizationPurchasedCredit(tx: Database, accountId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = organizationPurchasedCreditCache.get(accountId);
+  if (cached) {
+    const value = await cached.value.catch(() => null);
+    if (
+      value === true ||
+      (value === false && now - cached.at < ORGANIZATION_PURCHASED_CREDIT_NEGATIVE_TTL_MS)
+    ) {
+      return value;
+    }
+  }
+  if (organizationPurchasedCreditCache.size >= ORGANIZATION_PURCHASED_CREDIT_CACHE_LIMIT) {
+    organizationPurchasedCreditCache.clear();
+  }
+  const value = rawRows<{ purchased: boolean }>(
+    tx,
+    sql`select exists (select 1 from credit_ledger_entries entry
+      where entry.account_id = ${accountId}::uuid
+        and entry.type = 'credit_topup'
+        and entry.amount_micros > 0) as purchased`,
+  ).then((rows) => rows[0]?.purchased === true);
+  organizationPurchasedCreditCache.set(accountId, { at: now, value });
+  value.catch(() => organizationPurchasedCreditCache.delete(accountId));
+  return await value;
+}
+
+export async function resolveSandboxPlanStanding(
+  tx: Database,
+  accountId: string,
+  limits?: SandboxPlanLimits,
+  options: { linkedRestricted?: boolean } = {},
+): Promise<SandboxPlanStanding> {
+  const newTierAgeMs = limits
+    ? (sandboxPlanLimitFor(limits, SANDBOX_NEW_PLAN_TIER).organizationsYoungerThanMs ?? 0)
+    : 0;
+  const [row] = await rawRows<{
+    plan_key: string | null;
+    status: string | null;
+    decision: string | null;
+    decision_actor: string | null;
+    additional_organization: boolean | null;
+    enforcement: boolean | null;
+    hosted_account: boolean | null;
+    young: boolean | null;
+    stripe_subscription: boolean | null;
+    created_at: Date | string | null;
+  }>(
+    tx,
+    sql`select plan.plan_key, plan.status, decision.decision, decision.actor as decision_actor,
+        exists (select 1 from managed_accounts account
+          where account.id = organization.account_id
+            and account.external_source = 'opengeni:additional-organization') as additional_organization,
+        (select account.created_at from managed_accounts account
+          where account.id = organization.account_id) as created_at,
+        (select enforcement.enabled from promotion_enforcement enforcement
+          where enforcement.singleton) as enforcement,
+        (${newTierAgeMs}::bigint > 0 and exists (select 1 from managed_accounts account
+          where account.id = organization.account_id
+            and account.created_at > now() - (${newTierAgeMs}::bigint * interval '1 millisecond')
+        )) as young,
+        exists (select 1 from managed_accounts account
+          where account.id = organization.account_id
+            and account.external_source is not null
+            and account.external_source not in (${sql.join(
+              SELF_SERVE_ACCOUNT_SOURCES.map((source) => sql`${source}`),
+              sql`, `,
+            )})) as hosted_account,
+        plan.stripe_subscription_id is not null as stripe_subscription
+      from (select ${accountId}::uuid as account_id) organization
+      left join organization_plans plan on plan.account_id = organization.account_id
+      left join promotion_decisions decision on decision.account_id = organization.account_id`,
+  );
+  const organizationCreatedAt = row?.created_at == null ? null : new Date(row.created_at);
+  if (row?.hosted_account === true) {
+    return {
+      tier: SANDBOX_EMBEDDED_PLAN_TIER,
+      paidHistory: false,
+      ownDecision: null,
+      ownDecisionFollowsPerson: false,
+      suspended: false,
+      organizationCreatedAt,
+    };
+  }
+  const planKey = row?.plan_key ?? null;
+  let tier: string;
+  if (planKey === null) tier = "none";
+  else if (planKey === "free" || planKey === "enterprise") tier = planKey;
+  else if (["active", "trialing", "past_due"].includes(row?.status ?? "")) tier = planKey;
+  else tier = "free";
+  // Paid history matters only for an unpaid tier; a paid, Enterprise or
+  // host-provisioned organization never reads the ledger here.
+  const paidHistory =
+    row?.stripe_subscription === true ||
+    ((tier === "free" || tier === "none") && (await organizationPurchasedCredit(tx, accountId)));
+  const ownDecision =
+    row?.enforcement === true && (row?.decision === "held" || row?.decision === "denied")
+      ? row.decision
+      : null;
+  const ownDecisionFollowsPerson =
+    ownDecision !== null &&
+    !(
+      ownDecision === "held" &&
+      row?.decision_actor === "service:promotion-detector" &&
+      row?.additional_organization === true
+    );
+  // Restricted only without paid history: a person who bought credit or paid
+  // for a plan is never cut off by a review decision.
+  if (
+    (tier === "free" || tier === "none") &&
+    !paidHistory &&
+    (ownDecision !== null || options.linkedRestricted === true)
+  ) {
+    return {
+      tier: "restricted",
+      paidHistory,
+      ownDecision,
+      ownDecisionFollowsPerson,
+      suspended: ownDecision === "denied",
+      organizationCreatedAt,
+    };
+  }
+  if (tier === "free" && row?.young === true) {
+    return {
+      tier: SANDBOX_NEW_PLAN_TIER,
+      paidHistory,
+      ownDecision,
+      ownDecisionFollowsPerson,
+      suspended: false,
+      organizationCreatedAt,
+    };
+  }
+  return {
+    tier,
+    paidHistory,
+    ownDecision,
+    ownDecisionFollowsPerson,
+    suspended: false,
+    organizationCreatedAt,
+  };
+}
+
+export function sandboxPlanLimitFor(limits: SandboxPlanLimits, tier: string): SandboxPlanLimit {
+  return Object.hasOwn(limits, tier) ? (limits[tier] ?? {}) : {};
+}
+
+/** resolveSandboxPlanTier for maintenance callers, in the RLS context of one
+ * of the organization's workspaces. */
+export async function resolveSandboxPlanTierInWorkspace(
+  db: Database,
+  input: { accountId: string; workspaceId: string; limits?: SandboxPlanLimits },
+): Promise<string> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => await resolveSandboxPlanTier(scopedDb, input.accountId, input.limits),
+  );
+}
+
+/** resolveSandboxPlanStanding for maintenance callers, in the RLS context of
+ * one of the organization's workspaces. */
+export async function resolveSandboxPlanStandingInWorkspace(
+  db: Database,
+  input: { accountId: string; workspaceId: string; limits?: SandboxPlanLimits },
+): Promise<SandboxPlanStanding> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => await resolveSandboxPlanStanding(scopedDb, input.accountId, input.limits),
+  );
+}
+
+type OrganizationWarmSandboxCounts = {
+  viewerOnlyBoxes: number;
+  subjectViewerOnlyBoxes: number;
+  runningBoxes: number;
+};
+
+/** 1475 created the definer withheld; 1479 grants it and readiness requires
+ * it. */
+async function organizationWarmSandboxCounts(
+  tx: Database,
+  input: { accountId: string; subjectId: string | null; excludeLeaseId: string | null },
+): Promise<OrganizationWarmSandboxCounts> {
+  const [row] = await rawRows<{
+    viewer_only_boxes: number;
+    subject_viewer_only_boxes: number;
+    running_boxes: number;
+  }>(
+    tx,
+    sql`select viewer_only_boxes, subject_viewer_only_boxes, running_boxes
+      from opengeni_private.organization_warm_sandbox_counts_v1(
+        ${input.accountId}::uuid, ${input.subjectId}::text, ${input.excludeLeaseId}::uuid)`,
+  );
+  return {
+    viewerOnlyBoxes: Number(row?.viewer_only_boxes ?? 0),
+    subjectViewerOnlyBoxes: Number(row?.subject_viewer_only_boxes ?? 0),
+    runningBoxes: Number(row?.running_boxes ?? 0),
+  };
+}
+
+/**
+ * Serialize sandbox-limit counts for one organization. Taken last in an
+ * admission, after the lease's own locks; its holder then waits only for its
+ * own lease row, so no admission can wait on a lock this one holds.
+ */
+async function enforceSandboxFleetLimits(
+  tx: Database,
+  input: {
+    fleet: SandboxFleetAdmission;
+    leaseId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    onFallback: SandboxComputeStandingFallback | undefined;
+  },
+): Promise<void> {
+  const { fleet, workspaceId, sandboxGroupId } = input;
+  const refuse = (reason: "fleet_busy" | "fleet_daily_budget", limit: number): never => {
+    throw new SandboxOrganizationBoxLimitError(workspaceId, sandboxGroupId, limit, reason);
+  };
+  const dailyBudget = fleet.limits.unpaidBoxSecondsPerDay;
+  if (dailyBudget !== undefined) {
+    if (fleet.boxSecondsFailed) refuse("fleet_busy", 0);
+    if (fleet.boxSecondsToday !== null && fleet.boxSecondsToday >= dailyBudget) {
+      refuse("fleet_daily_budget", dailyBudget);
+    }
+  }
+  if (fleet.limits.pressureEngageWarmBoxes !== undefined && fleet.pressure.failed) {
+    refuse("fleet_busy", 0);
+  }
+  const pressureCap =
+    fleet.pressure.engaged && fleet.limits.pressureUnpaidRunningBoxes !== undefined
+      ? fleet.limits.pressureUnpaidRunningBoxes
+      : undefined;
+  const caps = [fleet.limits.unpaidRunningBoxes, pressureCap].filter(
+    (cap): cap is number => cap !== undefined,
+  );
+  if (caps.length === 0) return;
+  const cap = Math.min(...caps);
+  // Under pressure with no new unpaid box allowed, nothing needs counting.
+  if (cap === 0) refuse("fleet_busy", 0);
+  let counts: SandboxUnpaidFleetCounts | null;
+  try {
+    // Not granted yet (1486 withholds it): the running cap waits for its
+    // grant, and no admission takes the fleet lock for nothing.
+    if (!(await sandboxUnpaidFleetAvailable(tx))) return;
+    await lockSandboxUnpaidFleet(tx);
+    counts = await readSandboxUnpaidFleet(tx, {
+      excludeLeaseId: input.leaseId,
+      withBoxSeconds: false,
+    });
+  } catch (error) {
+    reportSandboxComputeStandingFallback(input.onFallback, error, "fleet");
+    return refuse("fleet_busy", cap);
+  }
+  if (counts === null) return;
+  if (counts.runningBoxes >= cap) refuse("fleet_busy", cap);
+}
+
+async function lockOrganizationSandboxLimit(tx: Database, accountId: string): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(
+      ${`sandbox-organization-box-limit:${accountId}`}, 0
+    ))`,
+  );
 }
 
 export class SandboxPaidComputeAdmissionError extends Error {
@@ -49450,7 +52125,7 @@ function warmBillingSnapshot(
  */
 async function sandboxWarmAdmissionAttribution(
   tx: Database,
-  input: AcquireLeaseInput,
+  input: AcquireLeaseAdmissionInput,
 ): Promise<CreditDebitAttribution> {
   if (input.kind === "turn" && input.holderId.startsWith("turn-attempt:")) {
     const attemptId = input.holderId.slice("turn-attempt:".length);
@@ -50380,6 +53055,66 @@ function archiveOnlyResumeState(
   };
 }
 
+/** The cold envelope of a WARMING lease whose creator died before any provider
+ * instance was recorded. The global reaper's SQL routine
+ * opengeni_private.warming_reset_resume_state_v2 implements the same rules;
+ * keep the two identical. The selected archive (inline or object reference)
+ * and every recovery marker survive. A lease that recorded a published archive
+ * generation but lost its archive pointer fails closed as unrecoverable, so the
+ * next turn is blocked visibly instead of starting on an empty workspace. Only
+ * a lease that never had an archive or recovery state resets to null. */
+function warmingResetResumeState(row: LeaseRow, resetAt: string): Record<string, unknown> | null {
+  const current = recoveryStateFromLeaseRow(row);
+  const hasArchive = current.archive.status !== "none";
+  if (
+    !hasArchive &&
+    // An authorized empty-workspace continuation keeps its decision (and its
+    // blocked lost-workspace truth) when no archive exists.
+    pendingFreshWorkspaceRecovery(row.resume_state) === null &&
+    providerLossRecord(row.resume_state) === null &&
+    row.archive_generation === null
+  ) {
+    return null;
+  }
+  const restoreStatus: SandboxRestoreStatus = hasCompleteWorkspaceArchive(row)
+    ? "pending"
+    : hasArchive
+      ? "degraded"
+      : "unrecoverable";
+  return archiveOnlyResumeState(row, {
+    provider: { status: "not_created", instanceId: null, observedAt: resetAt },
+    archive: current.archive,
+    restore: {
+      status: restoreStatus,
+      rematerializationId: null,
+      selectedRevision: current.archive.current?.revision ?? null,
+      startedAt: null,
+      completedAt: resetAt,
+      ...(restoreStatus === "degraded"
+        ? {
+            failureCode:
+              current.archive.status === "available"
+                ? "archive_generation_mismatch"
+                : "archive_unverified",
+            retryable: false,
+          }
+        : restoreStatus === "unrecoverable"
+          ? { failureCode: "archive_unavailable", retryable: false }
+          : {}),
+    },
+    workspace: {
+      status:
+        restoreStatus === "pending"
+          ? "not_ready"
+          : restoreStatus === "degraded"
+            ? "degraded"
+            : "unrecoverable",
+      verifiedRevision: null,
+      verifiedAt: null,
+    },
+  });
+}
+
 function providerStateFromLeaseResumeState(row: LeaseRow): Record<string, unknown> | null {
   const resume = row.resume_state;
   if (!resume || typeof resume !== "object") return null;
@@ -50557,19 +53292,29 @@ async function upsertLeaseHolder(
   viewerAuthority: {
     subjectId: string | null;
     authorityEpoch: number | null;
+    /** Viewer holders only: the attaching page's reported interaction age. */
+    interactionAgeMs?: number | null;
   } = {
     subjectId: null,
     authorityEpoch: null,
   },
 ): Promise<void> {
+  const interactionAgeMs =
+    kind === "viewer" ? normalizeViewerInteractionAgeMs(viewerAuthority.interactionAgeMs) : null;
+  const lastInteractionAt =
+    interactionAgeMs === null
+      ? sql`null::timestamptz`
+      : sql`now() - (${String(interactionAgeMs)} || ' milliseconds')::interval`;
   await tx.execute(sql`
     insert into sandbox_lease_holders
       (account_id, workspace_id, lease_id, kind, holder_id, subject_id,
-       viewer_subject_id, viewer_authority_epoch, last_heartbeat_at)
+       viewer_subject_id, viewer_authority_epoch, last_heartbeat_at, last_interaction_at)
     values (${accountId}, ${workspaceId}, ${leaseId}, ${kind}, ${holderId}, ${subjectId},
-      ${viewerAuthority.subjectId}, ${viewerAuthority.authorityEpoch}, now())
+      ${viewerAuthority.subjectId}, ${viewerAuthority.authorityEpoch}, now(), ${lastInteractionAt})
     on conflict (lease_id, kind, holder_id)
       do update set last_heartbeat_at = now(),
+        last_interaction_at = greatest(
+          sandbox_lease_holders.last_interaction_at, excluded.last_interaction_at),
         viewer_subject_id = coalesce(excluded.viewer_subject_id,
           sandbox_lease_holders.viewer_subject_id),
         -- The recorded (subject, epoch) pair stays coherent. Same subject (or
@@ -50615,7 +53360,9 @@ async function lockSandboxLeaseAdmission(
 // The single most load-bearing function: the sole double-spawn guard.
 async function acquireLeaseOnce(
   db: Database,
-  input: AcquireLeaseInput,
+  input: AcquireLeaseAdmissionInput,
+  standing: SandboxComputeStanding | null = null,
+  fleet: SandboxFleetAdmission | null = null,
 ): Promise<AcquireLeaseResult> {
   if (input.kind === "process") {
     throw new Error("Process lease holders are created only by atomic retained-process promotion");
@@ -50807,6 +53554,390 @@ async function acquireLeaseOnce(
           }
         }
 
+        // A viewer alone can start a box and keep it warm for as long as it
+        // heartbeats, with no task and no model spend. Bound how many such
+        // boxes one workspace, one organization and one member keep warm.
+        // Joining a box that a turn, another viewer, a live process or a
+        // Browser/ComputerSession already keeps warm adds no compute and is
+        // always admitted, as is replaying this exact holder. A
+        // host-provisioned (`embedded`) or `enterprise` organization is
+        // outside the per-workspace limit as well as the plan limits its tier
+        // does not set.
+        // The standing read before this transaction carries the tier (and any
+        // linked restriction); without one (no plan limits, or its read
+        // failed) the tier is read here.
+        const planTier =
+          standing !== null
+            ? standing.tier
+            : input.sandboxPlanLimits || (input.viewerOnlyBoxLimit ?? 0) > 0
+              ? await resolveSandboxPlanTier(tx, accountId, input.sandboxPlanLimits)
+              : null;
+        const viewerOnlyBoxLimit =
+          planTier !== null && sandboxPlanTierExemptFromViewerOnlyBounds(planTier)
+            ? 0
+            : (input.viewerOnlyBoxLimit ?? 0);
+        // An unpaid-tier organization that bought credit or paid for a plan
+        // is a paying customer: none of the unpaid-only bounds apply.
+        const tierLimit =
+          input.sandboxPlanLimits && planTier !== null
+            ? sandboxPlanLimitFor(input.sandboxPlanLimits, planTier)
+            : {};
+        const planLimit = standing?.paidHistory ? paidSandboxPlanLimit(tierLimit) : tierLimit;
+        // Free-compute bounds shared by every holder kind (docs/deployment.md,
+        // "Free compute bounds"). A closed tier (running limit 0) or a spent
+        // daily box-time budget refuses every holder, including a join, a
+        // re-arm or a replayed holder, of a box no turn keeps warm. A warm box
+        // a turn holds admits everything that turn and its people use (the
+        // agent's own requests, its Browser/ComputerSessions, someone
+        // watching), so an in-flight turn finishes; the reaper drains only
+        // boxes no turn holds. Any other turn fails with a clear message
+        // instead of waiting for a slot that will not come. A Connected
+        // Machine never counts.
+        // The card trial: until the tier's cardTrialBoxSeconds are used, an
+        // agent turn of an organization that still needs a card may start a
+        // box, one at a time (checked with the running-box limits below). Every
+        // other holder kind still needs the card, and every bound after the
+        // card still applies.
+        const cardTrialTurn =
+          backend !== "selfhosted" &&
+          kind === "turn" &&
+          standing?.cardRequired === true &&
+          standing.cardTrial === true;
+        if (backend !== "selfhosted") {
+          const refusal: SandboxOrganizationBoxLimitReason | null =
+            planLimit.runningBoxesPerOrganization === 0
+              ? "closed"
+              : standing?.cardRequired === true &&
+                  !cardTrialTurn &&
+                  // Once the card trial is used, joining its box needs the
+                  // card too, unless a turn still holds it (below).
+                  (standing.cardTrialSpent === true ||
+                    (row.liveness !== "warm" && row.liveness !== "warming"))
+                ? "card_required"
+                : standing !== null &&
+                    standing.bounded &&
+                    sandboxDailyBoxTimeSpent(planLimit, standing)
+                  ? "daily_budget"
+                  : sandboxYoungBoxTimeSpent(fleet)
+                    ? "young_box_time"
+                    : kind !== "turn" &&
+                        row.liveness !== "warm" &&
+                        row.liveness !== "warming" &&
+                        sandboxYoungTurnlessTimeSpent(fleet)
+                      ? "young_turnless"
+                      : null;
+          const turnHeldWarm = row.liveness === "warm" && Number(row.turn_holders) > 0;
+          if (refusal !== null && !turnHeldWarm) {
+            const inFlightTurn =
+              kind === "turn" &&
+              Boolean(
+                (
+                  await tx.execute<{ held: boolean }>(sql`
+                    select exists (select 1 from sandbox_lease_holders
+                      where lease_id = ${row.id} and kind = 'turn'
+                        and holder_id = ${holderId}) as held
+                  `)
+                )[0]?.held,
+              );
+            if (!inFlightTurn) {
+              throw new SandboxOrganizationBoxLimitError(
+                workspaceId,
+                sandboxGroupId,
+                refusal === "closed" || refusal === "card_required"
+                  ? 0
+                  : refusal === "young_box_time"
+                    ? (fleet?.limits.youngOrganizationBoxSeconds ?? 0)
+                    : refusal === "young_turnless"
+                      ? (fleet?.limits.youngTurnlessBoxSeconds ?? 0)
+                      : sandboxDailyBoxTimeLimitSeconds(planLimit, standing),
+                refusal,
+                refusal === "young_box_time" ? (fleet?.youngUntil ?? undefined) : undefined,
+              );
+            }
+          }
+        }
+        // The running-box limits bound how many boxes run at once. A new box
+        // counts against the organization's running-box limit for its plan.
+        // The acting person's limited organizations share a second budget
+        // (runningBoxesPerPerson); their other organizations' boxes were
+        // counted before this transaction.
+        // A young unpaid organization runs fewer boxes (fleet limits).
+        // It counts boxes a turn or a person's own work keeps warm, not
+        // boxes only viewers keep warm (the viewer-only limits bound those),
+        // so an open desktop does not park the organization's next chat.
+        // Every unpaid organization together (fleet limits): a new box past
+        // the fleet's box time, its running cap, or while the fleet is
+        // under pressure is refused for every holder kind; a turn fails with
+        // the reason rather than waiting. Reads that fail refuse (fail
+        // closed) for unpaid boxes only.
+        // Attaching to, or re-arming, a box that already runs adds none and
+        // is not checked. A sleeping compute box is not counted as running
+        // (migration 1574), so waking one is checked like a new box
+        // (wakesSleepingComputeBox).
+        // At a limit a turn parks (organization_sandbox_capacity) and every
+        // other holder is refused.
+        const admitRunningBox = async () => {
+          const youngLimit =
+            backend !== "selfhosted" &&
+            kind !== "viewer" &&
+            fleet !== null &&
+            fleet.young &&
+            fleet.limits.youngOrganizationRunningBoxes !== undefined
+              ? fleet.limits.youngOrganizationRunningBoxes
+              : undefined;
+          const runningBoxLimit =
+            backend === "selfhosted" ? undefined : planLimit.runningBoxesPerOrganization;
+          const personBoxLimit =
+            backend === "selfhosted" || standing === null || !standing.bounded
+              ? undefined
+              : planLimit.runningBoxesPerPerson;
+          if (
+            runningBoxLimit !== undefined ||
+            personBoxLimit !== undefined ||
+            youngLimit !== undefined ||
+            cardTrialTurn
+          ) {
+            await lockOrganizationSandboxLimit(tx, accountId);
+            const counts =
+              !cardTrialTurn && (runningBoxLimit === 0 || personBoxLimit === 0 || youngLimit === 0)
+                ? null
+                : await organizationWarmSandboxCounts(tx, {
+                    accountId,
+                    subjectId: null,
+                    excludeLeaseId: row.id,
+                  });
+            // A trial box runs alone: while another box runs, the card is
+            // asked for instead of waiting for it.
+            if (cardTrialTurn && (counts === null || counts.runningBoxes > 0)) {
+              throw new SandboxOrganizationBoxLimitError(
+                workspaceId,
+                sandboxGroupId,
+                0,
+                "card_required",
+              );
+            }
+            const organizationFull =
+              runningBoxLimit !== undefined &&
+              (runningBoxLimit === 0 ||
+                (counts !== null && counts.runningBoxes >= runningBoxLimit));
+            const youngFull =
+              !organizationFull &&
+              youngLimit !== undefined &&
+              (youngLimit === 0 ||
+                (counts !== null && counts.runningBoxes - counts.viewerOnlyBoxes >= youngLimit));
+            const personFull =
+              !organizationFull &&
+              !youngFull &&
+              personBoxLimit !== undefined &&
+              (personBoxLimit === 0 ||
+                (counts !== null &&
+                  (standing?.personOwnsOrganization ? counts.runningBoxes : 0) +
+                    (standing?.personOtherRunningBoxes ?? 0) >=
+                    personBoxLimit));
+            if (organizationFull || youngFull || personFull) {
+              const limit = organizationFull
+                ? (runningBoxLimit ?? 0)
+                : youngFull
+                  ? (youngLimit ?? 0)
+                  : (personBoxLimit ?? 0);
+              if (kind !== "turn") {
+                throw new SandboxOrganizationBoxLimitError(
+                  workspaceId,
+                  sandboxGroupId,
+                  limit,
+                  organizationFull ? "running" : youngFull ? "young_running" : "person_running",
+                );
+              }
+              return {
+                role: "fenced" as const,
+                reason: "organization_sandbox_capacity" as const,
+                lease: mapLeaseRow(row),
+                organizationBoxLimit: limit,
+              };
+            }
+          }
+          if (backend !== "selfhosted" && sandboxFleetBounded(standing) && fleet !== null) {
+            await enforceSandboxFleetLimits(tx, {
+              fleet,
+              leaseId: row.id,
+              workspaceId,
+              sandboxGroupId,
+              onFallback: input.onComputeStandingFallback,
+            });
+          }
+          return null;
+        };
+        // A compute box sleeps instead of draining when idle, and its lease
+        // stays warm (or draining, until its group ends). Waking it with no
+        // turn on it adds a running box. Replaying a holder it already has
+        // does not wake it any more than it already is.
+        // A turn's wake counts at once (its turn holder, migration 1574); a
+        // woken box no turn holds counts once the gateway records it awake.
+        const wakesSleepingComputeBox = async () =>
+          backend !== "selfhosted" &&
+          row.backend === "compute" &&
+          row.compute_asleep_since != null &&
+          Number(row.turn_holders) === 0 &&
+          !(
+            (
+              await tx.execute<{ held: boolean }>(sql`
+                select exists (select 1 from sandbox_lease_holders
+                  where lease_id = ${row.id} and kind = ${kind}
+                    and holder_id = ${holderId}) as held
+              `)
+            )[0]?.held ?? false
+          );
+        const organizationViewerLimit = planLimit.viewerOnlyBoxesPerOrganization;
+        const memberViewerLimit = input.viewerSubjectId
+          ? planLimit.viewerOnlyBoxesPerMember
+          : undefined;
+        if (
+          kind === "viewer" &&
+          Number(row.turn_holders) === 0 &&
+          (viewerOnlyBoxLimit > 0 ||
+            organizationViewerLimit !== undefined ||
+            memberViewerLimit !== undefined)
+        ) {
+          const current = await tx.execute<{ held: boolean; joins_live_box: boolean }>(sql`
+            select
+              exists (select 1 from sandbox_lease_holders
+                where lease_id = ${row.id} and kind = 'viewer' and holder_id = ${holderId}) as held,
+              (${liveness}::text in ('warming', 'warm') and exists (select 1 from sandbox_lease_holders
+                where lease_id = ${row.id}
+                  and kind in ('viewer', 'process', 'interaction'))) as joins_live_box
+          `);
+          if (!current[0]?.held && !current[0]?.joins_live_box) {
+            // Two viewers on different groups each hold only their own group
+            // lock. The organization key serializes their counts so every
+            // limit is exact.
+            await lockOrganizationSandboxLimit(tx, accountId);
+            if (organizationViewerLimit === 0 || memberViewerLimit === 0) {
+              throw new SandboxViewerBoxLimitError(
+                workspaceId,
+                sandboxGroupId,
+                0,
+                organizationViewerLimit === 0 ? "organization" : "member",
+              );
+            }
+            if (viewerOnlyBoxLimit > 0) {
+              const others = await tx.execute<{ n: number }>(sql`
+                select count(*)::int as n from sandbox_leases other
+                where other.workspace_id = ${workspaceId}
+                  and other.id <> ${row.id}
+                  and other.liveness in ('warming', 'warm')
+                  and other.turn_holders = 0
+                  -- A sleeping compute box runs nothing (migration 1574).
+                  and not (other.backend = 'compute' and other.compute_asleep_since is not null)
+                  and exists (select 1 from sandbox_lease_holders h
+                    where h.lease_id = other.id and h.kind = 'viewer')
+              `);
+              if (Number(others[0]?.n ?? 0) >= viewerOnlyBoxLimit) {
+                throw new SandboxViewerBoxLimitError(
+                  workspaceId,
+                  sandboxGroupId,
+                  viewerOnlyBoxLimit,
+                );
+              }
+            }
+            if (organizationViewerLimit !== undefined || memberViewerLimit !== undefined) {
+              const counts = await organizationWarmSandboxCounts(tx, {
+                accountId,
+                subjectId: input.viewerSubjectId ?? null,
+                excludeLeaseId: row.id,
+              });
+              if (
+                organizationViewerLimit !== undefined &&
+                counts.viewerOnlyBoxes >= organizationViewerLimit
+              ) {
+                throw new SandboxViewerBoxLimitError(
+                  workspaceId,
+                  sandboxGroupId,
+                  organizationViewerLimit,
+                  "organization",
+                );
+              }
+              if (
+                memberViewerLimit !== undefined &&
+                counts.subjectViewerOnlyBoxes >= memberViewerLimit
+              ) {
+                throw new SandboxViewerBoxLimitError(
+                  workspaceId,
+                  sandboxGroupId,
+                  memberViewerLimit,
+                  "member",
+                );
+              }
+            }
+          }
+        }
+
+        const viewerInteractionAgeMs =
+          kind === "viewer" ? normalizeViewerInteractionAgeMs(input.viewerInteractionAgeMs) : null;
+
+        // Viewer-only idle drain: the reaper released this box's viewers
+        // because nobody used the page. For one more idle window, an attach
+        // that reports no interaction since then (an unattended page or an
+        // older client re-attaching on its own) must not warm it again and
+        // reset the idle clock. A person who interacts, a turn in the session,
+        // a box someone else already holds, or any attach after that window
+        // (a person returning on an older client) admits it as usual.
+        const viewerIdleDrainedAt = (row as { viewer_idle_drained_at?: Date | string | null })
+          .viewer_idle_drained_at;
+        if (
+          kind === "viewer" &&
+          (input.viewerIdleReattachRefusalMs ?? 0) > 0 &&
+          viewerIdleDrainedAt !== null &&
+          viewerIdleDrainedAt !== undefined &&
+          Number(row.turn_holders) === 0
+        ) {
+          const idleRows = await tx.execute<{ refuse: boolean }>(sql`
+            select (
+              ${viewerIdleDrainedAt}::timestamptz > now() - (${String(
+                Math.floor(input.viewerIdleReattachRefusalMs ?? 0),
+              )} || ' milliseconds')::interval
+              and not exists (
+                select 1 from sandbox_lease_holders holder where holder.lease_id = ${row.id}
+              )
+              and ${
+                viewerInteractionAgeMs === null
+                  ? sql`true`
+                  : sql`now() - (${String(viewerInteractionAgeMs)} || ' milliseconds')::interval
+                      <= ${viewerIdleDrainedAt}::timestamptz`
+              }
+              and not exists (
+                select 1 from sessions chat
+                where chat.workspace_id = ${workspaceId}
+                  and chat.sandbox_group_id = ${sandboxGroupId}
+                  and (
+                    chat.status in (${sql.raw(
+                      VIEWER_ONLY_OPEN_SESSION_STATUSES.map((status) => `'${status}'`).join(", "),
+                    )})
+                    or exists (
+                      select 1 from session_turns turn
+                      where turn.workspace_id = chat.workspace_id
+                        and turn.session_id = chat.id
+                        and (
+                          turn.created_at > ${viewerIdleDrainedAt}::timestamptz
+                          or turn.finished_at > ${viewerIdleDrainedAt}::timestamptz
+                        )
+                    )
+                  )
+              )
+            ) as refuse
+          `);
+          if (idleRows[0]?.refuse === true) {
+            throw new SandboxViewerAdmissionBlockedError(
+              workspaceId,
+              sandboxGroupId,
+              "viewer_idle",
+            );
+          }
+          // Admitted: the session is in use again; the marker has done its job.
+          await tx.execute(sql`
+            update sandbox_leases set viewer_idle_drained_at = null where id = ${row.id}
+          `);
+        }
+
         // Provider-native capture may temporarily pause the box. Do not attach
         // another holder while that operation owns the exact lease: the caller
         // retries after the claim clears, before it can reach the provider.
@@ -50925,6 +54056,10 @@ async function acquireLeaseOnce(
         // The row lock serializes this holder insertion against the reaper claim:
         // whichever wins first owns the next state without an availability gap.
         if (liveness === "draining") {
+          if (await wakesSleepingComputeBox()) {
+            const capacity = await admitRunningBox();
+            if (capacity !== null) return capacity;
+          }
           // Capture may have failed after an earlier stop attempt recorded a
           // cutoff. The box is wanted again: a provider that was never stopped
           // keeps running, and a Docker container stopped for a capture is
@@ -50963,6 +54098,7 @@ async function acquireLeaseOnce(
           await upsertLeaseHolder(tx, row.id, accountId, workspaceId, kind, holderId, subjectId, {
             subjectId: input.viewerSubjectId ?? null,
             authorityEpoch: input.viewerAuthorityEpoch ?? null,
+            interactionAgeMs: viewerInteractionAgeMs,
           });
           const updated = await recomputeAndStampLease(tx, row.id, input.leaseTtlMs, "warm");
           return { role: "rearmed" as const, lease: mapLeaseRow(updated) };
@@ -51001,10 +54137,15 @@ async function acquireLeaseOnce(
               lease: mapLeaseRow(row),
             };
           }
+          // A new box counts against the running-box limits (admitRunningBox).
+          const capacity = await admitRunningBox();
+          if (capacity !== null) return capacity;
+          const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
           const casRows = await tx.execute<{ id: string }>(sql`
           update sandbox_leases set
             liveness = 'warming',
             backend = ${backend},
+            compute_unpaid = ${unpaidBox},
             ${
               input.warmBilling
                 ? sql`resume_state = coalesce(resume_state, '{}'::jsonb) ||
@@ -51026,6 +54167,7 @@ async function acquireLeaseOnce(
           await upsertLeaseHolder(tx, row.id, accountId, workspaceId, kind, holderId, subjectId, {
             subjectId: input.viewerSubjectId ?? null,
             authorityEpoch: input.viewerAuthorityEpoch ?? null,
+            interactionAgeMs: viewerInteractionAgeMs,
           });
           const updated = await recomputeAndStampLease(tx, row.id, warmingLeaseTtlMs, null);
           // casRows.length === 0 cannot happen under the held row lock (defensive):
@@ -51033,6 +54175,8 @@ async function acquireLeaseOnce(
           const role = casRows.length === 0 ? ("attached" as const) : ("spawner" as const);
           return {
             role,
+            ...(planTier !== null ? { sandboxPlanTier: planTier } : {}),
+            ...(standing?.paidHistory ? { sandboxPaidHistory: true } : {}),
             lease: {
               ...mapLeaseRow(updated),
               historicalRecoveryAuthorized:
@@ -51060,6 +54204,13 @@ async function acquireLeaseOnce(
           };
         }
 
+        // A sleeping compute box is not a running box: waking it is admitted
+        // like a new one. A warming box is never asleep.
+        if (liveness === "warm" && (await wakesSleepingComputeBox())) {
+          const capacity = await admitRunningBox();
+          if (capacity !== null) return capacity;
+        }
+
         // -- warm / warming: attach (A2 / A1). refcount++ ONLY; never touch
         // liveness. The spawner exclusively owns warming->warm.
         // TTL: a WARMING attach must keep the warming budget — re-stamping the
@@ -51070,6 +54221,7 @@ async function acquireLeaseOnce(
         await upsertLeaseHolder(tx, row.id, accountId, workspaceId, kind, holderId, subjectId, {
           subjectId: input.viewerSubjectId ?? null,
           authorityEpoch: input.viewerAuthorityEpoch ?? null,
+          interactionAgeMs: viewerInteractionAgeMs,
         });
         const attachTtlMs = liveness === "warming" ? warmingLeaseTtlMs : input.leaseTtlMs;
         const updated = await recomputeAndStampLease(tx, row.id, attachTtlMs, null);
@@ -51107,10 +54259,223 @@ function waitForSandboxTransition(
   });
 }
 
+/**
+ * A request or Browser/ComputerSession admitted to a box is use of it: move
+ * the box's process and Browser/ComputerSession holders' activity forward, so
+ * the compute-bounds idle drain (listNoTurnWarmLeases) sees a terminal being
+ * typed into or a browser being driven as activity, not only when its process
+ * started. Holder rows only, never the lease row, so it takes no lock an
+ * admission waits on. Best-effort.
+ */
+async function stampSandboxCommandHolderActivity(
+  db: Database,
+  input: Pick<AcquireLeaseInput, "accountId" | "workspaceId" | "sandboxGroupId">,
+): Promise<void> {
+  await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      await scopedDb.execute(sql`
+        update sandbox_lease_holders holder set last_interaction_at = now()
+        from sandbox_leases lease
+        where lease.workspace_id = ${input.workspaceId}
+          and lease.sandbox_group_id = ${input.sandboxGroupId}
+          and holder.lease_id = lease.id
+          and holder.kind in ('process', 'interaction')
+          and (holder.last_interaction_at is null
+            or holder.last_interaction_at < now() - interval '30 seconds')
+      `);
+    },
+  );
+}
+
+/** What the fleet limits need for one admission of an unpaid organization,
+ * read before the admission transaction. */
+type SandboxFleetAdmission = {
+  limits: SandboxFleetLimits;
+  pressure: SandboxFleetPressure;
+  /** Today's unpaid box time; null when not readable yet (definer withheld). */
+  boxSecondsToday: number | null;
+  /** The box-time read failed: fail closed for this unpaid organization. */
+  boxSecondsFailed: boolean;
+  /** The organization is younger than `youngOrganizationAgeMs`. */
+  young: boolean;
+  /** When a young organization stops being young (its first-day bounds lift). */
+  youngUntil: Date | null;
+  /** A young organization's metered box seconds since it was created; null
+   * when unbounded or unreadable (fails open, like its other own bounds). */
+  youngBoxSeconds: number | null;
+  /** A young organization that never started a turn (read only for a holder
+   * other than a turn; false when unread or unreadable, failing open). */
+  turnless: boolean;
+};
+
+function sandboxYoungBoxTimeSpent(fleet: SandboxFleetAdmission | null): boolean {
+  return (
+    fleet !== null &&
+    fleet.young &&
+    fleet.limits.youngOrganizationBoxSeconds !== undefined &&
+    fleet.youngBoxSeconds !== null &&
+    fleet.youngBoxSeconds >= fleet.limits.youngOrganizationBoxSeconds
+  );
+}
+
+/** Whether a young organization is past the box time it gets before its
+ * first turn (`youngTurnlessBoxSeconds`). */
+function sandboxYoungTurnlessTimeSpent(fleet: SandboxFleetAdmission | null): boolean {
+  return (
+    fleet !== null &&
+    fleet.young &&
+    fleet.turnless &&
+    fleet.limits.youngTurnlessBoxSeconds !== undefined &&
+    fleet.youngBoxSeconds !== null &&
+    fleet.youngBoxSeconds >= fleet.limits.youngTurnlessBoxSeconds
+  );
+}
+
+/**
+ * Whether any turn was ever created in the organization (any workspace,
+ * shared or personal; the first 50 workspaces). Meant for young
+ * organizations, which have a few workspaces and turns.
+ */
+export async function organizationHasAnyTurn(db: Database, accountId: string): Promise<boolean> {
+  // A turn once created stays created: remember the organizations that have
+  // one, so frequent holders (terminal input, viewer heartbeats) read once.
+  if (ORGANIZATIONS_WITH_A_TURN.has(accountId)) return true;
+  const workspaces = await withRlsContext(
+    db,
+    { accountId, workspaceId: null },
+    async (scopedDb) =>
+      await rawRows<{ id: string }>(
+        scopedDb,
+        sql`select id from workspaces where account_id = ${accountId}::uuid
+          order by created_at limit 50`,
+      ),
+  );
+  for (const { id: workspaceId } of workspaces) {
+    const [row] = await withRlsContext(
+      db,
+      { accountId, workspaceId },
+      async (scopedDb) =>
+        await rawRows<{ any_turn: boolean }>(
+          scopedDb,
+          sql`select exists (select 1 from session_turns
+            where workspace_id = ${workspaceId}::uuid limit 1) as any_turn`,
+        ),
+    );
+    if (row?.any_turn) {
+      if (ORGANIZATIONS_WITH_A_TURN.size >= 10_000) ORGANIZATIONS_WITH_A_TURN.clear();
+      ORGANIZATIONS_WITH_A_TURN.add(accountId);
+      return true;
+    }
+  }
+  return false;
+}
+const ORGANIZATIONS_WITH_A_TURN = new Set<string>();
+
+/** Metered box seconds of one organization since `since`. */
+export async function organizationBoxSecondsSince(
+  db: Database,
+  accountId: string,
+  since: Date,
+): Promise<number> {
+  return await withAccountRls(db, accountId, async (tx) => {
+    const [row] = await rawRows<{ seconds: string | number | null }>(
+      tx,
+      sql`select coalesce(sum(quantity), 0)::bigint as seconds
+        from usage_events
+        where account_id = ${accountId}::uuid
+          and event_type = 'sandbox.warm_seconds'
+          and occurred_at >= ${since.toISOString()}::timestamptz`,
+    );
+    return Number(row?.seconds ?? 0);
+  });
+}
+
+/** An unpaid organization (unpaid tier, no paid history) the fleet limits
+ * apply to; paid, Enterprise and host-provisioned organizations never are. */
+function sandboxFleetBounded(standing: SandboxComputeStanding | null): boolean {
+  return standing !== null && standing.bounded;
+}
+
+async function readSandboxFleetAdmission(
+  db: Database,
+  input: AcquireLeaseAdmissionInput,
+  standing: SandboxComputeStanding | null,
+): Promise<SandboxFleetAdmission | null> {
+  const limits = input.sandboxFleetLimits;
+  if (!limits || input.backend === "selfhosted" || !sandboxFleetBounded(standing)) return null;
+  const report = (error: unknown) =>
+    reportSandboxComputeStandingFallback(input.onComputeStandingFallback, error, "fleet");
+  const pressure = await readSandboxFleetPressure(db, limits, { onReadFailure: report });
+  let boxSecondsToday: number | null = null;
+  let boxSecondsFailed = false;
+  if (limits.unpaidBoxSecondsPerDay !== undefined) {
+    try {
+      boxSecondsToday = await readSandboxUnpaidFleetBoxSecondsToday(db);
+    } catch (error) {
+      report(error);
+      boxSecondsFailed = true;
+    }
+  }
+  const createdAt = standing?.organizationCreatedAt ?? null;
+  const young =
+    limits.youngOrganizationAgeMs !== undefined &&
+    createdAt !== null &&
+    Date.now() - createdAt.getTime() < limits.youngOrganizationAgeMs;
+  let youngBoxSeconds: number | null = null;
+  const turnlessBounded = limits.youngTurnlessBoxSeconds !== undefined && input.kind !== "turn";
+  if (
+    young &&
+    createdAt !== null &&
+    (limits.youngOrganizationBoxSeconds !== undefined || turnlessBounded)
+  ) {
+    try {
+      youngBoxSeconds = await organizationBoxSecondsSince(db, input.accountId, createdAt);
+    } catch (error) {
+      reportSandboxComputeStandingFallback(input.onComputeStandingFallback, error, "organization");
+    }
+  }
+  // Only once its turnless box time is used: a turn ever started in the
+  // organization lifts the bound for good. A failed read fails open.
+  let turnless = false;
+  if (
+    young &&
+    turnlessBounded &&
+    youngBoxSeconds !== null &&
+    youngBoxSeconds >= limits.youngTurnlessBoxSeconds!
+  ) {
+    try {
+      turnless = !(await organizationHasAnyTurn(db, input.accountId));
+    } catch (error) {
+      reportSandboxComputeStandingFallback(input.onComputeStandingFallback, error, "organization");
+    }
+  }
+  const youngUntil =
+    young && createdAt !== null && limits.youngOrganizationAgeMs !== undefined
+      ? new Date(createdAt.getTime() + limits.youngOrganizationAgeMs)
+      : null;
+  return {
+    limits,
+    pressure,
+    boxSecondsToday,
+    boxSecondsFailed,
+    young,
+    youngUntil,
+    youngBoxSeconds,
+    turnless,
+  };
+}
+
 export async function acquireLease(
   db: Database,
-  input: AcquireLeaseInput,
+  request: AcquireLeaseInput,
 ): Promise<AcquireLeaseResult> {
+  const { sandboxPlanLimits: requestedPlanLimits, ...rest } = request;
+  const input: AcquireLeaseAdmissionInput =
+    requestedPlanLimits === "unbounded_test_fixture"
+      ? rest
+      : { ...rest, sandboxPlanLimits: requestedPlanLimits };
   const captureWaitMs = input.captureWaitMs ?? 0;
   if (!Number.isSafeInteger(captureWaitMs) || captureWaitMs < 0 || captureWaitMs > 60 * 60_000) {
     throw new Error("Sandbox lease archive capture wait is invalid");
@@ -51124,8 +54489,34 @@ export async function acquireLease(
   const startedAt = performance.now();
   const waitBudget = new SandboxTransitionWaitBudget(captureWaitMs, startedAt);
   let delayMs = 25;
+  // The organization's tier and the facts outside its lease rows (its box
+  // time today and the acting person's other organizations), read once before
+  // admission. A failed read fails open to the tier read under the lease lock.
+  let standing: SandboxComputeStanding | null = null;
+  if (input.sandboxPlanLimits) {
+    try {
+      standing = await resolveSandboxComputeStanding(db, {
+        accountId: input.accountId,
+        limits: input.sandboxPlanLimits,
+        actingSubjectId: input.actingSubjectId ?? input.viewerSubjectId ?? null,
+        onFallback: input.onComputeStandingFallback,
+        subscriptionPlansEnabled: input.subscriptionPlansEnabled,
+      });
+    } catch (error) {
+      reportSandboxComputeStandingFallback(input.onComputeStandingFallback, error, "organization");
+    }
+  }
+  const fleet = await readSandboxFleetAdmission(db, input, standing);
   for (;;) {
-    const result = await acquireLeaseOnce(db, input);
+    const result = await acquireLeaseOnce(db, input, standing, fleet);
+    if (
+      standing !== null &&
+      standing.bounded &&
+      (input.kind === "direct" || input.kind === "interaction") &&
+      (result.role === "attached" || result.role === "rearmed")
+    ) {
+      await stampSandboxCommandHolderActivity(db, input).catch(() => undefined);
+    }
     const now = performance.now();
     if (captureWaitMs > 0 && result.role === "fenced" && result.reason === "capture_in_progress") {
       waitBudget.observeCapture(result.captureRemainingMs, now);
@@ -51134,6 +54525,8 @@ export async function acquireLease(
       result.role !== "fenced" ||
       result.reason === "superseded" ||
       result.reason === "rotation_in_progress" ||
+      // A slot frees on the scale of minutes; never busy-wait for one here.
+      result.reason === "organization_sandbox_capacity" ||
       now >= waitBudget.deadline
     ) {
       return result;
@@ -51188,16 +54581,9 @@ function validatedLegacyNativeSnapshotAdoption(
     | null
     | undefined,
 ): { archiveBase64: string; descriptor: SandboxNativeSnapshotRevision } | null {
-  if (!value || value.archiveBase64.length === 0 || value.archiveBase64.length % 4 !== 0) {
-    return null;
-  }
-  let bytes: Uint8Array;
-  try {
-    bytes = Uint8Array.from(Buffer.from(value.archiveBase64, "base64"));
-  } catch {
-    return null;
-  }
-  if (Buffer.from(bytes).toString("base64") !== value.archiveBase64) return null;
+  if (!value) return null;
+  const bytes = decodeCanonicalBase64(value.archiveBase64);
+  if (!bytes) return null;
   const descriptor = parseArchiveRevision(value.descriptor);
   const native = decodeNativeSnapshotRef(bytes);
   if (
@@ -52510,6 +55896,7 @@ async function applySandboxWorkspaceRecoveryTx(
     }
   }
   await lockSessionEventWriteRows(tx, {
+    rowProjection: "event",
     workspaceId: input.workspaceId,
     controlLock: "none",
     sessionIds: members.map((member) => member.id),
@@ -54483,6 +57870,7 @@ export async function deliverPendingSandboxRestoreNotice(
               .orderBy(asc(schema.sessions.id))
           ).map((session) => session.id);
           await lockSessionEventWriteRows(tx, {
+            rowProjection: "event",
             workspaceId: input.workspaceId,
             controlLock: "none",
             sessionIds,
@@ -54645,6 +58033,55 @@ export async function claimModalProviderCreateRecovery(
       returning provider_create_attempt
     `);
     return rows[0]?.provider_create_attempt ?? null;
+  });
+}
+
+/** Modal ends every sandbox within 24 hours, its maximum lifetime (and the
+ * most `modalTimeoutSeconds` allows). An unresolved create that started longer
+ * ago than that plus an hour for dispatch and scheduling can own no running
+ * box. The database guard enforces the same horizon (migration 1549). */
+export const MODAL_PROVIDER_CREATE_SETTLE_AFTER_MS = 25 * 60 * 60 * 1000;
+
+export function modalProviderCreateOutlivedProvider(
+  attempt: Pick<SandboxProviderCreateAttempt, "startedAt">,
+  nowMs: number = Date.now(),
+): boolean {
+  const startedAtMs = Date.parse(attempt.startedAt);
+  return (
+    Number.isFinite(startedAtMs) && nowMs - startedAtMs > MODAL_PROVIDER_CREATE_SETTLE_AFTER_MS
+  );
+}
+
+/** Clear an unresolved create that no receipt attributed within the provider's
+ * maximum sandbox lifetime. Only the exact attempt on its own expired warming
+ * epoch is cleared; the ordinary expired-warming reset then moves the lease to
+ * cold with a new epoch, keeping its archive, so the next turn creates afresh. */
+export async function settleExpiredModalProviderCreate(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    attempt: SandboxProviderCreateAttempt;
+  },
+): Promise<boolean> {
+  if (input.attempt.instanceId !== null || !modalProviderCreateOutlivedProvider(input.attempt))
+    return false;
+  return await withRlsContext(db, input, async (scopedDb) => {
+    const rows = await scopedDb.execute<{ id: string }>(sql`
+      update sandbox_leases set provider_create_attempt = null,
+        provider_create_recovery_after = null,
+        updated_at = now()
+      where workspace_id = ${input.workspaceId} and sandbox_group_id = ${input.sandboxGroupId}
+        and backend = 'modal' and liveness = 'warming' and instance_id is null
+        and lease_epoch = ${input.attempt.leaseEpoch}
+        and provider_create_attempt = ${JSON.stringify(input.attempt)}::jsonb
+        and expires_at < now()
+        and (provider_create_attempt->>'startedAt')::timestamptz
+          <= now() - (${String(MODAL_PROVIDER_CREATE_SETTLE_AFTER_MS)} || ' milliseconds')::interval
+      returning id
+    `);
+    return rows.length > 0;
   });
 }
 
@@ -55295,8 +58732,15 @@ function decodeCanonicalBase64(value: unknown): Uint8Array | null {
   ) {
     return null;
   }
-  const bytes = Uint8Array.from(Buffer.from(value, "base64"));
-  return Buffer.from(bytes).toString("base64") === value ? bytes : null;
+  // Archives reach hundreds of MB: decode once into a view (no copy), and
+  // prove canonical form from the length and the final quantum, the only place
+  // non-zero pad bits can hide, instead of re-encoding the whole payload.
+  const decoded = Buffer.from(value, "base64");
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  if (decoded.length !== (value.length / 4) * 3 - padding) return null;
+  const lastQuantumStart = (value.length / 4 - 1) * 3;
+  if (decoded.subarray(lastQuantumStart).toString("base64") !== value.slice(-4)) return null;
+  return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.length);
 }
 
 function modalProviderObject(bytes: Uint8Array | null): {
@@ -56480,17 +59924,36 @@ async function linkedLostProviderCommandSessionIdsTx(
       -- A closed, unquiesced owner of an open request on the lost box is woken
       -- by the settlement; lock its session in the canonical prefix first. A
       -- process actor's request (e.g. supervised stdin) pins the attempt that
-      -- owns its process.
+      -- owns its process. The request's own attempt and its process's owner
+      -- are separate arms: under row security a coalesce of the two is not a
+      -- leakproof join key, so it could not probe attempts by id and read
+      -- every attempt of the workspace for each open request.
       select attempt.session_id
       from sandbox_workspace_mutation_admissions admission
-      left join sandbox_retained_processes actor_process
+      join session_turn_attempts attempt
+        on attempt.id = admission.attempt_id
+        and attempt.workspace_id = admission.workspace_id
+      where admission.account_id = ${input.accountId}
+        and admission.workspace_id = ${input.workspaceId}
+        and admission.lease_id = ${input.leaseId}
+        and admission.sandbox_group_id = ${input.sandboxGroupId}
+        and admission.lease_epoch = ${input.lostEpoch}
+        and admission.provider_backend = ${input.lostBackend}
+        and admission.provider_instance_id = ${input.lostInstanceId}
+        and admission.settled_at is null
+        and attempt.state = 'closed' and attempt.quiesced_at is null
+      union
+      select attempt.session_id
+      from sandbox_workspace_mutation_admissions admission
+      join sandbox_retained_processes actor_process
         on admission.actor_kind = 'process'
         and actor_process.id = admission.actor_id
         and actor_process.workspace_id = admission.workspace_id
       join session_turn_attempts attempt
-        on attempt.id = coalesce(admission.attempt_id, actor_process.owner_attempt_id)
+        on attempt.id = actor_process.owner_attempt_id
         and attempt.workspace_id = admission.workspace_id
-      where admission.account_id = ${input.accountId}
+      where admission.attempt_id is null
+        and admission.account_id = ${input.accountId}
         and admission.workspace_id = ${input.workspaceId}
         and admission.lease_id = ${input.leaseId}
         and admission.sandbox_group_id = ${input.sandboxGroupId}
@@ -56515,6 +59978,7 @@ async function lockLostProviderCommandSessionsTx(
   const toLock = [...new Set([...sessionIds, ...alsoLockSessionIds])];
   if (toLock.length) {
     await lockSessionEventWriteRows(tx, {
+      rowProjection: "event",
       workspaceId: input.workspaceId,
       controlLock: "share",
       sessionIds: toLock,
@@ -56731,6 +60195,7 @@ async function settleExactLostProviderWorkspaceBlockersTx(
     // The session prefix was locked before blockers and revalidated afterward.
     // Unadopted writers have no background-command delivery to wake their owner;
     // persist that obligation atomically with physical provider settlement.
+    // A read-only (archived or imported) owner chat refuses wakes; skip it.
     const owners = await rawRows<{ session_id: string; temporal_workflow_id: string }>(
       tx,
       sql`
@@ -56739,6 +60204,10 @@ async function settleExactLostProviderWorkspaceBlockersTx(
         join sandbox_retained_processes process on process.owner_attempt_id = attempt.id
           and process.workspace_id = attempt.workspace_id
           and process.session_id = attempt.session_id
+        join sessions owner_session on owner_session.workspace_id = attempt.workspace_id
+          and owner_session.id = attempt.session_id
+          and owner_session.content_archive_state is null
+          and owner_session.imported_archive_import_id is null
         where attempt.workspace_id = ${input.workspaceId}
           and attempt.account_id = ${input.accountId}
           and attempt.state = 'closed' and attempt.quiesced_at is null
@@ -56775,6 +60244,10 @@ async function settleExactLostProviderWorkspaceBlockersTx(
         join session_turn_attempts attempt
           on attempt.id = coalesce(admission.attempt_id, actor_process.owner_attempt_id)
           and attempt.workspace_id = admission.workspace_id
+        join sessions owner_session on owner_session.workspace_id = attempt.workspace_id
+          and owner_session.id = attempt.session_id
+          and owner_session.content_archive_state is null
+          and owner_session.imported_archive_import_id is null
         where attempt.workspace_id = ${input.workspaceId}
           and attempt.account_id = ${input.accountId}
           and attempt.state = 'closed' and attempt.quiesced_at is null
@@ -57840,24 +61313,43 @@ function sandboxGroupOnlyOfArchivedChatsSql(input: {
     ))`;
 }
 
-/** Migration 1404's inventory, withheld from the runtime for one release. */
-export const COLD_SANDBOXES_OF_ARCHIVED_CHATS_ROUTINE =
-  "opengeni_private.cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)";
-
 export type ColdSandboxOfArchivedChats = {
   accountId: string;
   workspaceId: string;
   sandboxGroupId: string;
 };
 
-/** False while the deployment's database withholds the inventory (1404). */
-export async function coldSandboxesOfArchivedChatsAvailable(db: Database): Promise<boolean> {
-  const [row] = await rawRows<{ granted: boolean | null }>(
-    db,
-    sql`select has_function_privilege(
-      to_regprocedure(${COLD_SANDBOXES_OF_ARCHIVED_CHATS_ROUTINE})::oid, 'EXECUTE') as granted`,
+/**
+ * True while a retained process row over alias `process` must stay: it still
+ * runs, or it is a supervised command whose output has not been captured yet
+ * (the database refuses to delete that evidence).
+ */
+function retainedProcessEvidenceKeptSql(process: SQL): SQL {
+  return sql`(${process}.state = 'active' or (${process}.provider_command ? 'supervision'
+    and ${process}.state <> 'lost'
+    and (${process}.supervision_receipt is null or not ${process}.supervision_output_captured)))`;
+}
+
+/**
+ * Delete the settled command records of sandboxes about to be forgotten, so
+ * their lease rows can go. A finished or lost process names the workspace
+ * write that started it, which deleting the lease removes; its background
+ * command and closed terminal name the process in turn. The caller has
+ * already checked that none of them still runs.
+ */
+async function deleteSettledRetainedProcessesOfLeasesTx(
+  tx: Database,
+  leaseIds: SQL,
+): Promise<void> {
+  const processIds = sql`(select process.id from sandbox_retained_processes process
+    where process.lease_id in ${leaseIds})`;
+  await tx.execute(
+    sql`delete from session_background_commands where retained_process_id in ${processIds}`,
   );
-  return row?.granted === true;
+  await tx.execute(
+    sql`delete from sandbox_pty_sessions where retained_process_id in ${processIds}`,
+  );
+  await tx.execute(sql`delete from sandbox_retained_processes where lease_id in ${leaseIds}`);
 }
 
 /**
@@ -57942,13 +61434,19 @@ export async function forgetColdSandboxOfArchivedChats(
                 or exists (select 1 from sandbox_workspace_mutation_admissions admission
                   where admission.lease_id in ${leaseIds} and admission.settled_at is null)
                 or exists (select 1 from sandbox_retained_processes process
-                  where process.lease_id in ${leaseIds} and process.state = 'active')
+                  where process.lease_id in ${leaseIds} and ${retainedProcessEvidenceKeptSql(sql`process`)})
+                or exists (select 1 from sandbox_retained_processes process
+                  join session_background_commands command
+                    on command.retained_process_id = process.id
+                  where process.lease_id in ${leaseIds}
+                    and command.state in ('running', 'stopping'))
                 or exists (select 1 from sandbox_pty_sessions pty
                   where pty.workspace_id = ${input.workspaceId}
                     and pty.sandbox_group_id = ${input.sandboxGroupId}
                     and pty.status = 'open')) as busy`,
           );
           if (state?.unused !== true || state.busy) return false;
+          await deleteSettledRetainedProcessesOfLeasesTx(tx, leaseIds);
           await tx.execute(sql`delete from sandbox_leases where id in ${leaseIds}`);
           return true;
         }),
@@ -58188,10 +61686,23 @@ async function touchLiveLeaseHolder(
     sandboxGroupId: string;
     kind: LeaseHolderKind;
     holderId: string;
+    /** Viewer holders only: how long ago the viewer last saw real user
+     * interaction. Moves `last_interaction_at` forward, never back. */
+    interactionAgeMs?: number | null | undefined;
   },
 ): Promise<boolean> {
+  const interactionAgeMs =
+    input.kind === "viewer" ? normalizeViewerInteractionAgeMs(input.interactionAgeMs) : null;
   const updated = await tx.execute<{ id: string }>(sql`
     update sandbox_lease_holders as holder set last_heartbeat_at = now()
+      ${
+        interactionAgeMs === null
+          ? sql``
+          : sql`, last_interaction_at = greatest(
+              holder.last_interaction_at,
+              now() - (${String(interactionAgeMs)} || ' milliseconds')::interval
+            )`
+      }
     where holder.lease_id = (
       select id from sandbox_leases
       where workspace_id = ${input.workspaceId}
@@ -58203,6 +61714,15 @@ async function touchLiveLeaseHolder(
     returning holder.id
   `);
   return updated.length > 0;
+}
+
+/** A viewer's reported interaction age, made safe for SQL: a finite,
+ * non-negative whole number of milliseconds, at most 30 days. Anything else
+ * (an older client, a malformed value) records nothing, so the reaper falls
+ * back to the attach time and session activity. */
+export function normalizeViewerInteractionAgeMs(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return Math.min(Math.floor(value), 30 * 24 * 60 * 60 * 1000);
 }
 
 // §4.5 — heartbeat. EPOCH-FENCED (the C1b fix — the real split-brain bug, on the
@@ -58242,7 +61762,15 @@ export type LeaseHolderHeartbeatStatus =
   | {
       holderAlive: true;
       leaseExtended: false;
-      fence: "epoch" | "liveness" | "rotation_requested" | "funding";
+      fence:
+        | "epoch"
+        | "liveness"
+        | "rotation_requested"
+        | "funding"
+        // Viewer holders only: the workspace's monthly warm allowance is
+        // exhausted and no turn holds this box. The viewer must detach so the
+        // box drains; the warm-cap admission gate refuses its re-attach.
+        | "viewer_allowance_exhausted";
     };
 
 export async function heartbeatLeaseHolderStatus(
@@ -58256,6 +61784,9 @@ export async function heartbeatLeaseHolderStatus(
     leaseTtlMs: number;
     expectedEpoch: number;
     billingMode?: "usage_only" | "shadow" | "credits";
+    /** Viewer holders only: how long ago the viewer last saw real user
+     * interaction (see normalizeViewerInteractionAgeMs). */
+    interactionAgeMs?: number | null | undefined;
   },
 ): Promise<LeaseHolderHeartbeatStatus> {
   if (input.kind === "process") {
@@ -58282,8 +61813,11 @@ export async function heartbeatLeaseHolderStatus(
           lease_epoch: number | string;
           liveness: SandboxLeaseLiveness;
           rotation_requested_at: Date | string | null;
+          turn_holders: number | string;
         }>(sql`
-          select id, account_id, workspace_id, resume_state, lease_epoch, liveness, rotation_requested_at from sandbox_leases
+          select id, account_id, workspace_id, resume_state, lease_epoch, liveness, rotation_requested_at,
+            turn_holders
+          from sandbox_leases
           where workspace_id = ${input.workspaceId}
             and sandbox_group_id = ${input.sandboxGroupId}
           for update
@@ -58307,6 +61841,7 @@ export async function heartbeatLeaseHolderStatus(
           sandboxGroupId: input.sandboxGroupId,
           kind: input.kind,
           holderId: input.holderId,
+          interactionAgeMs: input.interactionAgeMs,
         });
         if (!holderAlive) {
           // reaped or no longer the exact active attempt
@@ -58328,6 +61863,25 @@ export async function heartbeatLeaseHolderStatus(
           return { holderAlive: true, leaseExtended: false, fence: "liveness" };
         if (lease.rotation_requested_at !== null)
           return { holderAlive: true, leaseExtended: false, fence: "rotation_requested" };
+        // The warm-cap gate refuses new viewers, but a viewer that attached
+        // before the cap closed would otherwise keep a task-less box warm for
+        // as long as it heartbeats. End that viewer-only hold here. A box a
+        // turn holds keeps running, exactly like the reaper's force drain.
+        if (input.kind === "viewer" && Number(lease.turn_holders) === 0) {
+          const gates = await tx.execute<{
+            sandbox_viewer_force_drain_reason: SandboxViewerForceDrainReason | null;
+          }>(sql`
+            select sandbox_viewer_force_drain_reason from workspaces
+            where id = ${input.workspaceId}
+          `);
+          if (gates[0]?.sandbox_viewer_force_drain_reason === "warm_cap") {
+            return {
+              holderAlive: true,
+              leaseExtended: false,
+              fence: "viewer_allowance_exhausted",
+            };
+          }
+        }
         if (
           (input.billingMode ?? snapshot?.mode) === "credits" &&
           snapshot?.mode === "credits" &&
@@ -58846,58 +62400,17 @@ export async function reapStaleLeaseHolders(
         let warmingReset = 0;
         for (const row of expiredWarming) {
           // A lost reply can still name a live provider. Keep the same epoch
-          // available for late attribution; time is not termination proof.
+          // available for late attribution; expiry alone is not termination
+          // proof. Only the provider's maximum sandbox lifetime is, and
+          // settleExpiredModalProviderCreate clears the attempt once it passes.
           if (row.provider_create_attempt?.instanceId === null) continue;
-          const current = recoveryStateFromLeaseRow(row);
-          const hasArchive = current.archive.status !== "none";
-          // An authorized empty-workspace continuation keeps its decision (and
-          // its blocked lost-workspace truth) when no archive exists.
-          const freshPending = pendingFreshWorkspaceRecovery(row.resume_state) !== null;
-          const resetAt = new Date().toISOString();
-          const restoreStatus: SandboxRestoreStatus = !hasArchive
-            ? "unrecoverable"
-            : current.archive.status === "available"
-              ? "pending"
-              : "degraded";
-          const resetResumeState =
-            hasArchive || freshPending
-              ? archiveOnlyResumeState(row, {
-                  provider: {
-                    status: "not_created",
-                    instanceId: null,
-                    observedAt: resetAt,
-                  },
-                  archive: current.archive,
-                  restore: {
-                    status: restoreStatus,
-                    rematerializationId: null,
-                    selectedRevision: current.archive.current?.revision ?? null,
-                    startedAt: null,
-                    completedAt: resetAt,
-                    ...(restoreStatus === "degraded"
-                      ? { failureCode: "archive_unverified", retryable: false }
-                      : restoreStatus === "unrecoverable"
-                        ? { failureCode: "archive_unavailable", retryable: false }
-                        : {}),
-                  },
-                  workspace: {
-                    status:
-                      restoreStatus === "pending"
-                        ? "not_ready"
-                        : restoreStatus === "unrecoverable"
-                          ? "unrecoverable"
-                          : "degraded",
-                    verifiedRevision: null,
-                    verifiedAt: null,
-                  },
-                })
-              : null;
+          const resetResumeState = warmingResetResumeState(row, new Date().toISOString());
           const reset = await tx.execute<{ id: string }>(sql`
           update sandbox_leases set
             liveness = 'cold', instance_id = null,
             lease_epoch = lease_epoch + 1,
             reaper_hold_id = null, reaper_hold_until = null, reaper_hold_reason = null,
-            resume_backend_id = case when ${hasArchive || freshPending} then coalesce(resume_backend_id, backend) else null end,
+            resume_backend_id = case when ${resetResumeState !== null} then coalesce(resume_backend_id, backend) else null end,
             resume_state = ${resetResumeState ? JSON.stringify(resetResumeState) : null}::jsonb,
             data_plane_url = null, terminal_data_plane_url = null,
             controller_data_plane_url = null,
@@ -60374,9 +63887,58 @@ export type QueuedTurnHoldSummary = {
 export async function summarizeQueuedTurnsByHold(
   db: Database,
 ): Promise<Record<QueuedTurnHold, QueuedTurnHoldSummary>> {
-  const summary = Object.fromEntries(
+  return (await summarizeTurnHolds(db)).queued;
+}
+
+/**
+ * The providers whose turns park on the shared subscription core's capacity
+ * waiter, in the order {@link summarizeTurnHolds} reports them. The same set
+ * as `subscription_capacity_waiters`' provider check.
+ */
+export const CAPACITY_WAITING_TURN_PROVIDERS = [
+  "claude",
+  "codex",
+  "xai",
+] as const satisfies readonly SubscriptionCoreWaiterProvider[];
+
+export type CapacityWaitingTurnProvider = (typeof CAPACITY_WAITING_TURN_PROVIDERS)[number];
+
+export type CapacityWaitingTurnSummary = {
+  /** Turns parked on this provider's capacity that run as soon as it returns. */
+  count: number;
+  /** Seconds since the oldest of them parked; 0 when none is parked. */
+  oldestAgeSeconds: number;
+};
+
+/** The summary's row class for one provider's parked turns (migration 1485). */
+const CAPACITY_WAIT_HOLD_PREFIX = "capacity_wait:";
+
+/**
+ * Content-free cross-workspace turn hold summary for the control worker, one
+ * call to `opengeni_private.summarize_queued_turns_by_hold()`:
+ *
+ * - `queued`: every `queued` turn by what holds it (0988).
+ * - `capacityWaiting`: the turns parked waiting for subscription capacity, by
+ *   provider (1485), counted exactly when the capacity reconcile would resume
+ *   them once capacity returns (live waiter, not paused or stopped, goal
+ *   unchanged). A parked turn is its session's active turn, so the queued
+ *   `waiting_capacity` class never counts it: that class is only the prompts
+ *   queued behind one. Before 1485 the function returns no such rows and every
+ *   provider reads 0.
+ */
+export async function summarizeTurnHolds(db: Database): Promise<{
+  queued: Record<QueuedTurnHold, QueuedTurnHoldSummary>;
+  capacityWaiting: Record<CapacityWaitingTurnProvider, CapacityWaitingTurnSummary>;
+}> {
+  const queued = Object.fromEntries(
     QUEUED_TURN_HOLDS.map((hold) => [hold, { count: 0, oldestAgeSeconds: 0 }]),
   ) as Record<QueuedTurnHold, QueuedTurnHoldSummary>;
+  const capacityWaiting = Object.fromEntries(
+    CAPACITY_WAITING_TURN_PROVIDERS.map((provider) => [
+      provider,
+      { count: 0, oldestAgeSeconds: 0 },
+    ]),
+  ) as Record<CapacityWaitingTurnProvider, CapacityWaitingTurnSummary>;
   const rows = await rawRows<{
     hold: string;
     count: number | string;
@@ -60389,13 +63951,24 @@ export async function summarizeQueuedTurnsByHold(
     `,
   );
   for (const row of rows) {
-    if (!(row.hold in summary)) continue;
-    summary[row.hold as QueuedTurnHold] = {
-      count: Number(row.count),
-      oldestAgeSeconds: Number(row.oldest_age_seconds),
-    };
+    const value = { count: Number(row.count), oldestAgeSeconds: Number(row.oldest_age_seconds) };
+    if (row.hold in queued) {
+      queued[row.hold as QueuedTurnHold] = value;
+    } else if (row.hold.startsWith(CAPACITY_WAIT_HOLD_PREFIX)) {
+      const provider = row.hold.slice(CAPACITY_WAIT_HOLD_PREFIX.length);
+      if (provider in capacityWaiting) {
+        capacityWaiting[provider as CapacityWaitingTurnProvider] = value;
+      }
+    }
   }
-  return summary;
+  return { queued, capacityWaiting };
+}
+
+/** The parked-turn half of {@link summarizeTurnHolds}. */
+export async function summarizeCapacityWaitingTurns(
+  db: Database,
+): Promise<Record<CapacityWaitingTurnProvider, CapacityWaitingTurnSummary>> {
+  return (await summarizeTurnHolds(db)).capacityWaiting;
 }
 
 export type ContextCompactionPendingSummary = {
@@ -62992,7 +66565,11 @@ async function verifyWorkspaceMutationSettlementForAuthority(
                 )))
             ) {
               const [wakeTarget] = await tx
-                .select({ workflowId: schema.sessions.temporalWorkflowId })
+                .select({
+                  workflowId: schema.sessions.temporalWorkflowId,
+                  contentArchiveState: schema.sessions.contentArchiveState,
+                  importedArchiveImportId: schema.sessions.importedArchiveImportId,
+                })
                 .from(schema.sessions)
                 .where(
                   and(
@@ -63001,13 +66578,21 @@ async function verifyWorkspaceMutationSettlementForAuthority(
                   ),
                 )
                 .limit(1);
-              await enqueueSessionWorkflowWakeInTransaction(tx, {
-                accountId: authorityInput.accountId,
-                workspaceId: authorityInput.workspaceId,
-                sessionId: authorityInput.sessionId,
-                temporalWorkflowId: wakeTarget?.workflowId ?? `session-${authorityInput.sessionId}`,
-                reason: "workspace_mutation_settled_quiescence",
-              });
+              // A read-only (archived or imported) chat refuses wakes; the
+              // settlement itself must still commit.
+              if (
+                wakeTarget?.contentArchiveState == null &&
+                wakeTarget?.importedArchiveImportId == null
+              ) {
+                await enqueueSessionWorkflowWakeInTransaction(tx, {
+                  accountId: authorityInput.accountId,
+                  workspaceId: authorityInput.workspaceId,
+                  sessionId: authorityInput.sessionId,
+                  temporalWorkflowId:
+                    wakeTarget?.workflowId ?? `session-${authorityInput.sessionId}`,
+                  reason: "workspace_mutation_settled_quiescence",
+                });
+              }
             }
           }
           if (outcome === "rejected") return { failure: null };
@@ -64405,8 +67990,12 @@ async function settleRetainedProcessWithAuthority(
           "turn",
           process.ownerAttemptId,
         ));
+      // A read-only (archived or imported) chat refuses wakes and has no turn
+      // to resume; its restore wakes it afresh.
       if (
         process.ownerAttemptId &&
+        session.contentArchiveState === null &&
+        session.importedArchiveImportId === null &&
         (setupAwaitingCompletion ||
           wasAwaitingQuiescence ||
           (await hasPendingSessionAttemptQuiescenceTx(tx, {
@@ -65794,13 +69383,8 @@ function validatedModalCheckpoint(input: {
   ) {
     throw new Error("Checkpoint artifact registration requires a verified Modal snapshot");
   }
-  let bytes: Uint8Array;
-  try {
-    bytes = Uint8Array.from(Buffer.from(input.workspaceArchive, "base64"));
-  } catch {
-    throw new Error("Checkpoint artifact archive is not valid base64");
-  }
-  if (Buffer.from(bytes).toString("base64") !== input.workspaceArchive) {
+  const bytes = decodeCanonicalBase64(input.workspaceArchive);
+  if (!bytes) {
     throw new Error("Checkpoint artifact archive is not canonical base64");
   }
   const native = decodeNativeSnapshotRef(bytes);
@@ -69002,6 +72586,7 @@ export async function updateOrganizationMachineReach(
         .select({
           allowedWorkspaceIds: schema.enrollments.allowedWorkspaceIds,
           allowPersonalWorkspaces: schema.enrollments.allowPersonalWorkspaces,
+          allowManagedWorkspaces: schema.enrollments.allowManagedWorkspaces,
         })
         .from(schema.enrollments)
         .where(where)
@@ -69013,6 +72598,9 @@ export async function updateOrganizationMachineReach(
         .set({
           allowedWorkspaceIds: normalized.allowedWorkspaceIds,
           allowPersonalWorkspaces: input.allowPersonalWorkspaces,
+          ...(input.allowManagedWorkspaces !== undefined
+            ? { allowManagedWorkspaces: input.allowManagedWorkspaces }
+            : {}),
           updatedAt: new Date(),
         })
         .where(where)
@@ -69030,6 +72618,7 @@ export async function updateOrganizationMachineReach(
           to: {
             allowedWorkspaceIds: row.allowedWorkspaceIds,
             allowPersonalWorkspaces: row.allowPersonalWorkspaces,
+            allowManagedWorkspaces: row.allowManagedWorkspaces,
           },
         },
       });
@@ -69039,6 +72628,7 @@ export async function updateOrganizationMachineReach(
           homeWorkspaceId: row.workspaceId,
           allowedWorkspaceIds: row.allowedWorkspaceIds ?? null,
           allowPersonalWorkspaces: row.allowPersonalWorkspaces,
+          allowManagedWorkspaces: row.allowManagedWorkspaces,
         },
       };
     },
@@ -71392,6 +74982,133 @@ export async function renewSandboxAgentLink(
   });
 }
 
+/** The most claims one batched renewal statement takes. */
+export const SANDBOX_AGENT_LINK_RENEW_BATCH_MAX = 500;
+
+/** One claim's answer from a batched renewal: renewed, refused for good, or
+ * `busy` when another transaction held its row, which counts as one missed
+ * renewal; the next tick renews it again. */
+export type SandboxAgentLinkRenewal =
+  | { renewed: true }
+  | { renewed: false; code: SandboxAgentLinkEnd }
+  | { renewed: false; busy: true };
+
+/**
+ * RENEW many open link sessions' claims in one workspace with one statement,
+ * the batched form of {@link renewSandboxAgentLink} with the same decision per
+ * claim. The gateway renews every open session every few seconds; one
+ * transaction per session made a fleet of sleeping sandboxes the largest
+ * write load on the database. Rows are locked in id order and a row another
+ * transaction holds (an open, release, power write or revoke) is skipped and
+ * answered `busy`, so a batch never waits on one contended row while it holds
+ * the others, and two overlapping batches cannot deadlock. Results come back
+ * in the order of `claims`.
+ */
+export async function renewSandboxAgentLinks(
+  db: Database,
+  input: {
+    workspaceId: string;
+    leaseMs: number;
+    claims: ReadonlyArray<Omit<SandboxAgentLinkInput, "workspaceId">>;
+  },
+): Promise<SandboxAgentLinkRenewal[]> {
+  if (input.claims.length === 0) return [];
+  if (input.claims.length > SANDBOX_AGENT_LINK_RENEW_BATCH_MAX) {
+    throw new Error(`at most ${SANDBOX_AGENT_LINK_RENEW_BATCH_MAX} claims per renewal batch`);
+  }
+  const seen = new Set<string>();
+  for (const claim of input.claims) {
+    assertSandboxAgentLinkInput({ ...claim, workspaceId: input.workspaceId }, input.leaseMs);
+    const agentId = claim.agentId.toLowerCase();
+    if (seen.has(agentId)) throw new Error("a renewal batch names an agent twice");
+    seen.add(agentId);
+  }
+  const agentIds = input.claims.map((claim) => claim.agentId);
+  const epochs = input.claims.map((claim) => claim.epoch);
+  const instances = input.claims.map((claim) => claim.connectionInstanceId);
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    // As in renewSandboxAgentLink: lock first, then sample time per row, so a
+    // contended lock never shortens the lease it grants.
+    const rows = await rawRows<{
+      ordinal: string | number;
+      renewed: boolean;
+      busy: boolean;
+      code: SandboxAgentLinkEnd;
+    }>(
+      scopedDb,
+      sql`
+        with claim as materialized (
+          select agent_id, epoch, connection_instance_id, ordinal
+          from unnest(
+            ${new Param(agentIds)}::uuid[],
+            ${new Param(epochs)}::bigint[],
+            ${new Param(instances)}::text[]
+          ) with ordinality as claim(agent_id, epoch, connection_instance_id, ordinal)
+        ), locked as materialized (
+          select e.id, e.kind, e.status, e.link_epoch, e.connection_instance_id,
+            e.connection_lease_expires_at
+          from enrollments e
+          join claim on claim.agent_id = e.id
+          where e.workspace_id = ${input.workspaceId}
+          order by e.id
+          for no key update of e skip locked
+        ), present as materialized (
+          -- Rows this statement's snapshot sees; one present but not locked
+          -- was held by another transaction and is answered busy.
+          select e.id from enrollments e
+          join claim on claim.agent_id = e.id
+          where e.workspace_id = ${input.workspaceId}
+        ), checked as materialized (
+          select claim.agent_id, claim.ordinal, locked.id as locked_id,
+            locked.connection_lease_expires_at,
+            (locked.id is null and present.id is not null) as busy,
+            case
+              when locked.id is null then 'revoked'
+              when locked.kind <> 'sandbox' or locked.status <> 'active' then 'revoked'
+              when locked.link_epoch > claim.epoch then 'superseded'
+              when locked.connection_instance_id is distinct from claim.connection_instance_id
+                then 'lost'
+              else null
+            end as refusal,
+            date_trunc('milliseconds', clock_timestamp()) as renewed_at
+          from claim
+          left join locked on locked.id = claim.agent_id
+          left join present on present.id = claim.agent_id
+        ), updated as (
+          update enrollments e set
+            connection_lease_expires_at = greatest(
+              case when isfinite(checked.connection_lease_expires_at)
+                -- Match Date's upper bound after its millisecond truncation.
+                and date_trunc('milliseconds', checked.connection_lease_expires_at)
+                  <= '275760-09-13 00:00:00+00'::timestamptz
+                then date_trunc('milliseconds', checked.connection_lease_expires_at)
+                else null end,
+              checked.renewed_at + ${input.leaseMs} * interval '1 millisecond'
+            ),
+            updated_at = checked.renewed_at
+          from checked
+          where e.id = checked.locked_id and e.workspace_id = ${input.workspaceId}
+            and checked.refusal is null
+          returning e.id
+        )
+        select checked.ordinal,
+          (updated.id is not null) as renewed,
+          checked.busy,
+          coalesce(checked.refusal, 'revoked') as code
+        from checked
+        left join updated on updated.id = checked.agent_id
+      `,
+    );
+    const byOrdinal = new Map(rows.map((row) => [Number(row.ordinal), row]));
+    return input.claims.map((_claim, index): SandboxAgentLinkRenewal => {
+      const row = byOrdinal.get(index + 1);
+      if (row?.renewed) return { renewed: true };
+      if (row?.busy) return { renewed: false, busy: true };
+      return { renewed: false, code: row?.code ?? "revoked" };
+    });
+  });
+}
+
 /** How long after its host reported a hand-off of a compute sandbox it may
  * still be refusing wakes. A host refuses them for at most two minutes of a
  * hand-off; a wake later than that cancels the hand-off and the sandbox runs
@@ -73400,28 +77117,6 @@ export async function getSessionGoal(
   });
 }
 
-/** The given sessions that have a goal, in any state (one indexed lookup). */
-export async function sessionsWithGoal(
-  db: Database,
-  workspaceId: string,
-  sessionIds: readonly string[],
-): Promise<Set<string>> {
-  const ids = [...new Set(sessionIds)];
-  if (ids.length === 0) return new Set();
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const rows = await scopedDb
-      .select({ sessionId: schema.sessionGoals.sessionId })
-      .from(schema.sessionGoals)
-      .where(
-        and(
-          eq(schema.sessionGoals.workspaceId, workspaceId),
-          inArray(schema.sessionGoals.sessionId, ids),
-        ),
-      );
-    return new Set(rows.map((row) => row.sessionId));
-  });
-}
-
 /** Bounded MCP management facts. No config, goal metadata, or event payload is materialized.
  * The caller must authorize session.read first, just as for getSession/queue reads. */
 export async function getSessionMcpMonitoringSummary(
@@ -73528,6 +77223,7 @@ export type SessionGoalContinuationProjection = {
     | "system_work_pending"
     | "held_for_input"
     | "backoff_pending"
+    | "compaction_failed"
     | "missing_obligation";
   wakeRevision: number;
   observedRevision: number;
@@ -73659,6 +77355,17 @@ export async function getSessionGoalWithContinuation(
       // has an active goal. The wait itself remains independent of goal state.
       const sessionWait = await sessionInputWaitStateTx(tx, workspaceId, sessionId, session);
       const currentWaitUntil = sessionWait.disposition === "held" ? session.inputWaitUntil : null;
+      // With no turn in flight, a terminal checkpoint failure holds the input
+      // that was already pending (including this goal's own continuation) until
+      // something newer arrives. Say so rather than "continuing automatically".
+      const heldByCompactionFailure =
+        goal.status === "active" && !turn
+          ? await sessionHeldByCompactionFailureTx(
+              tx as unknown as Database,
+              workspaceId,
+              sessionId,
+            )
+          : false;
 
       const pendingWorkflowWake =
         wake !== undefined && wake.wakeRevision > wake.deliveredRevision ? wake : null;
@@ -73720,6 +77427,12 @@ export async function getSessionGoalWithContinuation(
         continuation = {
           state: turn.status === "running" ? "blocked" : "scheduled",
           reason: "system_work_pending",
+          ...base,
+        };
+      } else if (heldByCompactionFailure) {
+        continuation = {
+          state: "blocked",
+          reason: "compaction_failed",
           ...base,
         };
       } else if (continuationUpdate) {
@@ -74754,7 +78467,8 @@ export async function updateSessionGoalWithEvent(
   events: SessionEvent[];
   operationId: string | null;
   replay: boolean;
-  outcome: "applied" | "proposed";
+  /** `unchanged`: the requested content already is the goal; nothing was written. */
+  outcome: "applied" | "proposed" | "unchanged";
   proposalId: string | null;
 }> {
   if (input.text !== undefined) {
@@ -74818,11 +78532,13 @@ export async function updateSessionGoalWithEvent(
         const parsed = SessionGoalContract.safeParse(reserved.receipt.result.goal);
         const goalVersion = reserved.receipt.result.goalVersion;
         const eventId = reserved.receipt.result.eventId;
+        const outcome = reserved.receipt.result.outcome;
+        // An unchanged update wrote no event, so its receipt holds none.
         if (
           !parsed.success ||
           !Number.isSafeInteger(goalVersion) ||
           parsed.data.version !== goalVersion ||
-          typeof eventId !== "string"
+          (outcome === "unchanged" ? eventId !== null : typeof eventId !== "string")
         ) {
           throw new SessionControlInvariantError(
             `Goal update receipt ${reserved.receipt.id} has no valid committed result`,
@@ -74833,7 +78549,7 @@ export async function updateSessionGoalWithEvent(
           events: [],
           operationId: reserved.receipt.id,
           replay: true,
-          outcome: reserved.receipt.result.outcome === "proposed" ? "proposed" : "applied",
+          outcome: outcome === "proposed" || outcome === "unchanged" ? outcome : "applied",
           proposalId:
             typeof reserved.receipt.result.proposalId === "string"
               ? reserved.receipt.result.proposalId
@@ -74866,13 +78582,13 @@ export async function updateSessionGoalWithEvent(
       if (existing.status === "completed") {
         throw new Error("session goal is completed; use goal_set to start a new goal");
       }
-      const semanticChangeRequested =
+      const contentSupplied =
         input.text !== undefined ||
         input.successCriteria !== undefined ||
         input.mutationPolicy !== undefined;
       if (
         input.actor === "agent" &&
-        semanticChangeRequested &&
+        contentSupplied &&
         (!input.changeKind ||
           !input.rationale?.trim() ||
           input.expectedObjectiveRevision === undefined)
@@ -74894,7 +78610,30 @@ export async function updateSessionGoalWithEvent(
       const nextSuccessCriteria =
         input.successCriteria !== undefined ? input.successCriteria : existing.successCriteria;
       const nextMutationPolicy = input.mutationPolicy ?? existing.mutationPolicy;
-      if (!semanticChangeRequested) {
+      // The objective revision counts semantic changes, and the revision
+      // trigger refuses to advance it for content that did not change. Content
+      // equal to the current goal is therefore not a rewrite at all.
+      const semanticChange =
+        nextText !== existing.text ||
+        nextSuccessCriteria !== existing.successCriteria ||
+        nextMutationPolicy !== existing.mutationPolicy;
+      if (!semanticChange && contentSupplied && !input.progressNote) {
+        const goal = mapSessionGoal(existing);
+        if (reserved) {
+          await updateSessionCommandReceiptResult(tx, reserved.receipt.id, {
+            result: { goal, goalVersion: goal.version, eventId: null, outcome: "unchanged" },
+          });
+        }
+        return {
+          goal,
+          events: [],
+          operationId: reserved?.receipt.id ?? null,
+          replay: false,
+          outcome: "unchanged",
+          proposalId: null,
+        };
+      }
+      if (!semanticChange) {
         if (!input.progressNote) {
           throw new Error("goal_update requires semantic content or a progress note");
         }
@@ -75815,6 +79554,147 @@ export async function updateSessionProfileWithEvent(
   );
 }
 
+/** A stored link list, or empty when absent or unreadable. */
+export function storedSessionLinks(value: unknown): SessionLink[] {
+  const parsed = SessionLinkListSchema.safeParse(value ?? []);
+  if (parsed.success) return parsed.data;
+  // Keep every valid link: one bad entry must not empty the list on the next write.
+  if (!Array.isArray(value)) return [];
+  return value
+    .flatMap((entry) => {
+      const link = SessionLinkSchema.safeParse(entry);
+      return link.success ? [link.data] : [];
+    })
+    .slice(0, SESSION_LINKS_MAX);
+}
+
+/** The chat's Linked items, in the caller's RLS scope. Null when the chat is not visible. */
+export async function getSessionLinks(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<SessionLink[] | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({ links: schema.sessions.links })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+      .limit(1);
+    return row ? storedSessionLinks(row.links) : null;
+  });
+}
+
+/**
+ * Change a chat's Linked items or who it waits on, and append the matching
+ * public event under the canonical session event-write lock, like
+ * {@link updateSessionProfileWithEvent}. `change` sees the current values and
+ * returns the new ones, or null for no change (no event).
+ */
+export async function updateSessionCoordinationWithEvent(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    change: (current: {
+      links: SessionLink[];
+      waitingOn: (SessionWaitingOn & { turnId: string | null }) | null;
+    }) =>
+      | { kind: "links"; links: SessionLink[] }
+      | { kind: "waiting_on"; waitingOn: (SessionWaitingOn & { turnId: string | null }) | null }
+      | null;
+  },
+): Promise<{ updated: boolean; links: SessionLink[]; events: SessionEvent[] } | null> {
+  return await retryWorkspaceSessionEventActivityPersistence(
+    db,
+    input.workspaceId,
+    true,
+    {
+      stage: "session_coordination.update_with_event",
+      eventTypes: ["session.links.changed", "session.waiting_on.changed"],
+      maxAttempts: 3,
+    },
+    async (scopedDb) =>
+      await scopedDb.transaction(async (tx) => {
+        const locks = await lockSessionEventWriteRows(tx as unknown as Database, {
+          workspaceId: input.workspaceId,
+          controlLock: "none",
+          sessionIds: [input.sessionId],
+        });
+        const session = locks.sessions[0];
+        if (!session) return null;
+        const [current] = await tx
+          .select({ links: schema.sessions.links, waitingOn: schema.sessions.waitingOn })
+          .from(schema.sessions)
+          .where(
+            and(
+              eq(schema.sessions.workspaceId, input.workspaceId),
+              eq(schema.sessions.id, input.sessionId),
+            ),
+          )
+          .limit(1);
+        const links = storedSessionLinks(current?.links);
+        const storedWaiting = current?.waitingOn ?? null;
+        const waitingParsed = storedWaiting
+          ? SessionWaitingOnSchema.safeParse(storedWaiting)
+          : null;
+        const waitingOn =
+          storedWaiting && waitingParsed?.success
+            ? { ...waitingParsed.data, turnId: storedWaiting.turnId ?? null }
+            : null;
+        const next = input.change({ links, waitingOn });
+        if (!next) return { updated: false, links, events: [] };
+        const now = new Date();
+        const sequence = session.lastSequence + 1;
+        const values =
+          next.kind === "links"
+            ? { links: SessionLinkListSchema.parse(next.links) }
+            : { waitingOn: next.waitingOn };
+        await tx
+          .update(schema.sessions)
+          .set({ ...values, lastSequence: sequence, updatedAt: now })
+          .where(
+            and(
+              eq(schema.sessions.workspaceId, input.workspaceId),
+              eq(schema.sessions.id, input.sessionId),
+            ),
+          );
+        const payload =
+          next.kind === "links"
+            ? { links: next.links }
+            : {
+                waitingOn: next.waitingOn
+                  ? (({ turnId: _turnId, ...rest }) => rest)(next.waitingOn)
+                  : null,
+              };
+        const [event] = await tx
+          .insert(schema.sessionEvents)
+          .values(
+            withLosslessContentWriteVersion(
+              {
+                accountId: session.accountId,
+                workspaceId: input.workspaceId,
+                sessionId: input.sessionId,
+                sequence,
+                type:
+                  next.kind === "links" ? "session.links.changed" : "session.waiting_on.changed",
+                payload,
+                occurredAt: now,
+              },
+              "payload",
+              "payloadCodecVersion",
+            ),
+          )
+          .returning();
+        if (!event) throw new Error("Failed to append session coordination event");
+        return {
+          updated: true,
+          links: next.kind === "links" ? next.links : links,
+          events: [mapEvent(event)],
+        };
+      }),
+  );
+}
+
 /** Read-only admission at a locked paused-to-active transition. */
 export type SessionGoalResumeValidation = (
   tx: Database,
@@ -76104,38 +79984,64 @@ export async function setSessionGoalStatusWithEvent(
                 reason: "api",
               };
       const now = new Date();
-      const [event] = await tx
+      // A finished goal waits on nothing: withdraw the connection cards its
+      // chat still has open (a card the agent worked around mid-turn), so the
+      // chat and its parent stop showing it as needing the person.
+      const [open] =
+        input.event.type === "goal.completed"
+          ? await tx
+              .select({ keys: schema.sessions.awaitingConnectionKeys })
+              .from(schema.sessions)
+              .where(
+                and(
+                  eq(schema.sessions.workspaceId, workspaceId),
+                  eq(schema.sessions.id, sessionId),
+                ),
+              )
+          : [];
+      const rows: Array<{ type: SessionEventType; payload: Record<string, unknown> }> = [
+        { type: input.event.type, payload },
+        ...[...new Set(open?.keys ?? [])].map((key) => ({
+          type: "session.notification.withdrawn" as const,
+          payload: { key },
+        })),
+      ];
+      const appended = await tx
         .insert(schema.sessionEvents)
         .values(
-          withLosslessContentWriteVersion(
-            {
-              accountId: session.accountId,
-              workspaceId,
-              sessionId,
-              sequence: session.lastSequence + 1,
-              type: input.event.type,
-              payload: payload,
-              ...(input.commandActor
-                ? {
-                    turnId: input.commandActor.turnId,
-                    turnGeneration: input.commandActor.executionGeneration,
-                    turnAttemptId: input.commandActor.attemptId,
-                    turnAssociation: "current",
-                  }
-                : {}),
-              occurredAt: now,
-            },
-            "payload",
-            "payloadCodecVersion",
+          rows.map((row, index) =>
+            withLosslessContentWriteVersion(
+              {
+                accountId: session.accountId,
+                workspaceId,
+                sessionId,
+                sequence: session.lastSequence + 1 + index,
+                type: row.type,
+                payload: row.payload,
+                ...(input.commandActor
+                  ? {
+                      turnId: input.commandActor.turnId,
+                      turnGeneration: input.commandActor.executionGeneration,
+                      turnAttemptId: input.commandActor.attemptId,
+                      turnAssociation: "current" as const,
+                    }
+                  : {}),
+                occurredAt: now,
+              },
+              "payload",
+              "payloadCodecVersion",
+            ),
           ),
         )
         .returning();
-      if (!event) throw new Error(`Failed to append ${input.event.type} event`);
+      if (appended.length !== rows.length)
+        throw new Error(`Failed to append ${input.event.type} event`);
+      appended.sort((left, right) => left.sequence - right.sequence);
       await tx
         .update(schema.sessions)
-        .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
+        .set({ lastSequence: session.lastSequence + rows.length, updatedAt: now })
         .where(eq(schema.sessions.id, sessionId));
-      return { ...result, events: [mapEvent(event)] };
+      return { ...result, events: appended.map(mapEvent) };
     }),
   );
 }
@@ -77209,6 +81115,15 @@ export type InitializeSessionStartInput = {
    */
   initialOpeningTools?: readonly string[];
   /**
+   * Picked connector accounts the first message runs without because they
+   * stopped working, recorded on the initial turn like any other turn's gaps.
+   */
+  initialConnectionAccountGaps?: ReadonlyArray<{
+    serverId: string;
+    connectionId: string | null;
+    reason: string;
+  }>;
+  /**
    * Codex v2 (M3 PR 3b) frozen by a trusted producer for the first turn: a
    * scheduled firing passes its task's value, which is copied, never
    * recomputed. Omitted by every other caller (the acceptance rule applies).
@@ -77267,7 +81182,10 @@ export type InitializeSessionStartResult = {
 
 /** Trusted per-message facts the create request froze for the initial turn. */
 function initialTurnMetadata(
-  input: Pick<InitializeSessionStartInput, "initialTimeZone" | "initialOpeningTools">,
+  input: Pick<
+    InitializeSessionStartInput,
+    "initialTimeZone" | "initialOpeningTools" | "initialConnectionAccountGaps"
+  >,
 ): Record<string, unknown> {
   const timeZone = normalizeMessageTimeZone(input.initialTimeZone);
   const openingTools = openingToolsFromTurnMetadata({
@@ -77276,6 +81194,9 @@ function initialTurnMetadata(
   return {
     ...(timeZone ? { [MESSAGE_TIME_ZONE_METADATA_KEY]: timeZone } : {}),
     ...(openingTools.length ? { [OPENING_TOOLS_METADATA_KEY]: openingTools } : {}),
+    ...(input.initialConnectionAccountGaps?.length
+      ? { connectionAccountGaps: input.initialConnectionAccountGaps.slice(0, 32) }
+      : {}),
   };
 }
 
@@ -77871,6 +81792,7 @@ export async function initializeSessionStartAtomically(
           ]);
         }
         await lockSessionEventWriteRows(tx as unknown as Database, {
+          rowProjection: "event",
           workspaceId: input.workspaceId,
           controlLock: "already_locked",
           workspaceLock: "already_locked",
@@ -78782,6 +82704,10 @@ export type ClaimSessionWorkForAttemptInput = {
    * instructions layer and channel. Without it, a claim of a chat bound to an
    * agent revision is refused (SQLSTATE 55000, migration 1276). */
   agentInstructionsProtocol?: 1;
+  /** Internal worker-build declaration: this build pins organization agent
+   * versions (Instructions layer, tool server logins). Without it, a claim of
+   * a chat with `agent_version` is refused (SQLSTATE 55000, migration 1505). */
+  orgAgentProtocol?: 1;
   sessionId: string;
   workflowId: string;
   workflowRunId: string;
@@ -79200,7 +83126,15 @@ async function acknowledgeConsumedChildLifecycleNotices(
     const sequences = evidence
       .filter((proof) => {
         const event = bySequence.get(proof.sequence);
-        return event?.type === proof.type && isDeepStrictEqual(event.payload, proof.payload);
+        // A final answer quotes the event's content, not the `usage` written
+        // with it; a bounded evidence copy carries `usage` on both sides.
+        return (
+          event?.type === proof.type &&
+          isDeepStrictEqual(
+            terminalTurnContentPayload(event.type, event.payload),
+            terminalTurnContentPayload(proof.type, proof.payload),
+          )
+        );
       })
       .map((event) => event.sequence);
     if (sequences.length > 0) proven.set(childId, sequences);
@@ -79230,22 +83164,44 @@ export async function acknowledgeConsumedChildEvents(
 /**
  * Turn metadata key recording each direct child answer (`turn.completed`
  * sequence) that one exact attempt of the turn returned whole to its model
- * from a read tool. It is bounded, append-only per turn, and only ever
- * suppresses a duplicate: a lost or unproven record delivers the child's
- * result normally.
+ * from a read tool, with the model's call id for that read when known. It is
+ * bounded, append-only per turn, and only ever suppresses a duplicate: a lost
+ * or unproven record delivers the child's result normally.
  */
 export const CONSUMED_CHILD_ANSWERS_METADATA_KEY = "consumedChildAnswers";
+/**
+ * Turn metadata key recording each direct child answer that a Codemode client
+ * of one exact attempt (for example `ogtool call` in a shell command) received
+ * whole. The read alone proves nothing, since a script may keep the output to
+ * itself: such a record counts only once a tool result in the same turn's
+ * durable history holds that answer as a whole JSON string value, which is the
+ * model's own view of the output. Kept apart from
+ * `CONSUMED_CHILD_ANSWERS_METADATA_KEY` so readers that predate it never take
+ * it for a model read.
+ */
+export const CODEMODE_CHILD_ANSWER_READS_METADATA_KEY = "codemodeChildAnswerReads";
 const CONSUMED_CHILD_ANSWERS_MAX = 64;
 const CONSUMED_CHILD_ANSWERS_TURN_WINDOW = 16;
+/** The model call ids a read record keeps; longer ids are not recorded. */
+const CONSUMED_CHILD_ANSWER_CALL_ID_MAX_LENGTH = 512;
 /** Any hex UUID shape, so a stored attempt id is cast only when castable. */
 const UUID_TEXT_PATTERN_SQL =
   "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
 
-type ConsumedChildAnswerEntry = { childSessionId: string; sequence: number; attemptId: string };
+type ConsumedChildAnswerEntry = {
+  childSessionId: string;
+  sequence: number;
+  attemptId: string;
+  /** The model's call id of the read whose output carried the answer. */
+  callId?: string;
+};
 
-function consumedChildAnswerEntries(metadata: unknown): ConsumedChildAnswerEntry[] {
+function consumedChildAnswerEntries(
+  metadata: unknown,
+  key: string = CONSUMED_CHILD_ANSWERS_METADATA_KEY,
+): ConsumedChildAnswerEntry[] {
   if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) return [];
-  const entries = (metadata as Record<string, unknown>)[CONSUMED_CHILD_ANSWERS_METADATA_KEY];
+  const entries = (metadata as Record<string, unknown>)[key];
   if (!Array.isArray(entries)) return [];
   return entries.filter(
     (entry): entry is ConsumedChildAnswerEntry =>
@@ -79285,8 +83241,24 @@ function childTerminalResultAnswerParts(
  * the answer); a record outside that window, like a lost one, only means the
  * result is delivered normally. `attempt` also counts the records one exact
  * attempt made on its own turn: its caller proves that attempt is live, or has
- * just completed its turn in the same transaction. A record of an attempt that
- * failed, was interrupted, or was replaced proves nothing.
+ * just completed its turn in the same transaction.
+ *
+ * A turn can outlive the attempt that read: a provider interruption, worker
+ * restart or Retry continues the same turn in a new attempt, which resumes
+ * from the turn's durable history. A record by such an earlier attempt counts
+ * once that history holds the read's own tool result (by the model's call id):
+ * every later attempt of the turn received it. Without that result in history,
+ * a record of an attempt that failed, was interrupted, or was replaced proves
+ * nothing.
+ *
+ * A Codemode read (`CODEMODE_CHILD_ANSWER_READS_METADATA_KEY`) never counts by
+ * its attempt: the script that made it may have returned only a summary. It
+ * counts when a tool result in the same turn's durable history holds the
+ * child's whole answer as a JSON string value, as the model received it: once
+ * escaped (the read's own JSON, for example after `jq -r '.content[0].text'`)
+ * or twice (the tool result as `ogtool call` prints it). Text that only
+ * contains the answer, or an answer printed some other way, proves nothing and
+ * the result is delivered normally.
  */
 async function consumedChildAnswerSequencesTx(
   tx: Database,
@@ -79307,12 +83279,8 @@ async function consumedChildAnswerSequencesTx(
       ? input.attempt
       : null;
   const key = CONSUMED_CHILD_ANSWERS_METADATA_KEY;
-  const rows = await rawRows<{ childSessionId: string; sequence: string | number }>(
-    tx,
-    sql`select entry ->> 'childSessionId' as "childSessionId",
-        (entry ->> 'sequence')::numeric as sequence
-      from (
-        (select recent.id, recent.metadata from session_turns recent
+  const codemodeKey = CODEMODE_CHILD_ANSWER_READS_METADATA_KEY;
+  const turns = sql`(select recent.id, recent.metadata from session_turns recent
           where recent.workspace_id = ${input.workspaceId}::uuid
             and recent.session_id = ${input.parentSessionId}::uuid
             and recent.status = 'completed'
@@ -79325,8 +83293,17 @@ async function consumedChildAnswerSequencesTx(
             and own.session_id = ${input.parentSessionId}::uuid
             and own.id = ${attempt.turnId}::uuid)`
             : sql``
-        }
-      ) turn
+        }`;
+  const childSessionIdList = sql.join(
+    childSessionIds.map((id) => sql`${id}`),
+    sql`, `,
+  );
+  const rows = await rawRows<{ childSessionId: string; sequence: string | number }>(
+    tx,
+    sql`with turn as (${turns})
+      select entry ->> 'childSessionId' as "childSessionId",
+        (entry ->> 'sequence')::numeric as sequence
+      from turn
       cross join lateral jsonb_array_elements(
         case when jsonb_typeof(turn.metadata -> ${key}) = 'array'
           then turn.metadata -> ${key} else '[]'::jsonb end
@@ -79337,16 +83314,60 @@ async function consumedChildAnswerSequencesTx(
           and attempt.turn_id = turn.id
           and attempt.id = case when entry ->> 'attemptId' ~ ${UUID_TEXT_PATTERN_SQL}
             then (entry ->> 'attemptId')::uuid end
-      where entry ->> 'childSessionId' in (${sql.join(
-        childSessionIds.map((id) => sql`${id}`),
-        sql`, `,
-      )})
+      where entry ->> 'childSessionId' in (${childSessionIdList})
         and jsonb_typeof(entry -> 'sequence') = 'number'
         and (attempt.outcome = 'completed'${
           attempt
             ? sql` or (turn.id = ${attempt.turnId}::uuid and attempt.id = ${attempt.attemptId}::uuid)`
             : sql``
-        })`,
+        }
+          or (jsonb_typeof(entry -> 'callId') = 'string' and exists (
+            select 1 from session_history_items carried
+            where carried.workspace_id = ${input.workspaceId}::uuid
+              and carried.session_id = ${input.parentSessionId}::uuid
+              and carried.turn_id = turn.id
+              and carried.item_ordered ->> 'type' = 'function_call_result'
+              and carried.item_ordered ->> 'callId' = entry ->> 'callId')))
+      union all
+      select entry ->> 'childSessionId' as "childSessionId",
+        (entry ->> 'sequence')::numeric as sequence
+      from turn
+      cross join lateral jsonb_array_elements(
+        case when jsonb_typeof(turn.metadata -> ${codemodeKey}) = 'array'
+          then turn.metadata -> ${codemodeKey} else '[]'::jsonb end
+      ) as entry
+      -- Bind the validated identity before probing the event index. Without
+      -- these fences, RLS can leave the identity as a join filter after a
+      -- workspace-wide scan of completed turns.
+      join lateral (
+        select answer.payload from session_events answer
+        where answer.workspace_id = ${input.workspaceId}::uuid
+          and answer.session_id = (select case when entry ->> 'childSessionId' ~ ${UUID_TEXT_PATTERN_SQL}
+            then (entry ->> 'childSessionId')::uuid end offset 0)
+          and answer.sequence = (select case when entry ->> 'sequence' ~ '^[0-9]{1,9}$'
+            then (entry ->> 'sequence')::integer end offset 0)
+          and answer.type = 'turn.completed'
+          and jsonb_typeof(answer.payload -> 'output') = 'string'
+          and answer.payload ->> 'output' <> ''
+        offset 0
+      ) answer on true
+      -- The answer as a JSON string value, escaped once more for each layer
+      -- of JSON it can sit in inside a stored tool result.
+      cross join lateral (select to_json(to_json(answer.payload ->> 'output')::text)::text
+        as quoted) once_quoted
+      cross join lateral (select substr(once_quoted.quoted, 2, length(once_quoted.quoted) - 2)
+        as text) escaped_once
+      cross join lateral (select substr(to_json(escaped_once.text)::text, 2,
+        length(to_json(escaped_once.text)::text) - 2) as text) escaped_twice
+      where entry ->> 'childSessionId' in (${childSessionIdList})
+        and exists (
+          select 1 from session_history_items carried
+          where carried.workspace_id = ${input.workspaceId}::uuid
+            and carried.session_id = ${input.parentSessionId}::uuid
+            and carried.turn_id = turn.id
+            and carried.item_ordered ->> 'type' = 'function_call_result'
+            and (strpos(carried.item_ordered::text, escaped_once.text) > 0
+              or strpos(carried.item_ordered::text, escaped_twice.text) > 0))`,
   );
   for (const row of rows) {
     const sequences = consumed.get(row.childSessionId) ?? new Set<number>();
@@ -79433,12 +83454,14 @@ async function pendingChildResultsConsumedTx(
 }
 
 /**
- * Inside the successful completion settlement of a turn attempt that recorded
- * a consumed child answer: supersede each still-pending idle child result the
- * parent's model has now received whole, before the next claim could start an
- * inference that only repeats it. The tool output that carried each answer is
- * durable history once the attempt completes. The canonical row stays as
- * audit truth; the caller appends the `system.update.cancelled` event.
+ * Inside the successful completion settlement of a turn that recorded a
+ * consumed child answer, by this attempt or an earlier attempt of the same
+ * turn: supersede each still-pending idle child result the parent's model has
+ * now received whole, before the next claim could start an inference that only
+ * repeats it. The tool output that carried each answer is durable history once
+ * the attempt completes (see `consumedChildAnswerSequencesTx`). The canonical
+ * row stays as audit truth; the caller appends the `system.update.cancelled`
+ * event.
  */
 async function supersedeChildResultsConsumedByCompletedAttemptTx(
   tx: Database,
@@ -79451,12 +83474,11 @@ async function supersedeChildResultsConsumedByCompletedAttemptTx(
   },
 ): Promise<string[]> {
   if (
-    !consumedChildAnswerEntries(input.turnMetadata).some(
-      (entry) => entry.attemptId === input.attemptId,
-    )
-  ) {
+    consumedChildAnswerEntries(input.turnMetadata).length === 0 &&
+    consumedChildAnswerEntries(input.turnMetadata, CODEMODE_CHILD_ANSWER_READS_METADATA_KEY)
+      .length === 0
+  )
     return [];
-  }
   const consumed = await pendingChildResultsConsumedTx(tx, {
     workspaceId: input.workspaceId,
     parentSessionId: input.sessionId,
@@ -79490,11 +83512,18 @@ async function supersedeChildResultsConsumedByCompletedAttemptTx(
  * The caller proves the read returned whole content to the model; this proves
  * the attempt is still the session's current one and that each sequence is a
  * direct child's result-bearing answer. A read whose answers this attempt
- * already recorded writes nothing. Metadata writes take the canonical session
- * prefix: the archive guard on a turn UPDATE also locks its session, so taking
- * only the turn first would invert claim/settlement and parallel tool writers.
- * It is best effort: a busy ownership row skips it and the result is then
- * delivered normally.
+ * already recorded writes nothing. `callId` is the model's id for the reading
+ * tool call; it lets a later attempt of the same turn, resuming from the
+ * turn's durable history, prove it holds the read's output too. Metadata
+ * writes take the canonical session prefix: the archive guard on a turn UPDATE
+ * also locks its session, so taking only the turn first would invert
+ * claim/settlement and parallel tool writers. It is best effort: a busy
+ * ownership row skips it and the result is then delivered normally.
+ *
+ * `via: "codemode"` records a read a Codemode client of the attempt made
+ * (`CODEMODE_CHILD_ANSWER_READS_METADATA_KEY`). The caller cannot prove that
+ * output reached the model, so such a record counts only when the turn's
+ * durable history shows it did (see `consumedChildAnswerSequencesTx`).
  */
 export async function recordConsumedChildAnswers(
   db: Database,
@@ -79505,9 +83534,22 @@ export async function recordConsumedChildAnswers(
     turnId: string;
     attemptId: string;
     executionGeneration: number;
+    callId?: string;
+    via?: "model" | "codemode";
     children: readonly { sessionId: string; sequences: readonly number[] }[];
   },
 ): Promise<{ recorded: number }> {
+  const metadataKey =
+    input.via === "codemode"
+      ? CODEMODE_CHILD_ANSWER_READS_METADATA_KEY
+      : CONSUMED_CHILD_ANSWERS_METADATA_KEY;
+  const callId =
+    input.via !== "codemode" &&
+    typeof input.callId === "string" &&
+    input.callId.length > 0 &&
+    input.callId.length <= CONSUMED_CHILD_ANSWER_CALL_ID_MAX_LENGTH
+      ? input.callId
+      : undefined;
   const children = input.children
     .map((child) => ({
       sessionId: child.sessionId,
@@ -79576,7 +83618,7 @@ export async function recordConsumedChildAnswers(
   });
   const readByChild = new Map(children.map((child) => [child.sessionId, child.sequences]));
   const unrecorded = (metadata: unknown) => {
-    const recorded = consumedChildAnswerEntries(metadata);
+    const recorded = consumedChildAnswerEntries(metadata, metadataKey);
     return probe.answers
       .map((answer) => ({ childSessionId: answer.sessionId, sequence: Number(answer.sequence) }))
       .filter(
@@ -79641,17 +83683,19 @@ export async function recordConsumedChildAnswers(
           const newlyRecorded = unrecorded(turn.metadata).map((answer) => ({
             ...answer,
             attemptId: input.attemptId,
+            ...(callId ? { callId } : {}),
           }));
           if (newlyRecorded.length === 0) return { recorded: 0 };
           // Under the turn row lock: only this key changes, the rest of the
           // turn metadata stays exactly as committed.
-          const entries = [...consumedChildAnswerEntries(turn.metadata), ...newlyRecorded].slice(
-            -CONSUMED_CHILD_ANSWERS_MAX,
-          );
+          const entries = [
+            ...consumedChildAnswerEntries(turn.metadata, metadataKey),
+            ...newlyRecorded,
+          ].slice(-CONSUMED_CHILD_ANSWERS_MAX);
           await tx
             .update(schema.sessionTurns)
             .set({
-              metadata: sql`jsonb_set(coalesce(${schema.sessionTurns.metadata}, '{}'::jsonb), ${`{${CONSUMED_CHILD_ANSWERS_METADATA_KEY}}`}::text[], ${JSON.stringify(entries)}::jsonb)`,
+              metadata: sql`jsonb_set(coalesce(${schema.sessionTurns.metadata}, '{}'::jsonb), ${`{${metadataKey}}`}::text[], ${JSON.stringify(entries)}::jsonb)`,
             })
             .where(
               and(
@@ -79974,6 +84018,7 @@ async function withSandboxRecoveryWarningClaimProtocol<T>(
   version: 1 | 2 | 3 | 4 | undefined,
   agentInstructionsVersion: 1 | undefined,
   register: () => Promise<T>,
+  orgAgentVersion?: 1,
 ): Promise<T> {
   const [prior] = await rawRows<{
     consent_protocol: string;
@@ -79981,6 +84026,7 @@ async function withSandboxRecoveryWarningClaimProtocol<T>(
     fresh_protocol: string;
     explicit_protocol: string;
     agent_instructions_protocol: string;
+    org_agent_protocol: string;
   }>(
     tx,
     sql`select
@@ -79988,7 +84034,8 @@ async function withSandboxRecoveryWarningClaimProtocol<T>(
       coalesce(current_setting('opengeni.filesystem_discontinuity_protocol_v2', true), '') as automatic_protocol,
       coalesce(current_setting('opengeni.filesystem_discontinuity_protocol_v3', true), '') as fresh_protocol,
       coalesce(current_setting('opengeni.filesystem_discontinuity_protocol_v4', true), '') as explicit_protocol,
-      coalesce(current_setting('opengeni.agent_instructions_protocol_v1', true), '') as agent_instructions_protocol`,
+      coalesce(current_setting('opengeni.agent_instructions_protocol_v1', true), '') as agent_instructions_protocol,
+      coalesce(current_setting('opengeni.org_agent_protocol_v1', true), '') as org_agent_protocol`,
   );
   // Each protocol version reconstructs every earlier warning kind as well.
   await tx.execute(
@@ -79997,7 +84044,8 @@ async function withSandboxRecoveryWarningClaimProtocol<T>(
       set_config('opengeni.filesystem_discontinuity_protocol_v2', ${version === 2 || version === 3 || version === 4 ? "2" : ""}, true),
       set_config('opengeni.filesystem_discontinuity_protocol_v3', ${version === 3 || version === 4 ? "3" : ""}, true),
       set_config('opengeni.filesystem_discontinuity_protocol_v4', ${version === 4 ? "4" : ""}, true),
-      set_config('opengeni.agent_instructions_protocol_v1', ${agentInstructionsVersion === 1 ? "1" : ""}, true)`,
+      set_config('opengeni.agent_instructions_protocol_v1', ${agentInstructionsVersion === 1 ? "1" : ""}, true),
+      set_config('opengeni.org_agent_protocol_v1', ${orgAgentVersion === 1 ? "1" : ""}, true)`,
   );
   let completed = false;
   try {
@@ -80011,7 +84059,8 @@ async function withSandboxRecoveryWarningClaimProtocol<T>(
         set_config('opengeni.filesystem_discontinuity_protocol_v2', ${prior?.automatic_protocol ?? ""}, true),
         set_config('opengeni.filesystem_discontinuity_protocol_v3', ${prior?.fresh_protocol ?? ""}, true),
         set_config('opengeni.filesystem_discontinuity_protocol_v4', ${prior?.explicit_protocol ?? ""}, true),
-        set_config('opengeni.agent_instructions_protocol_v1', ${prior?.agent_instructions_protocol ?? ""}, true)`,
+        set_config('opengeni.agent_instructions_protocol_v1', ${prior?.agent_instructions_protocol ?? ""}, true),
+        set_config('opengeni.org_agent_protocol_v1', ${prior?.org_agent_protocol ?? ""}, true)`,
     );
     if (completed) await restore;
     else await restore.catch(() => undefined); // Claim savepoint rolls back a rejected INSERT.
@@ -80947,14 +84996,29 @@ export async function claimSessionWorkForAttempt(
               }
             }
           }
-          const connectorPolicyRows = await connectorActionPolicySnapshotForTurn(
-            tx as unknown as Database,
-            {
+          // Re-entering an attempt that is already claimed (attaching pending
+          // updates to a running attempt, or replaying its claim) keeps the
+          // connector policies it froze when first claimed. A tool the attempt
+          // ran since can change those policies, for example an approved
+          // GitHub action policy update; the change applies from the next
+          // attempt, as every later policy change does.
+          const [claimedAttempt] = await tx
+            .select({ connectorActionPolicies: schema.sessionTurnAttempts.connectorActionPolicies })
+            .from(schema.sessionTurnAttempts)
+            .where(
+              and(
+                eq(schema.sessionTurnAttempts.workspaceId, workspaceId),
+                eq(schema.sessionTurnAttempts.id, input.attemptId),
+              ),
+            )
+            .limit(1);
+          const connectorPolicyRows =
+            claimedAttempt?.connectorActionPolicies ??
+            (await connectorActionPolicySnapshotForTurn(tx as unknown as Database, {
               accountId: session.accountId,
               workspaceId,
               bindings: turn.mcpAccountBindings,
-            },
-          );
+            }));
           // New queued, compaction, and internal-update executions are born
           // while the locked session still has no active-turn pointer. Publish
           // that ownership edge before freezing governance so the database
@@ -81009,11 +85073,14 @@ export async function claimSessionWorkForAttempt(
                 mcpApprovalPolicies,
                 connectorActionPolicies: connectorPolicyRows,
               }),
+            input.orgAgentProtocol,
           );
           // Freeze governance only after this exact attempt is durably claimed,
           // while the claim transaction still owns the session/turn/attempt
-          // locks. Later policy or preference activation applies to a future
-          // attempt and can never move accepted queued/in-flight work.
+          // locks. Policies resolve as the turn starts running (a queued turn
+          // sees what was activated while it waited); once a turn has run,
+          // its later attempts keep that snapshot and later activation
+          // applies to the next turn.
           await tx.execute(sql`
             SELECT snapshot.id
             FROM workspace_instruction_policy_get_or_create_snapshot(
@@ -81186,12 +85253,7 @@ export async function claimSessionWorkForAttempt(
                     ),
                   )
                   .limit(1);
-                if (
-                  !legacyResumeTrigger ||
-                  !["user.approvalDecision", "user.humanInputResponse"].includes(
-                    legacyResumeTrigger.type,
-                  )
-                ) {
+                if (!legacyResumeTrigger || !isPauseResponseEventType(legacyResumeTrigger.type)) {
                   throw new SessionControlInvariantError(
                     `Running turn ${activeTurn.id} has no pending-update attempt boundary`,
                   );
@@ -81250,11 +85312,11 @@ export async function claimSessionWorkForAttempt(
             if (input.trigger.kind !== "approval") {
               return { action: "unclaimed", reason: "no-work" };
             }
-            const advancesApproval = await isNewerApprovalTrigger(
+            const advancesApproval = await isPauseResponseTriggerOf(
               tx as unknown as Database,
               workspaceId,
               sessionId,
-              activeTurn.triggerEventId,
+              activeTurn,
               input.trigger.triggerEventId,
             );
             if (!advancesApproval) {
@@ -81307,7 +85369,8 @@ export async function claimSessionWorkForAttempt(
             await registerAttempt(resumed);
             return {
               action: "claimed",
-              turn: mapSessionTurnForExecution(resumed),
+              // The previous attempt ended cleanly at the pause; nothing was cut off.
+              turn: { ...mapSessionTurnForExecution(resumed), resumedFromPause: true },
             };
           }
           if (activeTurn?.status === "recovering" || activeTurn?.status === "waiting_capacity") {
@@ -82005,11 +86068,25 @@ export async function claimSessionWorkForAttempt(
           const receiverContext = delivered.receiverContext;
           const authorityUpdate = delivered.updates[0];
           if (!authorityUpdate) throw new Error("Delivered update batch has no authority source");
-          const internalPersonalConnectionDelegations = parsedPersonalConnectionDelegations(
+          const frozenPersonalConnectionDelegations = parsedPersonalConnectionDelegations(
             receiverContext?.personalConnectionDelegations ??
               authorityUpdate.personalConnectionDelegations,
             `session_system_updates:${workspaceId}:${sessionId}:${authorityUpdate.id}`,
           );
+          // The receiving context's own authority already fits this session;
+          // a sender's (an agent message or steer) is fitted to its repositories.
+          let internalPersonalConnectionDelegations = receiverContext
+            ? frozenPersonalConnectionDelegations
+            : projectPersonalGitHubDelegationsOntoResources(
+                frozenPersonalConnectionDelegations,
+                session.resources,
+              );
+          const droppedGitHubOwner = receiverContext
+            ? null
+            : droppedPersonalGitHubOwner(
+                frozenPersonalConnectionDelegations,
+                internalPersonalConnectionDelegations,
+              );
           const internalXaiAuthority = receiverContext
             ? subscriptionExecutionAuthorityFromTurn(receiverContext, "xai")
             : frozenXaiExecutionAuthority(authorityUpdate);
@@ -82405,6 +86482,62 @@ export async function claimSessionWorkForAttempt(
             // not an ambient request subject. The attempt snapshot below also
             // freezes the same visibility/owner-membership authority tuple.
             initiatingHumanSubjectId = privateOwnerSubjectId;
+          }
+          // A sender's Your GitHub that didn't fit, or a sender without one,
+          // would leave this chat's personal repositories without Git access:
+          // keep what the same person gave this chat in their latest message.
+          // Scheduled runs keep exactly what their schedule admitted.
+          const ownGitHubSubjectId =
+            receiverContext || scheduledTaskRunId
+              ? null
+              : (droppedGitHubOwner ??
+                (lacksPersonalGitHubForResources(
+                  internalPersonalConnectionDelegations,
+                  session.resources,
+                )
+                  ? initiatingHumanSubjectId
+                  : null));
+          if (ownGitHubSubjectId) {
+            // Only the person's latest own message counts: if they sent it
+            // without Your GitHub, nothing older is brought back.
+            const recent = await tx
+              .select({
+                id: schema.sessionTurns.id,
+                delegations: schema.sessionTurns.personalConnectionDelegations,
+              })
+              .from(schema.sessionTurns)
+              .where(
+                and(
+                  eq(schema.sessionTurns.workspaceId, workspaceId),
+                  eq(schema.sessionTurns.sessionId, sessionId),
+                  eq(schema.sessionTurns.initiatorKind, "subject"),
+                  eq(schema.sessionTurns.initiatingHumanSubjectId, ownGitHubSubjectId),
+                ),
+              )
+              .orderBy(desc(schema.sessionTurns.position))
+              .limit(1);
+            const history = recent.flatMap((row) => {
+              // One unreadable old snapshot must not stop this turn starting.
+              try {
+                return [
+                  parsedPersonalConnectionDelegations(
+                    row.delegations,
+                    `session_turns:${workspaceId}:${sessionId}:own-github`,
+                  ),
+                ];
+              } catch {
+                console.warn(
+                  `[session-claim] skipped unreadable Your GitHub snapshot on turn ${row.id}`,
+                );
+                return [];
+              }
+            });
+            const own = ownPersonalGitHubDelegation(history, ownGitHubSubjectId, session.resources);
+            if (own)
+              internalPersonalConnectionDelegations = [
+                ...internalPersonalConnectionDelegations,
+                own,
+              ];
           }
           let acceptedPersonalConnectionDelegations = internalPersonalConnectionDelegations;
           let acceptedMcpAccountBindings = parseAcceptedMcpAccountBindings(
@@ -84399,6 +88532,25 @@ async function pendingAgentSteerExistsTx(
   return row !== undefined;
 }
 
+/**
+ * Whether the compaction-failure hold (`compactionFailureHoldSequenceTx`) is
+ * what keeps this idle session from running: a hold applies, and neither an
+ * Agent Steer nor any input committed after the failure is pending.
+ */
+async function sessionHeldByCompactionFailureTx(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const holdSequence = await compactionFailureHoldSequenceTx(db, workspaceId, sessionId);
+  if (holdSequence === null) return false;
+  if (await pendingAgentSteerExistsTx(db, workspaceId, sessionId)) return false;
+  const newer = await pendingSystemUpdateWakeClassesTx(db, workspaceId, sessionId, {
+    pendingAfterSequence: holdSequence,
+  });
+  return !newer.immediate && !newer.deferred && !newer.command;
+}
+
 /** Read durable session state without reserving a turn-worker slot or mutating it. */
 /**
  * Which wake classes are represented among a session's pending machine inputs.
@@ -84832,34 +88984,18 @@ export async function peekSessionWork(
         if (!currentTrigger) {
           throw new Error(`Turn ${turn.id} points to missing trigger ${turn.triggerEventId}`);
         }
-        const [actionResponse] = await scopedDb
-          .select({ id: schema.sessionEvents.id })
-          .from(schema.sessionEvents)
-          .where(
-            and(
-              eq(schema.sessionEvents.workspaceId, workspaceId),
-              eq(schema.sessionEvents.sessionId, sessionId),
-              inArray(schema.sessionEvents.type, [
-                "user.approvalDecision",
-                "user.humanInputResponse",
-              ]),
-              gt(schema.sessionEvents.sequence, currentTrigger.sequence),
-            ),
-          )
-          // One question answer is accepted per pause and only the trigger
-          // carries it, so it resumes first. Approval decisions are applied
-          // together by any resume (those up to its trigger), and one recorded
-          // after the trigger resumes the turn again.
-          .orderBy(
-            sql`(${schema.sessionEvents.type} = 'user.humanInputResponse') desc`,
-            desc(schema.sessionEvents.sequence),
-            desc(schema.sessionEvents.id),
-          )
-          .limit(1);
-        if (actionResponse) {
+        // Only an answer recorded for this turn resumes it (see
+        // pauseResponseTrigger); the claim applies the same rule.
+        const actionResponseId = await pauseResponseTrigger(scopedDb as unknown as Database, {
+          workspaceId,
+          sessionId,
+          turnId: turn.id,
+          triggerEventId: turn.triggerEventId,
+        });
+        if (actionResponseId) {
           return {
             kind: "approval-pending",
-            triggerEventId: actionResponse.id,
+            triggerEventId: actionResponseId,
             ...fence,
           };
         }
@@ -85624,7 +89760,14 @@ export type FailSessionWorkBeforeAttemptClaimInput = {
   /** Already-classified admission facts from the failed worker activity. */
   admissionFailure?: {
     disposition: "retryable" | "permanent";
-    code: "db_deadlock" | "db_serialization_failure" | "db_failure" | "claim_invariant";
+    code:
+      | "db_deadlock"
+      | "db_serialization_failure"
+      | "db_failure"
+      | "claim_invariant"
+      | "contract_skew";
+    /** Class name of the underlying error, never its message. */
+    errorClass?: string;
   };
 };
 
@@ -85999,11 +90142,11 @@ async function settleSessionWorkBeforeAttemptClaim(
           } else if (turn && input.trigger.kind === "approval") {
             if (
               turn.status !== "requires_action" ||
-              !(await isNewerApprovalTrigger(
+              !(await isPauseResponseTriggerOf(
                 tx as unknown as Database,
                 workspaceId,
                 input.sessionId,
-                turn.triggerEventId,
+                turn,
                 input.trigger.triggerEventId,
               ))
             ) {
@@ -87565,6 +91708,9 @@ async function wakeSandboxLifecycleWaitersTx(
         eq(schema.sessions.sandboxGroupId, input.sandboxGroupId),
         eq(schema.sessions.status, "recovering"),
         eq(schema.sessionTurns.status, "recovering"),
+        // A read-only (archived or imported) chat refuses wakes.
+        isNull(schema.sessions.contentArchiveState),
+        isNull(schema.sessions.importedArchiveImportId),
         sql`${schema.sessionTurns.metadata} @> ${lifecycleWaitJson}::jsonb`,
       ),
     )
@@ -88028,34 +92174,26 @@ function readWorkerDeathRedispatchMetadata(metadata: unknown): WorkerDeathRedisp
   return { kind: "valid", count: raw };
 }
 
-async function isNewerApprovalTrigger(
+/**
+ * The claim's half of the pause-response rule: the candidate resumes the
+ * paused turn only if it is an answer recorded for that turn after its
+ * current trigger. The peek picks candidates with the same rule.
+ */
+async function isPauseResponseTriggerOf(
   tx: Database,
   workspaceId: string,
   sessionId: string,
-  currentTriggerEventId: string,
+  turn: { id: string; triggerEventId: string },
   candidateTriggerEventId: string,
 ): Promise<boolean> {
-  const rows = await tx
-    .select({
-      id: schema.sessionEvents.id,
-      type: schema.sessionEvents.type,
-      sequence: schema.sessionEvents.sequence,
-    })
-    .from(schema.sessionEvents)
-    .where(
-      and(
-        eq(schema.sessionEvents.workspaceId, workspaceId),
-        eq(schema.sessionEvents.sessionId, sessionId),
-        inArray(schema.sessionEvents.id, [currentTriggerEventId, candidateTriggerEventId]),
-      ),
-    );
-  const current = rows.find((row) => row.id === currentTriggerEventId);
-  const candidate = rows.find((row) => row.id === candidateTriggerEventId);
-  return Boolean(
-    current &&
-    candidate &&
-    ["user.approvalDecision", "user.humanInputResponse"].includes(candidate.type) &&
-    candidate.sequence > current.sequence,
+  return (
+    (await pauseResponseTrigger(tx, {
+      workspaceId,
+      sessionId,
+      turnId: turn.id,
+      triggerEventId: turn.triggerEventId,
+      candidateEventId: candidateTriggerEventId,
+    })) === candidateTriggerEventId
   );
 }
 
@@ -88188,12 +92326,83 @@ export type ApplySessionTurnSettlementResult =
       events: [];
     };
 
+/**
+ * Where one settlement spent its time, in milliseconds. Phases describe the
+ * last transaction attempt; `admissionMs` also covers earlier retried attempts.
+ * `validateMs`, `writeMs` and `commitMs` pass while the session row is locked.
+ */
+export type SessionTurnSettlementTiming = {
+  action: ApplySessionTurnSettlementResult["action"];
+  attempts: number;
+  /** From the call until the row locks were requested (pool, BEGIN, RLS setup). */
+  admissionMs: number;
+  /** Waiting for the control, workspace, session, turn and attempt row locks. */
+  lockWaitMs: number;
+  /** Fence checks, reads and run-state writes after the locks, before the turn writes. */
+  validateMs: number | null;
+  /** Settlement writes and their triggers. */
+  writeMs: number | null;
+  /** From the transaction body's return until COMMIT was acknowledged. */
+  commitMs: number;
+  totalMs: number;
+};
+
 export type ApplySessionTurnSettlementHooks = {
   /** Test-only failure injection after terminal projection but before commit. */
   afterRealtimeDelegationProjection?:
     | ((projection: { entryId: string; turnId: string }) => void | Promise<void>)
     | undefined;
+  /** Observes where a resolved settlement spent its time. A throw or a
+   * rejected promise is ignored. */
+  onTiming?: ((timing: SessionTurnSettlementTiming) => unknown) | undefined;
 };
+
+type SessionTurnSettlementPhases = {
+  startedAt: number;
+  attempts: number;
+  lockRequestedAt: number | null;
+  lockedAt: number | null;
+  writeStartedAt: number | null;
+  bodyReturnedAt: number | null;
+};
+
+function markSessionTurnSettlementPhase(
+  phase: SessionTurnSettlementPhases,
+  mark: "lockRequestedAt" | "lockedAt" | "writeStartedAt" | "bodyReturnedAt",
+): void {
+  phase[mark] = performance.now();
+}
+
+function reportSessionTurnSettlementTiming(
+  onTiming: ApplySessionTurnSettlementHooks["onTiming"],
+  phase: SessionTurnSettlementPhases,
+  action: SessionTurnSettlementTiming["action"],
+): void {
+  if (!onTiming) return;
+  const finishedAt = performance.now();
+  const span = (from: number | null, to: number | null) =>
+    from === null || to === null ? null : Math.max(0, Math.round(to - from));
+  // An early (stale) return leaves later marks unset: its remaining time is
+  // reported as commit, during which the row locks were still held.
+  const bodyEnd = phase.bodyReturnedAt ?? phase.lockedAt ?? finishedAt;
+  const timing: SessionTurnSettlementTiming = {
+    action,
+    attempts: phase.attempts,
+    admissionMs: span(phase.startedAt, phase.lockRequestedAt ?? finishedAt) ?? 0,
+    lockWaitMs: span(phase.lockRequestedAt, phase.lockedAt ?? finishedAt) ?? 0,
+    validateMs: span(phase.lockedAt, phase.writeStartedAt ?? phase.bodyReturnedAt),
+    writeMs: span(phase.writeStartedAt, phase.bodyReturnedAt),
+    commitMs: span(bodyEnd, finishedAt) ?? 0,
+    totalMs: span(phase.startedAt, finishedAt) ?? 0,
+  };
+  // Timing is diagnostic; neither a throw nor a rejection from the observer
+  // changes the settlement's outcome or escapes as an unhandled rejection.
+  try {
+    void Promise.resolve(onTiming(timing)).catch(() => {});
+  } catch {
+    // Ignored, as above.
+  }
+}
 
 function attemptOutcomeForTurnStatus(status: SessionTurnStatus): SessionTurnAttemptOutcome | null {
   switch (status) {
@@ -88536,7 +92745,17 @@ export async function applySessionTurnSettlement(
         input.runState.pendingApprovals,
       )
     : null;
-  return await retrySessionActivityRls(db, workspaceId, persistence, async (scopedDb) => {
+  const phase: SessionTurnSettlementPhases = {
+    startedAt: performance.now(),
+    attempts: 0,
+    lockRequestedAt: null,
+    lockedAt: null,
+    writeStartedAt: null,
+    bodyReturnedAt: null,
+  };
+  const settled = await retrySessionActivityRls(db, workspaceId, persistence, async (scopedDb) => {
+    phase.attempts += 1;
+    phase.lockRequestedAt = phase.lockedAt = phase.writeStartedAt = phase.bodyReturnedAt = null;
     // A terminal settlement cancels the turn's still-pending human-input rows.
     // Their parent resolution notices need the parent locked with the child,
     // so peek (unlocked) for such rows first; they are created only by this
@@ -88562,6 +92781,7 @@ export async function applySessionTurnSettlement(
           .limit(1)
       ).length > 0;
     return await scopedDb.transaction(async (tx) => {
+      markSessionTurnSettlementPhase(phase, "lockRequestedAt");
       const locks =
         input.turnStatus === "failed" ||
         input.turnStatus === "requires_action" ||
@@ -88578,6 +92798,7 @@ export async function applySessionTurnSettlement(
               turnIds: [input.turnId],
               attemptIds: [input.attemptId],
             });
+      markSessionTurnSettlementPhase(phase, "lockedAt");
       const session = locks.sessions.find((row) => row.id === input.sessionId);
       const turn = locks.turns.find((row) => row.id === input.turnId);
       const attempt = locks.attempts.find((row) => row.id === input.attemptId);
@@ -88740,6 +92961,7 @@ export async function applySessionTurnSettlement(
             "pendingApprovalsCodecVersion",
           ),
         );
+        const newHumanInputRequestIds: string[] = [];
         if (humanInputRequests.length > 0) {
           for (const request of humanInputRequests) {
             if (request.questions.length === 1 && request.questions[0]!.skillReview) {
@@ -88814,12 +93036,16 @@ export async function applySessionTurnSettlement(
                     is not distinct from ${request.expiresAt?.toISOString() ?? null}::timestamptz
                 `,
               })
-              .returning({ id: schema.sessionHumanInputRequests.id });
+              .returning({
+                id: schema.sessionHumanInputRequests.id,
+                inserted: sql<boolean>`(xmax = 0)`,
+              });
             if (!persistedRequest) {
               throw new Error(
                 `Human-input request ${request.id} changed contract or settled before re-freeze`,
               );
             }
+            if (persistedRequest.inserted) newHumanInputRequestIds.push(persistedRequest.id);
           }
         }
         for (const request of interactionInterventionRequests) {
@@ -88870,6 +93096,7 @@ export async function applySessionTurnSettlement(
               turnId: input.turnId,
               turnGeneration: turn.executionGeneration,
               humanInputRequests,
+              newHumanInputRequestIds,
               pendingApprovals: input.runState.pendingApprovals.filter(undecided),
             },
           );
@@ -88986,6 +93213,7 @@ export async function applySessionTurnSettlement(
         });
         if (waitingPrompt) effectiveSessionStatus = "queued";
       }
+      markSessionTurnSettlementPhase(phase, "writeStartedAt");
       const now = new Date();
       const terminal = isTerminalSessionTurnStatus(input.turnStatus);
       const attemptOutcome = attemptOutcomeForTurnStatus(input.turnStatus);
@@ -89361,6 +93589,22 @@ export async function applySessionTurnSettlement(
           now,
         });
       }
+      // A tool call waiting for the person's approval reaches the voice the
+      // same way: the card's own title, once per approval.
+      for (const event of inserted) {
+        if (event.type !== "session.requiresAction") continue;
+        await mirrorRealtimeToolApprovalRequestsInTransaction(tx as unknown as Database, {
+          accountId: session.accountId,
+          workspaceId,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          approvals: realtimeToolApprovalsFromRequiresAction(
+            sessionEventPayloadRecord(event.payload, event.payloadCodecVersion),
+          ),
+          sourceEventId: event.id,
+          now,
+        });
+      }
       const terminalHumanInputById = new Map(
         terminalHumanInputRows.map((request) => [request.id, request]),
       );
@@ -89548,6 +93792,7 @@ export async function applySessionTurnSettlement(
           });
         }
       }
+      markSessionTurnSettlementPhase(phase, "bodyReturnedAt");
       return {
         action: "settled" as const,
         events: [...closedTools.events, ...inserted.map(mapEvent)],
@@ -89556,6 +93801,8 @@ export async function applySessionTurnSettlement(
       };
     });
   });
+  reportSessionTurnSettlementTiming(hooks.onTiming, phase, settled.action);
+  return settled;
 }
 
 import { stageSubscriptionCorePendingServingPolicyTx } from "./subscription-core/serving-policy";
@@ -91151,7 +95398,9 @@ export async function getLatestStartedSessionTurn(
 ): Promise<SessionTurn | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const row = await latestStartedSessionTurnRow(scopedDb, workspaceId, sessionId);
-    return row ? mapSessionTurn(row) : null;
+    if (!row) return null;
+    const [turn] = await withTurnUsage(scopedDb, workspaceId, [mapSessionTurn(row)]);
+    return turn ?? null;
   });
 }
 
@@ -91282,7 +95531,7 @@ export async function listSessionTurns(
       )
       .orderBy(asc(schema.sessionTurns.position), asc(schema.sessionTurns.createdAt))
       .limit(limit);
-    return rows.map(mapSessionTurn);
+    return await withTurnUsage(scopedDb, workspaceId, rows.map(mapSessionTurn));
   });
 }
 
@@ -91701,6 +95950,8 @@ async function enqueueChildRequiresActionOutboxTx(
     turnId: string;
     turnGeneration: number;
     humanInputRequests: Parameters<typeof buildChildRequiresActionPayload>[0]["humanInputRequests"];
+    /** Requests this freeze created; only these can be held. */
+    newHumanInputRequestIds: readonly string[];
     pendingApprovals: readonly unknown[];
   },
 ): Promise<boolean> {
@@ -91720,12 +95971,13 @@ async function enqueueChildRequiresActionOutboxTx(
     parentSessionId: session.parentSessionId,
   });
   const summary = childRequiresActionSummary(session.id, payload);
-  return await enqueueChildLifecycleNoticeOutboxTx(tx, workspaceId, session, {
-    dedupeKey: childRequiresActionDedupeKey({
-      childSessionId: session.id,
-      turnId: input.turnId,
-      turnGeneration: input.turnGeneration,
-    }),
+  const dedupeKey = childRequiresActionDedupeKey({
+    childSessionId: session.id,
+    turnId: input.turnId,
+    turnGeneration: input.turnGeneration,
+  });
+  const enqueued = await enqueueChildLifecycleNoticeOutboxTx(tx, workspaceId, session, {
+    dedupeKey,
     kind: "child_requires_action",
     classification: "action_required",
     summary: route.escalatedFromSessionId
@@ -91735,6 +95987,30 @@ async function enqueueChildRequiresActionOutboxTx(
     lineage: { turnId: input.turnId },
     route,
   });
+  // The agent gets the whole pause or none of it.
+  const hold =
+    enqueued &&
+    route.targetCanAct &&
+    !payload.truncated &&
+    payload.requests.length === input.humanInputRequests.length &&
+    input.humanInputRequests.every((request) =>
+      request.questions.every((question) => !humanInputQuestionIsPersonOnly(question)),
+    );
+  if (hold && input.newHumanInputRequestIds.length > 0) {
+    // Before the pause's request events: the inbox and push triggers skip a
+    // held question, and release it when the agent no longer has it (1553).
+    await tx
+      .update(schema.sessionHumanInputRequests)
+      .set({ heldForAgent: true })
+      .where(
+        and(
+          eq(schema.sessionHumanInputRequests.workspaceId, workspaceId),
+          eq(schema.sessionHumanInputRequests.sessionId, session.id),
+          inArray(schema.sessionHumanInputRequests.id, [...input.newHumanInputRequestIds]),
+        ),
+      );
+  }
+  return enqueued;
 }
 
 async function enqueueChildRequiresActionResolvedOutboxTx(
@@ -91818,8 +96094,9 @@ async function enqueueChildWaitingCapacityOutboxTx(
     provider: "codex" | "xai" | "claude";
     nextCheckAt: Date | null;
     resetsAt: Date | null;
-    /** A later notice restating the reset of a wait the parent already heard of. */
-    restated?: boolean;
+    waitReason: string;
+    explanation?: string;
+    restatement?: { restatedResetsAt: string | null; restatedReasonSequence?: number };
   },
 ): Promise<boolean> {
   if (!session.parentSessionId || !childLifecycleNoticesEnabled()) return false;
@@ -91835,11 +96112,13 @@ async function enqueueChildWaitingCapacityOutboxTx(
     dedupeKey: childWaitingCapacityDedupeKey({
       childSessionId: session.id,
       waiterId: input.waiterId,
-      ...(input.restated ? { restatedResetsAt: payload.resetsAt } : {}),
+      ...input.restatement,
     }),
     kind: "child_waiting_capacity",
     classification: "info",
-    summary: childWaitingCapacitySummary(session.id, payload),
+    summary: childWaitingCapacitySummary(session.id, payload, input.explanation, {
+      waitReason: input.waitReason,
+    }),
     payload,
     lineage: { turnId: input.turnId },
   });
@@ -91929,6 +96208,15 @@ export function childFailedTurnDedupeKey(childSessionId: string, turnId: string)
 /** SQL form of childFailedTurnDedupeKey; keep the two in step. */
 function childFailedTurnDedupeKeySql(childSessionId: SQL, turnId: SQL): SQL {
   return sql`('child-completion:' || (${childSessionId})::text || ':turn:' || (${turnId})::text)`;
+}
+
+/** SQL twin of childRequiresActionDedupeKey. */
+function childRequiresActionDedupeKeySql(
+  childSessionId: SQL,
+  turnId: SQL,
+  turnGeneration: SQL,
+): SQL {
+  return sql`('child-requires-action:' || (${childSessionId})::text || ':' || (${turnId})::text || ':' || (${turnGeneration})::text)`;
 }
 
 async function enqueueFailedChildOutboxWithoutTurnTx(
@@ -93432,6 +97720,70 @@ export async function latestConnectionAuthNotice(
   });
 }
 
+/**
+ * The latest auth notice this chat showed for one capability, such as a
+ * Connected Machine, with whom it asked, so the caller can
+ * tell which request is still open, and for whom, before it clears that
+ * request's wait. Null when the chat showed none.
+ */
+export async function latestCapabilityAuthNotice(
+  db: Database,
+  input: { workspaceId: string; sessionId: string; capabilityId: string },
+): Promise<{
+  id: string;
+  payload: Record<string, unknown>;
+  /** The person whose turn posted it, or the chat's creator for a service turn. */
+  askedBySubjectId: string;
+  /** The notice keys the chat still waits on the person for. */
+  awaitingConnectionKeys: string[];
+} | null> {
+  return await withWorkspaceSessionActivityRls(db, input.workspaceId, async (scoped) => {
+    const tx = scoped as unknown as Database;
+    const [card] = await tx
+      .select({
+        id: schema.sessionEvents.id,
+        payload: schema.sessionEvents.payload,
+        initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
+      })
+      .from(schema.sessionEvents)
+      .leftJoin(schema.sessionTurns, eq(schema.sessionTurns.id, schema.sessionEvents.turnId))
+      .where(
+        and(
+          eq(schema.sessionEvents.workspaceId, input.workspaceId),
+          eq(schema.sessionEvents.sessionId, input.sessionId),
+          eq(schema.sessionEvents.type, "tool.auth_needed"),
+          sql`${schema.sessionEvents.payload} -> 'capability' ->> 'id' = ${input.capabilityId}`,
+        ),
+      )
+      .orderBy(desc(schema.sessionEvents.sequence))
+      .limit(1);
+    if (!card) return null;
+    const [session] = await tx
+      .select({
+        awaitingKeys: schema.sessions.awaitingConnectionKeys,
+        createdBySubjectId: schema.sessions.createdBySubjectId,
+      })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      )
+      .limit(1);
+    const payload =
+      card.payload && typeof card.payload === "object" && !Array.isArray(card.payload)
+        ? (card.payload as Record<string, unknown>)
+        : {};
+    return {
+      id: card.id,
+      payload,
+      askedBySubjectId: card.initiatingHumanSubjectId ?? session?.createdBySubjectId ?? "",
+      awaitingConnectionKeys: session?.awaitingKeys ?? [],
+    };
+  });
+}
+
 async function userMessageAfterSequenceTx(
   tx: Database,
   input: Pick<EnqueueCapabilitySetupContinuationInput, "workspaceId" | "sessionId">,
@@ -94129,6 +98481,7 @@ function backgroundCommandTerminalMutation(input: {
     wakes,
     prepare: async (tx: SessionActivityDatabase): Promise<void> => {
       const locks = await lockSessionEventWriteRows(tx, {
+        rowProjection: "event",
         workspaceId: input.workspaceId,
         controlLock: "share",
         sessionIds: [input.sessionId],
@@ -94235,9 +98588,14 @@ function backgroundCommandTerminalMutation(input: {
       // input, so reopening one here would violate cancellation authority. The
       // exact command event remains durable audit/read truth; live sessions get
       // the typed model input below unless a terminal read already observed it.
+      // An archived (or archiving) or imported chat is read-only: the database
+      // refuses its model input and wakes, so its command settles the same way.
+      // Otherwise the reaper could never settle the process or drain its box.
       if (
         session.status === "cancelled" ||
         session.status === "failed" ||
+        session.contentArchiveState !== null ||
+        session.importedArchiveImportId !== null ||
         command.completionObservedAt ||
         abandonedOnUnreachableMachine
       ) {
@@ -95594,6 +99952,18 @@ export async function acceptSessionApprovalDecision(
         if (!event) throw new Error("Failed to append approval decision");
         const approvalDecision = payload.decision;
         if (approvalDecision === "approve" || approvalDecision === "reject") {
+          const outcome = approvalDecision === "approve" ? "approved" : "declined";
+          await mirrorSessionRealtimeContextInTransaction(tx as unknown as Database, {
+            accountId: session.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            sourceKind: "tool_approval_response",
+            sourceId: event.id,
+            turnId: liveTurn.id,
+            channel: "speakable",
+            text: renderRealtimeToolApprovalResponseContext({ approvalId, outcome }),
+            payload: { approvalId, outcome, sourceEventId: event.id },
+          });
           await enqueueChildRequiresActionResolvedOutboxTx(
             tx as unknown as Database,
             input.workspaceId,
@@ -96041,6 +100411,23 @@ export async function appendSessionEventsForTurnAttempt(
 }
 
 /**
+ * A connection card's events with the notice that tells the person they are
+ * needed (`connectionCardNotice`), after the card so the card stays first.
+ */
+export function withConnectionCardNotice<T extends { type: string; payload?: unknown }>(
+  events: readonly T[],
+): Array<T | { type: "session.notification.posted"; payload: SessionNotificationPostedPayload }> {
+  return events.flatMap((event) => {
+    if (event.type !== "tool.auth_needed") return [event];
+    const parsed = ToolAuthNeededPayload.safeParse(event.payload);
+    const notice = parsed.success ? connectionCardNotice(parsed.data) : null;
+    return notice
+      ? [event, { type: "session.notification.posted" as const, payload: notice }]
+      : [event];
+  });
+}
+
+/**
  * Append a capability card for the calling turn unless that turn already shows
  * a current card for the same capability (and, for a card that names the
  * machine it asks for, the same machine, and for a card with a purpose such as
@@ -96088,7 +100475,8 @@ export async function appendTurnCapabilityCardOnce(
     turnId,
     executionGeneration,
     attemptId,
-    [input],
+    // The card needs the person: its notice reaches the inbox and the phone.
+    withConnectionCardNotice([input]),
     {
       rowProjection: "event",
       mutate: async (tx) => {
@@ -96857,6 +101245,7 @@ export async function appendSessionEventToSandboxGroup(
     async (scopedDb) =>
       await scopedDb.transaction(async (tx) => {
         await lockSessionEventWriteRows(tx as unknown as Database, {
+          rowProjection: "event",
           workspaceId,
           controlLock: "none",
         });
@@ -97029,6 +101418,33 @@ type LockedSessionUpdateContext = {
   ) => Promise<UpdateSessionMcpApprovalPolicyResult>;
   listPendingSessionTurns: () => Promise<SessionTurn[]>;
   getLockedSession: (sessionId: string) => Promise<Session | null>;
+  /** The locked chat's organization agent binding, or null. */
+  orgAgentState: {
+    agentId: string;
+    version: number;
+    promptVersion: number | null;
+    overrides: Record<string, { agent: unknown; chat: unknown }> | null;
+  } | null;
+  /** The locked chat's MCP server rows, with their encrypted per-chat headers. */
+  listSessionMcpServerRows: () => Promise<OrgAgentMoveSessionMcpServerRow[]>;
+  /** Remove and write MCP server rows for a publish move (per-chat headers kept as given). */
+  replaceSessionMcpServersForOrgAgentMove: (input: {
+    removeIds: readonly string[];
+    upsert: readonly OrgAgentMoveSessionMcpServerRow[];
+  }) => Promise<void>;
+};
+
+/** A session MCP server row as a publish move reads and writes it. */
+export type OrgAgentMoveSessionMcpServerRow = {
+  id: string;
+  name: string | null;
+  url: string;
+  allowedTools: string[] | null;
+  timeoutMs: number | null;
+  cacheToolsList: boolean;
+  requireApproval: boolean | string[] | null;
+  connectionRef: McpServerConnectionRef | null;
+  headersEncrypted: Record<string, string>;
 };
 
 type LockedSessionUpdateResult = {
@@ -97055,6 +101471,16 @@ type LockedSessionUpdateResult = {
     metadata?: Record<string, unknown>;
     status?: SessionStatus;
     activeTurnId?: string | null;
+    /**
+     * A publish move: the version the chat runs and what it changed, written
+     * only while the chat still runs `expectedVersion`. Never the prompt
+     * version; the next turn delivers newer Instructions.
+     */
+    orgAgent?: {
+      expectedVersion: number;
+      version: number;
+      overrides: Record<string, { agent: unknown; chat: unknown }> | null;
+    };
   };
 };
 
@@ -97161,6 +101587,97 @@ export async function appendSessionEventsWithLockedSessionUpdate(
               .orderBy(asc(schema.sessionTurns.position), asc(schema.sessionTurns.createdAt));
             return rows.map(mapSessionTurn);
           },
+          orgAgentState:
+            sessionRow.agentId && sessionRow.agentVersion != null
+              ? {
+                  agentId: sessionRow.agentId,
+                  version: Number(sessionRow.agentVersion),
+                  promptVersion:
+                    sessionRow.agentPromptVersion == null
+                      ? null
+                      : Number(sessionRow.agentPromptVersion),
+                  overrides:
+                    sessionRow.agentOverrides && typeof sessionRow.agentOverrides === "object"
+                      ? sessionRow.agentOverrides
+                      : null,
+                }
+              : null,
+          listSessionMcpServerRows: async () =>
+            (
+              await tx
+                .select()
+                .from(schema.sessionMcpServers)
+                .where(
+                  and(
+                    eq(schema.sessionMcpServers.workspaceId, workspaceId),
+                    eq(schema.sessionMcpServers.sessionId, sessionId),
+                  ),
+                )
+                .orderBy(
+                  asc(schema.sessionMcpServers.createdAt),
+                  asc(schema.sessionMcpServers.serverId),
+                )
+            ).map((row) => ({
+              id: row.serverId,
+              name: row.name ?? null,
+              url: row.url,
+              allowedTools: row.allowedTools ?? null,
+              timeoutMs: row.timeoutMs ?? null,
+              cacheToolsList: row.cacheToolsList,
+              requireApproval: row.requireApproval ?? null,
+              connectionRef: row.connectionRef ?? null,
+              headersEncrypted: row.headersEncrypted ?? {},
+            })),
+          replaceSessionMcpServersForOrgAgentMove: async ({ removeIds, upsert }) => {
+            if (removeIds.length > 0) {
+              await tx
+                .delete(schema.sessionMcpServers)
+                .where(
+                  and(
+                    eq(schema.sessionMcpServers.workspaceId, workspaceId),
+                    eq(schema.sessionMcpServers.sessionId, sessionId),
+                    inArray(schema.sessionMcpServers.serverId, [...removeIds]),
+                  ),
+                );
+            }
+            const now = new Date();
+            for (const server of upsert) {
+              const values = {
+                name: server.name,
+                url: server.url,
+                allowedTools: server.allowedTools,
+                timeoutMs: server.timeoutMs,
+                cacheToolsList: server.cacheToolsList,
+                requireApproval: server.requireApproval,
+                connectionRef: server.connectionRef,
+                headersEncrypted: server.headersEncrypted,
+                updatedAt: now,
+              };
+              const [updated] = await tx
+                .update(schema.sessionMcpServers)
+                .set({
+                  ...values,
+                  credentialVersion: sql`${schema.sessionMcpServers.credentialVersion} + 1`,
+                })
+                .where(
+                  and(
+                    eq(schema.sessionMcpServers.workspaceId, workspaceId),
+                    eq(schema.sessionMcpServers.sessionId, sessionId),
+                    eq(schema.sessionMcpServers.serverId, server.id),
+                  ),
+                )
+                .returning({ id: schema.sessionMcpServers.id });
+              if (!updated) {
+                await tx.insert(schema.sessionMcpServers).values({
+                  accountId: sessionRow.accountId,
+                  workspaceId,
+                  sessionId,
+                  serverId: server.id,
+                  ...values,
+                });
+              }
+            }
+          },
           getLockedSession: async (lockedSessionId) => {
             const row = locks.sessions.find((candidate) => candidate.id === lockedSessionId);
             return row
@@ -97188,6 +101705,7 @@ export async function appendSessionEventsWithLockedSessionUpdate(
           return [];
         }
         await lockSessionEventWriteRows(tx as unknown as Database, {
+          rowProjection: "event",
           workspaceId,
           controlLock: "already_locked",
           workspaceLock: "already_locked",
@@ -97256,6 +101774,12 @@ export async function appendSessionEventsWithLockedSessionUpdate(
             ...(update.metadata !== undefined ? { metadata: update.metadata } : {}),
             ...(update.status !== undefined ? { status: update.status } : {}),
             ...(update.activeTurnId !== undefined ? { activeTurnId: update.activeTurnId } : {}),
+            ...(update.orgAgent !== undefined
+              ? {
+                  agentVersion: update.orgAgent.version,
+                  agentOverrides: update.orgAgent.overrides,
+                }
+              : {}),
             ...(advancesActivity ? { updatedAt: now } : {}),
           })
           .where(
@@ -97264,6 +101788,9 @@ export async function appendSessionEventsWithLockedSessionUpdate(
               eq(schema.sessions.id, sessionId),
               ...(update.expectedToolPolicyVersion !== undefined
                 ? [eq(schema.sessions.toolPolicyVersion, update.expectedToolPolicyVersion)]
+                : []),
+              ...(update.orgAgent !== undefined
+                ? [eq(schema.sessions.agentVersion, update.orgAgent.expectedVersion)]
                 : []),
             ),
           )
@@ -97324,6 +101851,33 @@ async function sessionControlProjections(
   );
 }
 
+/** `Session.orgAgent` for a chat that runs an organization agent version. */
+async function sessionOrgAgentProjection(
+  db: Database,
+  row: Pick<
+    typeof schema.sessions.$inferSelect,
+    "accountId" | "workspaceId" | "agentId" | "agentVersion" | "agentOverrides"
+  >,
+): Promise<Session["orgAgent"]> {
+  if (row.agentVersion == null || !row.agentId) return null;
+  const agentId = row.agentId;
+  const keys = await withRlsContext(
+    db,
+    { accountId: row.accountId, workspaceId: row.workspaceId },
+    (tx) => readOrgAgentKeysInTransaction(tx, row.accountId, [agentId]),
+  ).catch(() => new Map<string, { key: string; name: string }>());
+  const identity = keys.get(agentId);
+  if (!identity) return null;
+  return {
+    id: agentId,
+    key: identity.key,
+    name: identity.name,
+    version: Number(row.agentVersion),
+    overrides:
+      row.agentOverrides && typeof row.agentOverrides === "object" ? row.agentOverrides : null,
+  };
+}
+
 async function mapSessionWithControl(
   db: Database,
   row: SessionRowWithSkills,
@@ -97358,6 +101912,9 @@ async function mapSessionWithControl(
   );
   mapped.codexCurrentSelection = null;
   mapped.dispatchWait = null;
+  if (row.agentVersion != null && row.agentId) {
+    mapped.orgAgent = await sessionOrgAgentProjection(db, row);
+  }
   if (presentation === "model_gate") return mapped;
   if (row.status === "queued" && row.activeTurnId === null && control.state === "active") {
     // Read only the existing delivery ledger. Neither a claimed wake nor a
@@ -97497,7 +102054,8 @@ function mapSessionFields(
     titleSource: (row.titleSource as "user" | "agent" | null) ?? null,
     description: row.description ?? null,
     avatar: storedSessionAvatar(row.avatar),
-    agentId: row.agentId ?? null,
+    // A workspace agent only: an organization agent chat reports `orgAgent`.
+    agentId: row.agentVersion == null ? (row.agentId ?? null) : null,
     instructions: row.instructions ?? null,
     policyRole: row.policyRole ?? null,
     agentAccess: sessionAgentAccessFromRow(row),
@@ -97552,6 +102110,7 @@ function mapSessionFields(
     parentSessionId: row.parentSessionId ?? null,
     rootSessionId: row.rootSessionId,
     ...(row.failureHandled ? { failureHandled: true } : {}),
+    ...(row.questionWithAgent ? { questionWithAgent: true } : {}),
     nestedAgentDepth: row.nestedAgentDepth,
     maxNestedAgentDepthOverride: row.maxNestedAgentDepthOverride ?? null,
     effectiveMaxNestedAgentDepth: row.effectiveMaxNestedAgentDepth,
@@ -97566,6 +102125,7 @@ function mapSessionFields(
     queueTailPosition: Number(row.queueTailPosition),
     effectiveControl,
     inputWait: effectiveControl.state === "active" ? (row.currentInputWait ?? null) : null,
+    ...(row.currentWaitingOn ? { waitingOn: row.currentWaitingOn } : {}),
     lastSequence: row.lastSequence,
     // Public adapters project these from subscription-core bindings and leases,
     // never the frozen columns of the retired allocator.
@@ -97581,6 +102141,10 @@ function mapSessionFields(
     ...attention,
     ...sessionRowArchive(row),
     ...archive,
+    // Only while a connection card waits, so other sessions keep their bytes.
+    ...(row.awaitingConnectionSince
+      ? { awaitingConnectionSince: new Date(row.awaitingConnectionSince).toISOString() }
+      : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -97862,6 +102426,7 @@ function mapScheduledTaskRun(row: typeof schema.scheduledTaskRuns.$inferSelect):
     actionKind: row.actionKind as ScheduledTaskActionKind,
     knowledgeSyncRunId: row.knowledgeSyncRunId,
     knowledgeSummary: row.knowledgeSummary as ScheduledTaskRun["knowledgeSummary"],
+    ...(row.syncSummary ? { syncSummary: row.syncSummary as ScheduledTaskRun["syncSummary"] } : {}),
     completedAt: row.completedAt?.toISOString() ?? null,
     error: row.error,
     admissionDiagnostic:
@@ -98614,6 +103179,7 @@ function connectionBrokerDeps(): ConnectionBrokerDeps {
     setStatus: setConnectionStatus,
     recordUsed: recordConnectionUsed,
     refresh: refreshOAuthConnectionCredentialCore,
+    findGrantReauthSiblings: oauthGrantReauthSiblings,
     encrypt: encryptEnvironmentValue,
     keyBytes: environmentsEncryptionKeyBytes,
     now: () => new Date(),
@@ -98650,6 +103216,7 @@ export {
   isPrivateAddress,
   normalizeBearerScheme,
   refreshOAuthConnectionCredential,
+  SHARED_GRANT_REFUSED_ERROR,
   type ConnectionBrokerDeps,
   type ConnectionCredentialForBroker,
   type ConnectionCredentialLookupInput,
@@ -98657,6 +103224,7 @@ export {
   type ConnectionStatusGuard,
   type ConnectionTokenRefreshInput,
   type ConnectionTokenResolverOptions,
+  type CredentialReferenceResolution,
   type PermanentConnectionRefreshFailure,
   type RefreshTransportOptions,
   type ResolveConnectionCredentialInput,
@@ -98766,6 +103334,7 @@ export async function listDueWorkspacePauseTimers(db: Database, limit = 100) {
 
 export * from "./feedback";
 export * from "./console";
+export * from "./console-roles";
 export * from "./session-final-reply";
 export * from "./knowledge-entries";
 
@@ -98919,6 +103488,134 @@ export async function updateConnectorToolPermissionPolicies(
         });
       }
     }),
+  );
+}
+
+/**
+ * Gives one connection the tool choices another connection of the same
+ * provider account holds (its counterpart under the other integration
+ * backend), each in its own login's home workspace. With `serverId`, only that
+ * connector's choices are mirrored: the target's are replaced by the source's,
+ * so a reset is mirrored too. Without it, everything is copied only when the
+ * target has no choices yet: a choice already made there wins. Copies keep who
+ * made each choice and when. Returns how many choices the target now carries
+ * from the source.
+ */
+export async function copyConnectorToolPermissionPolicies(
+  db: Database,
+  input: {
+    accountId: string;
+    subjectId: string;
+    from: { workspaceId: string; connectionId: string };
+    to: { workspaceId: string; connectionId: string };
+    serverId?: string;
+  },
+): Promise<number> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.to.workspaceId },
+    async (scoped) =>
+      scoped.transaction(async (tx) => {
+        // Both workspaces' choice locks, in a fixed order, so the source is
+        // read as last committed: an older edit's copy never lands after a
+        // newer one's.
+        for (const workspaceId of [
+          ...new Set([input.from.workspaceId, input.to.workspaceId]),
+        ].sort())
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`connector-tool-permissions:${workspaceId}`}, 0))`,
+          );
+        // The source login's home, read under that workspace's tenant scope
+        // inside this transaction (as a turn reads a followed login's choices).
+        const source = (
+          await withRlsContext(
+            tx,
+            { accountId: input.accountId, workspaceId: input.from.workspaceId },
+            async (home) =>
+              await home
+                .select()
+                .from(schema.connectorActionPolicies)
+                .where(
+                  and(
+                    eq(schema.connectorActionPolicies.workspaceId, input.from.workspaceId),
+                    eq(schema.connectorActionPolicies.connectionId, input.from.connectionId),
+                  ),
+                )
+                .orderBy(asc(schema.connectorActionPolicies.id)),
+            undefined,
+            "none",
+          )
+        ).filter((row) => input.serverId === undefined || row.serverId === input.serverId);
+        if (input.serverId === undefined && source.length === 0) return 0;
+        const existing = await tx
+          .select()
+          .from(schema.connectorActionPolicies)
+          .where(eq(schema.connectorActionPolicies.workspaceId, input.to.workspaceId));
+        const target = existing.filter(
+          (row) =>
+            row.connectionId === input.to.connectionId &&
+            (input.serverId === undefined || row.serverId === input.serverId),
+        );
+        if (input.serverId === undefined && target.length > 0) return 0;
+        if (existing.length - target.length + source.length > 2048)
+          throw new Error("The workspace tool permission limit has been reached");
+        const removed = target.length
+          ? await tx
+              .delete(schema.connectorActionPolicies)
+              .where(
+                inArray(
+                  schema.connectorActionPolicies.id,
+                  target.map((row) => row.id),
+                ),
+              )
+              .returning({ id: schema.connectorActionPolicies.id })
+          : [];
+        const inserted: { id: string }[] = [];
+        for (let offset = 0; offset < source.length; offset += 128)
+          inserted.push(
+            ...(await tx
+              .insert(schema.connectorActionPolicies)
+              .values(
+                source.slice(offset, offset + 128).map((row) => ({
+                  accountId: input.accountId,
+                  workspaceId: input.to.workspaceId,
+                  connectionId: input.to.connectionId,
+                  serverId: row.serverId,
+                  toolName: row.toolName,
+                  actionName: row.actionName,
+                  policy: row.policy,
+                  createdBySubjectId: row.createdBySubjectId,
+                  updatedBySubjectId: row.updatedBySubjectId,
+                  createdAt: row.createdAt,
+                  updatedAt: row.updatedAt,
+                })),
+              )
+              .returning({ id: schema.connectorActionPolicies.id })),
+          );
+        if (removed.length || inserted.length)
+          await tx.insert(schema.auditEvents).values(
+            withLosslessContentWriteVersion(
+              {
+                accountId: input.accountId,
+                workspaceId: input.to.workspaceId,
+                subjectId: input.subjectId,
+                action: "connector.action.preferences_replaced",
+                targetType: "connector_action_policy",
+                targetId: input.to.connectionId,
+                metadata: {
+                  ...(input.serverId !== undefined ? { serverId: input.serverId } : {}),
+                  policyIds: removed.map((row) => row.id),
+                  carriedPolicyIds: inserted.map((row) => row.id),
+                  carriedFromConnectionId: input.from.connectionId,
+                  reset: false,
+                },
+              },
+              "metadata",
+              "metadataCodecVersion",
+            ),
+          );
+        return inserted.length;
+      }),
   );
 }
 

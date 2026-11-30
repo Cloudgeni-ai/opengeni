@@ -12,7 +12,11 @@
 // single op WITHOUT touching the active pointer.
 
 import type { VaultProviderRegistry } from "@opengeni/vaults";
-import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import {
+  environmentsEncryptionKeyBytes,
+  resolveFirstPartyDelegationSecret,
+  type Settings,
+} from "@opengeni/config";
 import {
   agentCapabilityEnabled,
   type SandboxBackend,
@@ -20,6 +24,7 @@ import {
   isSecretReferenceError,
   machineAccessNeededMessage,
   type SecretResolver,
+  VIRTUAL_WORKSPACE_ROOT,
 } from "@opengeni/contracts";
 import {
   authorizePersonalMachineForAttempt,
@@ -53,6 +58,11 @@ import {
   prepareSecretExec,
   resolveSecretLiteralText,
   runWithSecretCarry,
+  SecretLeakGuard,
+  secretLedgerKeyFor,
+  type SecretLedgerKey,
+  type SecretLeakGuardRunner,
+  type SecretLedgerWriter,
   type CredentialEnvironment,
   type SecretExecCarry,
   selfhostedLiveness,
@@ -262,6 +272,12 @@ export type FleetSwapResult = {
   swapped: boolean;
   activeSandboxId: string | null;
   activeEpoch: number;
+  /**
+   * The workspace root commands and file tools use after a successful swap.
+   * The model's filesystem layout block changes only at the next turn, so a
+   * swap within a turn tells it the new root here.
+   */
+  workspaceRoot?: string;
   reason?: string;
   code?:
     | BackendUnresolvableCode
@@ -1031,6 +1047,11 @@ export async function swapActiveSandbox(
           swapped: true,
           activeSandboxId: result.pointer.activeSandboxId,
           activeEpoch: result.pointer.activeEpoch,
+          ...(resolved.targetSandboxId === null
+            ? { workspaceRoot: VIRTUAL_WORKSPACE_ROOT }
+            : resolved.workspaceRoot
+              ? { workspaceRoot: effectiveWorkingDir ?? resolved.workspaceRoot }
+              : {}),
         };
       }
       // Only a lost epoch race is worth re-reading and retrying; every other
@@ -1135,6 +1156,11 @@ export type RunOnSelfhostedMachine = {
    * nothing. Absent: references pass through literally.
    */
   secretResolver?: SecretResolver | null;
+  /**
+   * Key of the secret leak guard's ledger on the machine (docs/secrets.md,
+   * "Keeping values out of commits"). Omitted, a key of this process is used.
+   */
+  secretLedgerKey?: SecretLedgerKey;
   /**
    * The calling session's credential profile: exec receives its variables
    * in ExecRequest.env (below the command's own assignments). Absent: none.
@@ -1274,13 +1300,52 @@ export async function executeRunOnSelfhostedMachine(
   });
 
   const secretUse = { surface: "run_on" as const, toolName: "run_on", destination: target };
+  // Values delivered to the machine join its secret ledger, and a git commit
+  // or push carrying one is refused (docs/secrets.md). The helper is POSIX
+  // shell, so a Windows machine is not checked.
+  const leakGuard = machine.secretResolver
+    ? new SecretLeakGuard(
+        machine.secretLedgerKey ?? secretLedgerKeyFor(null),
+        machine.secretResolver.principal.workspaceId,
+      )
+    : null;
+  const secretResolver =
+    leakGuard && machine.secretResolver
+      ? leakGuard.wrapResolver(machine.secretResolver)
+      : (machine.secretResolver ?? null);
+  const guardRunner: SecretLeakGuardRunner | null =
+    leakGuard && session.describeShellDialect() === "posix"
+      ? async ({ cmd, workdir }) => {
+          const result = await session.exec({
+            cmd,
+            shell: "/bin/sh",
+            ...(workdir ? { workdir } : {}),
+          });
+          return { stdout: result.stdout, exitCode: result.exitCode };
+        }
+      : null;
+  const ledgerWriter: SecretLedgerWriter | null = leakGuard
+    ? async (file) => {
+        await session.writePlacementPrivate({ ...file, createParents: true });
+      }
+    : null;
   try {
     if (op.kind === "exec") {
       const deadlineMs = session.effectiveExecDeadlineMs;
+      const refusal = await leakGuard?.check(op.cmd, guardRunner, op.workdir);
+      if (refusal) {
+        return {
+          target,
+          kind: "exec",
+          ok: false,
+          reason: refusal,
+          deadlineMs,
+        };
+      }
       // Resolve before dispatch (all-or-nothing); the machine adapter splices
       // in its own dialect from the in-memory carry. `op.cmd` keeps references.
       const prepared = await prepareSecretExec(op.cmd, {
-        resolver: machine.secretResolver,
+        resolver: secretResolver,
         dialect: null,
         use: secretUse,
         credentials: machine.credentials ?? null,
@@ -1300,6 +1365,8 @@ export async function executeRunOnSelfhostedMachine(
         if (!commandRetained && prepared?.carry && hasSecretFileReference(prepared.carry)) {
           await session.clearSecretFilesForAttempt().catch(() => undefined);
         }
+        // After the command, so the ledger write never delays or precedes it.
+        await leakGuard?.flush(ledgerWriter);
       }
       // Read after dispatch: the machine may add a delivery note to the same list.
       const profileNote = credentialProfileNoteText(prepared?.notes);
@@ -1362,10 +1429,11 @@ export async function executeRunOnSelfhostedMachine(
     const bytesWritten = await session.writeFile({
       path: op.path,
       content: await resolveSecretLiteralText(op.content, {
-        resolver: machine.secretResolver,
+        resolver: secretResolver,
         use: { ...secretUse, surface: "file_write" },
       }),
     });
+    await leakGuard?.flush(ledgerWriter);
     return { target, kind: "write", ok: true, bytesWritten };
   } catch (error) {
     // Nothing was dispatched. Let the MCP boundary preserve the canonical
@@ -1647,6 +1715,13 @@ export async function runOnSandbox(
         ? { transientExecEnvironment: options.transientExecEnvironment }
         : {}),
       ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
+      ...(options.secretResolver
+        ? {
+            secretLedgerKey: secretLedgerKeyFor(
+              resolveFirstPartyDelegationSecret(services.settings),
+            ),
+          }
+        : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
       ...(services.settings.agentOpStreamEnabled === true &&
       enrollment.opStream === true &&

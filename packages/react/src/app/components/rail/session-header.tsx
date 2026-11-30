@@ -1,5 +1,6 @@
 import { useOptionalAppContext } from "../../app-context";
 import { archiveActionLabel } from "../../lib/archive-session";
+import { useWaitingOnLabel } from "../../lib/waiting-on";
 // The session header bar — the slim canvas top strip's contents on a session
 // route. Split out of the session shell as a PURE, presentational component: it takes
 // plain session data + callbacks and renders the two-line identity block
@@ -135,6 +136,7 @@ export function SessionHeader({
   keyAuthRequired,
   onForgetAccessKey,
   inspectorOpen,
+  inspectorHint = false,
   onToggleInspector,
   onRename,
   onPin,
@@ -172,6 +174,8 @@ export function SessionHeader({
   keyAuthRequired: boolean;
   onForgetAccessKey: () => void;
   inspectorOpen: boolean;
+  /** Something new is waiting in the closed panel: a small dot on the toggle. */
+  inspectorHint?: boolean | undefined;
   /** Absent: the surface shows no session panel, so no toggle. */
   onToggleInspector?: (() => void) | undefined;
   onRename: (workspaceId: string, sessionId: string, title: string) => Promise<Session | null>;
@@ -235,6 +239,7 @@ export function SessionHeader({
   const displayStatus = sessionDisplayStatus({
     status,
     admissionBlock: session.admissionBlock,
+    awaitingConnectionSince: session.awaitingConnectionSince,
     archived: session.archived,
     retention: session.retention,
   });
@@ -242,6 +247,12 @@ export function SessionHeader({
   // Archiving stops the chat's work, which also pauses it and settles its waits:
   // the header names the archive, not a pause or a wait.
   const waiting = archived ? null : sessionInputWait({ ...session, status });
+  // "Waiting on <person>": an open question or approval, or the agent's own
+  // set_waiting_on. Live status wins over an older projection.
+  const waitingOnLabel = useWaitingOnLabel(
+    session.workspaceId,
+    displayStatus !== "idle" && displayStatus !== "requires_action" ? null : session.waitingOn,
+  );
   const paused = !archived && sessionControlPaused(session);
   const startup = useSessionStartup({ ...session, status });
   const startupLabel = archived
@@ -427,7 +438,8 @@ export function SessionHeader({
               dot beside the title. */}
           <CompactSessionStatus
             paused={paused}
-            waiting={Boolean(waiting)}
+            waiting={Boolean(waiting) || waitingOnLabel !== null}
+            waitingLabel={waitingOnLabel}
             status={displayStatus}
             label={startupLabel}
             always={inMenu("status")}
@@ -509,7 +521,7 @@ export function SessionHeader({
             )}
           </div>
         )}
-        {/* Below lg, machine, find and pin live in the "…" menu. */}
+        {/* Below lg, machine and find live in the "…" menu; pin is always there. */}
         {sandboxSlot && !inMenu("machine") ? (
           <span ref={part("machine")} className="hidden items-center lg:flex">
             {sandboxSlot}
@@ -530,22 +542,6 @@ export function SessionHeader({
             <SearchIcon className="size-4" />
           </Button>
         )}
-        {inMenu("pin") || !canPin ? null : (
-          <Button
-            ref={part("pin")}
-            type="button"
-            variant={session.pinned ? "secondary" : "ghost"}
-            size="icon-sm"
-            aria-label={session.pinned ? "Unpin session" : "Pin session"}
-            aria-pressed={Boolean(session.pinned)}
-            aria-busy={pin.busy}
-            disabled={pin.busy}
-            className="hidden pointer-coarse:size-11 lg:inline-flex"
-            onClick={pin.toggle}
-          >
-            <PinIcon className={session.pinned ? "size-4 fill-current" : "size-4"} />
-          </Button>
-        )}
         <span className="sr-only" aria-live="polite" aria-atomic="true">
           {pin.announcement}
         </span>
@@ -557,7 +553,19 @@ export function SessionHeader({
                 paused, admission is the headline — hide lifecycle so we don't
                 imply the session is still "Running"/"Idle" under a pause gate. */}
             {!paused ? (
-              waiting ? (
+              waitingOnLabel ? (
+                <StatusPill
+                  className="max-w-56 border-status-waiting/35 bg-status-waiting/10 text-status-waiting"
+                  data-session-waiting-on=""
+                  title={
+                    session.waitingOn?.reason
+                      ? `${waitingOnLabel}: ${session.waitingOn.reason}`
+                      : waitingOnLabel
+                  }
+                >
+                  <span className="truncate">{waitingOnLabel}</span>
+                </StatusPill>
+              ) : waiting ? (
                 <StatusPill
                   className="border-border bg-surface text-fg-muted"
                   data-session-wait-badge=""
@@ -596,18 +604,26 @@ export function SessionHeader({
             size="icon-sm"
             onClick={onToggleInspector}
             aria-label={inspectorOpen ? "Hide workspace" : "Open workspace"}
+            aria-description={inspectorHint && !inspectorOpen ? "Something new" : undefined}
             aria-keyshortcuts={panelKeys?.ariaKeys}
             title={
               (inspectorOpen ? "Hide workspace" : "Open workspace") +
               (panelKeys ? ` (${panelKeys.label})` : "")
             }
-            className="pointer-coarse:size-11"
+            className="relative pointer-coarse:size-11"
+            data-inspector-hint={inspectorHint && !inspectorOpen ? "" : undefined}
           >
             {inspectorOpen ? (
               <PanelRightCloseIcon className="size-4" />
             ) : (
               <PanelRightOpenIcon className="size-4" />
             )}
+            {inspectorHint && !inspectorOpen ? (
+              <span
+                aria-hidden
+                className="absolute right-1 top-1 size-1.5 rounded-full bg-og-accent shadow-[0_0_0_2px_var(--og-color-bg)] motion-safe:animate-in motion-safe:zoom-in-50 motion-safe:fade-in-0"
+              />
+            ) : null}
           </Button>
         ) : null}
         <DropdownMenu>
@@ -711,7 +727,6 @@ export function SessionHeader({
             ) : null}
             {canPin ? (
               <DropdownMenuItem
-                className={inMenu("pin") ? undefined : "lg:hidden"}
                 aria-keyshortcuts={pinKeys?.ariaKeys}
                 disabled={pin.busy}
                 onSelect={() => pin.toggle()}
@@ -947,12 +962,14 @@ function AutomationWaitMenuItem({ session, onOpen }: { session: Session; onOpen:
 function CompactSessionStatus({
   paused,
   waiting,
+  waitingLabel = null,
   status,
   label,
   always = false,
 }: {
   paused: boolean;
   waiting: boolean;
+  waitingLabel?: string | null | undefined;
   status: SessionDisplayStatus;
   label?: string | undefined;
   always?: boolean | undefined;
@@ -968,9 +985,13 @@ function CompactSessionStatus({
   }
   if (waiting) {
     return (
-      <span data-compact-session-status="waiting" title="Waiting" className={className}>
+      <span
+        data-compact-session-status="waiting"
+        title={waitingLabel ?? "Waiting"}
+        className={className}
+      >
         <span aria-hidden className="size-2 rounded-full bg-status-waiting" />
-        <span className="sr-only">Waiting</span>
+        <span className="sr-only">{waitingLabel ?? "Waiting"}</span>
       </span>
     );
   }

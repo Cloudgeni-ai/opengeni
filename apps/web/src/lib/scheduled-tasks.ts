@@ -60,6 +60,8 @@ export function normalizeCalendarDays(
 }
 
 export type ScheduledTaskFormState = {
+  /** Each run is a chat with this agent (an agent's "Starts when"). */
+  agentId?: string;
   agentLearning?: import("@opengeni/sdk").AgentLearningOverrides;
   agentLearningVersion?: number;
   agentLearningBaselineScope?: "workspace" | "personal";
@@ -337,6 +339,8 @@ export function formStateFromScheduledTask(
     ...(task.agentConfig.agent?.capabilities !== undefined
       ? { agentCapabilities: task.agentConfig.agent.capabilities }
       : {}),
+    // The agent each run starts a chat with; continuing a chat drops it.
+    ...(task.agentConfig.agentId ? { agentId: task.agentConfig.agentId } : {}),
   };
 }
 
@@ -480,6 +484,7 @@ export function agentConfigFromFormState(
     slackBotConnectionId: _bot,
     slackBotChannelId: _channel,
     agent: _agent,
+    agentId: _agentId,
     // Pins travel as their own request field, never inside the config.
     pinnedAccounts: _pins,
     pinnedAccountsRequired: _pinsRequired,
@@ -489,6 +494,7 @@ export function agentConfigFromFormState(
     pinnedAccounts: undefined,
     pinnedAccountsRequired: undefined,
     toolPolicy: undefined,
+    agentId: undefined,
     ...existingTask?.agentConfig,
   };
   const agent =
@@ -500,6 +506,7 @@ export function agentConfigFromFormState(
         };
   return {
     ...retainedConfig,
+    ...(form.agentId ? { agentId: form.agentId } : {}),
     prompt: existingTask ? form.prompt : form.prompt.trim(),
     ...(agent && Object.keys(agent).length > 0 ? { agent } : {}),
     resources: form.resources,
@@ -667,18 +674,6 @@ export function nextScheduledRunAt(
     }
   }
   return null;
-}
-
-export function nextScheduledRunLabel(
-  schedule: ScheduledTaskScheduleSpec,
-  now: Date = new Date(),
-): string | null {
-  const next = nextScheduledRunAt(schedule, now);
-  if (!next) return null;
-  const minutes = Math.max(1, Math.ceil((next.getTime() - now.getTime()) / 60_000));
-  if (minutes < 60) return `Next in ${minutes}m`;
-  if (minutes < 24 * 60) return `Next in ${Math.round(minutes / 60)}h`;
-  return `Next in ${Math.round(minutes / (24 * 60))}d`;
 }
 
 export type LastRunSummary = {
@@ -906,6 +901,7 @@ const ACCESS_FAILURE_REASON: Record<ScheduledTaskRunAccessFailure["reason"], str
   unsupported_auth: "its sign-in is not supported for automation runs",
   resource_scope_unavailable: "the resources it was allowed to use are no longer available",
   designated_credential_unavailable: "the account chosen for it is no longer available",
+  account_scope_fixed: "the connected account doesn't include the access it needs",
 };
 
 /** "Couldn't use Slack: your personal account is not available to this schedule." */

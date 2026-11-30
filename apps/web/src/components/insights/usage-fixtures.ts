@@ -220,6 +220,21 @@ export function fixtureUsage(
             measures: callMeasures(FIXTURE_MODELS[3]!, 300),
           },
         ];
+      case "agent":
+        return [
+          {
+            key: "66666666-0000-4000-8000-000000000001",
+            kind: "item" as const,
+            label: "PR reviewer",
+            measures: callMeasures(FIXTURE_MODELS[0]!, 900),
+          },
+          {
+            key: "66666666-0000-4000-8000-000000000002",
+            kind: "item" as const,
+            label: "Release notes",
+            measures: callMeasures(FIXTURE_MODELS[1]!, 300),
+          },
+        ];
       case "source":
         return (["web", "agent", "schedule", "slack", "api"] as const).map((source, index) => ({
           key: source,
@@ -340,6 +355,7 @@ export function fixtureUsage(
         { key: "person-2", name: "Ada Lovelace", you: false },
       ],
       schedules: [{ id: "55555555-0000-4000-8000-000000000001", name: "Nightly triage" }],
+      agents: [{ id: "66666666-0000-4000-8000-000000000001", name: "PR reviewer" }],
       sources: ["web", "api", "slack", "schedule", "agent"],
     },
     capabilities: {
@@ -352,6 +368,7 @@ export function fixtureUsage(
         "rootSession",
         "person",
         "schedule",
+        "agent",
         "source",
       ],
       filters: [
@@ -363,6 +380,7 @@ export function fixtureUsage(
         "person",
         "rootSessionId",
         "scheduleId",
+        "agentId",
         "source",
       ],
       ranges: ["1h", "3h", "24h", "today", "week", "month", "30d", "90d", "ytd", "custom"],

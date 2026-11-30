@@ -21,7 +21,11 @@ import {
 } from "../components/capabilities/own-logins-shared-heads-up";
 import { sessionAuthRecommendation } from "../../session-auth-recommendation";
 import { completeSessionCapabilityOAuth } from "../components/capabilities/attach-session-capability";
-import { finishMcpCapabilityOAuthReturn } from "./session-capability-oauth-return";
+import {
+  finishDriveConnectReturnInChat,
+  finishMcpCapabilityOAuthReturn,
+} from "./session-capability-oauth-return";
+import { DRIVE_CONNECT_RETURN_PARAM } from "../lib/drive-connect-return";
 import { loadSessionFeedback } from "../../session-feedback-model";
 import {
   browserInteractiveAnswerStore,
@@ -30,6 +34,7 @@ import {
 import { turnRatingsFromFeedback } from "../../session-feedback-model";
 import { PersonalResourceAttachmentSurface } from "../components/personal-resource-attachment-surface";
 import { useReadSessionInbox } from "../lib/inbox";
+import { appViewerKey } from "../lib/viewer-key";
 import { useWorkspaceMachines } from "../lib/use-workspace-machines";
 import {
   useSessionComposerDelivery,
@@ -38,6 +43,12 @@ import {
 } from "../lib/session-composer-readiness";
 import { isEditableArtifactKind } from "../lib/artifact-catalog";
 import type { NativeConnectRequest } from "../components/capabilities/native-connect-setup";
+import { reserveBrowserConnectNavigation } from "@opengeni/connect/browser-navigation";
+import type {
+  AuthNeededRecoveryHandler,
+  AuthNeededRecoveryOptions,
+  AuthNeededRecoveryResult,
+} from "../../components/auth-needed-row";
 import { FailureRecoveryBoundary } from "../components/session/failure-recovery-boundary";
 import { useMessageSenderRenderer } from "../components/session/message-senders";
 import {
@@ -54,6 +65,7 @@ import {
   MACHINE_ACCESS_REQUIRED_CODE,
 } from "../lib/failed-session-copy";
 import { coveredModelChoice, creditRefusalGap, freeCreditGap } from "../lib/free-credit-gap";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import {
   pickerPolicyRunnable,
   ComposerSendBlockerNotice,
@@ -66,6 +78,11 @@ import { sessionDisplayTitle } from "../lib/session-rename";
 import { canArchiveChat, requestSessionArchive } from "../lib/archive-session";
 import { notifySessionListChanged } from "../lib/session-list-invalidation";
 import { waitingDescendants } from "../lib/descendant-requests";
+import {
+  SessionInterventionNotice,
+  interventionsFor,
+  useSessionInterventions,
+} from "../components/session/session-interventions";
 import {
   useDescendantRequestsRefresh,
   useLineagePollInterval,
@@ -106,6 +123,7 @@ import {
 import { useSessionSecrets } from "../../hooks/use-vaults";
 import { useQueuedPromptRecall } from "../../hooks/use-queued-prompt-recall";
 import type { WorkspaceTab } from "../../components/workspace-dock";
+import { initialWorkspaceTab, WORKBENCH_TAB_CHANGES } from "../../components/sandbox-workspace";
 import {
   SessionSecretsMenuBody,
   sessionSecretsSummary,
@@ -165,6 +183,8 @@ import { sessionAgentsSignal } from "../../session-agents-model";
 import { useNavigate, usePage, useRouterState } from "../lib/navigation";
 import {
   BugIcon,
+  GitPullRequestIcon,
+  LinkIcon,
   Loader2Icon,
   MenuIcon,
   MessagesSquareIcon,
@@ -207,6 +227,7 @@ import { creationHandoffReconciled } from "../lib/session-creation-handoff";
 import { FollowUpRepositoryMenuBody } from "../components/follow-up-repository-picker";
 import { MarkdownText } from "../components/markdown";
 import { ModelPicker, type SessionToolSelection } from "../components/pickers";
+import { useSimplifiedInterface } from "../lib/simplified-interface";
 import {
   TerminalSessionArchive,
   TerminalSessionBanner,
@@ -231,7 +252,11 @@ import {
   useAppContext,
   type SessionCreationHandoff,
 } from "../app-context";
-import { useLiveSessionEvents } from "../../hooks/use-live-session-events";
+import {
+  latestSequenceAfter,
+  useLiveSessionEvents,
+  useSessionHistoryBaseline,
+} from "../../hooks/use-live-session-events";
 import {
   sessionRouteAppState,
   sessionRouteCreationHandoff,
@@ -246,6 +271,19 @@ import type {
   SessionEditableArtifactSummary,
   SessionEditableArtifactsStatus,
 } from "../components/session/editable-artifacts-workspace";
+import {
+  OPEN_PULL_REQUEST_MESSAGE,
+  openPullRequestFromLinks,
+  SessionLinkedPanel,
+  useSessionLinks,
+} from "../components/session/linked-panel";
+import {
+  mergePullRequestMessage,
+  pullRequestLinkFromLinks,
+  pullRequestNumber,
+  SessionPullRequestPanel,
+} from "../components/session/pull-request-panel";
+
 import { startMcpOAuthWithTimeout } from "../lib/mcp-oauth";
 import { useSessionRouteMemory } from "../lib/last-session-memory";
 import {
@@ -285,6 +323,10 @@ import {
   ModelSwitchHeadsUp,
   type CodexUsageChoice,
 } from "../components/session/codex-usage-notice";
+import { PinnedAccountWaitNotice } from "../components/session/pinned-account-wait-notice";
+import { pinnedAccountWait } from "../lib/pinned-account-wait";
+import { OwnAccountWaitNotice } from "../components/session/own-account-wait-notice";
+import { othersWaitingTurn } from "../lib/own-account-wait";
 import { isCodexProductModel } from "../lib/session-model";
 import { useCodexUsageModelSwitch } from "../lib/use-codex-usage-model-switch";
 import {
@@ -332,6 +374,12 @@ import {
 } from "../lib/session-tools";
 import { resolveWorkspaceBusySend, stableJson } from "@opengeni/contracts";
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
+import { findConnectRecoveryTarget } from "../lib/connect-recovery-account";
+import type { CardStepUpOutcome } from "../lib/connection-step-up";
+import type {
+  ApprovalSurfaceProps,
+  ToolReviewAccessNeeded,
+} from "../../components/approval-surface";
 import { useFollowUpRepositories } from "../lib/use-follow-up-repositories";
 import type { ChatSendContext } from "../components/capabilities/session-github-repositories";
 import { githubAppConnectRequest } from "../lib/github-app-connect";
@@ -362,6 +410,12 @@ import { useUiEventTarget } from "../lib/ui-events";
 import { FORK_CURRENT_CHAT_EVENT } from "../lib/actions/events";
 import { usePortalContainer } from "../../ui/portal-container";
 import { sessionHasPendingWake, withLineageAutomationFacts } from "../../session-list-model";
+import { pendingConnectionCard } from "../../timeline/pending-connection-card";
+import { authNeededPresentation } from "../../auth-needed-presentation";
+import { AuthNeededRow } from "../../components/auth-needed-row";
+
+/** The dock tab for the chat's pull request. */
+const PULL_REQUEST_TAB = "pull-request";
 
 const InlineChatArtifact = lazy(() =>
   import("../components/artifacts/retained-file-preview").then((module) => ({
@@ -498,6 +552,7 @@ export function SessionRoute({
   onRealtimeAutostartConsumed?: (() => void) | undefined;
 }) {
   const uiEvents = useUiEventTarget("document");
+  const showPurchasePrompts = useShowPurchasePrompts();
   const dockEnabled = useSessionUiFeature("dock");
   useReadSessionInbox(sessionId);
   const context = useAppContext();
@@ -556,6 +611,9 @@ export function SessionRoute({
   // completed turn. Only event types are inspected.
   useEffect(() => observeSessionTurnEvents(sessionId, events), [events, sessionId]);
   useLiveSessionEvents(sessionId, events, initialHistoryReady, onEvent);
+  // The dock's own reads (links, artifacts) wait for the history, or for its
+  // read to fail, so a chat whose history can't load still shows them.
+  const dockHistoryReady = initialHistoryReady || Boolean(streamError && !initialLoading);
   // The embedding host follows the open chat from this stream.
   // A chat in a panel beside another view isn't the page's open chat.
   useReportSessionState({ sessionId, status: sessionStatus, events, initialLoading }, routed);
@@ -742,6 +800,7 @@ export function SessionRoute({
       visibleEvents,
       pendingCreationHandoff?.clientEventId,
       viewClearedAfter === null ? eventTimeline : undefined,
+      showPurchasePrompts,
     );
     // projectSessionTimeline falls back to the session's initial message when
     // the projection is empty; after a clear-view that fallback would resurrect
@@ -749,6 +808,7 @@ export function SessionRoute({
     return viewClearedAfter !== null && visibleEvents.length === 0 ? [] : projected;
   }, [
     pendingCreationHandoff,
+    showPurchasePrompts,
     session,
     visibleEvents,
     viewClearedAfter,
@@ -1087,6 +1147,56 @@ export function SessionRoute({
   ]);
 
   const nativeReturnHandled = useRef(false);
+  // A Google Drive connect from this chat's card returns here with only its
+  // nonce. On failure the nonce stays, so a reload checks again.
+  const driveReturnHandled = useRef(false);
+  useEffect(() => {
+    if (driveReturnHandled.current || !capabilityCatalogReady) return;
+    const nonce = page.readQuery().get(DRIVE_CONNECT_RETURN_PARAM);
+    if (!nonce) return;
+    driveReturnHandled.current = true;
+    let active = true;
+    void finishDriveConnectReturnInChat({
+      client: capabilityClient,
+      workspaceId,
+      sessionId,
+      nonce,
+      storage: window.sessionStorage,
+      refreshCatalog: refreshCapabilityCatalog,
+    })
+      .then((finished) => {
+        if (!active) return;
+        const query = page.readQuery();
+        if (query.get(DRIVE_CONNECT_RETURN_PARAM) === nonce) {
+          query.delete(DRIVE_CONNECT_RETURN_PARAM);
+          query.delete("capability_auth");
+          page.replaceQuery(query);
+        }
+        toast.success(`${finished.name} connected`, {
+          description: finished.needsPersonalReview
+            ? "Review its connection card to allow your personal account in this conversation."
+            : "It is available to new tool calls in this session.",
+        });
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        toast.error("Google Drive setup needs attention", {
+          description: userErrorText(error),
+        });
+      });
+    return () => {
+      active = false;
+      driveReturnHandled.current = false;
+    };
+  }, [
+    page,
+    capabilityCatalogReady,
+    capabilityClient,
+    refreshCapabilityCatalog,
+    workspaceId,
+    sessionId,
+  ]);
+
   useEffect(() => {
     if (nativeReturnHandled.current || !capabilityCatalogReady) return;
     const params = page.readQuery();
@@ -1177,7 +1287,7 @@ export function SessionRoute({
     personalGitHubConnection !== null &&
     personalGitHubConnection.status !== "active" &&
     personalGitHubConnection.status !== "revoked";
-  const onReconnect = useCallback(
+  const reconnectViaSetup = useCallback(
     async (item: AuthNeededItem) => {
       if (item.authoritySource === "host") {
         if (!item.authorizationUrl) {
@@ -1190,13 +1300,28 @@ export function SessionRoute({
       }
       if (item.connectionId) {
         const { findConnectRecoveryAccount } = await import("@opengeni/connect");
-        const account = findConnectRecoveryAccount(
-          await reconnectTransport.accounts(workspaceId),
-          item.connectionId,
-        );
-        if (account) {
+        // The exact account, in the workspace that owns it: an own account
+        // turned on here from another workspace reconnects there.
+        const target = await findConnectRecoveryTarget({
+          workspaceId,
+          connectionId: item.connectionId,
+          accounts: (id) => reconnectTransport.accounts(id),
+          ownAccounts: () =>
+            context.client.listOwnConnectionAccounts(workspaceId, { includeInactive: true }),
+          find: findConnectRecoveryAccount,
+        });
+        if (target?.via === "connector") {
+          // An integration platform's account signs in again through its
+          // connector's own Connect, never a native reconnect attempt.
+          page.assign(
+            `/workspaces/${encodeURIComponent(target.workspaceId)}/capabilities?reconnect_domain=${encodeURIComponent(item.providerDomain)}`,
+          );
+          return;
+        }
+        if (target) {
+          const { account } = target;
           const request: NativeConnectRequest = {
-            scope: { workspaceId, transport: reconnectTransport },
+            scope: { workspaceId: target.workspaceId, transport: reconnectTransport },
             providerId: account.providerId,
             ownership: account.ownership,
             reconnectAccountId: account.id,
@@ -1210,6 +1335,9 @@ export function SessionRoute({
               : {}),
             displayName: account.label,
             returnUrl: page.href(),
+            // Sign-in runs in a popup: it ends on a page that closes it,
+            // never on a second copy of this chat.
+            finishInPopup: true,
             idempotencyKey: crypto.randomUUID(),
           };
           reconnectCardConnections.current.set(request, item.connectionId);
@@ -1329,6 +1457,128 @@ export function SessionRoute({
       reconnectTransport,
     ],
   );
+  // A connected account that needs more access (an OAuth step-up) goes
+  // straight from its card to the provider's consent page: no setup dialog
+  // in between, and the card follows it until the account is updated.
+  // Anything the card can't finish in one step falls back to the dialog.
+  // Ask a connected account's provider for more access in the window the
+  // person's click opens. Not async before the window: it must open in the
+  // click itself, or the browser blocks it. Null when no window can open.
+  const stepUpConnection = useCallback(
+    (
+      connectionId: string,
+      scopes: readonly string[],
+      options: { signal?: AbortSignal | undefined; continueAfterSetup?: () => Promise<unknown> },
+    ): Promise<CardStepUpOutcome> | null => {
+      let reserved: ReturnType<typeof reserveBrowserConnectNavigation>;
+      try {
+        if (typeof window === "undefined") return null;
+        reserved = reserveBrowserConnectNavigation(window);
+      } catch {
+        return null;
+      }
+      let closed = false;
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        reserved.close();
+      };
+      return (async () => {
+        try {
+          const [{ findConnectRecoveryAccount }, { stepUpFromCard }] = await Promise.all([
+            import("@opengeni/connect"),
+            import("../lib/connection-step-up"),
+          ]);
+          return await stepUpFromCard({
+            connectionId,
+            scopes,
+            window: { navigation: reserved.navigation, close },
+            transport: reconnectTransport,
+            findTarget: () =>
+              findConnectRecoveryTarget({
+                workspaceId,
+                connectionId,
+                accounts: (id) => reconnectTransport.accounts(id),
+                ownAccounts: () =>
+                  context.client.listOwnConnectionAccounts(workspaceId, { includeInactive: true }),
+                find: findConnectRecoveryAccount,
+              }),
+            returnUrl: page.href(),
+            ...(options.continueAfterSetup
+              ? { continueAfterSetup: options.continueAfterSetup }
+              : {}),
+            signal: options.signal,
+          });
+        } finally {
+          close();
+        }
+      })();
+    },
+    [context.client, page, reconnectTransport, workspaceId],
+  );
+  const onReconnect = useCallback(
+    async (
+      item: AuthNeededItem,
+      options?: AuthNeededRecoveryOptions,
+    ): Promise<AuthNeededRecoveryResult | undefined> => {
+      const connectionId = item.connectionId;
+      const running =
+        item.authoritySource !== "host" &&
+        item.reason === "insufficient_scope" &&
+        connectionId &&
+        item.scopes.length > 0 &&
+        !item.capability &&
+        !item.setupRequest
+          ? stepUpConnection(connectionId, item.scopes, {
+              signal: options?.signal,
+              continueAfterSetup: () =>
+                context.client.continueAfterCapabilitySetup(workspaceId, sessionId, {
+                  connectionId,
+                }),
+            })
+          : null;
+      const outcome = running ? await running : null;
+      if (outcome?.status === "allowed") return { outcome: "done" };
+      if (outcome?.status === "resume_in_dialog" && connectionId) {
+        // The dialog resumes this same attempt (same account and access).
+        reconnectCardConnections.current.set(outcome.request, connectionId);
+        setReconnectRequest(outcome.request);
+        return undefined;
+      }
+      await reconnectViaSetup(item);
+      return undefined;
+    },
+    [context.client, reconnectViaSetup, sessionId, stepUpConnection, workspaceId],
+  );
+  // Approving an action whose account lacks access asks the provider for it
+  // first, in the same click; the approval then covers only that one call.
+  // When no consent ran, the action stays waiting and says why: approving a
+  // call that is sure to fail would use up the decision.
+  const allowAccessForApproval = useCallback(
+    async (
+      access: ToolReviewAccessNeeded,
+      _approval?: unknown,
+      signal?: AbortSignal,
+    ): Promise<boolean> => {
+      const running = stepUpConnection(access.connectionId, access.scopes, { signal });
+      if (!running) {
+        toast.error(t("connectWindowHost.allowPopups"));
+        return false;
+      }
+      const outcome = await running;
+      if (outcome.status === "resume_in_dialog") {
+        // The person finishes it there, then approves.
+        setReconnectRequest(outcome.request);
+        return false;
+      }
+      if (outcome.status === "not_handled") {
+        toast.error(t("connectSetup.setupCouldNotContinueTryAgain"));
+        return false;
+      }
+      return true;
+    },
+    [stepUpConnection],
+  );
 
   // The workspace shell already needs the capability catalog for session tool
   // policy. Reuse that authoritative read for timeline logos instead of
@@ -1354,6 +1604,7 @@ export function SessionRoute({
   const lineage = useSessionLineage(sessionId, {
     events,
     pollIntervalMs: lineagePoll.pollIntervalMs,
+    viewer: appViewerKey(context),
   });
   const agentNodes = useMemo(() => lineage.lineage?.children ?? [], [lineage.lineage]);
   const observeLineageTree = lineagePoll.observeTree;
@@ -1455,13 +1706,17 @@ export function SessionRoute({
         </Suspense>
       );
     }
-    return (
+    // The same dock element (by key, and under the same wrapper) as the loaded
+    // view below, so opening a chat mounts the dock and its reads once.
+    const loadingView = (
       <div className="flex min-h-0 w-full min-w-0 flex-1 overflow-hidden">
         <SessionDock
+          key={SESSION_DOCK_KEY}
           workspaceId={workspaceId}
           sessionId={sessionId}
           session={null}
           events={events}
+          historyReady={dockHistoryReady}
           connectionState={connectionState}
           primary={
             session && streamError && !initialLoading ? (
@@ -1488,6 +1743,11 @@ export function SessionRoute({
           }}
         />
       </div>
+    );
+    return routed ? (
+      loadingView
+    ) : (
+      <SessionStartupProvider session={null}>{loadingView}</SessionStartupProvider>
     );
   }
 
@@ -1600,6 +1860,7 @@ export function SessionRoute({
       onApprove={(approvalId, answer) => approve(approvalId, "approve", answer)}
       onReject={(approvalId) => approve(approvalId, "reject")}
       onReconnect={onReconnect}
+      onAllowAccess={allowAccessForApproval}
       onConnectGitHubApp={connectGitHubApp}
       resolveProviderLogo={resolveProviderLogo}
       onReloadSession={refreshSession}
@@ -1653,10 +1914,12 @@ export function SessionRoute({
         </LazyPart>
       )}
       <SessionDock
+        key={SESSION_DOCK_KEY}
         workspaceId={workspaceId}
         sessionId={sessionId}
         session={session}
         events={events}
+        historyReady={dockHistoryReady}
         connectionState={connectionState}
         primary={
           <ChatPaymentPages
@@ -1725,6 +1988,16 @@ function withHostMessageContext(
   return value ? { modelContext: value } : {};
 }
 
+/** Events that can change which artifacts a chat has published. */
+function isArtifactRefreshEvent(event: SessionEvent): boolean {
+  return (
+    event.type === "agent.toolCall.output" ||
+    event.type === "turn.completed" ||
+    event.type === "turn.failed" ||
+    event.type === "turn.cancelled"
+  );
+}
+
 /** The latest agent-settings change, and whether a turn has started since. */
 function lastAgentChange(events: readonly SessionEvent[]): { at: string; pending: boolean } | null {
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -1746,6 +2019,8 @@ type SessionDockProps = {
   sessionId: string;
   session: Session | null;
   events: SessionEvent[];
+  /** The chat's history has loaded (or failed to) once; the dock's own reads start then. */
+  historyReady: boolean;
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
   primary: React.ReactNode;
   onReloadSession: () => Promise<void>;
@@ -1767,6 +2042,9 @@ type SessionDockProps = {
     | undefined;
 };
 
+/** Both route branches render the dock under this key so it never remounts. */
+const SESSION_DOCK_KEY = "session-dock";
+
 /** The chat with the session panel beside it, or the chat alone when the surface has no panel. */
 function SessionDock(props: SessionDockProps) {
   if (!useSessionUiFeature("dock")) {
@@ -1786,6 +2064,7 @@ function SessionDockPanel(props: SessionDockProps) {
     sessionId: string;
     tab: string;
     requestId: number;
+    expand?: boolean;
   } | null>(null);
   const agentSettingsRequestId = props.openAgentSettingsRequest?.requestId ?? null;
   const agentSettingsTarget = props.openAgentSettingsRequest?.target ?? "learning";
@@ -1819,23 +2098,19 @@ function SessionDockPanel(props: SessionDockProps) {
   // The workbench (Changes | Files | Terminal | Desktop + machine chip) lives in
   // the package now; the app injects durable artifacts and Debug around it.
   // Heavy editor/runtime code stays lazy until the user opens the tab.
+  // The first artifact and link reads start once the history has loaded; after
+  // that only newer events re-read them, never older history arriving later.
+  const historyBaseline = useSessionHistoryBaseline(
+    props.sessionId,
+    props.events,
+    props.historyReady,
+  );
   // Tool output may have published a file or Site, here or in a sub-session;
   // the end of a turn settles everything. Either re-reads the chat's artifacts.
-  const artifactRefreshSequence = useMemo(() => {
-    for (let index = props.events.length - 1; index >= 0; index -= 1) {
-      const event = props.events[index];
-      if (
-        event &&
-        (event.type === "agent.toolCall.output" ||
-          event.type === "turn.completed" ||
-          event.type === "turn.failed" ||
-          event.type === "turn.cancelled")
-      ) {
-        return event.sequence;
-      }
-    }
-    return 0;
-  }, [props.events]);
+  const artifactRefreshSequence = useMemo(
+    () => latestSequenceAfter(props.events, historyBaseline, isArtifactRefreshEvent),
+    [props.events, historyBaseline],
+  );
   // Let the Artifacts page show its cached rows on the next visit but refetch them.
   useEffect(() => {
     if (artifactRefreshSequence) expireArtifactCatalog(context.client, props.workspaceId);
@@ -1889,60 +2164,195 @@ function SessionDockPanel(props: SessionDockProps) {
           ? "Image"
           : currentArtifactRequest.artifactKind === "file"
             ? "File"
-            : "Site",
+            : "App",
     });
   }
-  const trailingTabs: WorkspaceTab[] = [
-    {
-      id: "artifacts",
-      label: "Artifacts",
-      icon: <PanelsTopLeftIcon />,
-      ...(artifactSummaries.length > 0
-        ? {
-            badge: (
-              <span className="rounded-og-xs bg-og-accent-soft px-1 text-og-xs text-og-fg-muted">
-                {artifactSummaries.length}
-              </span>
-            ),
-          }
-        : {}),
-      content: (
-        <LazyPart fallback={<LoadingPanel label="Opening artifact" />}>
-          <LazySessionEditableArtifactsWorkspace
-            key={props.sessionId}
-            workspaceId={props.workspaceId}
-            sessionId={props.sessionId}
-            artifacts={artifactSummaries}
-            status={artifactState.status}
-            onRetry={artifactState.retry}
-            initialSelectedArtifactId={dockNavigation.artifactId}
-            openArtifactRequest={currentArtifactRequest}
-            onSelectedArtifactIdChange={rememberArtifact}
-            onPin={
-              hasWorkspacePermission(context.accessContext, props.workspaceId, "artifacts:publish")
-                ? async (item, pinned) => {
-                    await context.client.updateArtifactPin(
-                      props.workspaceId,
-                      item.kind,
-                      item.id,
-                      pinned,
-                    );
-                    artifactState.applyPin(item.kind, item.id, pinned);
-                    expireAfterArtifactMutation();
-                    artifactState.retry();
-                  }
-                : undefined
-            }
-          />
-        </LazyPart>
-      ),
+  const linkState = useSessionLinks({
+    workspaceId: props.workspaceId,
+    sessionId: props.sessionId,
+    events: props.events,
+    historyBaseline,
+  });
+  const canControlSession = hasWorkspacePermission(
+    context.accessContext,
+    props.workspaceId,
+    "sessions:control",
+  );
+  const linkedPullRequest = useMemo(
+    () => openPullRequestFromLinks(linkState.links),
+    [linkState.links],
+  );
+  // One request at a time: a double click must not ask twice.
+  const openPullRequestPending = useRef(false);
+  const openPullRequest = useCallback(() => {
+    if (openPullRequestPending.current) return;
+    openPullRequestPending.current = true;
+    void context.client
+      .sendMessage(props.workspaceId, props.sessionId, {
+        text: OPEN_PULL_REQUEST_MESSAGE,
+        clientEventId: crypto.randomUUID(),
+      })
+      .catch((failure: unknown) => toast.error(userErrorText(failure, "Try again.")))
+      .finally(() => {
+        openPullRequestPending.current = false;
+      });
+  }, [context.client, props.workspaceId, props.sessionId]);
+  const sessionArchived = props.session ? sessionReadOnlyArchive(props.session) !== null : false;
+  const canAskAgent = canControlSession && Boolean(props.session) && !sessionArchived;
+  // The PR tab shows the chat's pull request; Linked keeps everything else
+  // (issues, threads, records, other pull requests), in the dock's menu, and
+  // only when there is something.
+  const pullRequestLink = useMemo(
+    () => pullRequestLinkFromLinks(linkState.links),
+    [linkState.links],
+  );
+  const otherLinks = useMemo(
+    () => ({
+      ...linkState,
+      links: linkState.links.filter((link) => link.id !== pullRequestLink?.id),
+    }),
+    [linkState, pullRequestLink],
+  );
+  const mergePullRequest = useCallback(
+    async (url: string) => {
+      try {
+        await context.client.sendMessage(props.workspaceId, props.sessionId, {
+          text: mergePullRequestMessage(url),
+          clientEventId: crypto.randomUUID(),
+        });
+      } catch (failure) {
+        toast.error(userErrorText(failure, "Try again."));
+        throw failure;
+      }
     },
-  ];
+    [context.client, props.workspaceId, props.sessionId],
+  );
+  // A chat that already has a pull request opens on it the first time.
+  const pullRequestTabOpened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pullRequestLink || pullRequestTabOpened.current === props.sessionId) return;
+    pullRequestTabOpened.current = props.sessionId;
+    // The person's latest tab choice wins, read now rather than at mount.
+    if (readSessionDockNavigation(dockLayoutStorageId).activeTab) return;
+    setTabRequest({
+      sessionId: props.sessionId,
+      tab: PULL_REQUEST_TAB,
+      requestId: ++tabRequestSeq.current,
+      // Select it, but don't open a closed panel in the middle of reading.
+      expand: false,
+    });
+  }, [pullRequestLink, props.sessionId, dockLayoutStorageId]);
+  // Something new in a closed panel (the first change, a pull request or the
+  // first artifact) puts a small dot on the header toggle until it's opened.
+  const hasChanges = useMemo(
+    () => initialWorkspaceTab(props.events) === WORKBENCH_TAB_CHANGES,
+    [props.events],
+  );
+  const contentBits =
+    (hasChanges ? 1 : 0) | (pullRequestLink ? 2 : 0) | (artifactSummaries.length > 0 ? 4 : 0);
+  // Links and artifacts load after the chat opens; what they bring then isn't new.
+  const contentLoaded = linkState.status !== "loading" && artifactState.status !== "loading";
+  const seenContent = useRef<{ sessionId: string; bits: number } | null>(null);
+  const setInspectorHint = context.setInspectorHint;
+  useEffect(() => {
+    if (!setInspectorHint) return;
+    const seen = seenContent.current;
+    if (!seen || seen.sessionId !== props.sessionId || !props.dockCollapsed || !contentLoaded) {
+      seenContent.current = { sessionId: props.sessionId, bits: contentBits };
+      setInspectorHint(false);
+      return;
+    }
+    if ((contentBits & ~seen.bits) !== 0) setInspectorHint(true);
+  }, [contentBits, contentLoaded, props.dockCollapsed, props.sessionId, setInspectorHint]);
+  useEffect(() => () => setInspectorHint?.(false), [setInspectorHint]);
+  const pullRequestNumberLabel = pullRequestLink ? pullRequestNumber(pullRequestLink) : null;
+  const leadingTabs: WorkspaceTab[] = pullRequestLink
+    ? [
+        {
+          id: PULL_REQUEST_TAB,
+          label: pullRequestNumberLabel ? `PR #${pullRequestNumberLabel}` : "PR",
+          icon: <GitPullRequestIcon />,
+          content: (
+            <SessionPullRequestPanel
+              // A different chat or pull request starts fresh (view, Merge).
+              key={`${props.sessionId}:${pullRequestLink.id}`}
+              workspaceId={props.workspaceId}
+              sessionId={props.sessionId}
+              link={pullRequestLink}
+              {...(canAskAgent ? { onMerge: () => mergePullRequest(pullRequestLink.url) } : {})}
+              {...(canControlSession && !sessionArchived
+                ? { onRemove: () => void linkState.remove(pullRequestLink.id) }
+                : {})}
+            />
+          ),
+        },
+      ]
+    : [];
+  const trailingTabs: WorkspaceTab[] = [];
+  if (otherLinks.links.length > 0) {
+    trailingTabs.push({
+      id: "linked",
+      label: "Linked",
+      icon: <LinkIcon />,
+      optional: true,
+      content: (
+        <SessionLinkedPanel
+          state={otherLinks}
+          canEdit={canControlSession && !sessionArchived}
+          connectHref={(connect) =>
+            connect.capabilityId
+              ? `/workspaces/${encodeURIComponent(props.workspaceId)}/plugins?suggested_capability=${encodeURIComponent(connect.capabilityId)}`
+              : `/workspaces/${encodeURIComponent(props.workspaceId)}/plugins`
+          }
+        />
+      ),
+    });
+  }
+  trailingTabs.push({
+    id: "artifacts",
+    label: "Artifacts",
+    icon: <PanelsTopLeftIcon />,
+    // On the strip once the chat has artifacts; until then, in the "+" menu.
+    ...(artifactSummaries.length === 0 ? { optional: true, inMenu: true } : {}),
+    content: (
+      <LazyPart fallback={<LoadingPanel label="Opening artifact" />}>
+        <LazySessionEditableArtifactsWorkspace
+          key={props.sessionId}
+          workspaceId={props.workspaceId}
+          sessionId={props.sessionId}
+          artifacts={artifactSummaries}
+          status={artifactState.status}
+          onRetry={artifactState.retry}
+          initialSelectedArtifactId={dockNavigation.artifactId}
+          openArtifactRequest={currentArtifactRequest}
+          onSelectedArtifactIdChange={rememberArtifact}
+          onPin={
+            hasWorkspacePermission(context.accessContext, props.workspaceId, "artifacts:publish")
+              ? async (item, pinned) => {
+                  await context.client.updateArtifactPin(
+                    props.workspaceId,
+                    item.kind,
+                    item.id,
+                    pinned,
+                  );
+                  artifactState.applyPin(item.kind, item.id, pinned);
+                  expireAfterArtifactMutation();
+                  artifactState.retry();
+                }
+              : undefined
+          }
+        />
+      </LazyPart>
+    ),
+  });
   if (props.session) {
     trailingTabs.push({
       id: "agent",
       label: "Settings",
       icon: <SettingsIcon />,
+      optional: true,
+      // Rarely needed: kept in "+" even when the strip has room.
+      inMenu: true,
       content: (
         <LazyPart fallback={<LoadingPanel label="Opening settings" />}>
           <LazyAgentConfigurationPanel
@@ -1963,6 +2373,8 @@ function SessionDockPanel(props: SessionDockProps) {
       id: "debug",
       label: "Debug",
       icon: <BugIcon />,
+      optional: true,
+      inMenu: true,
       content: (
         <LazyPart fallback={<LoadingPanel label="Opening debug inspector" />}>
           <LazySessionInspector
@@ -2020,7 +2432,10 @@ function SessionDockPanel(props: SessionDockProps) {
         </ArtifactLinkBoundary>
       }
       openTabRequest={currentTabRequest}
+      leadingTabs={leadingTabs}
       trailingTabs={trailingTabs}
+      pullRequest={linkedPullRequest}
+      {...(canAskAgent ? { onOpenPullRequest: openPullRequest } : {})}
       collapsed={props.dockCollapsed}
       onCollapsedChange={props.onDockCollapsedChange}
       {...(props.openFileRequest ? { openFileRequest: props.openFileRequest } : {})}
@@ -2043,7 +2458,8 @@ function SessionDockPanel(props: SessionDockProps) {
 function useSessionEditableArtifactSummaries(input: {
   workspaceId: string;
   sessionId: string;
-  refreshSequence: number;
+  /** Null while the chat's history is loading: nothing is read yet. */
+  refreshSequence: number | null;
 }): Readonly<{
   artifacts: readonly SessionEditableArtifactSummary[];
   status: SessionEditableArtifactsStatus;
@@ -2077,6 +2493,7 @@ function useSessionEditableArtifactSummaries(input: {
   );
 
   useEffect(() => {
+    if (input.refreshSequence === null) return;
     if (
       discovery.current?.key !== authorityKey ||
       discovery.current.client !== context.client ||
@@ -2247,7 +2664,9 @@ function SessionChatPane(props: {
   onRestoreArchived?: (() => Promise<boolean>) | undefined;
   onApprove: (approvalId: string, answer?: McpElicitationAnswer) => Promise<void>;
   onReject: (approvalId: string) => Promise<void>;
-  onReconnect: (item: AuthNeededItem) => void | Promise<void>;
+  onReconnect: AuthNeededRecoveryHandler;
+  /** Asks a provider for access an action's account lacks, before approving it. */
+  onAllowAccess: NonNullable<ApprovalSurfaceProps["onAllowAccess"]>;
   /** Opens workspace GitHub App setup in the route-level Connect dialog. */
   onConnectGitHubApp: () => void;
   resolveProviderLogo: (providerDomain: string) => string | null;
@@ -2277,7 +2696,20 @@ function SessionChatPane(props: {
       }),
     [navigate],
   );
-  const resolveLink = useWorkspaceAppLinkResolver(props.session.workspaceId, openSession);
+  // `meeting:` links open the meeting page in this workspace the same way.
+  const openMeeting = useCallback(
+    (workspaceId: string, recordingId: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/meetings/$recordingId",
+        params: { workspaceId, recordingId },
+      }),
+    [navigate],
+  );
+  const resolveLink = useWorkspaceAppLinkResolver(
+    props.session.workspaceId,
+    openSession,
+    openMeeting,
+  );
   const hostMessageContext = useHostMessageContext();
   const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";
   // Live voice starts only from the current build: a tab opened before a
@@ -2393,6 +2825,7 @@ function SessionChatPane(props: {
   const [composerFocusSignal, setComposerFocusSignal] = useState(0);
   const focusEvents = useUiEventTarget("window");
   const [modelPickerSession, setModelPickerSession] = useState<string | null>(null);
+  const { simplified: simplifiedInterface } = useSimplifiedInterface();
   // The API's authoritative "model is not available" refusal for this session,
   // which also covers connection-owned models the catalog cannot judge.
   const [refusedModel, setRefusedModel] = useState<{ sessionId: string; model: string } | null>(
@@ -2497,6 +2930,21 @@ function SessionChatPane(props: {
     () => waitingDescendants(props.agentNodes, resumingSubSessions),
     [props.agentNodes, resumingSubSessions],
   );
+  // Browser or computer hand-offs this session or a waiting sub-session is
+  // paused on; read only while one of them waits.
+  const interventionSessionIds = useMemo(
+    () =>
+      [props.session, ...waitingSubSessions]
+        .filter((session) => session.status === "requires_action")
+        .map((session) => session.id),
+    [props.session, waitingSubSessions],
+  );
+  const sessionInterventions = useSessionInterventions({
+    client: context.client,
+    workspaceId: props.session.workspaceId,
+    sessionIds: interventionSessionIds,
+  });
+  const ownInterventions = interventionsFor(sessionInterventions, props.session.id);
   // A sub-session whose turn ended (idle, failed) is no longer resuming.
   useEffect(() => {
     if (resumingSubSessions.size === 0) return;
@@ -3005,7 +3453,9 @@ function SessionChatPane(props: {
   const workspaceAccountId = context.workspaces.find(
     (candidate) => candidate.id === props.session.workspaceId,
   )?.accountId;
+  const showPurchasePrompts = useShowPurchasePrompts();
   const canBuyCredits =
+    showPurchasePrompts &&
     context.clientConfig.billingMode === "stripe" &&
     Boolean(workspaceAccountId) &&
     hasAccountPermission(context.accessContext, workspaceAccountId ?? "", "billing:manage");
@@ -3091,6 +3541,10 @@ function SessionChatPane(props: {
         void modelCatalog.refresh();
       }
     },
+    // An account that stopped working since the chat loaded: send again once
+    // without it, never with another account in its place.
+    reviseRefusedAccounts: (error, input) =>
+      connectionAccounts.reviseRefusedAccounts(error, input.connectionAccounts),
   });
   // A dropped event stream (an update or brief outage) reads as "updating" in
   // the composer while it reconnects.
@@ -3218,9 +3672,12 @@ function SessionChatPane(props: {
         canChooseRecoveryModel && !props.failure.structuralSandboxFailure,
         creditGap,
         stopRefusal,
+        showPurchasePrompts,
       )
     : null;
-  const fallbackReason = fallbackCopy ? failureFallbackReason(fallbackCopy, canBuyCredits) : "";
+  const fallbackReason = fallbackCopy
+    ? failureFallbackReason(fallbackCopy, canBuyCredits, showPurchasePrompts)
+    : "";
   const fallbackDetail = detailBeyondHeadline(fallbackReason, fallbackCopy?.detail);
   const failureFallback = fallbackCopy ? (
     <div role="alert" className={cn("mx-auto my-2 w-full max-w-3xl text-sm text-fg-muted", gutter)}>
@@ -3564,6 +4021,27 @@ function SessionChatPane(props: {
     hasNewer: props.hasNewer,
     queue: props.queue.snapshot,
   });
+  // The connection card the agent ended waiting on stays in view above the
+  // composer, where approvals are, until it is done or the person writes.
+  const pinnedConnectionCard = useMemo(
+    () =>
+      props.session.status === "idle" && !props.hasNewer
+        ? pendingConnectionCard(
+            timelineWithStartup,
+            (item) =>
+              !authNeededPresentation(t, item).unavailable &&
+              (item.authoritySource !== "host" || Boolean(item.authorizationUrl)),
+          )
+        : null,
+    [props.hasNewer, props.session.status, timelineWithStartup],
+  );
+  const timelineItems = useMemo(
+    () =>
+      pinnedConnectionCard
+        ? timelineWithStartup.filter((item) => item !== pinnedConnectionCard)
+        : timelineWithStartup,
+    [pinnedConnectionCard, timelineWithStartup],
+  );
   const timelineEmptyStateCopy = sessionTimelineEmptyStateCopy(
     sessionDisplayStatus(props.session),
     readOnlyArchive === null &&
@@ -3658,10 +4136,11 @@ function SessionChatPane(props: {
       : null;
   // Run the blocked work on `policy`: the chat's own Codex model to continue
   // at the reset (its turn parks until then), or the model the person picked.
-  // A paused chat is resumed first, so the work isn't held back.
+  // A paused chat is resumed first, so the work isn't held back. `steer`
+  // replaces the active turn even when a pause released its wait.
   const continueAfterUsageLimit = async (
     policy: Parameters<typeof retryFailedSession>[1],
-    options: { resumeFirst?: boolean } = {},
+    options: { resumeFirst?: boolean; steer?: boolean } = {},
   ) => {
     if (usageContinuationInFlight.current) return;
     usageContinuationInFlight.current = true;
@@ -3697,7 +4176,7 @@ function SessionChatPane(props: {
             ...policy,
             clientEventId: crypto.randomUUID(),
           };
-          if (props.session.status === "waiting_capacity")
+          if (props.session.status === "waiting_capacity" || options.steer)
             await context.client.steerMessage(props.session.workspaceId, sessionId, message);
           else await context.client.sendMessage(props.session.workspaceId, sessionId, message);
         }
@@ -3774,6 +4253,69 @@ function SessionChatPane(props: {
     codexUsageChoice && props.session.status !== "failed" && !terminal ? (
       <CodexUsageNotice choice={codexUsageChoice} />
     ) : null;
+  // A turn waiting on the account a person pinned this chat to: name the
+  // account and offer automatic account choice, the change that lets it
+  // continue elsewhere (a model switch would not: the pin holds).
+  const pinnedWait = useMemo(
+    () => (terminal ? null : pinnedAccountWait(props.session, props.events)),
+    [terminal, props.session, props.events],
+  );
+  const pinnedAccountWaitNotice = pinnedWait ? (
+    <PinnedAccountWaitNotice
+      workspaceId={props.session.workspaceId}
+      sessionId={props.session.id}
+      wait={pinnedWait}
+      events={props.events}
+      canChoose={workspacePermissions.includes("sessions:control")}
+    />
+  ) : null;
+  // A turn someone else started (meeting notes, another person) waits for
+  // Codex usage in the viewer's Personal workspace. Their own account serves
+  // only turns they send (D-53, D-56), so the notice offers continuing
+  // themselves; a Steer takes over the wait, also after a pause released it.
+  const othersWait = useMemo(
+    () =>
+      !terminal &&
+      isCodexProductModel(props.session.model) &&
+      workspacePermissions.includes("sessions:control") &&
+      isPersonalWorkspace(workspace, context.managedSelfContext)
+        ? othersWaitingTurn(props.session, props.events, {
+            viewerSubjectId: context.accessContext.subjectId,
+            paused: usagePaused,
+          })
+        : null,
+    [
+      terminal,
+      props.session,
+      props.events,
+      workspacePermissions,
+      workspace,
+      context.managedSelfContext,
+      context.accessContext.subjectId,
+      usagePaused,
+    ],
+  );
+  const ownAccountWaitNotice = othersWait ? (
+    <OwnAccountWaitNotice
+      workspaceId={props.session.workspaceId}
+      sessionId={props.session.id}
+      model={props.session.model}
+      startedBy={othersWait.startedBy}
+      events={props.events}
+      pending={usageContinuation?.pending}
+      error={usageContinuation?.error}
+      onContinue={() =>
+        void continueAfterUsageLimit(
+          {
+            model: props.session.model,
+            reasoningEffort: props.session.reasoningEffort,
+            latencyMode: props.session.latencyMode,
+          },
+          { steer: true },
+        )
+      }
+    />
+  ) : null;
   // The chosen model is about to rebuild a chat Codex compacted.
   const chosenModelHeadsUp = !terminal
     ? switchHeadsUp(model, selectedPolicyRow?.label ?? unavailableModelName(model))
@@ -3951,6 +4493,10 @@ function SessionChatPane(props: {
     ),
     [props.session.workspaceId],
   );
+  const artifactHref = useCallback(
+    (id: string) => `/workspaces/${props.session.workspaceId}/artifacts/files/${id}`,
+    [props.session.workspaceId],
+  );
 
   const renderMessageText = useCallback(
     (
@@ -3974,7 +4520,7 @@ function SessionChatPane(props: {
       return (
         <div data-testid="assistant-markdown">
           <MarkdownText
-            artifactHref={(id) => `/workspaces/${props.session.workspaceId}/artifacts/files/${id}`}
+            artifactHref={artifactHref}
             text={text}
             searchTarget={renderContext.searchTarget}
             softLineBreaks
@@ -3987,6 +4533,7 @@ function SessionChatPane(props: {
       );
     },
     [
+      artifactHref,
       context.accessContext.subjectId,
       context.client,
       props.onOpenSandboxFile,
@@ -4315,6 +4862,17 @@ function SessionChatPane(props: {
                               {failureRecovery}
                               {/* The pause's other approvals stay up while a decision
                         resumes the turn: deciding them never waits for it. */}
+                              {pinnedConnectionCard ? (
+                                <div className="pb-1" data-pinned-connection-card="">
+                                  {renderAuthNeeded(pinnedConnectionCard) ?? (
+                                    <AuthNeededRow
+                                      item={pinnedConnectionCard}
+                                      onReconnect={props.onReconnect}
+                                      resolveProviderLogo={props.resolveProviderLogo}
+                                    />
+                                  )}
+                                </div>
+                              ) : null}
                               {props.approvals.length > 0 &&
                                 approvalsDecidable(props.session.status) && (
                                   <ApprovalSurface
@@ -4323,6 +4881,7 @@ function SessionChatPane(props: {
                                     onSelectedApprovalChange={setSelectedApprovalId}
                                     loadReview={loadToolReview}
                                     onViewDetails={viewToolReviewDetails}
+                                    onAllowAccess={props.onAllowAccess}
                                     onApprove={(approval, answer) =>
                                       decideApproval(approval.id, "approve", answer)
                                     }
@@ -4369,7 +4928,7 @@ function SessionChatPane(props: {
                           turnSummary={{ rolling: true }}
                           key={props.session.id}
                           className="h-full"
-                          items={timelineWithStartup}
+                          items={timelineItems}
                           searchTarget={activeSearchTarget}
                           focusSequence={momentSequence}
                           events={props.events}
@@ -4570,6 +5129,16 @@ function SessionChatPane(props: {
                   await runsOn.fleet.refresh();
                 }}
               />
+              <SessionInterventionNotice
+                className="mb-2"
+                interventions={ownInterventions}
+                mutating={sessionInterventions.mutating}
+                onResolve={(intervention, outcome) => {
+                  void sessionInterventions
+                    .resolve(intervention, outcome)
+                    .then(() => props.onReloadSession());
+                }}
+              />
               {waitingSubSessions.length > 0 ? (
                 <LazyPart fallback={null}>
                   {/* Links in sub-session questions resolve like links in the timeline. */}
@@ -4588,8 +5157,10 @@ function SessionChatPane(props: {
                       events={props.events}
                       waiting={waitingSubSessions}
                       onResolved={props.onDescendantResolved}
+                      interventions={sessionInterventions}
                       onResumingChange={onSubSessionResumingChange}
                       refreshSignal={props.descendantRefreshSignal}
+                      onAllowAccess={props.onAllowAccess}
                       loadSkillReview={loadSkillReview}
                       allowedSaveTo={secretSaveTargets(
                         context.accessContext,
@@ -4674,6 +5245,8 @@ function SessionChatPane(props: {
                 header={
                   ownLoginsHeadsUp ||
                   unavailableModelNotice ||
+                  pinnedAccountWaitNotice ||
+                  ownAccountWaitNotice ||
                   codexUsageNotice ||
                   modelSwitchHeadsUp ||
                   usageLimitNotice ||
@@ -4701,7 +5274,9 @@ function SessionChatPane(props: {
                         />
                       ) : null}
                       {unavailableModelNotice}
+                      {pinnedAccountWaitNotice}
                       {codexUsageNotice}
+                      {ownAccountWaitNotice}
                       {modelSwitchHeadsUp}
                       {usageLimitNotice}
                       {creditRefusalNotice ? (
@@ -4864,38 +5439,43 @@ function SessionChatPane(props: {
                   stopRefusal,
                   creditGap,
                   canBuyCredits,
+                  showPurchasePrompts,
                 })}
                 controls={
                   <div className="@container/model-controls flex min-w-0 flex-1 items-center gap-1.5">
-                    <ModelPicker
-                      hasImageAttachments={attachments.attachments.some(
-                        (file) => file.status !== "failed" && file.contentType.startsWith("image/"),
-                      )}
-                      open={modelPickerSession === props.session.id && !pendingRetryInput}
-                      onOpenChange={(open) => {
-                        setModelPickerSession(open ? props.session.id : null);
-                        if (open) void modelCatalog.refresh();
-                      }}
-                      rows={modelCatalog.rows}
-                      model={model}
-                      effort={reasoningEffort}
-                      latencyMode={latencyMode}
-                      disabled={modelPickerDisabled}
-                      loading={modelCatalog.loading || composer.draftLoading}
-                      error={modelCatalog.error ?? composerPolicyError}
-                      sessionKey={props.session.id}
-                      menuSide="top"
-                      connectModelsHref={`/workspaces/${encodeURIComponent(props.session.workspaceId)}/settings?section=models`}
-                      claudeSubscriptionAvailable={
-                        context.clientConfig.claudeSubscriptionEnabled === true
-                      }
-                      onModelChange={(modelId) => {
-                        composer.setModel(modelId);
-                        usageModelSwitch.modelPicked(modelId);
-                      }}
-                      onEffortChange={composer.setReasoningEffort}
-                      onLatencyModeChange={composer.setLatencyMode}
-                    />
+                    {/* The simplified interface has one model policy: a chat keeps the one it started with. */}
+                    {simplifiedInterface ? null : (
+                      <ModelPicker
+                        hasImageAttachments={attachments.attachments.some(
+                          (file) =>
+                            file.status !== "failed" && file.contentType.startsWith("image/"),
+                        )}
+                        open={modelPickerSession === props.session.id && !pendingRetryInput}
+                        onOpenChange={(open) => {
+                          setModelPickerSession(open ? props.session.id : null);
+                          if (open) void modelCatalog.refresh();
+                        }}
+                        rows={modelCatalog.rows}
+                        model={model}
+                        effort={reasoningEffort}
+                        latencyMode={latencyMode}
+                        disabled={modelPickerDisabled}
+                        loading={modelCatalog.loading || composer.draftLoading}
+                        error={modelCatalog.error ?? composerPolicyError}
+                        sessionKey={props.session.id}
+                        menuSide="top"
+                        connectModelsHref={`/workspaces/${encodeURIComponent(props.session.workspaceId)}/settings?section=models`}
+                        claudeSubscriptionAvailable={
+                          context.clientConfig.claudeSubscriptionEnabled === true
+                        }
+                        onModelChange={(modelId) => {
+                          composer.setModel(modelId);
+                          usageModelSwitch.modelPicked(modelId);
+                        }}
+                        onEffortChange={composer.setReasoningEffort}
+                        onLatencyModeChange={composer.setLatencyMode}
+                      />
+                    )}
                     {durableToolsError ? (
                       <span className="sr-only" role="alert">
                         {durableToolsError}

@@ -150,6 +150,11 @@ export type SharedActivityServices = {
   // observes that same recorded event is consulted without double-charging:
   // admission and metering are separate operations, and only metering carries
   // the idempotency key.
+  //
+  // CONCURRENCY: before each model request the worker calls `admitRun`
+  // together with its local admission reads (task usage limit, allowance,
+  // static limits), so it may be consulted for a request that a local check
+  // then refuses. The reported refusal keeps the sequential order.
   entitlements?: EntitlementsPort | null;
   // §7.6 connection-credential provider — host connection-credential provider, the WORKER half of the
   // federated-connection boundary. When set, the run's per-run credential mint
@@ -336,17 +341,34 @@ export type PreClaimFailureDisposition = "retryable" | "permanent" | "blocked";
 
 export type PreClaimFailureDetail = {
   disposition: PreClaimFailureDisposition;
-  code: "db_deadlock" | "db_serialization_failure" | "db_failure" | "claim_invariant";
+  /** `contract_skew`: durable data from a newer release this worker cannot
+   * read yet (rolling deploy). Retryable from the activity; the workflow makes
+   * it permanent once it outlasts PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS. */
+  code:
+    | "db_deadlock"
+    | "db_serialization_failure"
+    | "db_failure"
+    | "claim_invariant"
+    | "contract_skew";
   sqlState?: string | null;
   reason?:
     | "database_claim_rejected"
     | "initiator_membership_required"
     | "personal_resource_grant_required";
   retryPolicy?: "explicit_recheck";
+  /** Class name of the underlying error (never its message), for
+   * `claim_invariant` and `contract_skew`. */
+  errorClass?: string;
 };
 
 export const PRE_CLAIM_FAILURE_TYPE = "OpenGeniPreClaimFailure";
 export const PRE_CLAIM_FAILURE_MESSAGE = "Agent turn admission failed before attempt claim.";
+/**
+ * How long a session keeps retrying admission that fails only because this
+ * release cannot read data a newer one wrote. A rolling deploy replaces every
+ * turn worker well within it; past it the failure is recorded as permanent.
+ */
+export const PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS = 30 * 60_000;
 
 export type PostClaimDatabaseRecoveryDetail = {
   turnId: string;
@@ -548,6 +570,8 @@ export type DispatchScheduledTaskRunInput = {
 
 export type DispatchScheduledTaskRunResult =
   | { action: "deleted" }
+  /** An App data sync run, queued for the API's executor (no model run). */
+  | { action: "handed_off"; runId: string }
   | {
       action: "blocked";
       runId?: string;
@@ -560,6 +584,7 @@ export type DispatchScheduledTaskRunResult =
         | "monthly_model_cost_limit"
         | "monthly_agent_run_limit"
         | "session_usage_limit"
+        | "owner_only_event"
         | "malformed_manual_trigger"
         | "scheduled_task_paused"
         | "scheduled_authority_exhausted"

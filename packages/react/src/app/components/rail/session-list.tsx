@@ -5,8 +5,10 @@ import { archiveActionLabel, requestSessionArchive } from "../../lib/archive-ses
 // dot + single-line truncated title + relative time (visible at rest). The
 // active session (from the URL) is highlighted with an accent bar.
 import { t } from "../../lib/console-text";
+import { appViewerKey } from "../../lib/viewer-key";
 import { useSessionListHintRefresh } from "../../lib/use-session-list-hint-refresh";
 import { useSiteOpenedListener } from "../../lib/site-opened";
+import { SessionShellSlotsContext } from "./session-shell-slots";
 import { publishSiteSidebarBridge } from "../../lib/site-sidebar-bridge";
 import { useOpenGeni } from "../../../session-context";
 import { useChannels } from "../../../hooks/use-channels";
@@ -31,7 +33,7 @@ import {
   RAIL_ROW_QUICK_ACTIONS_CLASS,
   RailRowQuickAction,
 } from "./rail-row-quick-actions";
-import { SessionBrowseOrderControls } from "./session-browse-order-controls";
+import { SessionBrowseOrderControls, type AppsPlacement } from "./session-browse-order-controls";
 import {
   OpenGeniApiError,
   OpenGeniSessionListCursorError,
@@ -58,7 +60,7 @@ import {
   UsersIcon,
   LinkIcon,
 } from "lucide-react";
-import { SessionAvatar } from "../session/session-avatar";
+import { ChatAvatar } from "../session/chat-avatar";
 import { ProjectGlyph } from "./project-glyph";
 import { ProjectProfileDialog } from "./project-profile";
 import {
@@ -181,6 +183,7 @@ import {
   sessionInputWait,
   visualTreeDepth,
 } from "../../lib/session-rail";
+import { useWaitingOnLabel } from "../../lib/waiting-on";
 import { sessionAutomationWaitWords } from "../../../components/automations/automation-model";
 import {
   cancelSessionRowRevealIntent,
@@ -215,6 +218,8 @@ import {
   sortSessionForest,
   compareSessionBrowse,
   projectRailSessions,
+  railSectionsFor,
+  withoutSidebarApps,
   groupSessionsForRail,
   mergeSessionForRail,
   parseSiteRowKey,
@@ -249,6 +254,11 @@ import {
   writeSessionBrowsePreferences,
 } from "../../lib/session-browse-preferences";
 import { creatorPageIdentity, railRowCreator } from "../../lib/creator-initials";
+import {
+  creatorNeedsLabel,
+  useCreatorLabelResolver,
+  useResolvedCreator,
+} from "../../lib/creator-labels";
 import { formatWaitingSince } from "../../lib/format";
 import {
   sessionDescendantCountAria,
@@ -480,6 +490,25 @@ export function SessionList() {
   // from anywhere in a workstream. Sorting and filtering still operate on
   // root workstreams and preserve their expandable descendant hierarchy.
   const hierarchyMode = search.length === 0;
+  // Apps as rows of their own (their chats under them), unless the person's
+  // sidebar options list apps' chats as ordinary chats. Until that's known
+  // the list waits, so it never draws app rows only to redraw without them.
+  const shellSlots = useContext(SessionShellSlotsContext);
+  // Where apps show: rows here, a section of their own below Sessions, or
+  // hidden (their chats listed as ordinary chats). A surface without the
+  // newer choice still says whether apps are rows.
+  const appsPlacement: AppsPlacement | null =
+    shellSlots.appsPlacement !== undefined
+      ? shellSlots.appsPlacement
+      : shellSlots.sessionsShowApps === null
+        ? null
+        : shellSlots.sessionsShowApps === false
+          ? "hidden"
+          : "sessions";
+  const appRowsPending = appsPlacement === null;
+  const appRows = appsPlacement !== "hidden";
+  const appsSection = appsPlacement === "section";
+  const sidebarApps = shellSlots.sidebarApps;
   const channelMode = browseGroupBy === "project";
   const clearBrowseControls = useCallback(() => {
     updateBrowsePreferences(DEFAULT_SESSION_BROWSE_PREFERENCES);
@@ -504,7 +533,8 @@ export function SessionList() {
     ...(hierarchyMode ? { parentSessionId: null } : {}),
     // Sites are rows of their own: their conversations nest under them and
     // arrive as complete Site rows. Search and Archived list them as rows.
-    siteConversations: hierarchyMode && browseStatus !== "archived" ? "group" : "include",
+    siteConversations:
+      appRows && hierarchyMode && browseStatus !== "archived" ? "group" : "include",
     archiveStatus: browseStatus,
     ...(browseStatus === "archived" ? {} : { sortBy: browseSortBy }),
     pollIntervalMs: listHintsAvailable ? undefined : 15_000,
@@ -963,6 +993,9 @@ export function SessionList() {
   const focusRestoreOperation = useRef(0);
   const pinning = useRef(new Set<string>());
   const listRef = useRef<HTMLDivElement>(null);
+  // The Apps section's list, when apps have a section of their own: its rows
+  // follow the list's in keyboard order.
+  const appsListRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const viewport = listRef.current?.closest("[data-rail-scroll-viewport]");
     if (!viewport) return;
@@ -990,6 +1023,7 @@ export function SessionList() {
   const activeLineage = useSessionLineage(context.session?.id ?? null, {
     pollIntervalMs: listHintsAvailable ? undefined : 30_000,
     beginRead: context.sessionChannelProjectionAuthority.beginRead,
+    viewer: appViewerKey(context),
   });
   const lineageDirtyRevision = Math.max(
     dirtyScopes.all,
@@ -1407,7 +1441,26 @@ export function SessionList() {
       (session) => !session.parentSessionId || !loadedIds.has(session.parentSessionId),
     );
   }, [allSessions, hierarchyMode]);
-  const creatorLabels = useMemo(() => sessionCreatorLabelMap(creatorSessions), [creatorSessions]);
+  // Name people frozen without a label, so creator groups never show an id.
+  const resolveCreator = useCreatorLabelResolver(
+    rail.workspaceId,
+    browseGroupBy === "creator" &&
+      creatorSessions.some((session) => creatorNeedsLabel(session.createdBy)),
+  );
+  const creatorLabels = useMemo(
+    () =>
+      sessionCreatorLabelMap(
+        creatorSessions.map((session) =>
+          creatorNeedsLabel(session.createdBy)
+            ? {
+                ...session,
+                createdBy: { ...session.createdBy, ...resolveCreator(session.createdBy) },
+              }
+            : session,
+        ),
+      ),
+    [creatorSessions, resolveCreator],
+  );
   const paginationBrowseFilter = useMemo<SessionPaginationBrowseFilter>(
     () => ({
       creator: null,
@@ -1680,32 +1733,40 @@ export function SessionList() {
       buildPinnedRailSections(projectedSessions, new Date(), {
         // Sites are stable rows whenever the rail is a hierarchy. Search is
         // flat: a matching conversation is listed as itself.
-        groupSites: hierarchyMode,
+        groupSites: appRows && hierarchyMode,
         siteGroups,
         archivedSiteIds,
-        siteRowsByProject: channelMode,
+        // An Apps section lists each app once, whichever projects its chats are in.
+        siteRowsByProject: channelMode && !appsSection,
         workspaceId: rail.workspaceId,
         creator: { kind: "subject", subjectId: context.accessContext.subjectId },
       }),
     [
       projectedSessions,
+      appRows,
       hierarchyMode,
       siteGroups,
       archivedSiteIds,
       channelMode,
+      appsSection,
       rail.workspaceId,
       context.accessContext.subjectId,
     ],
+  );
+  // With apps in a section of their own, Sessions lists everything else.
+  const sessionSections = useMemo(
+    () => railSectionsFor(railSections, appsSection ? "sessions" : null),
+    [railSections, appsSection],
   );
   const forest = useMemo(
     () =>
       sortSessionForest(
         browseGroupBy === "activity"
-          ? railSections.ordinary
-          : groupSessionForestForBrowse(railSections.ordinary, browseGroupBy, { creatorLabels }),
+          ? sessionSections.ordinary
+          : groupSessionForestForBrowse(sessionSections.ordinary, browseGroupBy, { creatorLabels }),
         browseSortBy,
       ),
-    [browseGroupBy, browseSortBy, creatorLabels, railSections.ordinary],
+    [browseGroupBy, browseSortBy, creatorLabels, sessionSections.ordinary],
   );
   const visibleForest = useMemo(
     () => ({
@@ -1727,12 +1788,66 @@ export function SessionList() {
   // Keep personal pin order while applying the selected sort to shortcut descendants.
   const pinnedNodes = useMemo(
     () =>
-      railSections.pinned.map((node) => ({
+      sessionSections.pinned.map((node) => ({
         ...node,
         children: sortSessionForest({ running: node.children, grouped: [] }, browseSortBy).running,
       })),
-    [railSections.pinned, browseSortBy],
+    [sessionSections.pinned, browseSortBy],
   );
+  // The Apps section's rows: pinned apps first, then the rest in the list's
+  // sort. Needs you lists the apps with a chat that needs the person;
+  // Archived lists no apps.
+  const appNodes = useMemo(() => {
+    if (!appsSection || browseStatus === "archived") return null;
+    const apps = railSectionsFor(railSections, "apps", needsYouOnly ? appNeedsYou : null);
+    const inSidebar = sidebarApps?.has;
+    return {
+      pinned: withoutSidebarApps(apps.pinned, inSidebar).map((node) => ({
+        ...node,
+        children: sortSessionForest({ running: node.children, grouped: [] }, browseSortBy).running,
+      })),
+      rest: sortSessionForest(
+        {
+          running: withoutSidebarApps(
+            [
+              ...apps.ordinary.running,
+              ...apps.ordinary.grouped.flatMap((bucket) => bucket.sessions),
+            ],
+            inSidebar,
+          ),
+          grouped: [],
+        },
+        browseSortBy,
+      ).running,
+    };
+  }, [appsSection, browseStatus, browseSortBy, needsYouOnly, railSections, sidebarApps]);
+  // The Apps section shows its first rows and a Show more for the rest; an
+  // open app or app chat beyond them shows too.
+  // The open app: its own page, or the app one of its chats belongs to.
+  const openSiteId =
+    activeSiteId ??
+    (activeSessionId &&
+    context.session?.id === activeSessionId &&
+    context.session.parentSessionId === null
+      ? (sessionSiteOrigin(context.session)?.siteId ?? null)
+      : null);
+  const [appsShowAll, setAppsShowAll] = useState(false);
+  const appsSectionNodes = useMemo(() => {
+    if (!appNodes) return null;
+    const all = [...appNodes.pinned, ...appNodes.rest];
+    if (all.length <= APPS_SECTION_ROWS) return { shown: all, hidden: 0, more: false };
+    if (appsShowAll) return { shown: all, hidden: 0, more: true };
+    const shown = all.slice(0, APPS_SECTION_ROWS);
+    const open = all
+      .slice(APPS_SECTION_ROWS)
+      .find(
+        (node) =>
+          (openSiteId !== null && node.siteGroup?.siteId === openSiteId) ||
+          findSessionTreeNode([node], activeSessionId) !== null,
+      );
+    const hidden = all.length - shown.length - (open ? 1 : 0);
+    return { shown: open ? [...shown, open] : shown, hidden, more: hidden > 0 };
+  }, [appNodes, appsShowAll, activeSessionId, openSiteId]);
   // ⌘1 to ⌘9 and next/previous chat open chats; a pinned Site row is not one.
   const pinnedChatNodes = useMemo(
     () => pinnedNodes.filter((node) => !node.siteGroup),
@@ -2148,7 +2263,7 @@ export function SessionList() {
         announcePinResult(`${nextPinned ? "Pinned" : "Unpinned"} ${origin.title}.`);
       } catch (pinError) {
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
-        toast.error(nextPinned ? "Couldn't pin the Site." : "Couldn't unpin the Site.", {
+        toast.error(nextPinned ? "Couldn't pin the app." : "Couldn't unpin the app.", {
           description: userErrorText(pinError),
         });
       } finally {
@@ -2213,7 +2328,7 @@ export function SessionList() {
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
         await refreshSessionPages();
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
-        toast.success(archived ? "Site archived" : "Site restored", {
+        toast.success(archived ? "App archived" : "App restored", {
           ...(archived
             ? {
                 // The Site stays published; only this sidebar changes.
@@ -2233,7 +2348,7 @@ export function SessionList() {
       } catch (archiveError) {
         if (!context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition)) return;
         setArchived(!archived);
-        toast.error(archived ? "Couldn't archive the Site." : "Couldn't restore the Site.", {
+        toast.error(archived ? "Couldn't archive the app." : "Couldn't restore the app.", {
           description: userErrorText(archiveError),
         });
       } finally {
@@ -2272,7 +2387,7 @@ export function SessionList() {
       } catch (moveError) {
         // Says why, for example that an Only me project takes only Only me Sites.
         if (context.ownsWorkspaceInvocation(rail.workspaceId, acceptedTransition))
-          toast.error("Couldn't move the Site. Its previous project was restored.", {
+          toast.error("Couldn't move the app. Its previous project was restored.", {
             description: userErrorText(moveError),
           });
       }
@@ -2295,7 +2410,17 @@ export function SessionList() {
       // An embed's older client may predate Site sidebar state.
       typeof context.client.updateSiteSidebarState === "function"
         ? {
-            pin: (origin, nextPinned) => void onPinSite(origin, nextPinned),
+            // With apps in a section of their own, pinning puts the app in the
+            // person's sidebar above (Customize does the same), and unpinning
+            // it there brings it back here.
+            pin: (origin, nextPinned) => {
+              if (nextPinned && appsSection && sidebarApps) {
+                sidebarApps.add(origin.siteId);
+                announcePinResult(`Pinned ${origin.title} to the sidebar.`);
+                return;
+              }
+              void onPinSite(origin, nextPinned);
+            },
             archive: (origin) => void onArchiveSite(origin, true),
             ...(typeof context.client.updateSiteProject === "function"
               ? {
@@ -2303,9 +2428,19 @@ export function SessionList() {
                     void onMoveSite(origin, from, to),
                 }
               : {}),
+            // Pin already does "Add to sidebar" there.
+            ...(sidebarApps && !appsSection ? { sidebar: sidebarApps } : {}),
           }
         : null,
-    [context.client, onArchiveSite, onMoveSite, onPinSite],
+    [
+      announcePinResult,
+      appsSection,
+      context.client,
+      onArchiveSite,
+      onMoveSite,
+      onPinSite,
+      sidebarApps,
+    ],
   );
   // The open Site's page offers the same Pin and Archive as its row.
   const pinnedSiteIds = useMemo(
@@ -2709,13 +2844,6 @@ export function SessionList() {
   // to that Site, as a person's own expansion would: it stays open when
   // another session is selected, and closing it again is respected while
   // switching between the Site's conversations.
-  const openSiteId =
-    activeSiteId ??
-    (activeSessionId &&
-    context.session?.id === activeSessionId &&
-    context.session.parentSessionId === null
-      ? (sessionSiteOrigin(context.session)?.siteId ?? null)
-      : null);
   const siteRouteExpansion = useRef<string | null>(null);
   useEffect(() => {
     if (!hierarchyMode || !openSiteId) {
@@ -2763,10 +2891,15 @@ export function SessionList() {
               const selected = findSessionTreeNode(archivedNodes, activeSessionId);
               return selected ? [{ node: selected, depth: 0 }] : [];
             })();
+    // The Apps section comes after the list.
+    const appSectionRows = appsSectionNodes
+      ? visibleTreeRows(appsSectionNodes.shown, expanded, activeSessionId)
+      : [];
     return [
       ...visibleTreeRows(pinnedNodes, expanded, activeSessionId),
       ...ordinaryRows,
       ...archiveRows,
+      ...appSectionRows,
     ].filter(({ node }) => {
       if (seen.has(node.session.id)) return false;
       seen.add(node.session.id);
@@ -2774,6 +2907,7 @@ export function SessionList() {
     });
   }, [
     activeSessionId,
+    appsSectionNodes,
     archiveExpanded,
     archivedNodes,
     browseStatus,
@@ -2847,8 +2981,8 @@ export function SessionList() {
 
   useLayoutEffect(() => {
     const pending = pendingSessionFocus.current;
-    const root = listRef.current;
-    if (!pending || !root) return;
+    const roots = sessionRowRoots(listRef.current, appsListRef.current);
+    if (!pending || roots.length === 0) return;
     const operation = pending.operation;
     let cancelled = false;
     let frame: number | null = null;
@@ -2858,9 +2992,9 @@ export function SessionList() {
       const current = pendingSessionFocus.current;
       if (!current || current.operation !== operation) return;
       const attribute = sessionFocusAttribute(current.target);
-      const destinations = [...root.querySelectorAll<HTMLElement>(`[${attribute}]`)].filter(
-        (element) => element.getAttribute(attribute) === current.sessionId,
-      );
+      const destinations = roots
+        .flatMap((root) => [...root.querySelectorAll<HTMLElement>(`[${attribute}]`)])
+        .filter((element) => element.getAttribute(attribute) === current.sessionId);
       const actionMode =
         current.target === "actions" &&
         typeof window.matchMedia === "function" &&
@@ -3673,8 +3807,10 @@ export function SessionList() {
     archiveFillFreeze.current = null;
     const previousHeight = lastFillViewportHeight.current;
     lastFillViewportHeight.current = viewportHeight;
+    // The Apps section follows the list, so the list fills only what it leaves.
+    const apps = appsListRef.current?.closest<HTMLElement>("[data-sessions-apps-section]");
     const contentBottom =
-      list.getBoundingClientRect().bottom -
+      Math.max(list.getBoundingClientRect().bottom, apps?.getBoundingClientRect().bottom ?? 0) -
       viewport.getBoundingClientRect().top +
       viewport.scrollTop;
     const free = viewportHeight - contentBottom;
@@ -3713,6 +3849,26 @@ export function SessionList() {
       if (frame) cancelAnimationFrame(frame);
     };
   }, [measureFill]);
+  // The Apps section resizes on Show more and when an app opens.
+  const appsSectionShown =
+    appsSectionNodes !== null && appsSectionNodes.shown.length > 0 && !appRowsPending;
+  useEffect(() => {
+    const apps = appsListRef.current?.closest<HTMLElement>("[data-sessions-apps-section]");
+    if (!appsSectionShown || !apps || typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measureFill();
+      });
+    });
+    observer.observe(apps);
+    return () => {
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [appsSectionShown, measureFill]);
   const fillSignature = fillTargets
     .map(
       (target) =>
@@ -3864,8 +4020,8 @@ export function SessionList() {
   // Layout timing makes real DOM focus part of the discrete keyboard commit;
   // a passive effect can leave Home/End visibly on the prior row for a frame.
   useLayoutEffect(() => {
-    const root = listRef.current;
-    if (focusIndex < 0 || !root) {
+    const roots = sessionRowRoots(listRef.current, appsListRef.current);
+    if (focusIndex < 0 || roots.length === 0) {
       return;
     }
     const requestedFocusId = rowFocusIntent.current;
@@ -3874,10 +4030,11 @@ export function SessionList() {
     if (!requestedSessionId) {
       return;
     }
-    const row = [...root.querySelectorAll<HTMLElement>("[data-session-row]")].find(
-      (candidate) => candidate.dataset.sessionRow === requestedSessionId,
-    );
-    if (!row) {
+    const row = roots
+      .flatMap((root) => [...root.querySelectorAll<HTMLElement>("[data-session-row]")])
+      .find((candidate) => candidate.dataset.sessionRow === requestedSessionId);
+    const root = row ? roots.find((candidate) => candidate.contains(row)) : undefined;
+    if (!row || !root) {
       return;
     }
     // Arrow/Home/End navigation must move real DOM focus, not just paint a
@@ -3887,7 +4044,7 @@ export function SessionList() {
       const renderedSessionId = flat[focusIndex]?.id ?? null;
       if (
         pendingSessionFocus.current ||
-        !root.contains(document.activeElement) ||
+        !roots.some((candidate) => candidate.contains(document.activeElement)) ||
         !shouldMoveSessionRowFocus(requestedFocusId, renderedSessionId)
       ) {
         rowFocusIntent.current = null;
@@ -3906,6 +4063,81 @@ export function SessionList() {
     const count = sessionBrowseResultCount(browseSessions, hierarchyMode);
     setAnnouncement(`${count} matching session${count === 1 ? "" : "s"}.`);
   }, [browseControlsActive, browseSessions, hierarchyMode, loading, search]);
+
+  const siteGroupsTruncatedNote =
+    hierarchyMode && browseStatus !== "archived" && rootPage.siteGroupsTruncated ? (
+      <p className="px-2 pb-2 text-[11px] text-fg-subtle" role="status">
+        Some older apps aren&apos;t shown. Find them in{" "}
+        <Link
+          to="/workspaces/$workspaceId/artifacts"
+          params={{ workspaceId: rail.workspaceId }}
+          className="underline underline-offset-2 hover:text-fg"
+        >
+          Artifacts
+        </Link>
+        .
+      </p>
+    ) : null;
+  // Apps in a section of their own: a peer of Sessions, below it, with the
+  // same header. It shows only when it lists apps.
+  const appsSectionId = useId();
+  const appsGroupProps = {
+    localDeliveryAttention,
+    flat,
+    activeSessionId,
+    focusIndex,
+    onFocusSession: setFocusedSessionId,
+    expanded,
+    onToggleExpand: toggleExpand,
+    childPages,
+    onLoadMoreChildren: loadChildPage,
+    onRename: context.updateSessionTitle,
+    onPin,
+    channels,
+    onMoveToChannel,
+    onUpdateAttention,
+    onArchive,
+    onRequestDelete: setSessionPendingDelete,
+  };
+  const appsSectionView =
+    appsSectionShown && appsSectionNodes ? (
+      <section
+        aria-labelledby={`${appsSectionId}-title`}
+        data-sessions-apps-section
+        className="min-w-0 shrink-0"
+      >
+        <div className="mb-1 flex min-w-0 items-center gap-1 pl-[18px] pr-3 pt-1">
+          <span
+            id={`${appsSectionId}-title`}
+            className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label"
+          >
+            Apps
+          </span>
+        </div>
+        <div ref={appsListRef} onKeyDown={onKeyDown} className="min-w-0 pl-2 pr-3">
+          <SessionGroup
+            label="Apps"
+            hideHeading
+            sectionId="apps"
+            nodes={appsSectionNodes.shown}
+            {...appsGroupProps}
+          />
+          {appsSectionNodes.more ? (
+            <div className="px-2 text-center">
+              <button
+                type="button"
+                aria-expanded={appsShowAll}
+                onClick={() => setAppsShowAll((current) => !current)}
+                className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
+              >
+                {appsShowAll ? "Show less" : `Show ${appsSectionNodes.hidden} more`}
+              </button>
+            </div>
+          ) : null}
+          {siteGroupsTruncatedNote}
+        </div>
+      </section>
+    ) : null;
 
   return (
     <SiteRowActionsContext.Provider value={siteRowActions}>
@@ -3994,6 +4226,8 @@ export function SessionList() {
                   onShowEmptyGroupsChange={(show) =>
                     updateBrowsePreferences({ showEmptyGroups: show })
                   }
+                  appsPlacement={appsPlacement ?? undefined}
+                  onAppsPlacementChange={shellSlots.onAppsPlacementChange}
                 />
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
@@ -4035,10 +4269,12 @@ export function SessionList() {
               {announcement}
             </p>
             {(loading && allSessions.length === 0) ||
-            (channelMode && channelsQuery.loading && channels.length === 0) ? (
+            (channelMode && channelsQuery.loading && channels.length === 0) ||
+            appRowsPending ? (
               // The second clause holds the skeleton until the initial channels
               // read resolves, so the rail paints Recents/workstreams directly
-              // instead of flashing the old recency layout first.
+              // instead of flashing the old recency layout first. The third
+              // holds it until the person's choice of app rows is known.
               <SessionListSkeleton />
             ) : error && allSessions.length === 0 ? (
               <div role="alert" className="px-2 py-3 text-xs text-fg-subtle">
@@ -4116,19 +4352,7 @@ export function SessionList() {
                     ) : null}
                   </>
                 ) : null}
-                {hierarchyMode && browseStatus !== "archived" && rootPage.siteGroupsTruncated ? (
-                  <p className="px-2 pb-2 text-[11px] text-fg-subtle" role="status">
-                    Some older Sites aren&apos;t shown. Find them in{" "}
-                    <Link
-                      to="/workspaces/$workspaceId/artifacts"
-                      params={{ workspaceId: rail.workspaceId }}
-                      className="underline underline-offset-2 hover:text-fg"
-                    >
-                      Artifacts
-                    </Link>
-                    .
-                  </p>
-                ) : null}
+                {appsSection ? null : siteGroupsTruncatedNote}
                 {browseStatus === "archived" ? null : channelMode ? (
                   renderedChannelSections.map((section) => (
                     <SessionGroup
@@ -4346,6 +4570,7 @@ export function SessionList() {
               </>
             )}
           </div>
+          {appsSectionView}
           {projectPendingEdit ? (
             <ProjectProfileDialog
               key={projectPendingEdit.id}
@@ -4410,7 +4635,7 @@ export function SessionList() {
               if (!open) setProjectPendingShare(null);
             }}
             title={<>Share “{projectPendingShare?.name}” with the workspace?</>}
-            description="Everyone in this workspace will see the project and can file their chats in it. Your Only me chats and Sites in it stay Only me. A shared project can't be made Only me again."
+            description="Everyone in this workspace will see the project and can file their chats in it. Your Only me chats and apps in it stay Only me. A shared project can't be made Only me again."
             confirmLabel="Share project"
             cancelAutoFocus
             onConfirm={onShareProject}
@@ -5202,7 +5427,7 @@ function SessionRow(props: {
   const pinKeys = useActionShortcut("chat.pin");
   const hasChildren = props.hasChildren;
   const focusEvents = useUiEventTarget("window");
-  const creator = railRowCreator(props.session);
+  const creator = useResolvedCreator(props.session.workspaceId, railRowCreator(props.session));
   const jumpKey = usePinnedJumpKey(props.session.id, props.depth, rail.isMobile);
   const pinnedParentTitles = useContext(PinnedParentTitles);
   const parentTitle =
@@ -5225,7 +5450,8 @@ function SessionRow(props: {
     context.workspaces?.find((workspace) => workspace.id === rail.workspaceId) ?? null,
     null,
   );
-  const stateLabel = sessionStateLabel(props.session);
+  const waitingOnLabel = useWaitingOnLabel(rail.workspaceId, props.session.waitingOn);
+  const stateLabel = sessionStateLabel(props.session, waitingOnLabel);
   const hoverDescendantCount = props.session.treeStats?.totalDescendants ?? props.childCount;
   const hoverDescendantCountTruncated =
     props.session.treeStats?.truncated ?? props.childCountTruncated;
@@ -5454,18 +5680,7 @@ function SessionRow(props: {
               >
                 <SessionRowContent
                   quickActionSlots={Number(!props.session.archived) + 1}
-                  leading={
-                    props.session.avatar ? (
-                      <SessionAvatar
-                        avatar={props.session.avatar}
-                        name={title}
-                        workspaceId={props.session.workspaceId}
-                        seed={props.session.id}
-                        size="xs"
-                        className="mr-0.5"
-                      />
-                    ) : null
-                  }
+                  leading={<ChatAvatar chat={props.session} name={title} className="mr-0.5" />}
                   title={title}
                   parentTitle={parentTitle}
                   stateLabel={stateLabel}
@@ -5895,6 +6110,19 @@ function RowActionsMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** Where the list's rows are: the list, then the Apps section when it shows. */
+function sessionRowRoots(list: HTMLElement | null, apps: HTMLElement | null): HTMLElement[] {
+  return [list, apps].filter((root): root is HTMLElement => root !== null);
+}
+
+/** How many apps the Apps section shows before Show more. */
+const APPS_SECTION_ROWS = 5;
+
+/** An app row with a chat that needs the person, for the Apps section's Needs you. */
+function appNeedsYou(node: SessionTreeNode): boolean {
+  return filterNeedsYou([node.session]).length > 0 || node.children.some(appNeedsYou);
 }
 
 function EmptySessions({ archived = false }: { archived?: boolean | undefined }) {

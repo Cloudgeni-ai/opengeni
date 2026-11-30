@@ -1,7 +1,11 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ReactNode } from "react";
-import { agentInitialsAvatar } from "@opengeni/contracts";
+import {
+  agentInitialsAvatar,
+  NEW_AGENT_DEFAULT_INSTRUCTIONS,
+  NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
+} from "@opengeni/contracts";
 
 GlobalRegistrator.register();
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -49,7 +53,13 @@ const { createRoot } = await import("react-dom/client");
 const kit = await import("./agents-test-kit");
 const { AgentsPage, BOT_TEMPLATES_MOVED, SLACK_AGENTS_MOVED, duplicateNamesText } =
   await import("../src/app/components/agents/agents-page");
-const { AgentPage } = await import("../src/app/components/agents/agent-page");
+const { AgentPage, AgentSettingsPage } = await import("../src/app/components/agents/agent-page");
+const { ReadyMadeAgentPreview } =
+  await import("../src/app/components/agents/ready-made-agent-preview");
+const { AvailableApps, addedReadyMadeApp, availableTemplates } =
+  await import("../src/app/components/artifacts/available-apps");
+const { installReadyMadeApp } = await import("../src/app/lib/ready-made-apps");
+const { logoTileHue } = await import("../src/ui/logo-tile");
 const {
   NewAgentPage,
   EditAgentPage,
@@ -68,9 +78,12 @@ const { duplicateAgentNames, parseAgentFile, agentErrorCode, agentFile, agentFil
 const { useComposerAgent, AGENT_ONLY_ME_UNAVAILABLE } =
   await import("../src/app/lib/composer-agent");
 const { buildCreateSessionRequest } = await import("../src/app/lib/session-create");
+const { userErrorText } = await import("../src/ui/api-error");
 const { composerLaunchAgentId, parseComposerLaunchSearch } =
   await import("../src/app/lib/composer-launch");
 const { sessionAgentRef, sessionAgentSourceLine } = await import("../src/app/lib/session-agent");
+const { AGENT_TRIGGER_SHARED_DENIED } =
+  await import("../src/app/components/agents/agent-trigger-model");
 
 const { WORKSPACE_ID, makeAgent, fakeAgentsClient, appContext, AgentsTestHost } = kit;
 
@@ -105,6 +118,14 @@ async function render(node: ReactNode) {
   await act(async () => root.render(node));
   await flush();
   return container;
+}
+
+async function unmountCurrent() {
+  const current = mounted;
+  if (!current) return;
+  await act(async () => current.unmount());
+  current.container.remove();
+  mounted = null;
 }
 
 function button(container: HTMLElement, name: string): HTMLButtonElement {
@@ -260,7 +281,7 @@ test("saving an agent whose Memory has no collection yet sends Memory again, so 
 
 // --- Agents page ---------------------------------------------------------------
 
-test("the Agents page lists agents with their Slack badge and the moved-here notes", async () => {
+test("the Agents page lists agents, marks Only me ones, and shows the moved-here notes", async () => {
   const client = fakeAgentsClient([
     makeAgent({ name: "Data team", origin: "slack_agent", slack: [slackAvailability()] }),
     makeAgent({ name: "Release manager", origin: "bot_template", visibility: "private" }),
@@ -275,8 +296,11 @@ test("the Agents page lists agents with their Slack badge and the moved-here not
   expect(container.textContent).toContain(BOT_TEMPLATES_MOVED);
   expect(container.textContent).toContain(SLACK_AGENTS_MOVED);
   expect(container.textContent).toContain("More than one agent is called “Release manager”.");
-  expect(container.textContent).toContain("Slack");
-  expect(container.textContent).toContain("Only me");
+  // Every shared agent is in Slack: no per-agent Slack badge, only Only me.
+  const badges = [...container.querySelectorAll('[data-slot="meta-chip"]')].map(
+    (chip) => chip.textContent,
+  );
+  expect(badges).toEqual(["Only me"]);
   // Dismissed notes stay dismissed.
   const dismiss = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
     (element) => element.getAttribute("aria-label") === "Dismiss",
@@ -322,7 +346,7 @@ function slackAvailability() {
   };
 }
 
-test("the agent page shows its chats, what it follows, Memory and where it is available", async () => {
+test("the agent page is a job card; its setup sections are one click away in Settings", async () => {
   const agent = makeAgent({
     name: "Data team",
     instructions: "Answer metric questions from the dashboards.",
@@ -348,9 +372,30 @@ test("the agent page shows its chats, what it follows, Memory and where it is av
   });
   let path = "";
   let slot: { agent: { id: string } } | null = null;
+  const card = await render(
+    <AgentsTestHost context={appContext(client)} onLocation={(location) => (path = location.href)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  expect(card.querySelector("h1")?.textContent).toBe("Data team");
+  for (const text of ["When it works", "Recent work", "Weekly signups", "People in Platform"]) {
+    expect(card.textContent).toContain(text);
+  }
+  // The setup sections live in Settings, one click away.
+  for (const text of ["Remember across chats", "Can use", "Delete agent", "First message"]) {
+    expect(card.textContent).not.toContain(text);
+  }
+  expect(card.querySelector("[data-agent-chat-source='slack']")).not.toBeNull();
+  await act(async () => button(card, "Chat").click());
+  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/sessions?agent=${agent.id}`);
+  await act(async () => card.querySelector<HTMLButtonElement>("[data-agent-settings]")!.click());
+  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/${agent.id}/settings`);
+  await act(async () => mounted!.unmount());
+  mounted = null;
+
   const container = await render(
     <AgentsTestHost context={appContext(client)} onLocation={(location) => (path = location.href)}>
-      <AgentPage
+      <AgentSettingsPage
         workspaceId={WORKSPACE_ID}
         agentId={agent.id}
         renderSlack={(props) => {
@@ -360,21 +405,18 @@ test("the agent page shows its chats, what it follows, Memory and where it is av
       />
     </AgentsTestHost>,
   );
-  expect(container.querySelector("h1")?.textContent).toBe("Data team");
   for (const text of [
-    "Weekly signups",
     "Answer metric questions from the dashboards.",
     "Remember across chats",
     "People in Platform",
-    "Opengeni app",
+    "Can use",
+    "Skills",
     "Slack part",
     "Delete agent",
   ]) {
     expect(container.textContent).toContain(text);
   }
-  expect(container.textContent).not.toContain("First message");
   expect(slot!.agent.id).toBe(agent.id);
-  expect(container.querySelector("[data-agent-chat-source='slack']")).not.toBeNull();
   // Memory saves at the version the page read.
   const memory = container.querySelector<HTMLButtonElement>(
     "[role='switch'][aria-label='Remember across chats']",
@@ -387,8 +429,6 @@ test("the agent page shows its chats, what it follows, Memory and where it is av
     agent.id,
     { expectedVersion: 1, memoryEnabled: true },
   ]);
-  await act(async () => button(container, "Chat").click());
-  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/sessions?agent=${agent.id}`);
 });
 
 test("readers who can't edit see no Edit or Delete, and Memory is read-only", async () => {
@@ -397,7 +437,7 @@ test("readers who can't edit see no Edit or Delete, and Memory is read-only", as
   });
   const container = await render(
     <AgentsTestHost context={appContext(fakeAgentsClient([agent]))}>
-      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
   expect(container.textContent).not.toContain("Delete agent");
@@ -406,6 +446,54 @@ test("readers who can't edit see no Edit or Delete, and Memory is read-only", as
   ).toBe(false);
   const memory = container.querySelector("[role='switch'][aria-label='Remember across chats']");
   expect(memory?.getAttribute("aria-disabled")).toBe("true");
+});
+
+test("Who can edit: its creator changes it; an editor who can't manage sees it read-only", async () => {
+  const agent = makeAgent({ editAccess: "everyone" });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const row = container.querySelector<HTMLElement>("[data-agent-edit-access]")!;
+  expect(row.textContent).toContain("Who can edit");
+  expect(row.textContent).toContain("Everyone in workspace");
+  const offered = await chooseFrom(row, "Everyone in workspace", "Creator and admins");
+  expect(offered).toEqual(["Creator and admins", "Everyone in workspace"]);
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, editAccess: "creator_and_admins" },
+  ]);
+  await act(async () => mounted!.unmount());
+  mounted = null;
+
+  const editor = makeAgent({
+    editAccess: "everyone",
+    viewer: { canEdit: true, canManage: false, canManageSlack: false, canOpenInSlack: false },
+  });
+  const other = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([editor]))}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={editor.id} />
+    </AgentsTestHost>,
+  );
+  const locked = other.querySelector<HTMLElement>("[data-agent-edit-access] [role='combobox']");
+  expect(locked?.hasAttribute("disabled") || locked?.getAttribute("aria-disabled") === "true").toBe(
+    true,
+  );
+  expect(other.textContent).not.toContain("Delete agent");
+});
+
+test("an Only me agent has no Who can edit", async () => {
+  const agent = makeAgent({ visibility: "private", ownerSubjectId: "user-kari" });
+  const container = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([agent]))}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelector("[data-agent-edit-access]")).toBeNull();
 });
 
 // --- Form ----------------------------------------------------------------------
@@ -438,6 +526,8 @@ test("Make this an agent starts from the chat's name and links the new agent to 
     description: "Weekly release review",
     sourceSessionId: sessionId,
     visibility: "workspace",
+    // Opengeni's own form makes it editable by the whole workspace.
+    editAccess: "everyone",
     memoryEnabled: true,
   });
   expect(path).toMatch(new RegExp(`/workspaces/${WORKSPACE_ID}/agents/[0-9a-f-]{36}$`));
@@ -521,6 +611,93 @@ test("browsing the icon picker's tabs and colours chooses nothing", async () => 
   expect(created?.avatar ?? null).toBeNull();
 });
 
+test("a new agent starts with Instructions, asks before merging, and adds the triggers switched on", async () => {
+  const client = fakeAgentsClient([]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client, { githubStatus: { status: "bound" } })}>
+      <NewAgentPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  const instructions = container.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(instructions.value).toBe(NEW_AGENT_DEFAULT_INSTRUCTIONS);
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-common-trigger]")];
+  expect(rows.map((row) => row.getAttribute("data-agent-common-trigger"))).toEqual([
+    "pull_request_opened",
+    "mentioned_on_pull_request",
+    "weekday_morning",
+  ]);
+  // Every trigger starts off.
+  expect(
+    rows.every(
+      (row) => row.querySelector("[role='switch']")?.getAttribute("aria-checked") === "false",
+    ),
+  ).toBe(true);
+  const weekday = rows[2]!.querySelector<HTMLElement>("[role='switch']")!;
+  await act(async () => weekday.click());
+  const name = container.querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
+  await act(async () => setValue(name, "Standup"));
+  await act(async () => button(container, "Create agent").click());
+  await flush();
+  const created = client.calls.find((call) => call[0] === "createAgent")?.[2] as Record<
+    string,
+    any
+  >;
+  expect(created.instructions).toBe(NEW_AGENT_DEFAULT_INSTRUCTIONS);
+  expect(created.toolPermissions).toEqual([...NEW_AGENT_DEFAULT_TOOL_PERMISSIONS]);
+  const tasks = client.calls.filter((call) => call[0] === "createScheduledTask");
+  expect(tasks).toHaveLength(1);
+  expect((tasks[0]![2] as Record<string, any>).name).toBe("Standup: Every weekday morning");
+});
+
+test("without GitHub, a new agent offers only the weekday trigger", async () => {
+  const client = fakeAgentsClient([]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client, { githubStatus: { status: "unbound" } })}>
+      <NewAgentPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  expect(
+    [...container.querySelectorAll("[data-agent-common-trigger]")].map((row) =>
+      row.getAttribute("data-agent-common-trigger"),
+    ),
+  ).toEqual(["weekday_morning"]);
+});
+
+test("Add agent offers Create with chat first", async () => {
+  const client = fakeAgentsClient([]);
+  let opened = 0;
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <AgentsPage workspaceId={WORKSPACE_ID} onCreateWithChat={() => (opened += 1)} />
+    </AgentsTestHost>,
+  );
+  const items = [...container.querySelectorAll<HTMLElement>("[role='menuitem']")];
+  expect(items[0]?.textContent).toBe("Create with chat");
+  const item = items[0]!;
+  await act(async () => item.click());
+  expect(opened).toBe(1);
+});
+
+test("a common trigger switched on in the agent page is added at once; no weekday schedule for every agent", async () => {
+  const agent = makeAgent({ name: "Standup" });
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
+  const container = await render(
+    <AgentsTestHost context={appContext(client, { githubStatus: { status: "bound" } })}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelector("[data-agent-common-trigger='weekday_morning']")).toBeNull();
+  expect(container.textContent).not.toContain("Off until you choose where it listens");
+  const row = container.querySelector<HTMLElement>(
+    "[data-agent-common-trigger='pull_request_opened']",
+  )!;
+  await act(async () => row.querySelector<HTMLElement>("[role='switch']")!.click());
+  await flush();
+  expect(createdTask(client)?.events?.triggers?.[0]?.eventTypes).toContain("pull_request.opened");
+  expect(container.querySelector("[data-agent-common-trigger='pull_request_opened']")).toBeNull();
+  expect(container.querySelectorAll("[data-agent-trigger]").length).toBe(1);
+});
+
 test("a name is the only required field", async () => {
   const client = fakeAgentsClient([]);
   const container = await render(
@@ -560,6 +737,28 @@ test("an agent in Slack can be made Only me, and the form says it leaves Slack",
   expect(container.textContent).toContain(
     "Only me agents stay in the app, so it stops answering in Slack.",
   );
+});
+
+test("an agent's image icon shows in the form and is kept when saving other changes", async () => {
+  const avatar = { kind: "image" as const, artifactId: "bbbbbbbb-bbbb-4bbb-8bbb-000000000001" };
+  const agent = makeAgent({ avatar });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <EditAgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const tile = container.querySelector<HTMLElement>("[aria-label='Change icon']")!;
+  expect(tile.querySelector(".border-dashed")).toBeNull();
+  const name = container.querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
+  await act(async () => setValue(name, "Release desk"));
+  await act(async () => button(container, "Save").click());
+  await flush();
+  const update = client.calls.find((call) => call[0] === "updateAgent")?.[3] as
+    | Record<string, unknown>
+    | undefined;
+  expect(update).toMatchObject({ name: "Release desk" });
+  expect(update && "avatar" in update).toBe(false);
 });
 
 // --- Composer chip -------------------------------------------------------------
@@ -931,6 +1130,51 @@ test("Anyone in the organization takes an organization admin, and says who can t
   expect(created?.visibility).toBe("organization");
 });
 
+test("an organization admin (not only the owner) can choose Anyone in the organization", async () => {
+  const optionDisabled = async (clientConfig: unknown) => {
+    const container = await render(
+      <AgentsTestHost
+        context={appContext(fakeAgentsClient([]), {
+          clientConfig,
+          accessContext: {
+            subjectId: "user-me",
+            subjectLabel: "Maja",
+            workspaceGrants: [],
+            accountGrants: [
+              {
+                accountId: "account-1",
+                subjectId: "user-me",
+                role: "admin",
+                // An admin's account permissions: no owner-only account:admin.
+                permissions: ["account:read", "members:manage", "workspace:create", "billing:read"],
+                metadata: { accountName: "Acme" },
+              },
+            ],
+          },
+        })}
+      >
+        <NewAgentPage workspaceId={WORKSPACE_ID} />
+      </AgentsTestHost>,
+    );
+    const option = [...container.querySelectorAll<HTMLElement>("[role='radio']")].find(
+      (element) => element.textContent?.trim() === "Anyone in Acme",
+    );
+    expect(option).toBeDefined();
+    const disabled =
+      option!.getAttribute("aria-disabled") === "true" || option!.hasAttribute("disabled");
+    const current = mounted!;
+    await act(async () => current.unmount());
+    current.container.remove();
+    return disabled;
+  };
+  // Signed in as themselves: the API's organization administration.
+  expect(
+    await optionDisabled({ auth: { mode: "managedSession" }, productAccessMode: "managed" }),
+  ).toBe(false);
+  // No signed-in session (an embedder's key): the role alone doesn't count.
+  expect(await optionDisabled(undefined)).toBe(true);
+});
+
 test("Only me is off with a reason where Only me chats aren't available", async () => {
   const container = await render(
     <AgentsTestHost context={appContext(fakeAgentsClient([], { canCreatePrivate: false }))}>
@@ -1069,6 +1313,12 @@ test("a Show more from the previous filter never lands in the new list", async (
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
+  // Recent work opens at Everyone's for a shared agent; the person picks Yours.
+  const yours = [...container.querySelectorAll<HTMLElement>("[role='radio'], button")].find(
+    (element) => element.textContent?.trim() === "Yours",
+  )!;
+  await act(async () => yours.click());
+  await flush();
   await act(async () => button(container, "Show more").click());
   const everyone = [...container.querySelectorAll<HTMLElement>("[role='radio'], button")].find(
     (element) => element.textContent?.trim() === "Everyone's",
@@ -1080,4 +1330,1531 @@ test("a Show more from the previous filter never lands in the new list", async (
   expect(container.textContent).toContain("Everyone's chat");
   expect(container.textContent).not.toContain("Older mine");
   expect(container.textContent).not.toContain("Mine");
+});
+
+const TRIAGE_TEMPLATE = {
+  key: "triage",
+  name: "Triage",
+  description: "Sorts new issues and hands real bugs to Bug fixer.",
+  avatar: null,
+  instructions: "Triage new work.",
+  memoryEnabled: true,
+  toolPermissions: [],
+  skills: [],
+  suggestedTriggers: [
+    {
+      name: "When a GitHub issue opens",
+      instructions: "Triage it.",
+      schedule: null,
+      triggers: [{ source: { kind: "github" }, eventTypes: ["issues.opened"] }],
+    },
+    {
+      name: "When a Linear issue is created",
+      instructions: "Triage it.",
+      schedule: null,
+      triggers: [
+        {
+          source: { kind: "webhook", adapter: "custom", preset: "linear" },
+          eventTypes: ["Issue.create"],
+        },
+      ],
+    },
+  ],
+};
+
+test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {
+  const agent = makeAgent({
+    name: "Triage",
+    templateKey: "triage",
+    memory: { enabled: true, collectionId: "c1", scope: "workspace", reviewFirst: false },
+    toolPermissions: [{ connector: "github.com", tool: "merge_pull_request", permission: "block" }],
+    skills: [{ name: "release-notes" }],
+  });
+  const trigger = {
+    id: "eeeeeeee-eeee-4eee-8eee-000000000001",
+    name: "Triage: When a GitHub issue opens",
+    status: "active",
+    schedule: { type: "manual" },
+    events: {
+      triggers: [{ source: { kind: "github" }, eventTypes: ["issues.opened"], conditions: [] }],
+    },
+    agentConfig: { agentId: agent.id },
+  };
+  const client = fakeAgentsClient([agent], {
+    templates: [TRIAGE_TEMPLATE],
+    tasks: [trigger, { ...trigger, id: "other", name: "Unrelated", agentConfig: {} }],
+    capabilities: [
+      {
+        id: "cap-gmail",
+        name: "Gmail",
+        kind: "mcp",
+        source: "integration",
+        enabled: true,
+        providerDomain: "gmail.com",
+        connectionRef: { providerDomain: "gmail.com" },
+        tools: [{ kind: "mcp", id: "gmail" }],
+      },
+    ],
+    skills: ["release-notes"],
+    memoryEntries: [
+      {
+        id: "m1",
+        version: 3,
+        revision: { title: "Release day", preview: "Releases go out on Tuesdays." },
+      },
+    ],
+  });
+  let path = "";
+  const container = await render(
+    <AgentsTestHost context={appContext(client)} onLocation={(location) => (path = location.href)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  // Only this agent's automations are its triggers, and a set-up suggestion isn't offered again.
+  // The server filters them by agent.
+  expect(client.calls).toContainEqual([
+    "listScheduledTasks",
+    WORKSPACE_ID,
+    { agentId: agent.id, limit: 200 },
+  ]);
+  expect(container.querySelectorAll("[data-agent-trigger]").length).toBe(1);
+  const suggested = [...container.querySelectorAll("[data-agent-suggested-trigger]")];
+  expect(suggested.map((row) => row.textContent)).toEqual([
+    // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
+    expect.stringContaining("When a Linear issue is created"),
+  ]);
+  // Set up opens the light dialog at the suggestion; the full form stays one link away.
+  await act(async () => button(container, "Set up").click());
+  await flush();
+  const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
+  expect(dialog.textContent).toContain("When a Linear issue is created");
+  await act(async () => button(dialog, "Open full form").click());
+  await flush();
+  expect(path).toBe(
+    `/workspaces/${WORKSPACE_ID}/automations/new?agent=${agent.id}&agentTrigger=1&returnTo=agent`,
+  );
+  // Pausing a trigger pauses its automation.
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>("[data-agent-trigger] [role='switch']")!.click(),
+  );
+  await flush();
+  expect(client.calls).toContainEqual(["pauseScheduledTask", WORKSPACE_ID, trigger.id]);
+  await act(async () => mounted!.unmount());
+  mounted = null;
+
+  // Can use, Memory and Skills are in Settings.
+  const settings = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  // Can use lists only connections with a rule: Opengeni's own GitHub tools,
+  // whose row holds the ready-made agent's github.com rule, and not Gmail.
+  expect(settings.querySelector("[data-agent-can-use='gmail.com']")).toBeNull();
+  const github = settings.querySelector<HTMLElement>("[data-agent-can-use='github.com']")!;
+  expect(github.textContent).toContain("GitHub");
+  expect(github.querySelector("[data-slot='logo-tile']")).not.toBeNull();
+  // Tools show by readable name; the built-in and GitHub MCP names of one
+  // action share a row.
+  expect(github.textContent).toContain("Merge pull request");
+  expect(github.textContent).not.toContain("merge_pull_request");
+  await act(async () =>
+    [...github.querySelectorAll("button")]
+      .find((b) => b.textContent?.includes("Choose per tool"))!
+      .click(),
+  );
+  await flush();
+  expect(github.textContent?.split("Merge pull request").length).toBe(2);
+  expect(github.textContent).not.toContain("pull_request_merge");
+  expect(settings.textContent).not.toContain("github.com · merge_pull_request");
+  // Memory entries are listed and can be removed at the version read.
+  expect(settings.textContent).toContain("Releases go out on Tuesdays.");
+  await act(async () =>
+    settings.querySelector<HTMLButtonElement>("[aria-label='Remove Release day']")!.click(),
+  );
+  await flush();
+  expect(client.calls).toContainEqual([
+    "archiveKnowledgeEntry",
+    WORKSPACE_ID,
+    "m1",
+    { operationId: expect.any(String), expectedVersion: 3 },
+  ]);
+  expect(settings.textContent).not.toContain("Releases go out on Tuesdays.");
+  // Skills show by name, linked to the Skill's page.
+  const skill = [...settings.querySelectorAll("a")].find(
+    (link) => link.textContent === "Release notes",
+  )!;
+  expect(skill.getAttribute("href")).toBe(
+    `/workspaces/${WORKSPACE_ID}/plugins?section=skills&open=skill%3Askill-release-notes`,
+  );
+});
+
+const GITHUB_SOURCE = {
+  id: "source-gh",
+  name: "Acme GitHub",
+  kind: "github",
+  status: "active",
+} as {
+  id: string;
+  name: string;
+  kind: string;
+  status: string;
+  statusReason?: string | null;
+  statusReasonCode?: string | null;
+  [field: string]: unknown;
+};
+
+async function openAgentTrigger(
+  options: {
+    agent?: Parameters<typeof makeAgent>[0];
+    eventTriggers?: boolean;
+    eventSources?: (typeof GITHUB_SOURCE)[];
+    createTaskError?: unknown;
+    createSourceError?: unknown;
+    updateSourceError?: unknown;
+    chatsError?: unknown;
+    chatsPageSize?: number;
+    suggestion?: string;
+    githubStatus?: string;
+    githubRepos?: { id: number; fullName: string; [key: string]: unknown }[];
+    /** Chats in the workspace, given the agent's id. */
+    sessions?: (agentId: string) => { id: string; title: string; agentId?: string | null }[];
+  } = {},
+) {
+  const agent = makeAgent({ name: "Triage", templateKey: "triage", ...options.agent });
+  const client = fakeAgentsClient([agent], {
+    templates: [TRIAGE_TEMPLATE],
+    eventSources: options.eventSources ?? [],
+    createTaskError: options.createTaskError,
+    createSourceError: options.createSourceError,
+    updateSourceError: options.updateSourceError,
+    chatsError: options.chatsError,
+    chatsPageSize: options.chatsPageSize,
+    sessions: options.sessions?.(agent.id),
+  });
+  let path = "";
+  let state: Record<string, unknown> = {};
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        clientConfig: { eventTriggers: { enabled: options.eventTriggers ?? true } },
+        ...(options.githubStatus ? { githubStatus: { status: options.githubStatus } } : {}),
+        ...(options.githubRepos ? { githubRepos: options.githubRepos } : {}),
+      })}
+      onLocation={(location) => {
+        path = location.href;
+        state = location.state;
+      }}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  if (options.suggestion) {
+    const row = [...container.querySelectorAll<HTMLElement>("[data-agent-suggested-trigger]")].find(
+      (entry) => entry.textContent?.includes(options.suggestion!),
+    )!;
+    await act(async () => button(row, "Set up").click());
+  } else {
+    await act(async () => button(container, "Add trigger").click());
+  }
+  await flush();
+  const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
+  return { agent, client, dialog, path: () => path, state: () => state };
+}
+
+function createdTask(client: { calls: unknown[][] }) {
+  return client.calls.find((call) => call[0] === "createScheduledTask")?.[2] as
+    | Record<string, any>
+    | undefined;
+}
+
+test("a suggested trigger is set up in place: its source is filled in and no message is needed", async () => {
+  const { agent, client, dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+  });
+  expect(dialog.textContent).toContain("When a GitHub issue opens");
+  expect(dialog.textContent).toContain("Visible to the workspace.");
+  expect(dialog.textContent).toContain("Acme GitHub");
+  // The message is optional and starts at the suggestion's.
+  expect(dialog.querySelector("textarea")!.value).toBe("Triage it.");
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  const request = createdTask(client)!;
+  expect(request.name).toBe("Triage: When a GitHub issue opens");
+  expect(request.visibility).toBe("workspace");
+  expect(request.runMode).toBe("new_session_per_run");
+  expect(request.schedule).toEqual({ type: "manual" });
+  expect(request.agentConfig.agentId).toBe(agent.id);
+  expect(request.agentConfig.prompt).toBe("Triage it.");
+  expect(request.events.triggers).toEqual([
+    expect.objectContaining({ sourceId: "source-gh", eventTypes: ["issues.opened"] }),
+  ]);
+  // The new trigger is listed and its suggestion isn't offered again.
+  expect(document.body.querySelector("[role='dialog']")).toBeNull();
+  expect(document.body.querySelectorAll("[data-agent-trigger]").length).toBe(1);
+  expect(
+    [...document.body.querySelectorAll("[data-agent-suggested-trigger]")].map(
+      (row) => row.textContent,
+    ),
+  ).toEqual([
+    // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
+    expect.stringContaining("When a Linear issue is created"),
+  ]);
+});
+
+test("a suggestion's GitHub source is added on save once GitHub is connected", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    suggestion: "When a GitHub issue opens",
+    githubStatus: "bound",
+  });
+  expect(dialog.querySelector("[data-agent-trigger-setup='create']")?.textContent).toContain(
+    "GitHub",
+  );
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  const added = client.calls.find((call) => call[0] === "createEventSource");
+  expect(added?.[2]).toEqual({ kind: "github" });
+  expect(createdTask(client)!.events.triggers[0].sourceId).toEqual(expect.any(String));
+});
+
+test("without GitHub connected, connecting it is the one action", async () => {
+  const { client, dialog, path } = await openAgentTrigger({
+    suggestion: "When a GitHub issue opens",
+    githubStatus: "unbound",
+  });
+  expect(dialog.querySelector("[data-agent-trigger-setup='connect_github']")).not.toBeNull();
+  expect(dialog.querySelector("textarea")).toBeNull();
+  await act(async () => button(dialog, "Connect GitHub").click());
+  await flush();
+  expect(decodeURIComponent(path())).toBe(
+    `/workspaces/${WORKSPACE_ID}/plugins?open=integration:github`,
+  );
+  expect(createdTask(client)).toBeUndefined();
+});
+
+test("a kind that needs its own setup opens Add a source at that kind", async () => {
+  const { client, dialog, path } = await openAgentTrigger({
+    suggestion: "When a Linear issue is created",
+  });
+  expect(dialog.querySelector("[data-agent-trigger-setup='add_source']")?.textContent).toContain(
+    "Linear",
+  );
+  await act(async () => button(dialog, "Add Linear").click());
+  await flush();
+  expect(path()).toBe(`/workspaces/${WORKSPACE_ID}/automations/sources/new?kind=linear`);
+  expect(createdTask(client)).toBeUndefined();
+});
+
+test("a blank trigger on a schedule saves with the default message, Only me like its agent", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    agent: { visibility: "private", ownerSubjectId: "user-me" },
+    eventTriggers: false,
+  });
+  expect(dialog.textContent).toContain("Each run starts a new chat with Triage. Only you see it.");
+  expect(dialog.querySelector("[role='radiogroup']")).toBeNull();
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  const request = createdTask(client)!;
+  expect(request.visibility).toBe("private");
+  expect(request.agentConfig.prompt).toBe("Do your scheduled work.");
+  expect(request.schedule.type).toBe("calendar");
+  expect(request.name).toStartWith("Triage: ");
+});
+
+/** Add trigger starts at a few outcomes; every source and kind is behind Other events. */
+async function showOtherEvents(dialog: HTMLElement) {
+  const other = dialog.querySelector<HTMLButtonElement>("[data-agent-trigger-other]");
+  if (other) await act(async () => other.click());
+}
+
+async function pickTrigger(dialog: HTMLElement, key: string) {
+  if (!dialog.querySelector(`[data-agent-trigger-option='${key}']`)) await showOtherEvents(dialog);
+  const tile = dialog.querySelector<HTMLButtonElement>(`[data-agent-trigger-option='${key}']`);
+  if (!tile) throw new Error(`no trigger option ${key}`);
+  return act(async () => tile.click());
+}
+
+test("Add trigger starts at outcomes; Other events lists the person's sources and every kind", async () => {
+  const { client, dialog } = await openAgentTrigger({ eventSources: [GITHUB_SOURCE] });
+  // A few outcomes first, no raw event types.
+  expect(dialog.querySelector("[data-agent-trigger-option]")).toBeNull();
+  expect(dialog.textContent).toContain("An issue gets a label");
+  expect(dialog.textContent).toContain("A pull request opens");
+  expect(dialog.textContent).toContain("On a schedule");
+  expect(dialog.textContent).not.toContain("pull_request.opened");
+  await showOtherEvents(dialog);
+  const options = [...dialog.querySelectorAll<HTMLElement>("[data-agent-trigger-option]")].map(
+    (tile) => tile.dataset.agentTriggerOption,
+  );
+  // The schedule is an outcome, not repeated under Other events.
+  expect(options).not.toContain("schedule");
+  expect(options).toContain("source:source-gh");
+  for (const kind of ["slack", "gmail", "linear", "webhook", "mcp"]) {
+    expect(options).toContain(`new:${kind}`);
+  }
+  // Nothing is picked yet; saving says so.
+  expect(dialog.querySelector("textarea")).toBeNull();
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  expect(createdTask(client)).toBeUndefined();
+  expect(dialog.textContent).toContain("Choose what starts it.");
+  // A source asks for its events before saving.
+  await pickTrigger(dialog, "source:source-gh");
+  await flush();
+  expect(dialog.querySelector("textarea")?.placeholder).toBe("Handle this event.");
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  expect(createdTask(client)).toBeUndefined();
+});
+
+test("Create a webhook makes its URL right there, then its events start the agent", async () => {
+  const { client, dialog } = await openAgentTrigger({});
+  await pickTrigger(dialog, "new:webhook");
+  await flush();
+  expect(dialog.querySelector("[data-agent-trigger-setup='create_webhook']")).not.toBeNull();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  expect(client.calls.find((call) => call[0] === "createEventSource")?.[2]).toEqual(
+    expect.objectContaining({ kind: "webhook", adapter: "standard", visibility: "workspace" }),
+  );
+  const shown = [
+    ...dialog.querySelectorAll<HTMLInputElement>("[data-agent-trigger-webhook] input"),
+  ].map((input) => input.value);
+  expect(shown).toEqual([expect.stringContaining("https://hooks.example.com/"), "whsec_test"]);
+  expect(document.body.querySelector("[role='dialog']")).not.toBeNull();
+  expect(button(dialog, "Add trigger")).toBeTruthy();
+});
+
+test("Linear's webhook is made in place and takes its secret in one field, never shown again", async () => {
+  const { client, dialog } = await openAgentTrigger({});
+  await pickTrigger(dialog, "new:linear");
+  await flush();
+  expect(dialog.querySelector("[data-agent-trigger-setup='create_pasted']")).not.toBeNull();
+  await act(async () => button(dialog, "Add Linear").click());
+  await flush();
+  const request = client.calls.find((call) => call[0] === "createEventSource")?.[2];
+  expect(request).toEqual(expect.objectContaining({ kind: "webhook", adapter: "custom" }));
+  expect(request).not.toHaveProperty("signingSecret");
+  // The URL to paste into Linear, and one field for the secret it shows.
+  const secretStep = dialog.querySelector<HTMLElement>("[data-agent-trigger-secret]")!;
+  expect(secretStep).not.toBeNull();
+  const url = secretStep.querySelector<HTMLTextAreaElement | HTMLInputElement>("textarea, input");
+  expect(url?.value).toContain("https://hooks.example.com/");
+  const field = secretStep.querySelector<HTMLInputElement>("input[type='password']")!;
+  expect(field).not.toBeNull();
+  expect(dialog.querySelector("textarea")).toBeNull();
+  // Too short: refused here, nothing sent.
+  await act(async () => setValue(field, "short"));
+  await act(async () => button(dialog, "Save signing secret").click());
+  await flush();
+  expect(client.calls.some((call) => call[0] === "updateEventSource")).toBe(false);
+  expect(dialog.textContent).toContain("Paste the signing secret Linear shows.");
+  await act(async () => setValue(field, "  lin_wh_secret_value_123  "));
+  await act(async () => button(dialog, "Save signing secret").click());
+  await flush();
+  const update = client.calls.find((call) => call[0] === "updateEventSource");
+  expect(update?.[3]).toEqual({ signingSecret: "lin_wh_secret_value_123" });
+  // Saved: the value is gone from the dialog; it only says the secret is set.
+  expect(dialog.querySelector("[data-agent-trigger-secret]")).toBeNull();
+  expect(dialog.innerHTML).not.toContain("lin_wh_secret_value_123");
+  expect(dialog.querySelector("[data-agent-trigger-secret-set]")?.textContent).toContain(
+    "Signing secret set.",
+  );
+  expect(button(dialog, "Add trigger")).toBeTruthy();
+  // Replace opens an empty field again, and Keep current goes back.
+  await act(async () => button(dialog, "Replace").click());
+  await flush();
+  const again = dialog.querySelector<HTMLInputElement>(
+    "[data-agent-trigger-secret] input[type='password']",
+  );
+  expect(again?.value).toBe("");
+  await act(async () => button(dialog, "Keep current signing secret").click());
+  await flush();
+  expect(dialog.querySelector("[data-agent-trigger-secret]")).toBeNull();
+});
+
+/** A Linear webhook made earlier, still waiting for the secret Linear shows. */
+function waitingLinearSource(viewerAccess: "manage" | "use") {
+  return {
+    id: "source-linear",
+    name: "Team Linear",
+    kind: "webhook",
+    adapter: "custom",
+    format: { preset: "linear", signature: { scheme: "hmac_sha256" } },
+    status: "blocked",
+    statusReasonCode: "awaiting_secret",
+    statusReason: "Paste the signing secret Linear shows for this webhook.",
+    awaitingSigningSecret: true,
+    webhookUrl: "https://hooks.example.com/source-linear",
+    mcp: null,
+    viewerAccess,
+  };
+}
+
+test("a waiting webhook can be picked to paste its secret, then added as a trigger", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    eventSources: [waitingLinearSource("manage")],
+  });
+  await pickTrigger(dialog, "source:source-linear");
+  await flush();
+  const field = dialog.querySelector<HTMLInputElement>(
+    "[data-agent-trigger-secret] input[type='password']",
+  )!;
+  expect(field).not.toBeNull();
+  await act(async () => setValue(field, "lin_wh_secret_value_123"));
+  await act(async () => button(dialog, "Save signing secret").click());
+  await flush();
+  expect(client.calls.find((call) => call[0] === "updateEventSource")?.[2]).toBe("source-linear");
+  expect(dialog.querySelector("[data-agent-trigger-secret-set] [role='status']")?.textContent).toBe(
+    "Signing secret set.",
+  );
+  expect(button(dialog, "Add trigger")).toBeTruthy();
+});
+
+test("someone who may only use a waiting webhook can't pick it to paste its secret", async () => {
+  const { dialog } = await openAgentTrigger({ eventSources: [waitingLinearSource("use")] });
+  await flush();
+  await showOtherEvents(dialog);
+  const option = dialog.querySelector<HTMLElement>(
+    "[data-agent-trigger-option='source:source-linear']",
+  );
+  expect(option?.textContent ?? dialog.textContent).toContain("Its owner pastes the secret.");
+});
+
+test("a refused secret stays on the field and nothing is kept on the page", async () => {
+  const refused = Object.assign(new Error("Opengeni API 422: signing secret is too short"), {
+    status: 422,
+  });
+  const { dialog } = await openAgentTrigger({
+    eventSources: [waitingLinearSource("manage")],
+    updateSourceError: refused,
+  });
+  await pickTrigger(dialog, "source:source-linear");
+  await flush();
+  const field = dialog.querySelector<HTMLInputElement>(
+    "[data-agent-trigger-secret] input[type='password']",
+  )!;
+  await act(async () => setValue(field, "lin_wh_secret_value_123"));
+  await act(async () => button(dialog, "Save signing secret").click());
+  await flush();
+  // Still on the field, which says what went wrong; the value is never an attribute.
+  expect(dialog.querySelector("[data-agent-trigger-secret]")).not.toBeNull();
+  expect(dialog.querySelector("[data-agent-trigger-secret-set]")).toBeNull();
+  expect(
+    dialog
+      .querySelector("[data-agent-trigger-secret] input[type='password']")
+      ?.getAttribute("aria-invalid"),
+  ).toBe("true");
+  expect(dialog.innerHTML).not.toContain("lin_wh_secret_value_123");
+});
+
+async function chooseFrom(dialog: HTMLElement, current: string, option: string) {
+  const trigger = [...dialog.querySelectorAll<HTMLElement>("[role='combobox']")].find((entry) =>
+    entry.textContent?.includes(current),
+  );
+  if (!trigger) throw new Error(`no menu showing ${current}`);
+  await act(async () => trigger.click());
+  await flush();
+  const items = [...document.querySelectorAll<HTMLElement>("[role='option']")];
+  const offered = items.map((entry) => entry.textContent);
+  const item = items.find((entry) => entry.textContent?.includes(option));
+  if (!item) throw new Error(`no option ${option}`);
+  await act(async () => item.click());
+  await flush();
+  return offered;
+}
+
+test("a GitHub trigger covers every repository, or only the chosen ones; runs open their event's", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubRepos: [
+      { id: 1, fullName: "acme/api" },
+      { id: 2, fullName: "acme/web" },
+      { id: 3, fullName: "acme/docs" },
+    ],
+  });
+  const field = dialog.querySelector<HTMLElement>("[data-agent-trigger-repositories]")!;
+  expect(field.textContent).toContain("All repositories");
+  await chooseFrom(dialog, "All repositories", "acme/api");
+  const offered = await chooseFrom(dialog, "Add a repository", "acme/web");
+  expect(offered).toEqual(["acme/web", "acme/docs"]);
+  await act(async () => button(dialog, "Remove acme/web").click());
+  await chooseFrom(dialog, "Add a repository", "acme/docs");
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  const request = createdTask(client)!;
+  // No repository is cloned for every run; the condition chooses them.
+  expect(request.agentConfig.resources).toEqual([]);
+  expect(request.events.triggers[0].conditions).toEqual([
+    { field: "data.repository.full_name", op: "in", value: ["acme/api", "acme/docs"] },
+  ]);
+});
+
+test("a GitHub trigger that continues one chat keeps its chosen repositories open there", async () => {
+  const repo = (id: number, fullName: string) => ({
+    id,
+    installationId: 9,
+    fullName,
+    cloneUrl: `https://github.com/${fullName}.git`,
+    defaultBranch: "main",
+  });
+  const { client, dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubRepos: [repo(1, "acme/api"), repo(2, "acme/web")],
+  });
+  await chooseFrom(dialog, "New chat each run", "One chat for this trigger");
+  await chooseFrom(dialog, "All repositories", "acme/web");
+  expect(dialog.textContent).toContain("Fires for these, and the chat opens them.");
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  const request = createdTask(client)!;
+  expect(request.runMode).toBe("reusable_session");
+  expect(
+    request.agentConfig.resources.map((resource: { uri: string; githubRepositoryId: number }) => [
+      resource.uri,
+      resource.githubRepositoryId,
+    ]),
+  ).toEqual([["https://github.com/acme/web.git", 2]]);
+  expect(request.events.triggers[0].conditions).toEqual([
+    { field: "data.repository.full_name", op: "equals", value: "acme/web" },
+  ]);
+});
+
+test("a continued chat opens at most 5 repositories; more chosen wait for some to go", async () => {
+  const repo = (id: number) => ({
+    id,
+    installationId: 9,
+    fullName: `acme/r${id}`,
+    cloneUrl: `https://github.com/acme/r${id}.git`,
+    defaultBranch: "main",
+  });
+  const { client, dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubRepos: [1, 2, 3, 4, 5, 6].map(repo),
+  });
+  await chooseFrom(dialog, "All repositories", "acme/r1");
+  for (const id of [2, 3, 4, 5, 6]) await chooseFrom(dialog, "Add a repository", `acme/r${id}`);
+  await chooseFrom(dialog, "New chat each run", "One chat for this trigger");
+  expect(dialog.textContent).toContain("A chat opens at most 5. Remove 1.");
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  expect(createdTask(client)).toBeUndefined();
+  await act(async () => button(dialog, "Remove acme/r6").click());
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  expect(createdTask(client)!.agentConfig.resources).toHaveLength(5);
+});
+
+test("a trigger's runs start a new chat by default, or continue one of this agent's chats", async () => {
+  const { agent, client, dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    sessions: (agentId) => [
+      { id: "chat-triage", title: "Weekly triage", agentId },
+      { id: "chat-other", title: "Someone else's agent", agentId: "another-agent" },
+      { id: "chat-plain", title: "Plain chat", agentId: null },
+    ],
+  });
+  expect(dialog.textContent).toContain("Each run starts a new chat with Triage");
+  await chooseFrom(dialog, "New chat each run", "An existing chat");
+  // Only chats with this agent are offered, and one must be picked.
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  expect(createdTask(client)).toBeUndefined();
+  expect(dialog.textContent).toContain("Choose a chat.");
+  expect(await chooseFrom(dialog, "Choose a chat", "Weekly triage")).toEqual([
+    expect.stringContaining("Weekly triage"),
+  ]);
+  expect(dialog.textContent).toContain("Each run continues a chat with Triage");
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  const request = createdTask(client)!;
+  expect(request.runMode).toBe("existing_session");
+  expect(request.targetSessionId).toBe("chat-triage");
+  expect(request.agentConfig.agentId).toBe(agent.id);
+});
+
+test("a shared trigger the person may not add says so in the dialog", async () => {
+  const forbidden = Object.assign(new Error("Opengeni API 403: missing permission"), {
+    status: 403,
+  });
+  const { dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    createTaskError: forbidden,
+  });
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  expect(dialog.textContent).toContain(AGENT_TRIGGER_SHARED_DENIED);
+  expect(document.body.querySelector("[role='dialog']")).not.toBeNull();
+});
+
+test("a suggestion's source that can't be added says why, not the shared-automation refusal", async () => {
+  const forbidden = Object.assign(new Error("Opengeni API 403: missing permission"), {
+    status: 403,
+  });
+  const { client, dialog } = await openAgentTrigger({
+    suggestion: "When a GitHub issue opens",
+    githubStatus: "bound",
+    createSourceError: forbidden,
+  });
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  expect(client.calls.some((call) => call[0] === "createEventSource")).toBe(true);
+  expect(createdTask(client)).toBeUndefined();
+  expect(dialog.textContent).not.toContain(AGENT_TRIGGER_SHARED_DENIED);
+  expect(dialog.textContent).toContain(userErrorText(forbidden));
+  expect(document.body.querySelector("[role='dialog']")).not.toBeNull();
+});
+
+test("a paused GitHub source shows greyed with why, and GitHub isn't offered as new", async () => {
+  const { dialog } = await openAgentTrigger({
+    eventSources: [
+      { ...GITHUB_SOURCE, status: "disabled", statusReasonCode: "turned_off", statusReason: null },
+    ],
+  });
+  await showOtherEvents(dialog);
+  const tile = dialog.querySelector<HTMLButtonElement>(
+    "[data-agent-trigger-option='source:source-gh']",
+  )!;
+  expect(tile.disabled).toBe(true);
+  expect(tile.textContent).toContain("Turned off.");
+  expect(dialog.querySelector("[data-agent-trigger-option='new:github']")).toBeNull();
+  await act(async () => tile.click());
+  await flush();
+  expect(tile.getAttribute("aria-checked")).toBe("false");
+});
+
+test("Open full form starts the form at the source picked", async () => {
+  const { dialog, path } = await openAgentTrigger({ eventSources: [GITHUB_SOURCE] });
+  await pickTrigger(dialog, "source:source-gh");
+  await flush();
+  const link = dialog.querySelector<HTMLButtonElement>("[data-agent-trigger-full-form]")!;
+  await act(async () => link.click());
+  await flush();
+  const url = new URL(path(), "https://example.test");
+  expect(url.pathname).toBe(`/workspaces/${WORKSPACE_ID}/automations/new`);
+  expect(url.searchParams.get("source")).toBe("source-gh");
+  expect(url.searchParams.get("returnTo")).toBe("agent");
+});
+
+test("Open full form keeps the note and chat choice, out of the address", async () => {
+  const { dialog, path, state } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    sessions: (agentId) => [{ id: "chat-3", title: "Old triage", agentId }],
+  });
+  const note = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    const setNative = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    setNative.call(note, "Label it and reply");
+    note.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await chooseFrom(dialog, "New chat each run", "An existing chat");
+  await chooseFrom(dialog, "Choose a chat", "Old triage");
+  const link = dialog.querySelector<HTMLButtonElement>("[data-agent-trigger-full-form]")!;
+  await act(async () => link.click());
+  await flush();
+  expect(state().agentTriggerStart).toEqual({
+    note: "Label it and reply",
+    chat: { mode: "existing_session", sessionId: "chat-3" },
+  });
+  expect(path()).not.toContain("Label");
+});
+
+test("An existing chat lists the agent's chats, filtered by the server, across pages", async () => {
+  const { dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    chatsPageSize: 2,
+    sessions: (agentId) => [
+      { id: "chat-1", title: "Other 1", agentId: "another-agent" },
+      { id: "chat-2", title: "Other 2", agentId: null },
+      { id: "chat-3", title: "New triage", agentId },
+      { id: "chat-4", title: "Mid triage", agentId },
+      { id: "chat-5", title: "Old triage", agentId },
+    ],
+  });
+  await chooseFrom(dialog, "New chat each run", "An existing chat");
+  expect(await chooseFrom(dialog, "Choose a chat", "Old triage")).toEqual([
+    expect.stringContaining("New triage"),
+    expect.stringContaining("Mid triage"),
+    expect.stringContaining("Old triage"),
+  ]);
+});
+
+test("An existing chat that can't be read says so, not that there are none", async () => {
+  const { dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    chatsError: new Error("Opengeni API 500: down"),
+  });
+  await chooseFrom(dialog, "New chat each run", "An existing chat");
+  expect(dialog.textContent).toContain("Couldn't load chats with Triage.");
+  expect(dialog.textContent).not.toContain("No chats with Triage yet.");
+  expect(button(dialog, "Try again")).toBeTruthy();
+});
+
+test("a listed GitHub connection's row also offers Opengeni's own GitHub tools", async () => {
+  const agent = makeAgent({
+    name: "Fixer",
+    toolPermissions: [{ connector: "github.com", tool: "*", permission: "ask" }],
+  });
+  const client = fakeAgentsClient([agent], {
+    capabilities: [
+      {
+        id: "cap-github",
+        name: "GitHub MCP",
+        kind: "mcp",
+        source: "integration",
+        enabled: true,
+        providerDomain: "github.com",
+        connectionRef: { providerDomain: "github.com" },
+        tools: [{ kind: "mcp", id: "github" }],
+      },
+    ],
+    connectorTools: { "cap-github": ["search_code"] },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const rows = container.querySelectorAll<HTMLElement>("[data-agent-can-use='github.com']");
+  expect(rows).toHaveLength(1);
+  const perTool = [...rows[0]!.querySelectorAll("button")].find((b) =>
+    b.textContent?.includes("Choose per tool"),
+  )!;
+  await act(async () => perTool.click());
+  await flush();
+  expect(rows[0]!.textContent).toContain("Search code");
+  // The toggle names the tool list it opens.
+  expect(document.getElementById(perTool.getAttribute("aria-controls")!)?.textContent).toContain(
+    "Search code",
+  );
+  expect(rows[0]!.textContent).toContain("Merge pull request");
+});
+
+test("Add agent offers every ready-made agent's content file not yet added here", async () => {
+  const keys = [
+    "triage",
+    "bug-fixer",
+    "pr-reviewer",
+    "cve-scanner",
+    "incident-responder",
+    "dependency-updater",
+    "product-analyst",
+  ];
+  const templates = await Promise.all(
+    keys.map(
+      async (key) =>
+        (await import(`../../core/src/agent-templates/${key}.agent.json`)).default as {
+          name: string;
+          description: string;
+        },
+    ),
+  );
+  const client = fakeAgentsClient([makeAgent({ name: "Triage", templateKey: "triage" })], {
+    templates,
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentsPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const text = container.textContent ?? "";
+  // Triage is already here, so it isn't offered again.
+  expect(text).not.toContain(templates[0]!.description);
+  for (const template of templates.slice(1)) {
+    expect(text).toContain(template.name);
+    expect(text).toContain(template.description);
+  }
+});
+
+test("Add agent offers ready-made agents first; picking one opens its preview and adds nothing", async () => {
+  const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE] });
+  let path = "";
+  const container = await render(
+    <AgentsTestHost context={appContext(client)} onLocation={(location) => (path = location.href)}>
+      <AgentsPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  expect(container.textContent).toContain("Add agent");
+  expect(container.textContent).toContain("Sorts new issues");
+  const triage = [...container.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find(
+    (item) => item.textContent?.includes("Triage"),
+  )!;
+  await act(async () => triage.click());
+  await flush();
+  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/ready-made/triage`);
+  expect(client.calls.some((call) => call[0] === "createAgentFromTemplate")).toBe(false);
+});
+
+function canCreate(client: object) {
+  return appContext(client, {
+    accessContext: {
+      subjectId: "user-me",
+      subjectLabel: "Maja",
+      workspaceGrants: [
+        {
+          workspaceId: WORKSPACE_ID,
+          subjectId: "user-me",
+          principalKind: "human_session",
+          permissions: ["sessions:read", "sessions:create", "artifacts:read", "artifacts:publish"],
+        },
+      ],
+      accountGrants: [],
+    },
+  });
+}
+
+const REVIEWER_TEMPLATE = {
+  ...TRIAGE_TEMPLATE,
+  key: "pr-reviewer",
+  name: "PR reviewer",
+  description: "Reviews pull requests.",
+  suggestedTriggers: [],
+};
+
+test("Ready-made lists the agents not added yet under the workspace's; a click opens its preview", async () => {
+  const added = makeAgent({ name: "Triage", templateKey: "triage" });
+  const client = fakeAgentsClient([added], { templates: [TRIAGE_TEMPLATE, REVIEWER_TEMPLATE] });
+  let path = "";
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)} onLocation={(location) => (path = location.href)}>
+      <AgentsPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  const rows = [...container.querySelectorAll<HTMLAnchorElement>("[data-ready-made-agent]")];
+  expect(rows.map((row) => row.dataset.readyMadeAgent)).toEqual(["pr-reviewer"]);
+  expect(rows[0]!.getAttribute("href")).toBe(
+    `/workspaces/${WORKSPACE_ID}/agents/ready-made/pr-reviewer`,
+  );
+  await act(async () => rows[0]!.click());
+  await flush();
+  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/ready-made/pr-reviewer`);
+  // Nothing is added on click.
+  expect(client.calls.some((call) => call[0] === "createAgentFromTemplate")).toBe(false);
+});
+
+test("a ready-made agent's preview says what it does, when and what it needs; only Add agent adds it", async () => {
+  const client = fakeAgentsClient([], {
+    templates: [
+      {
+        ...TRIAGE_TEMPLATE,
+        setup: {
+          connections: [
+            { provider: "github.com", name: "GitHub", required: true, why: "Reads issues." },
+            { provider: "linear.app", name: "Linear", required: false, why: "Reads issues." },
+          ],
+          repository: null,
+          worksWellWith: "bug-fixer",
+          wontDoWithoutAsking: [
+            {
+              text: "Close an issue",
+              permission: "block",
+              connector: "github.com",
+              tools: ["merge_pull_request"],
+            },
+          ],
+          firstMessage: null,
+          firstJob: null,
+        },
+      },
+      { ...TRIAGE_TEMPLATE, key: "bug-fixer", name: "Bug fixer", suggestedTriggers: [] },
+    ],
+    readiness: {
+      triage: {
+        ...POSTHOG_MISSING,
+        connections: [
+          {
+            ...POSTHOG_MISSING.connections[0],
+            provider: "github.com",
+            name: "GitHub",
+            connected: true,
+          },
+        ],
+        missing: [],
+        ready: true,
+      },
+    },
+  });
+  let added: { id: string } | null = null;
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <ReadyMadeAgentPreview
+        workspaceId={WORKSPACE_ID}
+        templateKey="triage"
+        onBack={() => undefined}
+        onAdded={(agent) => (added = agent)}
+      />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelector("h1")?.textContent).toBe("Triage");
+  const when = container.querySelector<HTMLElement>("[data-ready-made-when]")!;
+  expect(when.textContent).toContain("When a Linear issue is created");
+  expect(when.textContent).not.toContain("Issue.create");
+  const needs = [...container.querySelectorAll<HTMLElement>("[data-ready-made-need]")];
+  expect(needs.map((need) => need.textContent)).toEqual([
+    expect.stringContaining("Required"),
+    expect.stringContaining("Optional"),
+  ]);
+  // The readiness check says GitHub is already connected for this person.
+  expect(needs[0]!.textContent).toContain("Connected");
+  expect(needs[1]!.textContent).not.toContain("Connected");
+  expect(container.querySelector("[data-ready-made-wont]")?.textContent).toContain(
+    "Close an issue",
+  );
+  expect(container.querySelector("[data-ready-made-works-well-with]")?.textContent).toBe(
+    "Bug fixer",
+  );
+  // Opening the preview added nothing; one Add agent does.
+  expect(client.calls.some((call) => call[0] === "createAgentFromTemplate")).toBe(false);
+  expect(container.querySelectorAll("[data-ready-made-add]")).toHaveLength(1);
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>("[data-ready-made-add]")!.click(),
+  );
+  await flush();
+  expect(client.calls).toContainEqual(["createAgentFromTemplate", WORKSPACE_ID, "triage"]);
+  expect(added).not.toBeNull();
+});
+
+test("Ready-made agents aren't offered to someone who can't add agents", async () => {
+  const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE] });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentsPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelector("[data-ready-made-agent]")).toBeNull();
+});
+
+const APP_PACKAGE_ID = "6f1d4c2a-8b3e-8d71-9a05-3c2e7b4f1a90";
+const APP_TEMPLATE = {
+  key: "issue-tracker",
+  name: "Issue tracker",
+  description: "Track bugs and tasks.",
+  team: "Engineering",
+  package: {
+    format: "opengeni.app-package",
+    version: 1,
+    packageId: APP_PACKAGE_ID,
+    packageVersion: "1.0.0",
+    app: { title: "Issue tracker", html: "<h1>Issues</h1>" },
+    skills: [
+      {
+        files: [
+          {
+            path: "SKILL.md",
+            content:
+              "---\nname: issue-tracker\ndescription: File and update issues in the tracker\n---\n\nUse it.\n",
+          },
+        ],
+      },
+    ],
+    automations: [{ name: "Triage new issues", prompt: "Triage {{appId}}", schedule: {} }],
+  },
+  preview: { records: { issues: [{ title: "Sample issue" }] } },
+};
+
+function appInstaller(responses: { id: string; status: string; replayed: boolean }[]) {
+  const requests: { idempotencyKey: string }[] = [];
+  return {
+    requests,
+    async installAppPackage(_workspaceId: string, request: { idempotencyKey: string }) {
+      requests.push(request);
+      const next = responses.shift()!;
+      return {
+        app: { id: next.id, status: next.status },
+        replayed: next.replayed,
+        notInstalled: [],
+      } as never;
+    },
+  };
+}
+
+test("a ready-made app is added once; an archived copy is added fresh after it", async () => {
+  const installer = appInstaller([
+    { id: "app-1", status: "archived", replayed: true },
+    { id: "app-2", status: "active", replayed: false },
+  ]);
+  const installed = await installReadyMadeApp(installer, WORKSPACE_ID, APP_TEMPLATE as never);
+  expect(installed.app.id).toBe("app-2");
+  expect(installer.requests.map((request) => request.idempotencyKey)).toEqual([
+    "ready-made:issue-tracker",
+    "ready-made:issue-tracker:after:app-1",
+  ]);
+});
+
+test("Available lists ready-made apps not added here, archived ones count as not added", () => {
+  const status = (archived: boolean) =>
+    ({ appId: "a", packageId: APP_PACKAGE_ID, archived }) as never;
+  expect(availableTemplates([APP_TEMPLATE as never], []).length).toBe(1);
+  expect(availableTemplates([APP_TEMPLATE as never], [status(false)])).toEqual([]);
+  expect(availableTemplates([APP_TEMPLATE as never], [status(true)]).length).toBe(1);
+});
+
+test("a newer ready-made version is offered again beside a customized copy, which gets no updates", () => {
+  const version = (APP_TEMPLATE.package as { packageVersion: string }).packageVersion;
+  const app = (customized: boolean, packageVersion: string) =>
+    ({
+      appId: "a",
+      packageId: APP_PACKAGE_ID,
+      archived: false,
+      customized,
+      packageVersion,
+    }) as never;
+  const template = [APP_TEMPLATE as never];
+  expect(availableTemplates(template, [app(true, "0.0.1")]).length).toBe(1);
+  expect(availableTemplates(template, [app(true, version)])).toEqual([]);
+  expect(availableTemplates(template, [app(false, "0.0.1")])).toEqual([]);
+  expect(availableTemplates(template, [app(true, "0.0.1"), app(false, "0.0.1")])).toEqual([]);
+  // Enable follows the same rule: a customized older copy doesn't count as
+  // added, so the newer version can still be turned on; any other copy does.
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [app(true, "0.0.1")])).toBeNull();
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [app(true, version)])).not.toBeNull();
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [app(false, "0.0.1")])).not.toBeNull();
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [])).toBeNull();
+  // Open app opens the copy that counts, not a customized older one listed first.
+  const current = { ...(app(false, version) as object), appId: "current" } as never;
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [app(true, "0.0.1"), current])).toBe(current);
+});
+
+test("Installing a ready-made app names its Skills and automations, then opens it", async () => {
+  const installer = appInstaller([{ id: "app-9", status: "active", replayed: false }]);
+  const client = Object.assign(fakeAgentsClient([]), installer, {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  let path = "";
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)} onLocation={(location) => (path = location.href)}>
+      <AvailableApps workspaceId={WORKSPACE_ID} installed={[]} />
+    </AgentsTestHost>,
+  );
+  const row = container.querySelector<HTMLButtonElement>("[data-ready-made-app='issue-tracker']")!;
+  expect(row.textContent).toContain("Issue tracker");
+  await act(async () => row.click());
+  await flush();
+  // Nothing installs until the dialog's one Install button.
+  expect(installer.requests).toEqual([]);
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+  // What it is and how it looks come first: its description and a preview.
+  expect(dialog.textContent).toContain("Track bugs and tasks.");
+  expect(dialog.querySelector("[data-app-template-preview] iframe")).not.toBeNull();
+  expect(dialog.textContent).toContain("Adds the app and its Skills");
+  expect(dialog.textContent).toContain("issue-tracker");
+  expect(dialog.textContent).toContain("File and update issues in the tracker");
+  expect(dialog.textContent).toContain("Triage new issues");
+  const install = button(dialog, "Install");
+  await act(async () => install.click());
+  await flush();
+  expect(installer.requests.map((request) => request.idempotencyKey)).toEqual([
+    "ready-made:issue-tracker",
+  ]);
+  // The app opens on its own page.
+  expect(path.startsWith(`/workspaces/${WORKSPACE_ID}/apps/app-9`)).toBe(true);
+});
+
+test("in the Opengeni app, choosing a ready-made app opens its Enable page, the one place to add it", async () => {
+  const installer = appInstaller([{ id: "app-9", status: "active", replayed: false }]);
+  const client = Object.assign(fakeAgentsClient([]), installer, {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  const chosen: string[] = [];
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <AvailableApps
+        workspaceId={WORKSPACE_ID}
+        installed={[]}
+        onChoose={(templateKey) => chosen.push(templateKey)}
+      />
+    </AgentsTestHost>,
+  );
+  const row = container.querySelector<HTMLButtonElement>("[data-ready-made-app='issue-tracker']")!;
+  // Each ready-made app has its own hue, from its package (the same once added).
+  expect(
+    row.querySelector<HTMLElement>("[data-hued]")?.style.getPropertyValue("--og-tile-hue"),
+  ).toBe(String(logoTileHue(APP_PACKAGE_ID)));
+  await act(async () => row.click());
+  await flush();
+  expect(chosen).toEqual(["issue-tracker"]);
+  expect(document.querySelector("[role='dialog']")).toBeNull();
+  expect(installer.requests).toEqual([]);
+});
+
+test("Ready-made keeps its place while loading, follows the page's search, and hides when nothing matches", async () => {
+  const client = Object.assign(fakeAgentsClient([]), {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  const host = (installed: never[] | null, query: string) => (
+    <AgentsTestHost context={canCreate(client)}>
+      <AvailableApps workspaceId={WORKSPACE_ID} installed={installed} query={query} />
+    </AgentsTestHost>
+  );
+  // The apps here are still loading: a placeholder holds the section's place.
+  let container = await render(host(null, ""));
+  expect(container.textContent).toContain("Ready-made");
+  expect(container.textContent).not.toContain("Available");
+  expect(container.querySelector("[aria-label='Loading ready-made apps']")).not.toBeNull();
+  await unmountCurrent();
+  container = await render(host([], "issue"));
+  expect(container.querySelector("[data-ready-made-app='issue-tracker']")).not.toBeNull();
+  await unmountCurrent();
+  container = await render(host([], "payroll"));
+  expect(container.textContent).toBe("");
+});
+
+test("Ready-made is one sideways row; See all shows every one when the row can't hold them", async () => {
+  const client = Object.assign(fakeAgentsClient([]), {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  // happy-dom has no layout: the row reports more content than it shows.
+  const proto = HTMLElement.prototype;
+  const scroll = Object.getOwnPropertyDescriptor(proto, "scrollWidth");
+  const client_ = Object.getOwnPropertyDescriptor(proto, "clientWidth");
+  Object.defineProperty(proto, "scrollWidth", { configurable: true, get: () => 1200 });
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 360 });
+  try {
+    const container = await render(
+      <AgentsTestHost context={canCreate(client)}>
+        <AvailableApps workspaceId={WORKSPACE_ID} installed={[]} />
+      </AgentsTestHost>,
+    );
+    const list = () => container.querySelector<HTMLElement>("[data-ready-made-apps]")!;
+    expect(list().dataset.layout).toBe("row");
+    await act(async () => button(container, "See all").click());
+    await flush();
+    expect(list().dataset.layout).toBeUndefined();
+    expect(button(container, "Show less").getAttribute("aria-expanded")).toBe("true");
+    await act(async () => button(container, "Show less").click());
+    await flush();
+    expect(list().dataset.layout).toBe("row");
+  } finally {
+    if (scroll) Object.defineProperty(proto, "scrollWidth", scroll);
+    else delete (proto as { scrollWidth?: number }).scrollWidth;
+    if (client_) Object.defineProperty(proto, "clientWidth", client_);
+    else delete (proto as { clientWidth?: number }).clientWidth;
+  }
+});
+
+test("one ready-made app fills the row, with no See all", async () => {
+  const client = Object.assign(fakeAgentsClient([]), {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <AvailableApps workspaceId={WORKSPACE_ID} installed={[]} />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelectorAll("[data-ready-made-app]").length).toBe(1);
+  expect(container.textContent).not.toContain("See all");
+  // Tiles grow into spare room, so a lone tile isn't left small at the start.
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../styles/connect.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.og-connection-catalog\[data-layout="row"\] > \* \{ flex:1 0 85%;/);
+});
+
+async function chooseOutcome(dialog: HTMLElement, title: string) {
+  const card = [...dialog.querySelectorAll<HTMLElement>("[data-slot='choice-card']")].find(
+    (entry) => entry.textContent?.includes(title),
+  );
+  if (!card) throw new Error(`no outcome ${title}`);
+  await act(async () => card.click());
+  await flush();
+}
+
+test("a schedule trigger keeps the repository its runs open, and its row reads it back", async () => {
+  const repo = (id: number, fullName: string) => ({
+    id,
+    installationId: 9,
+    fullName,
+    cloneUrl: `https://github.com/${fullName}.git`,
+    defaultBranch: "main",
+  });
+  const { agent, client, dialog } = await openAgentTrigger({
+    githubRepos: [repo(1, "acme/api"), repo(2, "acme/web")],
+  });
+  await chooseOutcome(dialog, "On a schedule");
+  expect(dialog.querySelector("[data-agent-trigger-schedule-repository]")).not.toBeNull();
+  // An outcome shows only what it needs: no note, no chat choice.
+  expect(dialog.querySelector("textarea")).toBeNull();
+  expect(dialog.textContent).not.toContain("Existing chat");
+  await chooseFrom(dialog, "None", "acme/web");
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  const request = createdTask(client)!;
+  expect(request.schedule.type).toBe("calendar");
+  expect(request.agentConfig.resources).toHaveLength(1);
+  expect(request.agentConfig.resources[0]).toMatchObject({
+    kind: "repository",
+    provider: "github",
+  });
+  expect(request.agentConfig.resources[0].uri).toContain("acme/web");
+  await act(async () => mounted!.unmount());
+  mounted = null;
+
+  // Saved, its row says the schedule and the repository in one sentence.
+  const saved = { id: "task-schedule", status: "active", ownerSubjectId: "user-me", ...request };
+  const page = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([agent], { tasks: [saved] }))}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const sentence = page.querySelector("[data-agent-trigger-sentence]")?.textContent ?? "";
+  expect(sentence).toEndWith(", on acme/web");
+});
+
+test("an issue-label outcome asks only for the label and confirms who can start it and whose access", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    eventSources: [GITHUB_SOURCE],
+    githubStatus: "bound",
+  });
+  await chooseOutcome(dialog, "An issue gets a label");
+  expect(dialog.querySelector("textarea")).toBeNull();
+  const label = dialog.querySelector<HTMLInputElement>("input[data-agent-trigger-label]")!;
+  await act(async () => setValue(label, "p1"));
+  await flush();
+  const confirmation = dialog.querySelector("[data-agent-trigger-confirmation]")?.textContent ?? "";
+  expect(confirmation).toContain("Triage starts when an issue gets the label p1.");
+  expect(confirmation).toContain("Anyone who can label issues there can start it.");
+  expect(confirmation).toContain("uses your GitHub access");
+  expect(dialog.textContent).not.toContain("issues.labeled");
+  await act(async () => button(dialog, "Add trigger").click());
+  await flush();
+  const trigger = createdTask(client)!.events.triggers[0];
+  expect(trigger.eventTypes).toEqual(["issues.labeled"]);
+  expect(trigger.conditions).toContainEqual({ field: "data.label", op: "equals", value: "p1" });
+});
+
+test("each trigger row says whose access it runs as and when it last ran; only its owner removes it", async () => {
+  const agent = makeAgent({ name: "Triage" });
+  const base = {
+    status: "active",
+    schedule: { type: "manual" },
+    visibility: "workspace",
+    creatorLocked: false,
+    events: {
+      triggers: [
+        {
+          sourceId: GITHUB_SOURCE.id,
+          eventTypes: ["pull_request.opened", "pull_request.ready_for_review"],
+          conditions: [],
+        },
+      ],
+    },
+    agentConfig: { agentId: agent.id },
+  };
+  const mine = { ...base, id: "task-mine", name: "Mine", ownerSubjectId: "user-me" };
+  const adas = { ...base, id: "task-ada", name: "Ada's", ownerSubjectId: "user-ada" };
+  const client = fakeAgentsClient([agent], {
+    tasks: [mine, adas],
+    eventSources: [GITHUB_SOURCE],
+    members: [{ subjectId: "user-ada", subjectLabel: "Ada Berg" }],
+    lastRuns: { "task-mine": "2026-11-25T09:00:00.000Z" },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.querySelector("[data-agent-trigger-sentence]")?.textContent).toBe(
+      "When a pull request opens",
+    );
+  }
+  const [own, other] = rows as [HTMLElement, HTMLElement];
+  expect(own.querySelector("[data-agent-trigger-meta]")?.textContent).toMatch(
+    /^Runs as you · last ran /u,
+  );
+  expect(other.querySelector("[data-agent-trigger-meta]")?.textContent).toBe(
+    "Runs as Ada Berg · hasn't run yet",
+  );
+  // Its owner switches and removes it; someone else's is read-only here.
+  expect(own.querySelector("[role='switch']")?.hasAttribute("disabled")).toBe(false);
+  expect(own.querySelector("[aria-label^='Remove ']")).not.toBeNull();
+  const locked = other.querySelector("[role='switch']")!;
+  expect(locked.hasAttribute("disabled") || locked.getAttribute("aria-disabled") === "true").toBe(
+    true,
+  );
+  expect(other.querySelector("[aria-label^='Remove ']")).toBeNull();
+  await act(async () => own.querySelector<HTMLButtonElement>("[aria-label^='Remove ']")!.click());
+  await flush();
+  expect(client.calls).toContainEqual(["deleteScheduledTask", WORKSPACE_ID, "task-mine"]);
+});
+
+test("someone who may not add automations sees triggers but no switch to change, remove or Add trigger", async () => {
+  const agent = makeAgent({ name: "Triage" });
+  const task = {
+    id: "task-mine",
+    name: "Mine",
+    status: "active",
+    ownerSubjectId: "user-me",
+    schedule: { type: "manual" },
+    visibility: "workspace",
+    events: { triggers: [{ sourceId: GITHUB_SOURCE.id, eventTypes: ["issues.opened"] }] },
+    agentConfig: { agentId: agent.id },
+  };
+  const client = fakeAgentsClient([agent], { tasks: [task], eventSources: [GITHUB_SOURCE] });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        accessContext: {
+          subjectId: "user-me",
+          subjectLabel: "Maja",
+          workspaceGrants: [],
+          accountGrants: [],
+        },
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const row = container.querySelector<HTMLElement>("[data-agent-trigger]")!;
+  expect(row.querySelector("[data-agent-trigger-sentence]")?.textContent).toBe(
+    "When an issue opens",
+  );
+  const locked = row.querySelector("[role='switch']")!;
+  expect(locked.hasAttribute("disabled") || locked.getAttribute("aria-disabled") === "true").toBe(
+    true,
+  );
+  expect(row.querySelector("[aria-label^='Remove ']")).toBeNull();
+  expect(
+    [...container.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Add trigger"),
+  ).toBe(false);
+});
+
+test("the readiness check shows as its status and what's missing, with Finish setup", async () => {
+  const agent = makeAgent({ name: "Product analyst" });
+  let finished = 0;
+  const container = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([agent]))}>
+      <AgentPage
+        workspaceId={WORKSPACE_ID}
+        agentId={agent.id}
+        readiness={{ ready: false, missingConnections: ["PostHog"], stepsLeft: 1 }}
+        readinessItems={[
+          { key: "posthog", label: "PostHog", ready: false, required: true },
+          { key: "slack", label: "Slack", ready: false, required: false },
+        ]}
+        onFinishSetup={() => (finished += 1)}
+      />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelector("[data-agent-status]")?.textContent).toBe("Needs PostHog");
+  const readiness = container.querySelector<HTMLElement>("[data-agent-readiness]")!;
+  expect(readiness.textContent).toContain("0 of 1 required ready");
+  expect(readiness.querySelector("[data-agent-readiness-item='posthog']")?.textContent).toContain(
+    "Missing",
+  );
+  await act(async () => button(readiness, "Finish setup").click());
+  expect(finished).toBe(1);
+  await act(async () => mounted!.unmount());
+  mounted = null;
+
+  // Ready: no readiness section, and the list row says so too.
+  const ready = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([agent]))}>
+      <AgentPage
+        workspaceId={WORKSPACE_ID}
+        agentId={agent.id}
+        readiness={{ ready: true, missingConnections: [], stepsLeft: 0 }}
+        readinessItems={[{ key: "posthog", label: "PostHog", ready: true, required: true }]}
+      />
+    </AgentsTestHost>,
+  );
+  expect(ready.querySelector("[data-agent-readiness]")).toBeNull();
+  await act(async () => mounted!.unmount());
+  mounted = null;
+
+  const list = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([agent]))}>
+      <AgentsPage
+        workspaceId={WORKSPACE_ID}
+        readinessOf={() => ({ ready: false, missingConnections: ["PostHog"], stepsLeft: 1 })}
+      />
+    </AgentsTestHost>,
+  );
+  expect(list.querySelector("[data-agent-row-status]")?.textContent).toBe("Needs PostHog");
+});
+
+const POSTHOG_MISSING = {
+  ready: false,
+  reason: "Connect PostHog to turn this on.",
+  connections: [
+    {
+      provider: "posthog.com",
+      name: "PostHog",
+      mcpUrl: null,
+      required: true,
+      why: "Reads your product analytics.",
+      connected: false,
+      canConnect: true,
+      catalogItemId: null,
+    },
+  ],
+  missing: [
+    {
+      kind: "connection",
+      provider: "posthog.com",
+      name: "PostHog",
+      reason: "Connect PostHog to turn this on.",
+    },
+  ],
+  requiredConnected: 0,
+  requiredTotal: 1,
+};
+
+test("the server's readiness check shows on the list row and the agent's page", async () => {
+  const agent = makeAgent({ name: "Product analyst", templateKey: "product-analyst" });
+  const client = fakeAgentsClient([agent], { readiness: { [agent.id]: POSTHOG_MISSING } });
+  const list = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentsPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  expect(client.calls).toContainEqual(["getAgentReadiness", WORKSPACE_ID, agent.id]);
+  expect(list.querySelector("[data-agent-row-status]")?.textContent).toBe("Needs PostHog");
+  await act(async () => mounted!.unmount());
+  mounted = null;
+
+  const page = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  expect(page.querySelector("[data-agent-status]")?.textContent).toBe("Needs PostHog");
+  expect(page.querySelector("[data-agent-readiness-item='posthog.com']")?.textContent).toContain(
+    "Connect PostHog to turn this on.",
+  );
+});
+
+test("an agent with no ready-made setup isn't checked, and is never blocked by another agent", async () => {
+  const agent = makeAgent({ name: "Helper" });
+  const client = fakeAgentsClient([agent]);
+  const page = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  expect(client.calls.some((call) => call[0] === "getAgentReadiness")).toBe(false);
+  expect(page.querySelector("[data-agent-readiness]")).toBeNull();
+  expect(page.querySelector("[data-agent-status]")?.textContent).toBe("On call");
 });

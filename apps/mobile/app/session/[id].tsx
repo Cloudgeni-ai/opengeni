@@ -23,7 +23,11 @@ import {
 } from "@opengeni/react-native/timeline";
 import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markdown";
 import { createNativePreviewRenderers } from "@opengeni/react-native/timeline/previews";
-import { resolveOpenGeniLinkTarget, type OpenGeniLinkTarget } from "@opengeni/sdk";
+import {
+  openGeniConsolePath,
+  resolveOpenGeniLinkTarget,
+  type OpenGeniLinkTarget,
+} from "@opengeni/sdk";
 import { desktopAppReturnUrl } from "@opengeni/contracts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { InteractiveAnswerStore } from "@opengeni/react/interactive-answer-model";
@@ -35,6 +39,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
+import { useAiConsentGatedSession } from "@/ai-consent";
 import { BrandMark } from "@/brand-mark";
 import { useAgentCall } from "@/call";
 import {
@@ -56,6 +61,8 @@ import { useComposerVoice } from "@/voice";
 import { openLinkFromApp } from "@/app-link-registry";
 import { appSessionPath } from "@/app-links";
 import { openOnWeb, webPaths, webUrl } from "@/web-links";
+import { ArtifactLinkCard } from "@/artifact-link-card";
+import { viewerParamsForLink, viewerPath } from "@/artifacts";
 import { voiceCommandForSession } from "@/voice-command-model";
 import { useVoiceCommands } from "@/voice-commands";
 
@@ -250,11 +257,13 @@ function LiveSession(props: {
   useEffect(() => {
     rememberOpenedSession({ workspaceId: props.workspaceId, sessionId: props.sessionId });
   }, [props.workspaceId, props.sessionId]);
-  const controller = useOpenGeniNativeSession({
+  const native = useOpenGeniNativeSession({
     client: props.client,
     sessionId: props.sessionId,
     workspaceId: props.workspaceId,
   });
+  // Send, Steer and answers to the agent wait for the person's AI provider permission.
+  const controller = useAiConsentGatedSession(native);
   const session = controller.session.session;
   // The lists underneath follow this chat's row while it is open, so going back
   // shows them already in order rather than reordering under the next tap.
@@ -265,9 +274,9 @@ function LiveSession(props: {
     () => ({ client: props.client, workspaceId: props.workspaceId, sessionId: props.sessionId }),
     [props.client, props.workspaceId, props.sessionId],
   );
-  const { account } = useAccount();
+  const { account, workspaceId: appWorkspaceId } = useAccount();
   const webBaseUrl = account?.baseUrl ?? null;
-  // Agent images and previews resolve through this workspace; artifacts and Sites open on web.
+  // Agent images and previews resolve through this workspace; artifacts and Sites open in the app.
   const renderMarkdown = useMemo(() => {
     const openResolvedLink = (target: OpenGeniLinkTarget) => {
       // Another chat opens here in the app, in the workspace the link names (or this one).
@@ -277,23 +286,18 @@ function LiveSession(props: {
         );
         return;
       }
-      if (!webBaseUrl) return;
-      const workspace = encodeURIComponent(props.workspaceId);
-      if (target.kind === "site")
-        openOnWeb(
-          webBaseUrl,
-          `/workspaces/${workspace}/artifacts/${encodeURIComponent(target.artifactId)}`,
-        );
-      else if (target.kind === "file")
-        openOnWeb(
-          webBaseUrl,
-          `/workspaces/${workspace}/artifacts/files/${encodeURIComponent(target.fileId)}`,
-        );
-      else if (target.kind === "editable-artifact")
-        openOnWeb(
-          webBaseUrl,
-          `/workspaces/${workspace}/artifacts/editable/${encodeURIComponent(target.artifactId)}`,
-        );
+      // A meeting opens on the meeting screen, which shows the app's workspace;
+      // a chat from another workspace opens it on the web, in that workspace.
+      if (target.kind === "meeting") {
+        const workspace = target.workspaceId ?? props.workspaceId;
+        const path = openGeniConsolePath(target, workspace);
+        if (workspace === appWorkspaceId) router.push(`/meeting/${target.recordingId}`);
+        else if (webBaseUrl && path) openOnWeb(webBaseUrl, path);
+        return;
+      }
+      // Artifacts, Sites and files open in the app's viewer.
+      const viewer = viewerParamsForLink(target, props.workspaceId);
+      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId }));
     };
     const openLink = (target: OpenGeniLinkTarget) => {
       void resolveOpenGeniLinkTarget(props.client, target, props.workspaceId, {
@@ -315,13 +319,25 @@ function LiveSession(props: {
       },
       onCopy: (text) => void copyText(text),
       onOpenGeniLink: openLink,
+      // An artifact linked on its own line is a card that opens it.
+      renderOpenGeniLink: ({ target, children }) =>
+        viewerParamsForLink(target, props.workspaceId) ? (
+          <ArtifactLinkCard
+            client={props.client}
+            workspaceId={props.workspaceId}
+            target={target}
+            onOpen={() => openLink(target)}
+          >
+            {children}
+          </ArtifactLinkCard>
+        ) : undefined,
       ...createNativePreviewRenderers(t, {
         client: props.client,
         workspaceId: props.workspaceId,
         onOpenLink: openLink,
       }),
     });
-  }, [props.client, props.workspaceId, props.sessionId, webBaseUrl, t]);
+  }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
   const catalog = useWorkspaceModelCatalog(props.workspaceId);
   const computeLabel = useSessionComputeLabel(props.workspaceId, props.sessionId);
   const [pickerOpen, setPickerOpen] = useState(false);

@@ -119,6 +119,20 @@ function connectedOutputIdentityWhere(input: ConnectedCommandOutputIdentity) {
  * inventory answer that stores a command's output. */
 export const CONNECTED_COMMAND_CLAIM_TTL_MS = 5 * 60_000;
 
+/*
+ * Output custody bookkeeping (consumption receipt, collection claim, release
+ * and retry settlement) changes only the exact exited command row. It appends
+ * no event, reads no session or control state, and never runs on a `running`
+ * row, which is the only state Pause/Stop cancellation touches. So it locks
+ * just that row, like the reconciliation proof and defer writers below, and
+ * does not take the session event-write prefix (workspace-control share,
+ * session NO KEY UPDATE, cursor FOR UPDATE). A transaction that holds one row
+ * lock and requests no other cannot close a deadlock cycle; every prefix
+ * holder that touches the same row locks it FOR UPDATE after its prefix. The
+ * sweep retries this bookkeeping for every unreleased output, so the prefix
+ * made it queue behind, and block, the session's own event appends.
+ */
+
 /** Record full output custody only after the caller's verified, awaited capture.
  * Terminal observation is insufficient. The persisted receipt is the retry
  * obligation even when the capturing worker disappears before publishing ACK. */
@@ -134,11 +148,6 @@ export async function recordConnectedCommandOutputConsumption(
       throw new Error("Connected command output receipt has an invalid frontier");
   }
   await withSessionActivityRlsContext(db, input, async (tx) => {
-    await lockSessionEventWriteRows(tx, {
-      workspaceId: input.workspaceId,
-      controlLock: "share",
-      sessionIds: [input.sessionId],
-    });
     const command = schema.sessionBackgroundCommands;
     const [current] = await tx
       .select()
@@ -236,11 +245,6 @@ export async function claimConnectedCommandOutputCollection(
   input: ConnectedCommandOutputIdentity & { claimId: string },
 ): Promise<boolean> {
   return await withSessionActivityRlsContext(db, input, async (tx) => {
-    await lockSessionEventWriteRows(tx, {
-      workspaceId: input.workspaceId,
-      controlLock: "share",
-      sessionIds: [input.sessionId],
-    });
     const command = schema.sessionBackgroundCommands;
     const rows = await tx
       .update(command)
@@ -269,11 +273,6 @@ export async function returnConnectedCommandOutputCollection(
   input: ConnectedCommandOutputIdentity & { claimId: string },
 ): Promise<void> {
   await withSessionActivityRlsContext(db, input, async (tx) => {
-    await lockSessionEventWriteRows(tx, {
-      workspaceId: input.workspaceId,
-      controlLock: "share",
-      sessionIds: [input.sessionId],
-    });
     const command = schema.sessionBackgroundCommands;
     await tx
       .update(command)
@@ -293,11 +292,6 @@ export async function recordConnectedCommandOutputRelease(
   input: ConnectedCommandOutputIdentity & { exitSeq: string },
 ): Promise<boolean> {
   return await withSessionActivityRlsContext(db, input, async (tx) => {
-    await lockSessionEventWriteRows(tx, {
-      workspaceId: input.workspaceId,
-      controlLock: "share",
-      sessionIds: [input.sessionId],
-    });
     const command = schema.sessionBackgroundCommands;
     const rows = await tx
       .update(command)
@@ -394,11 +388,6 @@ async function settleConnectedCommandOutputClaim(
     throw new Error("Connected command output retry delay is invalid");
   const released = input.outcome === "not_retained";
   return await withSessionActivityRlsContext(db, input.claim, async (tx) => {
-    await lockSessionEventWriteRows(tx, {
-      workspaceId: input.claim.workspaceId,
-      controlLock: "share",
-      sessionIds: [input.claim.sessionId],
-    });
     const command = schema.sessionBackgroundCommands;
     const retryAt = new Date(Date.now() + input.retryAfterMs);
     // Evaluated on the row being updated, against the database clock. The
@@ -730,8 +719,21 @@ export async function insertManagedSessionBackgroundCommandInTransaction(
     turnId?: string;
     attemptId?: string;
     executionGeneration?: number;
+    /** Turn shell marker path of an unsupervised command; see migration 1560. */
+    processGroupMarker?: string | undefined;
   },
 ): Promise<SessionBackgroundCommand> {
+  // A malformed marker never fails adoption: the command is kept without one
+  // (observable, not signalable by the reconciler). The worker validates the
+  // exact turn shell form again before using it.
+  const candidateMarker = input.processGroupMarker ?? null;
+  const processGroupMarker =
+    candidateMarker !== null &&
+    candidateMarker.length <= 1024 &&
+    candidateMarker.startsWith("/") &&
+    !/[\0\n\r']/u.test(candidateMarker)
+      ? candidateMarker
+      : null;
   const [process] = await db
     .select({
       accountId: schema.sandboxRetainedProcesses.accountId,
@@ -769,6 +771,7 @@ export async function insertManagedSessionBackgroundCommandInTransaction(
       retainedProcessId: input.retainedProcessId,
       commandPreview: commandPreview(input.command),
       commandText: input.command,
+      processGroupMarker,
       launchTurnId: input.turnId ?? null,
       launchAttemptId: input.attemptId ?? null,
       launchExecutionGeneration: input.executionGeneration ?? null,
@@ -1602,6 +1605,82 @@ export type SessionCommandIdentity = {
   commandId: string;
 };
 
+/** The persisted process-group marker of the stopping managed command that
+ * owns `retainedProcessId` (migration 1560), or null when it has none, is not
+ * stopping, or is not a managed command. */
+export async function getStoppingManagedCommandProcessGroupMarker(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; retainedProcessId: string },
+): Promise<string | null> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const [row] = await scopedDb
+        .select({ marker: schema.sessionBackgroundCommands.processGroupMarker })
+        .from(schema.sessionBackgroundCommands)
+        .where(
+          and(
+            eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
+            eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
+            eq(schema.sessionBackgroundCommands.retainedProcessId, input.retainedProcessId),
+            eq(schema.sessionBackgroundCommands.provider, "managed"),
+            eq(schema.sessionBackgroundCommands.state, "stopping"),
+          ),
+        )
+        .limit(1);
+      return row?.marker ?? null;
+    },
+  );
+}
+
+/** The immutable machine locator of one of this session's RUNNING connected
+ * commands, copied at adoption: what any attempt of the session reads its
+ * output from, whichever machine the session uses now. Null for any other
+ * command. */
+export async function runningConnectedCommandLocator(
+  db: Database,
+  input: SessionCommandIdentity,
+): Promise<{
+  controlWorkspaceId: string;
+  enrollmentId: string;
+  connectionInstanceId: string;
+  opId: string;
+} | null> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const [row] = await scopedDb
+        .select({
+          controlWorkspaceId: schema.sessionBackgroundCommands.controlWorkspaceId,
+          enrollmentId: schema.sessionBackgroundCommands.enrollmentId,
+          connectionInstanceId: schema.sessionBackgroundCommands.connectionInstanceId,
+          opId: schema.sessionBackgroundCommands.opId,
+        })
+        .from(schema.sessionBackgroundCommands)
+        .where(
+          and(
+            eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
+            eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
+            eq(schema.sessionBackgroundCommands.id, input.commandId),
+            eq(schema.sessionBackgroundCommands.provider, "connected_machine"),
+            eq(schema.sessionBackgroundCommands.state, "running"),
+          ),
+        )
+        .limit(1);
+      if (!row?.controlWorkspaceId || !row.enrollmentId || !row.connectionInstanceId || !row.opId)
+        return null;
+      return {
+        controlWorkspaceId: row.controlWorkspaceId,
+        enrollmentId: row.enrollmentId,
+        connectionInstanceId: row.connectionInstanceId,
+        opId: row.opId,
+      };
+    },
+  );
+}
+
 /** Internal exact-identity discovery for an authenticated machine event. This
  * returns only a locator; settlement must revalidate it under the session fence. */
 export async function locateConnectedCommandCompletion(
@@ -1715,6 +1794,7 @@ export async function observeSessionBackgroundCommandCompletion(
 ): Promise<SessionBackgroundCommand | null> {
   return await withSessionActivityRlsContext(db, input, async (tx) => {
     const locks = await lockSessionEventWriteRows(tx, {
+      rowProjection: "event",
       workspaceId: input.workspaceId,
       controlLock: "share",
       sessionIds: [input.sessionId],
@@ -2373,6 +2453,7 @@ export async function claimPendingBackgroundCommandResults(
   if (probe.length === 0) return [];
   return await withSessionActivityRlsContext(db, input, async (tx) => {
     const locks = await lockSessionEventWriteRows(tx, {
+      rowProjection: "event",
       workspaceId: input.workspaceId,
       controlLock: "share",
       sessionIds: [input.sessionId],

@@ -21,7 +21,9 @@ import {
   meetingStatusLabel,
   meetingTitle,
   meetingUploadFailure,
+  microphoneSilenceWatch,
   ownerLiveLaneName,
+  SILENT_MICROPHONE_AFTER_MS,
   speakerColorSlots,
   speakerDisplayName,
   speakerIsNamed,
@@ -657,7 +659,7 @@ test("a host's catalog and locale reach every label the helpers make", () => {
 test("a meeting started without a title shows as a recorder would have named it", () => {
   const startedAt = "2026-10-26T11:15:40.000Z";
   const named = defaultMeetingTitle(new Date(startedAt));
-  expect(defaultMeetingTitle(new Date(2026, 9, 23, 14, 5))).toBe("Meeting, 23 Oct, 14:05");
+  expect(defaultMeetingTitle(new Date(2026, 9, 23, 14, 5))).toBe("Meeting, 23\u00a0Oct, 14:05");
   expect(meetingTitle({ title: "Recording 2026-10-26 11:15 UTC", startedAt })).toBe(named);
   expect(meetingTitle({ title: "  ", startedAt })).toBe(named);
   // Its own title, or the stand-in for another time, stays as it is.
@@ -665,4 +667,24 @@ test("a meeting started without a title shows as a recorder would have named it"
   expect(meetingTitle({ title: "Recording 2026-10-25 11:15 UTC", startedAt })).toBe(
     "Recording 2026-10-25 11:15 UTC",
   );
+});
+
+test("a microphone that delivers only digital silence is called silent after a few seconds", () => {
+  expect(SILENT_MICROPHONE_AFTER_MS).toBeLessThanOrEqual(3_000);
+  const watch = microphoneSilenceWatch(1_000);
+  expect(watch(0, 1_500)).toBe("listening");
+  // A level not known yet counts as nothing heard.
+  expect(watch(undefined, 2_000)).toBe("listening");
+  expect(watch(0, 1_000 + SILENT_MICROPHONE_AFTER_MS)).toBe("silent");
+  // The first sound shows it is working, and a quiet stretch after it never
+  // makes it silent again.
+  expect(watch(0.002, 5_000)).toBe("heard");
+  expect(watch(0, 60_000)).toBe("heard");
+});
+
+test("a quiet room's own noise is sound, not silence", () => {
+  const watch = microphoneSilenceWatch(0);
+  // About -100 dBFS of room noise, as RMS x 4.
+  expect(watch(0.00004, 500)).toBe("heard");
+  expect(watch(0, 10_000)).toBe("heard");
 });

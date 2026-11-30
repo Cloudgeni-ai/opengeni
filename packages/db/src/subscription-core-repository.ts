@@ -20,6 +20,7 @@ import {
   subscriptionCoreProvider,
   subscriptionCoreProviderIds,
 } from "./subscription-core-providers";
+import { subscriptionCoreConnectionKind } from "./subscription-core/provider";
 
 /**
  * A connection's model list read in every id form of its models (the
@@ -77,11 +78,12 @@ export function withoutRetiredProviderKeys<T>(effective: T): T {
 
 /**
  * The status of `alias`'s connection row as an availability read sees it at
- * `now`. A 403 quarantine is `error` with `health_retry_at` (only the
- * quarantine writer sets it; any other status or error write drops it) and
- * it ends by itself at that time: from then on the connection reads
+ * `now`. A timed 403 quarantine is `error` with `health_retry_at` (only the
+ * quarantine writer sets it; any other status or error write drops it).
+ * From that time on the connection reads
  * `active`, without waiting for a turn to run the recovery routine, which
  * stores the same transition for the connections that turn may lease.
+ * A quarantine without a deadline remains an error until reconnect.
  */
 export function subscriptionConnectionEffectiveStatus(
   alias: string,
@@ -138,6 +140,8 @@ export async function listSubscriptionConnectionsForPlacement(
     ownership: "shared" | "personal";
     owner_membership_id: string | null;
     health: string;
+    label: string | null;
+    plan_type: string | null;
     extra_credits_enabled: boolean;
     allocator_enabled: boolean;
     entitled_model_ids: string[] | null;
@@ -163,7 +167,8 @@ export async function listSubscriptionConnectionsForPlacement(
         input.health === "effective"
           ? subscriptionConnectionEffectiveStatus("connection", sql`${now}::timestamptz`)
           : sql`connection.status`
-      } as health, connection.allocator_enabled, connection.extra_credits_enabled,
+      } as health, connection.label, connection.plan_type,
+      connection.allocator_enabled, connection.extra_credits_enabled,
       null::text[] as entitled_model_ids, connection.excluded_models,
       case when quota.model_catalog_refresh_generation = connection.refresh_generation
         and quota.model_catalog_observed_at <= ${now}::timestamptz
@@ -250,6 +255,12 @@ export async function listSubscriptionConnectionsForPlacement(
       kind: row.kind,
       ownership,
       health,
+      // Display only: a wait names the account it is about (never eligibility).
+      label: row.label,
+      ...(subscriptionCoreProviderIds().includes(row.provider) &&
+      subscriptionCoreProvider(row.provider).projectWait
+        ? { planType: row.plan_type }
+        : {}),
       extraCreditsEnabled: row.extra_credits_enabled,
       allocatorEnabled: row.allocator_enabled,
       entitledModelIds: row.entitled_model_ids,
@@ -365,6 +376,22 @@ export function decodeSubscriptionQuota(row: {
   // Block evidence is optional and fails closed: a malformed claim is
   // dropped (its block runs to its own deadline), never the quota.
   const claims = raw.modelCooldownClaims;
+  const causes = raw.modelCooldownCauses;
+  if (causes !== null && typeof causes === "object" && !Array.isArray(causes)) {
+    const parsed: Record<string, NonNullable<SubscriptionQuota["modelCooldownCauses"]>[string]> =
+      {};
+    for (const [modelId, evidence] of Object.entries(causes)) {
+      if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) continue;
+      const { until, cause } = evidence as Record<string, unknown>;
+      if (
+        typeof until === "number" &&
+        until === modelCooldowns[modelId] &&
+        (cause === "entitlement" || cause === "rate_limit" || cause === "quota")
+      )
+        parsed[modelId] = { until, cause };
+    }
+    if (Object.keys(parsed).length > 0) quota.modelCooldownCauses = parsed;
+  }
   if (claims !== null && typeof claims === "object" && !Array.isArray(claims)) {
     const parsed: Record<string, QuotaBlockClaim> = {};
     for (const [modelId, claim] of Object.entries(claims)) {
@@ -706,10 +733,38 @@ export type SubscriptionTurnLease = SubscriptionTurnLeaseIdentity & {
 };
 
 /**
+ * Whether a turn lease row still holds its turn: unexpired, and its holder
+ * generation's attempt has neither written its quiescence receipt nor been
+ * closed for worker death (`lease_lost_recoverable`: the activity stopped
+ * heartbeating for its whole heartbeat timeout and the turn was redispatched).
+ * Either way that attempt has lost inference authority for good, so a crashed
+ * or force-stopped worker that never ran its own release must not keep a newer
+ * generation of the same turn waiting for the TTL. Renew, assert and usage
+ * finalization keep the plain expiry fence: the holder may still finish usage
+ * accounting after its receipt, but a newer generation can take the turn over
+ * meanwhile, and a holder that was only partitioned loses its lease at its next
+ * renewal once the newer generation replaced the row.
+ */
+export function subscriptionTurnLeaseHeldSql(table = "subscription_leases"): SQL {
+  const lease = sql.identifier(table);
+  return sql`(${lease}.leased_until > clock_timestamp() and not exists (
+    select 1 from session_turn_attempts holder
+    where holder.account_id = ${lease}.account_id
+      and holder.workspace_id = ${lease}.workspace_id
+      and holder.session_id = ${lease}.session_id
+      and holder.turn_id = ${lease}.turn_id
+      and holder.execution_generation = ${lease}.generation
+      and (holder.quiesced_at is not null
+        or (holder.state = 'closed' and holder.outcome = 'lease_lost_recoverable'))))`;
+}
+
+/**
  * Acquire the chat-turn lease after core placement and immediately rechecking
  * current eligibility. Replays by the same holder/connection/generation are
- * idempotent. A stale holder can be replaced only after expiry and only by a
- * strictly newer generation for the same turn and session.
+ * idempotent. A stale holder can be replaced only by a strictly newer
+ * generation for the same turn and session, and only after the lease expired
+ * or the holder generation's attempt wrote its quiescence receipt or was closed
+ * for worker death.
  */
 export async function acquireSubscriptionTurnLease(
   db: Database,
@@ -744,7 +799,7 @@ export async function acquireSubscriptionTurnLease(
               and subscription_leases.holder_id = excluded.holder_id
               and subscription_leases.leased_until > clock_timestamp())
           or (subscription_leases.generation < excluded.generation
-              and subscription_leases.leased_until <= clock_timestamp()))
+              and not ${subscriptionTurnLeaseHeldSql()}))
     returning leased_until`,
   );
   return row ? { ...turnLeaseIdentity(input), leasedUntil: new Date(row.leased_until) } : null;
@@ -817,8 +872,7 @@ export async function persistSubscriptionCoreRefreshWithPlan(
   if ((input.sessionId === null) !== (input.turnId === null)) {
     throw new Error("A subscription refresh names both its session and turn, or neither");
   }
-  const trimmed = input.planType?.trim() ?? "";
-  const planType = /^[A-Za-z0-9_.-]{1,64}$/.test(trimmed) ? trimmed : null;
+  const planType = subscriptionRefreshPlanValue(input.planType);
   const [row] = await rawRows<{ persisted: boolean }>(
     db,
     sql`select opengeni_private.persist_subscription_core_refresh_with_plan(${input.provider},
@@ -830,6 +884,50 @@ export async function persistSubscriptionCoreRefreshWithPlan(
     ) as persisted`,
   );
   return row?.persisted === true;
+}
+
+/**
+ * An organization administrator's refresh of an organization-managed
+ * connection (an organization usage read). The same refresh write as
+ * persistSubscriptionCoreRefreshWithPlan (migration 1515): the rotated
+ * credential, the plan it reports (null keeps the recorded plan), the
+ * refresh-generation compare-and-swap and the model-cooldown reset on a plan
+ * change. The routine runs with the caller's rights, so the organization
+ * update policy decides whether the write is admitted; the caller holds the
+ * per-connection refresh lock and has locked the row it may refresh.
+ */
+export async function persistSubscriptionCoreAdministratorRefresh(
+  db: Database,
+  input: {
+    provider: ProviderId;
+    accountId: string;
+    connectionId: string;
+    expectedRefreshGeneration: number;
+    credentialEncrypted: string;
+    expiresAt: Date | null;
+    lastRefreshAt: Date;
+    planType: string | null;
+  },
+): Promise<boolean> {
+  const kind = subscriptionCoreConnectionKind(subscriptionCoreProvider(input.provider));
+  assertPositiveGeneration(input.expectedRefreshGeneration);
+  const [row] = await rawRows<{ persisted: boolean }>(
+    db,
+    sql`select opengeni_private.write_subscription_connection_refresh(${input.provider}, ${kind},
+      ${input.accountId}::uuid, ${input.connectionId}::uuid,
+      ${input.expectedRefreshGeneration}::bigint, ${input.credentialEncrypted},
+      ${input.expiresAt?.toISOString() ?? null}::timestamptz,
+      ${input.lastRefreshAt.toISOString()}::timestamptz,
+      ${subscriptionRefreshPlanValue(input.planType)}
+    ) as persisted`,
+  );
+  return row?.persisted === true;
+}
+
+/** A plan the refresh writer accepts, or null (keep the recorded plan). */
+function subscriptionRefreshPlanValue(planType: string | null | undefined): string | null {
+  const trimmed = planType?.trim() ?? "";
+  return /^[A-Za-z0-9_.-]{1,64}$/.test(trimmed) ? trimmed : null;
 }
 
 /** Renew only the exact, still-live chat-turn lease generation. */

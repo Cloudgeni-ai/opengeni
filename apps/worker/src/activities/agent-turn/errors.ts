@@ -27,6 +27,7 @@ import {
   isSessionEventPersistenceError,
   DatabaseTransactionError,
   SandboxLeaseTransitionError,
+  SandboxOrganizationBoxLimitError,
   KnowledgeLearningScopeChangedError,
   nestedErrorRecords,
   nestedPostgresMessage,
@@ -620,6 +621,8 @@ export type McpConnectorAccountNeedingReconnect = {
 /** Connectors listed by name in the notice; the rest are counted. */
 const UNAVAILABLE_MCP_NOTICE_MAX_LISTED = 8;
 const UNAVAILABLE_MCP_NAME_MAX_CHARS = 80;
+/** Connected connectors named beside the unavailable ones; the rest are counted. */
+const CONNECTED_MCP_NOTICE_MAX_LISTED = 16;
 
 /**
  * The plain reason, and what the person can do. Shared by the turn notice and
@@ -638,14 +641,20 @@ export function unavailableMcpConnectorReasonText(reason: UnavailableMcpConnecto
   }
 }
 
-function displayConnector(connector: UnavailableMcpConnector): string {
+function cleanConnectorName(name: string | undefined): string {
   // Workspace-configured text: one bounded line, never instructions.
-  const name = (connector.name ?? "")
-    // oxlint-disable-next-line no-control-regex -- strip control characters
-    .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, UNAVAILABLE_MCP_NAME_MAX_CHARS);
+  return (
+    (name ?? "")
+      // oxlint-disable-next-line no-control-regex -- strip control characters
+      .replace(/[\u0000-\u001f\u007f\u2028\u2029]+/gu, " ")
+      .replace(/\s+/gu, " ")
+      .trim()
+      .slice(0, UNAVAILABLE_MCP_NAME_MAX_CHARS)
+  );
+}
+
+function displayConnector(connector: UnavailableMcpConnector): string {
+  const name = cleanConnectorName(connector.name);
   return name && name !== connector.id
     ? `${JSON.stringify(name)} (${connector.id})`
     : JSON.stringify(connector.id);
@@ -667,10 +676,60 @@ export function unavailableMcpOperationalContext(input: {
   omittedCount?: number;
   /** Accounts of this chat's connectors that stopped working and need reconnecting. */
   needsReconnect?: readonly McpConnectorAccountNeedingReconnect[];
+  /**
+   * This chat's connectors that are connected for this turn. Named only beside
+   * an unavailable or broken one, so a missing connector is never the only
+   * connector the model hears about: their tools may be deferred behind tool
+   * search, and a similarly named unavailable connector must not read as the
+   * one the person asked for. Their tools are listed only after this notice is
+   * written, so it does not promise any.
+   */
+  connected?: readonly { id: string; name?: string | undefined }[];
+  /**
+   * The integration setup tools this turn's agent has. Omitted names both, as
+   * before; otherwise the reconnect guidance names only tools the agent has.
+   */
+  setupTools?: { catalog: boolean; card: boolean };
 }): string | undefined {
   const unavailable = unavailableMcpConnectorsNotice(input);
-  const reconnect = mcpAccountsNeedingReconnectNotice(input.needsReconnect ?? []);
-  return unavailable && reconnect ? `${unavailable}\n${reconnect}` : (unavailable ?? reconnect);
+  const reconnect = mcpAccountsNeedingReconnectNotice(input.needsReconnect ?? [], input.setupTools);
+  const notice =
+    unavailable && reconnect ? `${unavailable}\n${reconnect}` : (unavailable ?? reconnect);
+  if (!notice) return undefined;
+  const named = new Set(
+    [
+      ...input.connectors.map((connector) => connector.name),
+      ...(input.needsReconnect ?? []).map((account) => account.connector.name),
+    ]
+      .map(cleanConnectorName)
+      .filter(Boolean),
+  );
+  const connected = connectedMcpConnectorsLine(input.connected ?? [], named);
+  return connected ? `${notice}\n${connected}` : notice;
+}
+
+/**
+ * One line naming the connectors connected for this turn, deduplicated and
+ * sorted. A name shared with a connector named above carries its ID, as there.
+ */
+function connectedMcpConnectorsLine(
+  connectors: readonly { id: string; name?: string | undefined }[],
+  namedAbove: ReadonlySet<string>,
+): string | undefined {
+  const unique = [
+    ...new Set(
+      connectors.map((connector) => {
+        const name = cleanConnectorName(connector.name);
+        return name && !namedAbove.has(name)
+          ? JSON.stringify(name)
+          : displayConnector({ ...connector, reason: "no_account" });
+      }),
+    ),
+  ].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  if (unique.length === 0) return undefined;
+  const listed = unique.slice(0, CONNECTED_MCP_NOTICE_MAX_LISTED);
+  const more = unique.length - listed.length;
+  return `Connected for this turn: ${listed.join(", ")}${more > 0 ? ` and ${more} more` : ""} (their tools may appear only through tool search). A connector the person names may be one of these rather than a similarly named one above.`;
 }
 
 /**
@@ -680,6 +739,7 @@ export function unavailableMcpOperationalContext(input: {
  */
 function mcpAccountsNeedingReconnectNotice(
   accounts: readonly McpConnectorAccountNeedingReconnect[],
+  setupTools: { catalog: boolean; card: boolean } = { catalog: true, card: true },
 ): string | undefined {
   if (accounts.length === 0) return undefined;
   const listed = accounts.slice(0, UNAVAILABLE_MCP_NOTICE_MAX_LISTED);
@@ -700,7 +760,11 @@ function mcpAccountsNeedingReconnectNotice(
   return [
     "Accounts that need reconnecting: these accounts were connected for this chat's connectors but stopped working (their sign-in expired or was revoked), so their tools cannot use them until they are reconnected.",
     ...lines,
-    "When the person's request needs one of these accounts, tell them plainly that it was connected and stopped working, and when. To offer the fix, capability_catalog_search lists it under setup.reconnect and capability_authorization_request posts a card that reconnects that same account; a new Connect cannot replace it.",
+    // The card needs the catalog's capability ID for the account, so without
+    // the catalog the agent can only point the person to Connections.
+    setupTools.catalog && setupTools.card
+      ? "When the person's request needs one of these accounts, tell them plainly that it was connected and stopped working, and when. To offer the fix, capability_catalog_search lists it under setup.reconnect and capability_authorization_request posts a card that reconnects that same account; a new Connect cannot replace it."
+      : "When the person's request needs one of these accounts, tell them plainly that it was connected and stopped working, and when, and that reconnecting it in Connections fixes it; a new Connect cannot replace it.",
   ].join("\n");
 }
 
@@ -727,7 +791,7 @@ function unavailableMcpConnectorsNotice(input: {
   return [
     "Connector availability for this turn: these connectors are configured for this chat, but their tools were not loaded this turn, so tool search and tool lists do not show them.",
     ...lines,
-    "When the person's request needs one of them, tell them which connector is unavailable and why, using only the reason given here; do not guess another cause or claim to have read or updated that system. Continue with unaffected work only when safe.",
+    "Prefer loaded tools that can do the task: one of these connectors is needed only when the person named it or no loaded tool can do it, and an answer from other tools says which of these was not checked. When one is needed, tell them which connector is unavailable and why, using only the reason given here; do not guess another cause or claim to have read or updated that system. Continue with unaffected work only when safe.",
   ].join("\n");
 }
 
@@ -797,6 +861,16 @@ function preClaimBlockReason(
  * workflow history. Operational failures retry; other persistence rejections
  * retain accepted work behind a durable explicit-recheck fence. Repeating the
  * same rejected transaction without changed conditions is not recovery.
+ *
+ * Durable data a newer release wrote (a tool name, union member, literal or
+ * key this worker's contracts do not know) is not an invariant breach: during
+ * a rolling deploy an older turn worker can pick up work a newer control
+ * worker or API accepted. That attempt retries like an operational failure,
+ * so a worker that understands the data claims it; the workflow bounds how
+ * long it waits for one (PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS).
+ *
+ * `errorClass` names the underlying error's class (an identifier, never its
+ * message), so a failure that is not retried still says what went wrong.
  */
 export function preClaimAdmissionFailure(error: unknown): ApplicationFailure {
   const persistenceFailure = isSessionEventPersistenceError(error) ? error : null;
@@ -805,27 +879,97 @@ export function preClaimAdmissionFailure(error: unknown): ApplicationFailure {
     persistenceFailure?.details.stage === "session_attempts.claim" &&
     persistenceFailure.details.retryOutcome === "not_retryable" &&
     !retryableCode;
-  const detail: PreClaimFailureDetail = {
-    disposition: rejectedClaim
-      ? "blocked"
-      : persistenceFailure || retryableCode
-        ? "retryable"
-        : "permanent",
-    code: retryableCode ?? persistenceFailure?.details.code ?? "claim_invariant",
-    ...(persistenceFailure && rejectedClaim
-      ? {
-          sqlState: persistenceFailure.details.sqlState,
-          reason: preClaimBlockReason(persistenceFailure),
-          retryPolicy: "explicit_recheck" as const,
-        }
-      : {}),
-  };
+  const contractSkew = !persistenceFailure && !retryableCode && isContractSkewError(error);
+  const errorClass = preClaimErrorClass(error);
+  const detail: PreClaimFailureDetail = contractSkew
+    ? { disposition: "retryable", code: "contract_skew", ...(errorClass ? { errorClass } : {}) }
+    : {
+        disposition: rejectedClaim
+          ? "blocked"
+          : persistenceFailure || retryableCode
+            ? "retryable"
+            : "permanent",
+        code: retryableCode ?? persistenceFailure?.details.code ?? "claim_invariant",
+        ...(persistenceFailure && rejectedClaim
+          ? {
+              sqlState: persistenceFailure.details.sqlState,
+              reason: preClaimBlockReason(persistenceFailure),
+              retryPolicy: "explicit_recheck" as const,
+            }
+          : {}),
+        ...(!persistenceFailure && !retryableCode && errorClass ? { errorClass } : {}),
+      };
   return ApplicationFailure.create({
     message: PRE_CLAIM_FAILURE_MESSAGE,
     type: PRE_CLAIM_FAILURE_TYPE,
     nonRetryable: true,
     details: [detail],
   });
+}
+
+/** A class name is code, not data; anything else is left out. */
+const SAFE_ERROR_CLASS = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/**
+ * The class of the innermost error in a `cause` chain (bounded, cycle-safe):
+ * wrappers such as transaction errors are named after what they carry.
+ */
+export function preClaimErrorClass(error: unknown): string | undefined {
+  let current: unknown = error;
+  let found: string | undefined;
+  const seen = new Set<unknown>();
+  try {
+    for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {
+      if (seen.has(current)) break;
+      seen.add(current);
+      const record = current as { name?: unknown; constructor?: { name?: unknown } };
+      // A subclass that does not set `name` inherits "Error"; its constructor
+      // carries the real class.
+      const names = [record.name, record.constructor?.name].filter(
+        (name): name is string => typeof name === "string" && SAFE_ERROR_CLASS.test(name),
+      );
+      const name = names.find((candidate) => candidate !== "Error") ?? names[0];
+      if (name) found = name;
+      current = (current as { cause?: unknown }).cause;
+    }
+  } catch {
+    // Best effort: an unreadable property never replaces the classification.
+  }
+  return found;
+}
+
+/** Zod issues that only a value from a newer contract produces. */
+function isUnrecognizedContractValueIssue(issue: unknown): boolean {
+  if (!issue || typeof issue !== "object") return false;
+  const record = issue as { code?: unknown; discriminator?: unknown };
+  return (
+    record.code === "invalid_value" ||
+    record.code === "unrecognized_keys" ||
+    (record.code === "invalid_union" && typeof record.discriminator === "string")
+  );
+}
+
+/**
+ * A contract parse failure whose every issue is a value this release does not
+ * know: an enum option or literal, a discriminated-union member, or a key of a
+ * strict object. A wrong type, a missing field or a broken refinement is a
+ * real invariant breach and is not matched.
+ */
+export function isContractSkewError(error: unknown): boolean {
+  const graph = structuredRecoveryCauseGraph(error);
+  if (!graph) return false;
+  for (const node of graph.keys()) {
+    const record = node as { name?: unknown; issues?: unknown };
+    if (
+      record.name === "ZodError" &&
+      Array.isArray(record.issues) &&
+      record.issues.length > 0 &&
+      record.issues.every(isUnrecognizedContractValueIssue)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Complete structured-cause graph or no recovery authority. Budget distinct
@@ -1130,7 +1274,13 @@ export function isWorkerShutdownCancellation(error: unknown): boolean {
 export type SandboxLifecycleTransitionDiagnostic = {
   sandboxGroupId: string;
   leaseEpoch: number;
-  reason: "capture_in_progress" | "rotation_in_progress" | "provider_recovery_in_progress";
+  reason:
+    | "capture_in_progress"
+    | "rotation_in_progress"
+    | "provider_recovery_in_progress"
+    | "organization_sandbox_capacity";
+  /** organization_sandbox_capacity only: the plan's running-box limit. */
+  organizationBoxLimit?: number;
 };
 
 /**
@@ -1165,12 +1315,20 @@ export function sandboxLifecycleTransitionDiagnostic(
         record.leaseEpoch >= 0 &&
         (reason === "capture_in_progress" ||
           reason === "rotation_in_progress" ||
-          reason === "provider_recovery_in_progress")
+          reason === "provider_recovery_in_progress" ||
+          reason === "organization_sandbox_capacity")
       ) {
+        const limit = record.organizationBoxLimit;
         return {
           sandboxGroupId: record.sandboxGroupId,
           leaseEpoch: record.leaseEpoch,
           reason,
+          ...(reason === "organization_sandbox_capacity" &&
+          typeof limit === "number" &&
+          Number.isSafeInteger(limit) &&
+          limit >= 0
+            ? { organizationBoxLimit: limit }
+            : {}),
         };
       }
 
@@ -1525,6 +1683,14 @@ export function isCompactionSummaryFailure(error: unknown): boolean {
 }
 
 export function shouldRecoverCompactionProviderFailure(error: unknown): boolean {
+  // The active sandbox route moved (another home, workspace root or native
+  // capability set) before the checkpoint request left: the transport's
+  // pre-dispatch route check refused it, so no provider saw it. That is the
+  // same route transition an ordinary request recovers from. Failure
+  // settlement continues the same turn in a fresh attempt on the new route,
+  // which checkpoints there. Checked before the wrapper type: the check may
+  // also throw unwrapped.
+  if (sandboxRouteTransitionCode(error) !== null) return true;
   if (!(error instanceof CompactionProviderResponseError)) return false;
   // The worker's own included-usage refusal (usage exhausted or unverifiable)
   // happens before dispatch, so the checkpoint request was never sent. It
@@ -1532,14 +1698,19 @@ export function shouldRecoverCompactionProviderFailure(error: unknown): boolean 
   // against the account, then the same turn re-places or waits for capacity.
   if (findCodexCreditPolicyError(error)) return true;
   if (isCodexTransportError(error) && classifyCodexUsageLimitError(error)) return true;
-  // A Claude subscription refusal (rate limit or reconnect) on the checkpoint
+  // A Claude subscription refusal on the checkpoint
   // request recovers exactly like one on an ordinary request: failure
   // settlement rotates to another account or waits for capacity on the same
   // logical turn. Its wording or retry hint never makes it a terminal quota.
   const claudeRefusal = isClaudeSubscriptionTransportError(error)
     ? classifyClaudeProviderError(error)
     : null;
-  if (claudeRefusal?.kind === "unauthorized" || claudeRefusal?.kind === "rate_limited") return true;
+  if (
+    claudeRefusal?.kind === "unauthorized" ||
+    claudeRefusal?.kind === "rate_limited" ||
+    claudeRefusal?.kind === "forbidden"
+  )
+    return true;
   // Codex may reject an opaque artifact it minted itself on the compaction
   // request exactly as it can on an ordinary request. Failure settlement
   // invalidates only the exact participating artifacts and recovers the same
@@ -2110,7 +2281,11 @@ function withSandboxProviderAttribution(
 export function isClaudeSubscriptionTransportError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current instanceof Error; depth++) {
-    if (current instanceof AnthropicRequestError && current.subscription) return true;
+    if (
+      (current instanceof AnthropicRequestError && current.subscription) ||
+      (current instanceof AnthropicProviderRejection && current.subscriptionHttpPermissionRefusal)
+    )
+      return true;
     current = current.cause;
   }
   return false;
@@ -2257,6 +2432,39 @@ export function findSandboxBackendNotServedError(
 }
 
 /**
+ * A plan compute-bound refusal anywhere in an error's cause graph: `cause`
+ * chains, AggregateError members, and the agents SDK's ToolCallError
+ * (`.error`), since a lazily started box is refused inside a tool call.
+ */
+export function findSandboxOrganizationBoxLimitError(
+  error: unknown,
+): SandboxOrganizationBoxLimitError | null {
+  const graph = structuredRecoveryCauseGraph(error);
+  const nodes = graph ? [...graph.keys()] : causeChain(error);
+  return (
+    nodes.find(
+      (node): node is SandboxOrganizationBoxLimitError =>
+        node instanceof SandboxOrganizationBoxLimitError,
+    ) ?? null
+  );
+}
+
+/** Up to 16 `cause` links, for when the full graph walk gives up. */
+function causeChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  for (let current = error; current && typeof current === "object";) {
+    if (chain.includes(current) || chain.length >= 16) break;
+    chain.push(current);
+    try {
+      current = (current as { cause?: unknown }).cause;
+    } catch {
+      break;
+    }
+  }
+  return chain;
+}
+
+/**
  * Record the closed provider condition on a retryable model-provider failure so
  * clients can say "overloaded" rather than a generic outage. Presentation
  * evidence only: retry authority and pacing are decided by `code`.
@@ -2345,6 +2553,20 @@ const REPLAY_SAFE_CHECKPOINT_TRANSPORT_CODES: ReadonlySet<string> = new Set([
   CODEX_RESPONSE_TIMEOUT_ERROR_TYPE,
 ]);
 
+/**
+ * A checkpoint failure whose diagnostics carry nothing but an error name: no
+ * HTTP status, response, request id, provider code, type, field, stream event
+ * or rejection reason. The provider never answered.
+ */
+function isUnansweredCompactionProviderFailure(
+  error: unknown,
+): error is CompactionProviderResponseError {
+  if (!(error instanceof CompactionProviderResponseError)) return false;
+  return Object.entries(error.diagnostics).every(
+    ([key, value]) => key === "errorName" || value === null || value === undefined,
+  );
+}
+
 function classifyAgentRunFailurePayload(
   error: unknown,
   options: { isCodexTurn?: boolean } = {},
@@ -2370,6 +2592,14 @@ function classifyAgentRunFailurePayload(
       code: backendNotServed.code,
       retryable: false,
     };
+  }
+  // The organization's plan allows no sandbox now: a held or denied
+  // organization that has not paid, or a Free organization (or person) past
+  // today's box time. Neither frees on its own within the turn, so the turn
+  // fails with the person-facing reason instead of waiting.
+  const computeRefusal = findSandboxOrganizationBoxLimitError(error);
+  if (computeRefusal) {
+    return { error: computeRefusal.message, code: computeRefusal.code, retryable: false };
   }
   // The chat's personal machine isn't allowed for this turn. Its cause is the
   // database's refusal, which is not a database fault: the machine's owner
@@ -2440,6 +2670,25 @@ function classifyAgentRunFailurePayload(
   const expired = nodes.find((node) => node instanceof ProviderOverloadRecoveryExpiredError);
   if (expired instanceof ProviderOverloadRecoveryExpiredError) return expired.failure;
   const failure = baseAgentRunFailurePayload(error, options);
+  // A checkpoint request that failed before any provider answer (no status,
+  // response, code or type anywhere in its cause chain) changed nothing and
+  // proved nothing about the history: a dropped connection, a fetch that
+  // never left, a pre-dispatch check. The next request may pass, so retry the
+  // same turn under the bounded provider recovery policy rather than failing
+  // it and holding the session. Only the unclassified fallback is replaced;
+  // every typed failure above keeps its own classification.
+  if (
+    failure.code === undefined &&
+    failure.retryable === undefined &&
+    isUnansweredCompactionProviderFailure(error)
+  ) {
+    return {
+      error: "The context checkpoint request did not finish. The same turn will retry it.",
+      code: "provider_unavailable",
+      retryable: true,
+      detail: error.message,
+    };
+  }
   const diagnostic = materializationVerificationDiagnostic(error);
   const anthropic = anthropicRequestDiagnostic(error);
   if (anthropic) {
@@ -2750,6 +2999,7 @@ function baseAgentRunFailurePayload(
       error: "SuperGrok stopped sending valid response events. Partial output was preserved.",
       code: "xai_response_stream_idle_timeout",
       retryable: false,
+      timeoutClass: xaiStreamTimeout.timeoutClass,
       responseObserved: xaiStreamTimeout.responseObserved,
       eventCount: xaiStreamTimeout.eventCount,
       silenceDurationMs: xaiStreamTimeout.silenceDurationMs,
@@ -3221,9 +3471,9 @@ export const CODEX_USAGE_LIMIT_MAX_RESUME_MS = 60 * 60_000; // 1h
  * forced refresh); 429 is `rate_limited` for the turn's model `modelId`, with
  * the provider's retry time (null: the adapter's fallback applies); 529 or
  * `overloaded_error` is `overloaded`, which never moves the turn to another
- * account; 403 is `fatal`, which never rotates or quarantines the account.
- * Anything else, a provider safety refusal included, is null: not a refusal
- * of the account.
+ * account. A generic HTTP 403 from the subscription transport is `forbidden`.
+ * Explicit model suspensions, stream permission errors, safety refusals, and
+ * API-key errors do not quarantine or rotate a subscription account.
  */
 export function classifyClaudeProviderError(
   error: unknown,
@@ -3233,6 +3483,11 @@ export function classifyClaudeProviderError(
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current instanceof Error; depth++) {
     if (current instanceof ClaudeSubscriptionReconnectRequired) return { kind: "unauthorized" };
+    if (current instanceof AnthropicProviderRejection)
+      return current.code === "anthropic_permission_denied" &&
+        current.subscriptionHttpPermissionRefusal
+        ? { kind: "forbidden" }
+        : null;
     if (current instanceof AnthropicRequestError) {
       if (!current.subscription) return null;
       if (current.status === 401) return { kind: "unauthorized" };
@@ -3244,7 +3499,6 @@ export function classifyClaudeProviderError(
         };
       if (current.status === 529 || current.errorType === "overloaded_error")
         return { kind: "overloaded" };
-      if (current.status === 403) return { kind: "fatal" };
       return null;
     }
     current = current.cause;

@@ -1,7 +1,8 @@
 # Single model calls (Chat Completions)
 
 For the deployment's typed decision model, use the adjacent
-[decisions endpoint](model-inference.md).
+[decisions endpoint](model-inference.md); for embeddings, the
+[embeddings endpoint](embeddings.md).
 
 Opengeni exposes a stateless, OpenAI-compatible Chat Completions endpoint for
 single model calls: one request, one model response, no tools and no agent
@@ -38,6 +39,13 @@ const completion = await client.chat.completions.create({
 use the workspace default for new work. A model the caller cannot use returns
 `404 model_not_found`, exactly like an unknown one.
 
+Each `/models` entry also carries `capabilities`, an Opengeni extension to the
+OpenAI list shape, so a client can check at startup what a model accepts:
+`input_modalities` (for example `["text", "image"]`; image parts need
+`image`) and `structured_output` (whether `response_format: json_schema` is
+accepted). Calls that need a capability the model lacks are refused with
+`400 unsupported_content` or `400 unsupported_parameter`.
+
 ## Supported request
 
 - `messages` with roles `system`, `developer` (treated as system), `user` and
@@ -48,6 +56,7 @@ use the workspace default for new work. A model the caller cannot use returns
 - `response_format: { type: "json_schema", json_schema: { name, schema, strict? } }`
   for models that declare structured output. `text` is accepted as a no-op.
 - `stream: true`, with `stream_options.include_usage` for a final usage chunk.
+  Its `usage`, like a non-streamed response's, includes `cost` (see Billing).
 
 Some backends do not take every control. The Codex subscription backend
 ignores `temperature`, `top_p` and the output-token limits (its request
@@ -103,6 +112,14 @@ An unavailable subscription returns `503 subscription_unavailable` or
   ID (`model_call:{requestId}`), with the same pricing and attribution as turn
   model usage. Subscription and customer-credential calls cost no Opengeni
   credits but still record usage.
+- `usage.cost` is what the call charged in Opengeni credits, in US dollars
+  (a number, as OpenRouter returns it): `0` for subscription and
+  customer-key calls apart from the bring-your-own-key platform fee. It is on
+  non-streamed responses and on the final usage chunk of a stream with
+  `stream_options.include_usage`. Settlement completes before that response
+  or chunk is sent; if it fails, `cost` is left out rather than reported as
+  `0`. Agent turns report their cost as `usage.creditsMicros` on the turn's
+  terminal event; see [what a turn cost](workspace-integrations.md#what-a-turn-cost).
 - There are no endpoint-specific rate limits; provider limits surface as
   `429 provider_rate_limited`.
 

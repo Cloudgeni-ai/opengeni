@@ -9,10 +9,11 @@
 //! again, finding what it stored, which it carries into each new hour
 //! meanwhile. An image belongs to no host: every store of it uses the same
 //! [`IMAGE_STAMP`], so the second store of an image finds it done and
-//! uploads nothing. A fetch checks every chunk, then the whole file
-//! against the id.
+//! uploads nothing. An image built over another (ADR 40) names what that
+//! one's stored copy holds at the same offsets, as an archive names its
+//! earlier copy, so only the chunks that changed are uploaded. A fetch
+//! checks every chunk, then the whole file against the id.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use compute_engine::{CancellationToken, EngineError, ErrorKind};
 use compute_storage::Error as StorageError;
 use compute_storage::store::{Begun, Held};
 
+use super::files::{Earlier, reusable};
 use super::{Chunked, Head, OwnerEpoch, Stamp, copy_version, parse_head, storage_error};
 use crate::protocol::ImageId;
 
@@ -59,17 +61,27 @@ pub async fn file_id(path: &Path) -> Result<ImageId, EngineError> {
 const TRIES: u32 = 3;
 
 impl Chunked {
-    /// Stores the image at `path` and returns its id.
-    pub async fn put_rootfs(&self, path: &Path) -> Result<ImageId, EngineError> {
+    /// Stores the image at `path` and returns its id. With `over`, the
+    /// image it was built over, the chunks of `over`'s stored copy that
+    /// match at the same offset are named rather than uploaded again.
+    pub async fn put_rootfs(
+        &self,
+        path: &Path,
+        over: Option<ImageId>,
+    ) -> Result<ImageId, EngineError> {
         let held = Arc::new(Held::new());
         let holding = self.holding(&held);
         self.chunks
-            .keeping(&held, holding.store_rootfs(path))
+            .keeping(&held, holding.store_rootfs(path, over))
             .await
             .0
     }
 
-    async fn store_rootfs(&self, path: &Path) -> Result<ImageId, EngineError> {
+    async fn store_rootfs(
+        &self,
+        path: &Path,
+        over: Option<ImageId>,
+    ) -> Result<ImageId, EngineError> {
         const OP: &str = "store image";
         let digest = file_id(path).await?;
         for _ in 0..TRIES {
@@ -90,12 +102,18 @@ impl Chunked {
                     ));
                 }
             };
+            // Read after the pointer was begun, so a sweep's fence covers
+            // what it names, as for an archive's earlier copy.
+            let earlier = match over.filter(|over| *over != digest) {
+                Some(over) => self.image_over(over).await,
+                None => Earlier::new(),
+            };
             let packing = self.chunks.writes_packs();
             let disk = self
                 .put_file(
                     path,
                     File::open(path),
-                    HashMap::new(),
+                    earlier,
                     None,
                     packing,
                     &CancellationToken::new(),
@@ -120,6 +138,21 @@ impl Chunked {
             }
         }
         Err(storage_error(OP, StorageError::Superseded))
+    }
+
+    /// What an image built over `over` may reuse of its stored copy, by
+    /// offset. Not confirmed: the store is asked about each object before
+    /// it is named, and what it lacks is uploaded. Nothing if the store no
+    /// longer holds `over`.
+    async fn image_over(&self, over: ImageId) -> Earlier {
+        match self.rootfs_head("store image", over).await {
+            Ok(Some(head)) => reusable(self.earlier(Some(&head.disk)).await, false, None),
+            Ok(None) => Earlier::new(),
+            Err(error) => {
+                tracing::debug!(%over, %error, "the image built over is unreadable; storing everything");
+                Earlier::new()
+            }
+        }
     }
 
     /// The head of the stored image `image`, if the store holds it.

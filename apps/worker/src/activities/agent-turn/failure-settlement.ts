@@ -49,6 +49,7 @@ import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { deliverFailedChildTurnToParent } from "../parent-wake";
 import type {
   TurnActivityServices as ActivityServices,
+  PreClaimFailureDetail,
   RunAgentTurnInput,
   RunAgentTurnResult,
 } from "../types";
@@ -102,6 +103,7 @@ import { waitForTurnFinalizerStep, turnFinalizerCancellationSignal } from "./qui
 import {
   SandboxDeadlineRotationError,
   turnOperationCancellationFailure,
+  ORGANIZATION_SANDBOX_CAPACITY_RETRY_MS,
   sandboxDeadlineRotationRecoveryDelayMs,
 } from "./sandbox-provision";
 import type {
@@ -380,9 +382,16 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
             reason: "rotation_in_progress" as const,
           }
         : undefined;
+      // The organization already runs as many boxes as its plan allows: the
+      // turn waits for one of its own boxes to drain, a designed wait with no
+      // retry budget rather than a sandbox fault.
+      const organizationLimitPark =
+        !sandboxLifecycleWait && lifecycleTransition?.reason === "organization_sandbox_capacity";
       const transitionRetryAfterMs =
         transitionPending && !sandboxLifecycleWait
-          ? sandboxDeadlineRotationRecoveryDelayMs(settings)
+          ? organizationLimitPark
+            ? ORGANIZATION_SANDBOX_CAPACITY_RETRY_MS
+            : sandboxDeadlineRotationRecoveryDelayMs(settings)
           : undefined;
       const notStartedToolCallIds = commandCallsNotStarted();
       const recovery = await requestTurnRecovery(db, input.workspaceId, {
@@ -406,6 +415,9 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
                     }
                   : {}),
                 ...(lifecycleTransition ? { transitionReason: lifecycleTransition.reason } : {}),
+                ...(lifecycleTransition?.organizationBoxLimit !== undefined
+                  ? { organizationBoxLimit: lifecycleTransition.organizationBoxLimit }
+                  : {}),
               },
             }
           : {}),
@@ -423,7 +435,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
       control.activityStatus = "recovering";
       control.turnMetricOutcome = "recovering";
-      control.turnRecoveryCause = "sandbox";
+      control.turnRecoveryCause = organizationLimitPark ? "organization_limit" : "sandbox";
       return claimedResult({
         status: "recovering",
         ...(transitionRetryAfterMs !== undefined
@@ -974,9 +986,9 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     coreXaiRefusal = settled.failure;
   }
   // The same for a Claude core turn: a sign-in refusal (after the transport's
-  // one forced refresh) or a model rate limit re-places the same turn; 529
-  // stays in the overload lane below and 403 fails the turn, neither moving
-  // it to another account. The bound counts the core's turn-failure
+  // one forced refresh), a model rate limit, or a subscription HTTP permission
+  // refusal re-places the same turn; 529 stays in the overload lane below.
+  // The bound counts the core's turn-failure
   // receipts (the legacy `claudeAuthRecovery` marker is never read here).
   let coreClaudeRefusal: SubscriptionCoreCodexTurnError | null = null;
   if (coreClaude && !coreRequestOutcomeUnknown && !leases.claude.lost) {
@@ -1675,7 +1687,24 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   control.activityStatus = "failed";
   control.activityError = error;
   if (!attempt.turnId) {
-    throw preClaimAdmissionFailure(error);
+    const admissionFailure = preClaimAdmissionFailure(error);
+    // The wire detail carries only safe classified facts; log the same facts
+    // so the cause survives even where activity spans are not exported.
+    const detail = admissionFailure.details?.[0] as PreClaimFailureDetail | undefined;
+    const attributes = {
+      "opengeni.session_id": input.sessionId,
+      "opengeni.attempt_id": input.attemptId,
+      "opengeni.admission.disposition": detail?.disposition ?? "unknown",
+      "opengeni.admission.code": detail?.code ?? "unknown",
+      ...(detail?.errorClass ? { "opengeni.admission.error_class": detail.errorClass } : {}),
+      ...(detail?.sqlState ? { "opengeni.admission.sql_state": detail.sqlState } : {}),
+    };
+    if (detail?.disposition === "permanent") {
+      observability.error("turn admission failed before attempt claim", attributes);
+    } else {
+      observability.warn("turn admission failed before attempt claim", attributes);
+    }
+    throw admissionFailure;
   }
   if (!eventing.publish || !eventing.turnStartedPublished) {
     throw error;

@@ -4,6 +4,9 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   initializeWorkerOutcomeMetrics,
   recordCreditBalanceGauges,
+  recordCreditLedgerTotalsCheck,
+  recordSessionTurnCreditTotalsCheck,
+  sampleAccountIds,
   recordVerifiedSignupTrialDeploymentFlagGauge,
   recordManagedAuthNewSignupsSwitchGauge,
   recordVerifiedSignupTrialSwitchGauge,
@@ -120,6 +123,76 @@ describe("turn lifecycle metrics", () => {
     expect(metrics).toMatch(
       new RegExp(`opengeni_credit_balance_micros\\{[^}]*account_id="${accountB}"[^}]*\\} 0`),
     );
+  });
+
+  test("records sampled session turn credit totals drift as a gauge and a warning", async () => {
+    const observability = createObservability(testSettings(), { component: "worker-control" });
+    const warnings: unknown[] = [];
+    const warn = observability.warn.bind(observability);
+    observability.warn = (message, fields) => {
+      warnings.push({ message, fields });
+      warn(message, fields);
+    };
+
+    recordSessionTurnCreditTotalsCheck(observability, {
+      checked: 16,
+      mismatchedTurnIds: ["22222222-2222-4222-8222-222222222222"],
+    });
+    let metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_mismatched_turns\{[^}]*\} 1/);
+    expect(warnings).toEqual([
+      {
+        message: "session turn credit totals differ from a full recount",
+        fields: { checked: 16, turnIds: "22222222-2222-4222-8222-222222222222" },
+      },
+    ]);
+
+    recordSessionTurnCreditTotalsCheck(observability, { checked: 16, mismatchedTurnIds: [] });
+    metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_mismatched_turns\{[^}]*\} 0/);
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_checked_turns\{[^}]*\} 16/);
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_skipped_turns\{[^}]*\} 0/);
+    expect(warnings).toHaveLength(1);
+
+    // Nothing compared is visible as such.
+    recordSessionTurnCreditTotalsCheck(observability, {
+      checked: 0,
+      skipped: 2,
+      mismatchedTurnIds: [],
+    });
+    metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_checked_turns\{[^}]*\} 0/);
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_skipped_turns\{[^}]*\} 2/);
+
+    // A check that could not run is never read as "no drift".
+    recordSessionTurnCreditTotalsCheck(observability, null);
+    metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_mismatched_turns\{[^}]*\} -1/);
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_checked_turns\{[^}]*\} -1/);
+    expect(metrics).toMatch(/opengeni_session_turn_credit_totals_skipped_turns\{[^}]*\} -1/);
+    expect(warnings).toHaveLength(1);
+  });
+
+  test("records sampled credit ledger totals drift as a gauge", async () => {
+    const observability = createObservability(testSettings(), { component: "worker-control" });
+
+    recordCreditLedgerTotalsCheck(observability, {
+      checked: 8,
+      mismatchedAccountIds: ["11111111-1111-4111-8111-111111111111"],
+    });
+    let metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(/opengeni_credit_ledger_totals_mismatched_accounts\{[^}]*\} 1/);
+
+    recordCreditLedgerTotalsCheck(observability, { checked: 8, mismatchedAccountIds: [] });
+    metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(/opengeni_credit_ledger_totals_mismatched_accounts\{[^}]*\} 0/);
+
+    const ids = Array.from({ length: 20 }, (_, index) => `account-${index}`);
+    const sample = sampleAccountIds(ids, 8);
+    expect(sample).toHaveLength(8);
+    expect(new Set(sample).size).toBe(8);
+    expect(sample.every((id) => ids.includes(id))).toBe(true);
+    expect(sampleAccountIds(ids.slice(0, 3), 8).sort()).toEqual(ids.slice(0, 3).sort());
   });
 
   test("records the verified signup trial runtime switch as a 0/1 gauge", async () => {

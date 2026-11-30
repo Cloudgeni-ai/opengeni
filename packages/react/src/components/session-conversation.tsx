@@ -135,7 +135,7 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
      * so the prompt and its startup row stay put and nothing flashes.
      */
     sessionId: string | null;
-    /** See `useSessionConversation`'s `pendingPrompt`. Read once per conversation. */
+    /** See `useSessionConversation`'s `pendingPrompt`. Kept from the id on, once per conversation. */
     pendingPrompt?: UseSessionConversationOptions["pendingPrompt"];
     /** Product-owned desktop connection flow for computer offers. No console URLs or shell commands are assumed. */
     computerConnection?: Omit<ThisComputerCardProps, "rationale">;
@@ -617,6 +617,8 @@ function ConversationView({
   );
   const renderStockAuthNeeded = (item: AuthNeededItem) => {
     if (!sessionId || importedArchive) return undefined;
+    // A request asked again further down shows as one line here.
+    if (item.askedAgainLater && item.capability) return <AuthNeededRow item={item} />;
     const decision = inChatConnectDecision(item, connectSupport, config.chatConnections);
     if (decision.kind === "unavailable") return <AuthNeededRow item={item} setupUnavailable />;
     if (decision.kind === "integration") {
@@ -790,7 +792,11 @@ function ConversationView({
               renderAuthNeeded={(item) =>
                 timelineProps?.renderAuthNeeded?.(item) ??
                 (item.capability?.id === "api:connected-machine" && computerConnection ? (
-                  <ThisComputerCard {...computerConnection} rationale={item.capability.rationale} />
+                  <ThisComputerCard
+                    {...computerConnection}
+                    rationale={item.capability.rationale}
+                    stepKey={item.id}
+                  />
                 ) : (
                   renderStockAuthNeeded(item)
                 ))
@@ -824,8 +830,11 @@ function ConversationView({
           <>
             <div
               // Above the timeline's floating navigation, which may never paint
-              // over a decision card.
-              className="relative z-20 min-h-0 max-h-[40%] shrink-0 overflow-y-auto empty:hidden"
+              // over a decision card. As tall as its content, up to all the
+              // room above the composer: the timeline gives way first, then an
+              // approval card's facts scroll between its title and buttons.
+              // Anything else that cannot give up height scrolls here.
+              className="relative z-20 flex min-h-0 flex-col overflow-y-auto empty:hidden"
               data-og-conversation-inputs=""
             >
               {approvals.length > 0 && !terminal ? (
@@ -852,7 +861,7 @@ function ConversationView({
                 />
               ) : null}
               <ProviderRecoveryNotice
-                className="mx-auto max-w-3xl px-1"
+                className="mx-auto w-full max-w-3xl px-1"
                 recovery={providerRecovery}
               />
               {/* Links in agent questions resolve like links in its replies. */}
@@ -1109,7 +1118,7 @@ function useDefaultInteractiveBlock(
       getWorkspaceArtifactHtml: (...args) => get().getWorkspaceArtifactHtml(...args),
       getWorkspaceArtifactContent: (...args) => {
         const target = get();
-        if (!target.getWorkspaceArtifactContent) throw new Error("Site version unavailable");
+        if (!target.getWorkspaceArtifactContent) throw new Error("App version unavailable");
         return target.getWorkspaceArtifactContent(...args);
       },
     };

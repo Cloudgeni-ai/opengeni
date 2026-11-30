@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/sdk",
-  "version": "6.22.0",
+  "version": "6.43.0",
   "description": "Framework-agnostic TypeScript SDK for the Opengeni API: typed client, session lifecycle, SSE event streaming with reconnect + replay-by-sequence, and proxy re-streaming helpers.",
   "license": "Apache-2.0",
   "repository": {
@@ -66,6 +66,18 @@
       "types": "./src/site-document.ts",
       "default": "./src/site-document.ts"
     },
+    "./site-ui": {
+      "types": "./src/site-ui.ts",
+      "default": "./src/site-ui.ts"
+    },
+    "./site-ui-qa": {
+      "types": "./src/site-ui-qa.ts",
+      "default": "./src/site-ui-qa.ts"
+    },
+    "./site-preview": {
+      "types": "./src/site-preview.ts",
+      "default": "./src/site-preview.ts"
+    },
     "./site": {
       "types": "./src/site.ts",
       "default": "./src/site.ts"
@@ -97,6 +109,10 @@
     "./workspace-integrations": {
       "types": "./src/workspace-integrations.ts",
       "default": "./src/workspace-integrations.ts"
+    },
+    "./organization-agents": {
+      "types": "./src/organization-agents.ts",
+      "default": "./src/organization-agents.ts"
     },
     "./external-vault-receiver": {
       "types": "./src/external-vault-receiver.ts",
@@ -237,6 +253,7 @@
     "@opengeni/codex": "workspace:*",
     "@opengeni/deployment": "workspace:*",
     "fake-indexeddb": "^6.2.5",
+    "happy-dom": "21.0.4",
     "openai": "6.47.0",
     "tsup": "^8.5.0",
     "typescript": "7.0.2",

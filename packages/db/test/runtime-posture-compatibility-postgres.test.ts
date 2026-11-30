@@ -24,6 +24,12 @@ let database: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
 let baseline: Awaited<ReturnType<typeof loadRuntimePostureBaseline>> | null = null;
 let preCompatibility: Awaited<ReturnType<typeof loadRuntimePostureBaseline>> | null = null;
+// The revision production actually reports, when CI could read and fetch it
+// and it differs from the pin. The pin is still checked either way.
+let liveProduction: Awaited<ReturnType<typeof loadRuntimePostureBaseline>> | null = null;
+const liveProductionSource = process.env.OPENGENI_RUNTIME_POSTURE_LIVE_SOURCE?.trim() || null;
+// Production can change without a commit, so pushes only warn on a live failure.
+const liveProductionAdvisory = process.env.OPENGENI_RUNTIME_POSTURE_LIVE_ADVISORY === "1";
 const options = { rlsStrategy: "force" as const, targetSchema: "og_data" };
 
 beforeAll(async () => {
@@ -34,8 +40,21 @@ beforeAll(async () => {
   const pin = await readRuntimePostureBaseline(root);
   baseline = await loadRuntimePostureBaseline(root, pin.sourceCommit);
   preCompatibility = await loadRuntimePostureBaseline(root, PRE_COMPATIBILITY_PRODUCTION_SOURCE);
+  if (liveProductionSource && liveProductionSource !== pin.sourceCommit) {
+    try {
+      liveProduction = await loadRuntimePostureBaseline(root, liveProductionSource);
+    } catch (error) {
+      console.warn(
+        `live production revision ${liveProductionSource} could not be loaded; checked the pin only`,
+        error,
+      );
+    }
+  }
   console.log(
     `runtime posture baseline: ${pin.status} ${pin.sourceCommit} (${pin.release ?? "not yet a production release"})`,
+  );
+  console.log(
+    `live production revision: ${liveProductionSource ?? "unknown"}${liveProduction ? " (checked in addition to the pin)" : ""}`,
   );
   database = await acquireRestrictedRuntimeTestDatabase(
     "posture-compatibility",
@@ -50,6 +69,7 @@ afterAll(async () => {
   await database?.release();
   await baseline?.cleanup();
   await preCompatibility?.cleanup();
+  await liveProduction?.cleanup();
 }, 180_000);
 
 const realTest = test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1");
@@ -79,6 +99,52 @@ realTest("readiness inspects both namespaces once without caching posture", asyn
   }
 });
 
+realTest("readiness fingerprints the catalogs once per TTL and again after a failure", async () => {
+  const driver = (client!.db as unknown as { $client: postgres.Sql }).$client;
+  const originalDebug = driver.options.debug;
+  const statements: string[] = [];
+  let clock = 0;
+  const ready = runtimeDatabaseReadyCheck(client!.db, options, undefined, { now: () => clock });
+  const fingerprints = () =>
+    statements.filter((query) => query.includes("hashint8extended")).length;
+  try {
+    driver.options.debug = (_connection, query) => statements.push(query);
+    await ready();
+    expect(fingerprints()).toBe(1);
+    // Six kubelet periods of 10 s: one connectivity check each, then a full one.
+    for (let probe = 0; probe < 5; probe += 1) {
+      clock += 10_000;
+      await ready();
+    }
+    expect(fingerprints()).toBe(1);
+    clock += 10_000;
+    await ready();
+    expect(fingerprints()).toBe(2);
+    // An incompatible posture is inspected on every probe until it passes.
+    await database!.admin.unsafe(
+      "GRANT EXECUTE ON FUNCTION opengeni_private.read_sender_connection(uuid, uuid, uuid, text) TO opengeni_app",
+    );
+    clock += 60_000;
+    try {
+      await expect(ready()).rejects.toThrow(RuntimeDatabasePostureError);
+      clock += 10_000;
+      await expect(ready()).rejects.toThrow(RuntimeDatabasePostureError);
+      expect(fingerprints()).toBe(4);
+    } finally {
+      await database!.admin.unsafe(
+        "REVOKE EXECUTE ON FUNCTION opengeni_private.read_sender_connection(uuid, uuid, uuid, text) FROM opengeni_app",
+      );
+    }
+    clock += 10_000;
+    await ready();
+    clock += 10_000;
+    await ready();
+    expect(fingerprints()).toBe(5);
+  } finally {
+    driver.options.debug = originalDebug;
+  }
+});
+
 realTest(
   "readiness stays up on a revoked required EXECUTE grant and still fails on excess privilege",
   async () => {
@@ -88,8 +154,12 @@ realTest(
     const missing =
       "runtime role lacks EXECUTE on private routine list_due_recording_retention_v1(integer)";
     const reported: (readonly string[])[] = [];
-    const ready = runtimeDatabaseReadyCheck(client!.db, options, (degraded) =>
-      reported.push(degraded),
+    // Every probe inspects (no readiness TTL): each change must show at once.
+    const ready = runtimeDatabaseReadyCheck(
+      client!.db,
+      options,
+      (degraded) => reported.push(degraded),
+      { ttlMs: 0 },
     );
     await ready();
     expect(reported.at(-1)).toEqual([]);
@@ -142,6 +212,35 @@ realTest(
   async () => {
     await assertRuntimeDatabasePosture(client!.db, options);
     await baseline!.module.assertRuntimeDatabasePosture(client!.db, options);
+  },
+);
+
+realTest(
+  "the binary production actually runs accepts all current migrations and role provisioning",
+  async () => {
+    if (!liveProduction) return; // Unknown, or the pin already is the live revision.
+    const module = liveProduction.module;
+    let violations: unknown[];
+    try {
+      violations = module.evaluateRuntimeDatabasePosture(
+        await module.inspectRuntimeDatabasePosture(client!.db, options),
+        options,
+      );
+    } catch (error) {
+      if (!liveProductionAdvisory) throw error;
+      console.log(`::warning title=Live production check could not run::${String(error)}`);
+      return;
+    }
+    if (violations.length > 0) {
+      console.log(`live production ${liveProductionSource} violations`, JSON.stringify(violations));
+      if (liveProductionAdvisory) {
+        console.log(
+          `::warning title=Live production would go unready::${liveProductionSource} rejects this schema; the release gate will refuse it.`,
+        );
+        return;
+      }
+    }
+    expect(violations).toEqual([]);
   },
 );
 
@@ -423,7 +522,7 @@ realTest(
 );
 
 realTest(
-  "this binary requires the definer and table grants 0947, 0950, 1093, 1101, 1110, 1149, 1210, 1239, 1272, 1274 and 1361 make",
+  "this binary requires the definer and table grants 0947, 0950, 1093, 1101, 1110, 1149, 1210, 1239, 1272, 1274, 1361 and 1502 make",
   async () => {
     const admin = database!.admin;
     const current = async () =>
@@ -441,6 +540,7 @@ realTest(
       "ring_agent_call_v1(uuid, boolean)",
       "summarize_queued_turns_by_hold()",
       "list_uncompacted_recording_tracks_v1(integer, text)",
+      "cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)",
     ]) {
       try {
         await admin.unsafe(

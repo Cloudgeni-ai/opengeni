@@ -1,8 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
+import { DEFAULT_MANAGED_EMAIL_FROM, type Settings } from "@opengeni/config";
+import { createObservability } from "@opengeni/observability";
 import {
   createManagedEmailTransport,
   InMemoryManagedEmailTransport,
+  managedEmailSenderDomain,
+  type ManagedEmailObservability,
 } from "../src/auth/managed-email";
 import {
   assertManagedEmailTransportMetadata,
@@ -22,13 +26,281 @@ const message = {
   idempotencyKey: "stable-provider-key",
 };
 
+type LoggedLine = { level: "warn" | "error"; message: string; attributes: Record<string, unknown> };
+
+function recordingObservability(): ManagedEmailObservability & { lines: LoggedLine[] } {
+  const lines: LoggedLine[] = [];
+  return {
+    lines,
+    warn: (text, attributes = {}) => lines.push({ level: "warn", message: text, attributes }),
+    error: (text, attributes = {}) => lines.push({ level: "error", message: text, attributes }),
+  };
+}
+
+const RESEND_KEY = "re_fixture_SECRET_API_KEY_value";
+const BEARER_LINK = "https://opengeni.test/reset?token=PRIVATE_RESET_TOKEN";
+
+function resendSettings(overrides: Partial<Settings> = {}): Settings {
+  return {
+    ...testSettings(),
+    environment: "production",
+    resendApiKey: RESEND_KEY,
+    betterAuthSecret: "managed-email-diagnostics-secret-at-least-32-bytes",
+    ...overrides,
+  };
+}
+
+const resetMessage = (from: string) => ({
+  kind: "password_reset" as const,
+  from,
+  to: "person@recipient.test",
+  subject: "Reset your password",
+  text: `Reset: ${BEARER_LINK}`,
+  html: `<a href="${BEARER_LINK}">Reset</a>`,
+});
+
+const originalFetch = globalThis.fetch;
+const originalConsoleError = console.error;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  console.error = originalConsoleError;
+});
+
+function answerResendWith(status: number, body: unknown): void {
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    })) as unknown as typeof fetch;
+}
+
+function expectNoSecrets(text: string): void {
+  expect(text).not.toContain("person@recipient.test");
+  expect(text).not.toContain("PRIVATE_RESET_TOKEN");
+  expect(text).not.toContain(RESEND_KEY);
+}
+
+describe("managed email failure diagnostics", () => {
+  test("a provider refusal logs one error with errorClass, status, name and sender domain", async () => {
+    answerResendWith(403, {
+      statusCode: 403,
+      name: "validation_error",
+      message: "The mail.opengeni.ai domain is not verified for person@recipient.test",
+    });
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(
+      resendSettings({ emailFrom: "Example <auth@mail.example.test>" }),
+      observability,
+    );
+
+    const result = await transport.send(resetMessage("Example <auth@mail.example.test>"));
+
+    expect(result).toEqual({ status: "failed", errorClass: "validation_error" });
+    expect(observability.lines).toHaveLength(1);
+    const [line] = observability.lines;
+    expect(line!.level).toBe("error");
+    expect(line!.attributes).toEqual({
+      errorClass: "ManagedEmailDeliveryError",
+      deliveryOutcome: "failed",
+      deliveryErrorClass: "validation_error",
+      emailKind: "password_reset",
+      emailProvider: "resend",
+      status: 403,
+      providerErrorName: "validation_error",
+      senderDomain: "mail.example.test",
+      builtInSender: false,
+    });
+    expect(line!.message).toContain("password_reset email failed (validation_error)");
+    expect(line!.message).toContain("Resend answered 403 validation_error");
+    expect(line!.message).toContain("sender domain mail.example.test");
+    expect(line!.message).not.toContain("built-in default sender");
+    expectNoSecrets(JSON.stringify(line));
+  });
+
+  test("the built-in default sender refused by Resend says how to fix it", async () => {
+    answerResendWith(403, { statusCode: 403, name: "validation_error", message: "not verified" });
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(resendSettings(), observability);
+    observability.lines.length = 0; // the startup warning is covered separately
+
+    await transport.send(resetMessage(DEFAULT_MANAGED_EMAIL_FROM));
+
+    expect(observability.lines).toHaveLength(1);
+    expect(observability.lines[0]!.attributes).toMatchObject({
+      senderDomain: "mail.opengeni.ai",
+      builtInSender: true,
+    });
+    expect(observability.lines[0]!.message).toContain("set OPENGENI_EMAIL_FROM");
+  });
+
+  test("a free-form provider error name never reaches the log", async () => {
+    const freeForm = "Refused for person@recipient.test because PRIVATE_RESET_TOKEN ".repeat(4);
+    answerResendWith(422, { statusCode: 422, name: freeForm, message: "refused" });
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(
+      resendSettings({ emailFrom: "auth@example.test" }),
+      observability,
+    );
+
+    expect(await transport.send(resetMessage("auth@example.test"))).toEqual({
+      status: "failed",
+      errorClass: "provider_refused",
+    });
+
+    expect(observability.lines).toHaveLength(1);
+    expect(observability.lines[0]!.attributes).not.toHaveProperty("providerErrorName");
+    expect(observability.lines[0]!.message).toContain("Resend answered 422 without an error name");
+    expectNoSecrets(JSON.stringify(observability.lines[0]));
+    expect(JSON.stringify(observability.lines[0]).toLowerCase()).not.toContain("recipient");
+  });
+
+  test("an ambiguous provider answer and a lost connection log outcome_unknown", async () => {
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(
+      resendSettings({ emailFrom: "auth@example.test" }),
+      observability,
+    );
+
+    answerResendWith(503, { statusCode: 503, name: "internal_server_error", message: "down" });
+    expect(await transport.send(resetMessage("auth@example.test"))).toEqual({
+      status: "outcome_unknown",
+      errorClass: "internal_server_error",
+    });
+    globalThis.fetch = (async () => {
+      throw new TypeError("socket hang up");
+    }) as unknown as typeof fetch;
+    expect(await transport.send(resetMessage("auth@example.test"))).toMatchObject({
+      status: "outcome_unknown",
+    });
+
+    expect(observability.lines.map((line) => line.attributes)).toEqual([
+      expect.objectContaining({
+        deliveryOutcome: "outcome_unknown",
+        status: 503,
+        providerErrorName: "internal_server_error",
+        senderDomain: "example.test",
+      }),
+      expect.objectContaining({
+        deliveryOutcome: "outcome_unknown",
+        providerErrorName: "application_error",
+      }),
+    ]);
+    expect(observability.lines[1]!.attributes).not.toHaveProperty("status");
+    expect(observability.lines[1]!.message).toContain("Resend answered without a status");
+  });
+
+  test("a sent email logs nothing, and neither does operator-disabled delivery", async () => {
+    answerResendWith(200, { id: "provider-message-1" });
+    const observability = recordingObservability();
+    const sending = createManagedEmailTransport(
+      resendSettings({ emailFrom: "auth@example.test" }),
+      observability,
+    );
+    expect(await sending.send(resetMessage("auth@example.test"))).toEqual({
+      status: "sent",
+      providerMessageId: "provider-message-1",
+    });
+    const disabled = createManagedEmailTransport(
+      { ...testSettings(), environment: "production", managedEmailDelivery: "disabled" },
+      observability,
+    );
+    await disabled.send(resetMessage(disabled.sender));
+    expect(observability.lines).toEqual([]);
+  });
+
+  test("an unconfigured provider logs each undelivered email", async () => {
+    const observability = recordingObservability();
+    const transport = createManagedEmailTransport(
+      { ...testSettings(), environment: "production" },
+      observability,
+    );
+    expect(await transport.send(resetMessage(transport.sender))).toEqual({
+      status: "failed",
+      errorClass: "provider_not_configured",
+    });
+    expect(observability.lines).toHaveLength(1);
+    expect(observability.lines[0]!.attributes).toMatchObject({
+      emailProvider: "none",
+      deliveryErrorClass: "provider_not_configured",
+    });
+    expect(observability.lines[0]!.message).toContain("no email provider is configured");
+  });
+
+  test("the structured log record keeps the diagnostic fields and nothing private", async () => {
+    answerResendWith(403, {
+      statusCode: 403,
+      name: "validation_error",
+      message: "The domain is not verified for person@recipient.test",
+    });
+    const printed: string[] = [];
+    console.error = (...args: unknown[]) => printed.push(args.map(String).join(" "));
+    const settings = resendSettings({
+      emailFrom: "Example <auth@mail.example.test>",
+      observabilityStructuredLogs: true,
+    });
+    const transport = createManagedEmailTransport(
+      settings,
+      createObservability(settings, { component: "api" }),
+    );
+
+    await transport.send(resetMessage("Example <auth@mail.example.test>"));
+
+    const records = printed
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((record) => record.errorClass === "ManagedEmailDeliveryError");
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      level: "error",
+      deliveryOutcome: "failed",
+      deliveryErrorClass: "validation_error",
+      emailKind: "password_reset",
+      emailProvider: "resend",
+      status: 403,
+      providerErrorName: "validation_error",
+      senderDomain: "mail.example.test",
+      builtInSender: false,
+    });
+    expectNoSecrets(JSON.stringify(records[0]));
+  });
+});
+
+describe("managed email sender configuration", () => {
+  test("warns at startup when a provider key is paired with the built-in default sender", () => {
+    const observability = recordingObservability();
+    createManagedEmailTransport(resendSettings(), observability);
+    expect(observability.lines).toHaveLength(1);
+    expect(observability.lines[0]!.level).toBe("warn");
+    expect(observability.lines[0]!.message).toContain(DEFAULT_MANAGED_EMAIL_FROM);
+    expect(observability.lines[0]!.message).toContain("set OPENGENI_EMAIL_FROM");
+    expect(observability.lines[0]!.message).not.toContain(RESEND_KEY);
+  });
+
+  test("does not warn for an operator sender or in local and test", () => {
+    const observability = recordingObservability();
+    createManagedEmailTransport(resendSettings({ emailFrom: "auth@example.test" }), observability);
+    createManagedEmailTransport(resendSettings({ environment: "test" }), observability);
+    createManagedEmailTransport(resendSettings({ environment: "local" }), observability);
+    expect(observability.lines).toEqual([]);
+  });
+
+  test("parses the sender domain of both sender forms", () => {
+    expect(managedEmailSenderDomain("Opengeni <auth@Mail.Example.test>")).toBe("mail.example.test");
+    expect(managedEmailSenderDomain("auth@example.test")).toBe("example.test");
+    expect(managedEmailSenderDomain("not an address")).toBeNull();
+  });
+});
+
 describe("managed email transport", () => {
   test("disabled delivery never sends, even where a provider would be selected", async () => {
-    const transport = createManagedEmailTransport({
-      ...testSettings(),
-      environment: "production",
-      managedEmailDelivery: "disabled",
-    });
+    const transport = createManagedEmailTransport(
+      {
+        ...testSettings(),
+        environment: "production",
+        managedEmailDelivery: "disabled",
+      },
+      recordingObservability(),
+    );
     expect(await transport.send(message)).toEqual({
       status: "failed",
       errorClass: "delivery_disabled",

@@ -2,9 +2,14 @@ import {
   blocks,
   bullets,
   hasSandbox,
+  sentences,
   type AgentPromptContext,
   type AgentPromptModule,
 } from "../types";
+
+/** Suggests `then` when the function apply_patch offers it (OPENGENI_EXPERIMENT_APPLY_PATCH_THEN). */
+export const APPLY_PATCH_THEN_GUIDANCE =
+  "Put all the edits you've decided on into one `apply_patch` call, and pass any check you'd run right after them as `then`.";
 
 function workspacePathRule(context: AgentPromptContext): string {
   const { managedSandbox, connectedMachine } = context.resources;
@@ -45,12 +50,18 @@ export const sandboxModule: AgentPromptModule = {
       "When a task needs files or commands, work inside the sandbox workspace with the filesystem and shell tools.",
       bullets(
         "Search text and files with `rg` or `rg --files` when it is installed; otherwise use `grep -rn` and `find` (`Select-String` in PowerShell). Until you know `rg` exists, choose in the same command, for example `if command -v rg >/dev/null; then rg -n PATTERN; else grep -rn PATTERN .; fi`.",
+        "If a library or tool the task needs is missing, install it (for example with `pip install` or `npm install`) and continue; report a blocker only if the install fails.",
+        context.resources.connectedMachine &&
+          "On a Connected Machine, install into a project or user-level environment, never with `sudo` or `--break-system-packages`.",
         "Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; they make the output noisy for the user.",
         "Exercise caution when escaping text for exec_command calls - backticks and `$()` passed to shell command input will still execute. DO NOT use escape sequences that risk accidental exposure of sensitive data in tool call outputs.",
         "When declaring env vars or script variables, always avoid common system options. Never repurpose `$HOME` or `$home`. Instead, use a task-specific variable name.",
       ),
       "## File editing constraints",
-      "Use `apply_patch` for local file edits. Do not create or edit files with `cat` or other shell write tricks. Formatting commands and bulk mechanical rewrites do not need `apply_patch`. Do not use Python to read or write files when a simple shell command or `apply_patch` is enough.",
+      sentences(
+        "Use `apply_patch` for local file edits. Do not create or edit files with `cat` or other shell write tricks. Formatting commands and bulk mechanical rewrites do not need `apply_patch`. Do not use Python to read or write files when a simple shell command or `apply_patch` is enough.",
+        context.experiments?.applyPatchThenGuidance === true && APPLY_PATCH_THEN_GUIDANCE,
+      ),
       "## Destructive commands",
       bullets(
         "Do not use `$HOME`, `~`, `/`, a workspace root, or another broad directory as the target of a recursive or destructive command.",

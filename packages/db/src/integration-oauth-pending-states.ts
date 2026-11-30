@@ -1,4 +1,5 @@
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import { type Database, setSubjectRlsContext, withRlsContext } from "./database";
 import { integrationOauthPendingStates } from "./schema";
 
@@ -17,9 +18,7 @@ async function scoped<T>(
     if (input.workspaceId === null) {
       if (!input.actorSubjectId) throw new Error("Organization OAuth requires an administrator");
       await setSubjectRlsContext(tx, input.actorSubjectId);
-      await tx.execute(
-        sql`select get_organization_administration_overview(${input.accountId}::uuid, ${input.actorSubjectId})`,
-      );
+      await assertOrganizationAdministrationAuthority(tx, input.accountId, input.actorSubjectId);
     }
     return use(tx);
   });

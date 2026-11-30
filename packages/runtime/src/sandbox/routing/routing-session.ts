@@ -93,6 +93,7 @@ import {
   withoutNativeSynchronousCommandCollection,
   releaseNativeSynchronousCommandOutput,
   isNativeSynchronousCommandHandle,
+  shareNativeSynchronousCollection,
 } from "../native-synchronous-collection";
 import { observeSynchronousCommand, synchronousCommandPage } from "../synchronous-command";
 import { parseExecBannerExitCode, parseExecBannerSessionId } from "../exec-banner";
@@ -364,6 +365,9 @@ export interface RoutingSandboxSessionDeps {
     backend: ResolvedActiveBackend;
     process: RoutingRetainedProcess;
     command?: string | undefined;
+    /** Turn shell marker path of an unsupervised command (see
+     * processGroupStopCommand); absent for supervised commands. */
+    processGroupMarker?: string | undefined;
   }) => Promise<void>;
   /** Find the durable identity of a session background command this session
    * owns, by the provider handle an earlier turn returned to the model. Only a
@@ -2799,6 +2803,19 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     });
   }
 
+  /**
+   * Write one file of the secret leak guard's ledger (docs/secrets.md,
+   * "Keeping values out of commits"). Like a secret file it is private, but
+   * it belongs to no attempt scope, so attempt-end cleanup keeps it.
+   */
+  async writeSecretLedger(file: { path: string; content: Uint8Array }): Promise<void> {
+    await this.dispatch("writeSecretLedger", false, async (session, backend) => {
+      await withoutProviderCommandHandle(() =>
+        writeSecretFileOnBackend(session, file, backend.kind),
+      );
+    });
+  }
+
   private noteSecretScope(session: RoutableBackendSession, scope: string): void {
     let scopes = this.secretScopes.get(session);
     if (!scopes) this.secretScopes.set(session, (scopes = new Set()));
@@ -3025,6 +3042,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
   async adoptRetainedProcessAsBackgroundCommand(
     providerSessionId: number,
     command?: string,
+    processGroupMarker?: string,
   ): Promise<void> {
     const record = this.retainedProcess(providerSessionId);
     if (!this.canAdoptRetainedProcessAsBackgroundCommand(providerSessionId)) {
@@ -3039,10 +3057,18 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       );
     }
     await this.captureRetainedOutput(record);
+    // A supervised Modal command is stopped through its native supervisor, so
+    // its marker is not kept. Only the Modal supervised locator is recognised
+    // here; for anything else the reconciler's own supervised-cancel check
+    // decides, and runs the marker stop only when that did not happen.
+    const supervised =
+      record.process.providerCommand?.kind === "modal-router-v1" &&
+      Boolean(record.process.providerCommand.supervision);
     record.backgroundAdoption ??= this.deps.adoptProcessAsBackgroundCommand({
       backend: record.backend,
       process: record.process,
       command,
+      ...(processGroupMarker && !supervised ? { processGroupMarker } : {}),
     });
     try {
       await record.backgroundAdoption;
@@ -3297,7 +3323,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
   ): ChannelASession {
     const privateSession = withPlacementPrivateControl(session, backend.kind);
     const admittedCompositeMutation = admittedProviderCommandHandle() !== undefined;
-    return new Proxy(privateSession, {
+    const composite = new Proxy(privateSession, {
       get: (target, property) => {
         if (property === "execReadOnly")
           return (
@@ -3313,6 +3339,9 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
+    // Runners receive this view, but provider output is collected on the
+    // physical backend session it forwards to.
+    return shareNativeSynchronousCollection(composite, session);
   }
 
   /** Inspect an exact-file envelope on one resolved backend without entering
@@ -3644,7 +3673,7 @@ function withPlacementPrivateControl(
   session: RoutableBackendSession,
   backendKind: string,
 ): ChannelASession {
-  return new Proxy(session, {
+  const view = new Proxy(session, {
     get(target, property) {
       if (property === "writePlacementPrivate") {
         return async (args: unknown) =>
@@ -3662,6 +3691,7 @@ function withPlacementPrivateControl(
       return typeof value === "function" ? value.bind(target) : value;
     },
   }) as ChannelASession;
+  return shareNativeSynchronousCollection(view, session);
 }
 
 async function writePlacementPrivateOnBackend(

@@ -18,6 +18,18 @@ Where each finished turn's wall time went (queue, startup, model inference,
 provider and network time, tools, sandbox, waits and gaps) is stored per turn
 in SQL and exported as metrics; see [turn timing profiles](turn-timing-profiles.md).
 
+### Managed email delivery failures
+
+Every managed email that fails or has an unknown outcome logs one
+`ManagedEmailDeliveryError` (`apps/api/src/auth/managed-email.ts`). It keeps
+only `deliveryOutcome`, the bounded `deliveryErrorClass`, `emailKind`,
+`emailProvider`, the provider's HTTP `status` and identifier-shaped
+`providerErrorName`, the deployment's own `senderDomain` and whether the
+sender is the built-in default (`builtInSender`). Recipients, bodies, links,
+tokens, provider message text and the API key never cross the boundary.
+Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
+not logged.
+
 ### Temporal SDK logs
 
 The worker process installs the Temporal Runtime with
@@ -325,6 +337,26 @@ five-second caller-configurable maximum. It cannot guarantee delivery on process
 kill or exporter outage. `opengeni_telemetry_exports_total{outcome}` records
 exported, retried, failed and dropped **batches**. No IDs become metric labels.
 
+## Sites
+
+Site speed is measured at each hop, with labels from closed sets only (Site
+operation ids such as `data.read` or `sql.run`, `tools.<method>`, the API's
+own Site routes, gateway route names, or `other`); hosts, Sites, workspaces
+and viewers never become labels.
+
+- `opengeni_site_runtime_request_duration_seconds{op,status_class}`: the API's
+  time for each gateway-signed `/v1/site-runtime` request. (The generic HTTP
+  histogram keeps one route label for all of them.) Responses carry
+  `Server-Timing: auth;dur=…, app;dur=…`, and the gateway appends
+  `upstream;dur=…`.
+- `opengeni_site_db_operation_duration_seconds{operation,outcome}`: the API's
+  round trip to a Site's SQL Durable Object (the object adds `Server-Timing:
+  db`).
+- `opengeni_site_client_timing_seconds{kind,op,outcome}`: sampled
+  measurements the gateway reports in batches (no request per beacon):
+  `gateway` (its own handling, by route), and from the viewer's page
+  `app_load`, `first_data` and `bridge` (one bridge call, by operation).
+
 ## Web client errors
 
 The public, anonymous `POST /v1/client-errors` route counts browser failures in
@@ -489,6 +521,18 @@ diagnostic UUID. Inspect the protected cause location before treating a warning
 as a persistent defect: a concurrent owner may already have settled the process.
 This instrumentation neither releases claims nor changes retry or settlement.
 
+Retained-command settlement failures use `sandbox_retained_processes.settlement`
+(`retained_process_fenced`, a database code, or `retained_process_settlement_failed`),
+and per-sandbox drain failures use `sandbox_leases.drain` (`sandbox_drain_failed` or
+a database code). Their public warnings (`errorClass` `SandboxReaperOperationError`)
+carry the diagnostic UUID as `correlationId`, the hashed `sandboxLeaseKey`, lease
+epoch and backend, the cause's reviewed `causeName`, `causeFenceCode` (the closed
+`SandboxWorkspaceMutationFencedError` code) and `causeSqlState`, and `causeFingerprint`,
+a one-way hash of the cause message that `bun run scripts/resolve-rejection-fingerprint.ts`
+maps back to the source literal (a database cause has `causeSqlState` instead). A
+message built from a template literal does not resolve; follow `correlationId` to
+the protected diagnostic instead. Never message text or raw identifiers.
+
 Original causes are inspected before generic public error projection. At most
 four causes and 32 frames per cause are retained. **Raw stack text and messages
 are not retained**: even filenames/functions may contain secrets. Frames retain
@@ -510,16 +554,29 @@ request. `opengeni_diagnostic_exports_total{outcome}` reports export outcomes an
 `disabled` captures when no protected endpoint is configured. Fatal API capture
 occurs before bounded flush and required exit(1). Session-event persistence
 capture occurs before failure-settlement DB recovery work, so a second DB error
-cannot prevent its enqueue. Startup failures before an observer is attached
-still have only the existing safe fallback diagnostic.
+cannot prevent its enqueue. The fatal process log line, including the startup
+fallback and deployments without an exporter, includes the same correlation ID,
+the top-level cause's reviewed class and code and up to three reviewed
+`source:line:column` locations. Unknown codes, files, function names, and raw
+stack text are not copied. In a bundled API, split chunks are recognized only
+if present beside the process entrypoint at startup. Non-Error rejections
+retain only their value kind.
 
 
 ### Platform versus customer-provider failures
 
 `opengeni_turns_total`, `opengeni_model_calls_total`, and the canonical startup
 milestone histogram carry bounded `failure_origin` values: `none`, `platform`,
-and `customer_provider`. Platform includes unclassified failures: missing
+and `customer_provider`; the turn and startup milestone series also carry
+`customer_plan`.
+Platform includes unclassified failures: missing
 labels from older workers also remain in platform alerts during rolling updates.
+
+`customer_plan` is a turn that failed because the organization's own plan
+refused a sandbox (`sandbox_compute_unavailable` or `sandbox_card_required`:
+no paid plan or credit, a card to verify, or the Free plan's daily box time
+spent), whoever pays for the model. Shared unpaid capacity
+(`sandbox_capacity_unpaid_busy`) stays platform.
 
 Turn attribution uses the accepted execution policy's upstream payer identity
 and the typed failure committed by the winning settlement. It never infers
@@ -549,9 +606,10 @@ body that does not arrive within five seconds is counted as an unclassified 404.
 does not change retries, copy, billing, history or session outcomes.
 
 The canonical turn-failure, model-call-failure and first-byte-availability alerts
-exclude `failure_origin="customer_provider"` from both sides of their ratios
-and their traffic gates. Runtime Failures keeps all outcomes and a separate
-customer-provider failure series. Customer connection problems still belong in
+exclude `failure_origin` values `customer_provider` and `customer_plan` from
+both sides of their ratios and their traffic gates.
+Runtime Failures keeps all outcomes and a separate customer provider or plan
+failure series. Customer connection problems still belong in
 the session and connection UI; they are not proof of a platform outage.
 
 Custom dashboards and locally installed alert rules must adopt the same filter

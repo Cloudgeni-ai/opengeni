@@ -19,6 +19,7 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { oauthAccountIdentityKey } from "../src/integrations/oauth-account-identity";
 import {
   OFFICIAL_GMAIL_MCP_SCOPES,
   OFFICIAL_GMAIL_MCP_URL,
@@ -426,6 +427,24 @@ test.each([
       });
       expect(JSON.stringify(saved?.metadata)).not.toContain("private-history");
       expect(saved?.grantedScopes).toEqual([...OFFICIAL_GMAIL_MCP_SCOPES]);
+      // The login carries its verified account's key, so the database refuses a
+      // second live login of this account for the same owner. Google's account
+      // ID decides it, so a changed address keeps the key.
+      const accountKey = async () =>
+        (
+          await fixture.admin<Array<{ key: string | null }>>`
+            select account_identity_key as key from connections
+            where id = ${completed.account.id}::uuid`
+        )[0]?.key;
+      const expectedKey = oauthAccountIdentityKey({
+        providerDomain: "gmailmcp.googleapis.com",
+        mcpUrl: OFFICIAL_GMAIL_MCP_URL,
+        metadata: saved!.metadata,
+        identityKeys: ["gmailEmail"],
+        subjectKey: "googleSubject",
+      });
+      expect(expectedKey).toMatch(/^[0-9a-f]{64}$/u);
+      expect(await accountKey()).toBe(expectedKey);
       const brokerSettings = testSettings({ environmentsEncryptionKey: encryptionKey });
       const credential = await loadConnectionCredentialForBroker(client.db, brokerSettings, {
         workspaceId: identity.personalWorkspaceId,
@@ -553,6 +572,7 @@ test.each([
         gmailEmail: "renamed@example.test",
         googleSubject: "google-account-1001",
       });
+      expect(await accountKey()).toBe(expectedKey);
       // The same address on another Google account is a different account.
       googleAccountId = "google-account-2002";
       const otherAccount = await begin("gmail", completed.account.id);
@@ -643,10 +663,15 @@ test.each([
       // Later reconnects keep the added access and add only what is asked for.
       const later = await begin("gmail", completed.account.id, {}, [modifyScope]);
       expect(askedScopes(later.attempt)).toEqual([...OFFICIAL_GMAIL_MCP_SCOPES].sort());
-      // The person may decline the extra access on Google's screen; the account
-      // then keeps working with what it already had.
+      // The person may decline the extra access on Google's screen: the attempt
+      // fails rather than reporting access it didn't get, and the account keeps
+      // working with what it already had.
       await callback(later.state);
-      expect(await read(later.attempt.id)).toMatchObject({ state: "complete" });
+      expect(await read(later.attempt.id)).toMatchObject({
+        state: "failed",
+        credentialsCommitted: false,
+        error: { code: "insufficient_scope" },
+      });
       expect(await grants()).toEqual([readonlyScope, composeScope]);
       // Additional access is only asked for when reconnecting an account.
       const unbound = await app.request(base, {

@@ -1,9 +1,9 @@
 import type { ConsoleSessionDetail, SessionEvent } from "@opengeni/sdk";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { EyeIcon, LockIcon, ThumbsDownIcon, ThumbsUpIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { MessageTimeline } from "@opengeni/react/session-ui";
+import { MessageTimeline, type MessageTimelineProps } from "@opengeni/react/session-ui";
 import { Button } from "@opengeni/react/ui/button";
 import {
   DetailAside,
@@ -16,10 +16,11 @@ import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Notice } from "@opengeni/react/ui/notice";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
+import { returnToList } from "@opengeni/react/app/lib/list-search";
 
 import {
   ConsoleLoadError,
-  endUserLabel,
+  EndUserName,
   formatCount,
   formatDuration,
   formatMicros,
@@ -28,7 +29,8 @@ import {
   useConsole,
   type ConsoleClient,
 } from "./console-shared";
-import { sessionStatus, sessionTitle } from "./sessions";
+import { answerCosts } from "./answer-costs";
+import { consoleSessionsListKey, sessionStatus, sessionTitle } from "./sessions";
 
 const EVENTS_PAGE = 500;
 
@@ -57,7 +59,7 @@ export async function loadConsoleTranscript(
 type DetailState = { key: string; promise: Promise<ConsoleSessionDetail> };
 
 export function ConsoleSessionRoute() {
-  const { client, organizationId, search } = useConsole();
+  const { client, organizationId, search, access } = useConsole();
   const navigate = useNavigate();
   const { workspaceId = "", sessionId = "" } = useParams({ strict: false }) as {
     workspaceId?: string;
@@ -116,10 +118,29 @@ export function ConsoleSessionRoute() {
     );
     return () => controller.abort();
   }, [client, full, key, organizationId, sessionId, transcriptAttempt, workspaceId]);
+  // Each answer's cost, from the credits its turn charged: one value beside
+  // the reply, styled like its time.
+  const transcriptEvents = transcript?.events ?? null;
+  const costs = useMemo(() => answerCosts(transcriptEvents ?? []), [transcriptEvents]);
+  const renderAnswerCost = useCallback(
+    (item: Parameters<NonNullable<MessageTimelineProps["renderMessageActions"]>>[0]): ReactNode => {
+      if (item.kind !== "agent-message") return null;
+      const cost = costs.costFor(item);
+      return cost === null ? null : (
+        <span className="shrink-0 tabular-nums text-og-xs text-og-fg-subtle">
+          {formatMicros(cost, { precise: true })}
+        </span>
+      );
+    },
+    [costs],
+  );
 
   const back = {
     label: "Sessions",
-    onClick: () => void navigate({ to: "/console/sessions", search }),
+    onClick: () => {
+      returnToList(consoleSessionsListKey(organizationId));
+      void navigate({ to: "/console/sessions", search });
+    },
   };
 
   if (failure) {
@@ -131,11 +152,13 @@ export function ConsoleSessionRoute() {
             icon={<LockIcon />}
             title="Session review is off"
             action={
-              <Button variant="outline" asChild>
-                <Link to="/console/settings" search={search}>
-                  Data and privacy
-                </Link>
-              </Button>
+              access !== "full" ? undefined : (
+                <Button variant="outline" asChild>
+                  <Link to="/console/settings" search={search}>
+                    Data and privacy
+                  </Link>
+                </Button>
+              )
             }
           />
         ) : (
@@ -181,8 +204,12 @@ export function ConsoleSessionRoute() {
       <DetailPageBody
         aside={
           <DetailAside>
-            <DetailAsideItem label="Workspace">{session.workspaceName}</DetailAsideItem>
-            <DetailAsideItem label="End user">{endUserLabel(session.endUser)}</DetailAsideItem>
+            <DetailAsideItem label="Workspace">
+              <span className="break-words">{session.workspaceName}</span>
+            </DetailAsideItem>
+            <DetailAsideItem label="End user">
+              <EndUserName endUser={session.endUser} copyable />
+            </DetailAsideItem>
             {model ? (
               <DetailAsideItem label="Model">
                 {current.reasoningEffort ? `${model} · ${current.reasoningEffort}` : model}
@@ -257,6 +284,7 @@ export function ConsoleSessionRoute() {
                   status="idle"
                   autoFollow={false}
                   className="h-full"
+                  renderMessageActions={renderAnswerCost}
                 />
               </div>
             ) : (

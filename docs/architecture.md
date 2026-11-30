@@ -179,7 +179,9 @@ request/reply and machine streams, never commit evidence.
 Connected Machine socket credentials retain their five-minute revocation bound.
 Exact runner leases fence routing and event ingestion; enrollment-token renewal
 updates future dials in place. The native supervisor owns and closes
-each generation's control and bulk socket tasks independently of retained work.
+each generation's control and bulk socket tasks independently of retained work,
+preparing the replacement pair before the broker-reported JWT deadline without
+changing the exact runner lease.
 See [Connected Machines](connected-machines.md#control-transport-recovery).
 
 API replicas share the `opengeni-agent-state-ingestion` Core NATS queue group
@@ -383,7 +385,9 @@ See [run lifecycle](run-lifecycle.md) for the durability and retry boundaries.
 Subscription serving revisions are attempt-scoped; the accepted model and
 frozen connection authority remain the logical turn's contract. Shared-core
 placement, candidate-aware capacity waits and lease-backed switch events use
-the same provider-neutral eligibility rules. The worker's serving hooks live
+the same provider-neutral eligibility rules. A Codex turn fails rather than
+parking when the placement snapshot proves only model entitlement refusals.
+The worker's serving hooks live
 in `apps/worker/src/activities/agent-turn/subscription-serving-capacity.ts`;
 the metadata-only catalog helper also serves control-worker recovery without
 loading provider credentials. Remote-compaction conversion and UI activation
@@ -769,7 +773,8 @@ First-sign-in onboarding and invitation precedence remain a separate one-shot
 path.
 
 Opengeni Console (`/console`, `apps/api/src/routes/console.ts`) gives
-organization owners and admins, never API keys or external users, read-only
+organization owners and admins, and members with a Console role (Viewer or
+Editor, `apps/api/src/routes/console-roles.ts`), never API keys or external users, read-only
 review of sessions in workspaces the product manages
 (`organization_managed_workspaces`): shared sessions and private sessions of
 `external_user:` owners, never an Opengeni account's private chat. The review
@@ -1385,6 +1390,8 @@ provider require boundaries without requiring a full runtime dependency tree.
 ### 4.1 Request and event path
 
 1. `apps/api` establishes perimeter, trace, authentication, workspace/grant.
+   iOS app inference admission checks the signed-in person's current
+   [AI processing consent](product-integration.md#native-app-ai-processing-consent).
 2. Routes call `@opengeni/core`; validated state/events/queue/control/audit/wake
    intent commit in Postgres.
 3. Child spans time creation; fanout/wake start post-commit, detached from
@@ -1767,6 +1774,12 @@ Tool approval and structured human input durably interrupt execution. The worker
 retains exact protocol state without pairing unfinished calls into model history.
 Responses bind the pending request, target turn, execution generation, requester,
 and current authorization.
+Pending secret questions project save destinations separately from the frozen
+question. The database shares the asking turn's vault reach between this
+projection, answer admission, and live-attempt reference resolution.
+Verified external users acting through `asUser()` with `secrets:write` can
+answer into their own vault when that reach permits it; this does not confer
+native sign-in for other cards.
 
 See [Tool approvals](tool-approvals.md) for canonical policy, portable review and durable programmatic continuation.
 
@@ -1838,10 +1851,17 @@ errors or a failure of every catalog entry. See [startup decisions and measureme
 
 Always-visible first-request local tools (closed set): `exec_command`,
 `write_stdin`, `apply_patch`, `view_image`, `skill_read`, `repository_skill_read`,
-`request_human_input`, `list_models` (lists, never switches models),
-[`privacy_facts`](privacy-facts.md) (privacy and data-handling facts), optional
-[`code_search`](code-search.md), and optional provider
-[`web_search`/`web_fetch`](web-search.md). Authorized first-party harness control
+`request_human_input`, optional [`code_search`](code-search.md), and optional
+provider [`web_search`/`web_fetch`](web-search.md). `list_models` (lists, never
+switches models) and [`privacy_facts`](privacy-facts.md) (privacy and
+data-handling facts) follow the session's frozen first-request tools revision
+(`sessions.first_request_tools_revision`, migration 1513): sessions from before
+it keep both in every request; newer sessions find them through tool search by
+exact name whenever the turn has the search router for other tools, and keep
+them in the request when it does not, so they never bring the router on their
+own. From revision 2, `tool_result_read` (the reader of tool results too large
+to show whole) is in every request instead of behind search; earlier sessions
+keep it deferred. Authorized first-party harness control
 tools (`opengeni__goal_*` lifecycle, `opengeni__command_read`/`command_wait`,
 `opengeni__wait_for_input`) are also always visible; the `opengeni` server then
 joins the first-request barrier. Other non-MCP functions/non-eager MCP schemas require search.
@@ -1889,6 +1909,11 @@ Knowledge, artifacts, notifications and any new first-party tool) never resolve
 them: they store or forward reference text, and the receiving work resolves it
 at its own execution boundary. Only a short, justified list of first-party
 tools receives values (`packages/runtime/src/secret-argument-resolution.ts`).
+A shared service connection (a workspace API-key connection whose stored
+headers are references) resolves in the connection resolver for each request,
+as the `service_connection` vault principal with the workspace's own reach
+(`packages/core/src/domain/vaults/service-connection-credentials.ts`; see
+[`secrets.md`](secrets.md#shared-service-connections)).
 Opt-in credential profiles (workspace, plus session additions children inherit)
 name variables whose references the attempt's resolver turns into values for
 each command's own environment at the same boundary
@@ -2003,6 +2028,14 @@ Canonical: [`knowledge.md`](knowledge.md),
 [`image-generation.md`](image-generation.md),
 [`artifact-engine.md`](artifact-engine.md), and
 [`artifact-collaboration.md`](artifact-collaboration.md).
+
+The sidebar's links and groups are one `sidebar_layouts` row per workspace
+default plus one per person's overlay (hide, add, order), merged and
+access-filtered by `packages/core/src/application/sidebar-layout.ts` from the
+pure model in `packages/contracts/src/sidebar-layout.ts`. Apps opened from it
+render as pages (`apps/$appId/$`) kept open by `AppPages` in
+`packages/react/src/app/routes/app-page.tsx`. Canonical:
+[`sidebar-layout.md`](sidebar-layout.md).
 
 ### 5.7 Usage, limits, and billing
 
@@ -2174,10 +2207,12 @@ The standalone `apps/api` entrypoint installs a one-shot fatal process
 boundary before configuration or dependency startup. Startup failures,
 unhandled promise rejections, and uncaught exceptions emit only reviewed
 structural diagnostics plus an opaque correlation id, drain accepted OTLP
-exports for a bounded interval, and then exit nonzero. Exception messages,
-stacks, enumerable fields, and arbitrary rejection values never cross the
-public telemetry boundary. Embedded API composition does not install process
-handlers because its host owns process lifecycle. One class is survivable once
+exports for a bounded interval, and then exit nonzero. The fatal log also
+includes a reviewed cause class and code and up to three reviewed source
+locations without requiring an exporter. Exception messages, raw stacks,
+arbitrary fields and rejection values never cross the public telemetry boundary.
+Embedded API composition does not install process handlers because its host
+owns process lifecycle. One class is survivable once
 the API is serving: an unhandled rejection that only reports a lost database
 connection (`isDatabaseConnectionLoss` in `packages/db/src/persistence-errors.ts`:
 SQLSTATE 57P01-57P03/08xxx, exact node-postgres socket-loss sentences, and
@@ -2218,6 +2253,7 @@ behind a generic 500, so its session lookups run through
 | `packages/vaults-bitwarden` | `@opengeni/vaults-bitwarden` | Bitwarden and Vaultwarden vault provider over the server's client API with the account's personal API key; decrypts locally, keeps no values, loaded only by dynamic import from the API and worker |
 | `packages/codemode` | `@opengeni/codemode` | Attempt-frozen programmatic tool catalog and execution client |
 | `packages/ogtool` | `@opengeni/ogtool` | CLI over the Codemode catalog and journal |
+| `packages/cli` | `opengeni` | `opengeni` command-line interface: `agents deploy` (YAML agent files to an organization, through `PUT .../agents/by-key/:key/apply`) and `agents export`; ships the agent file JSON Schema (`schemas/agent.schema.json`, generated from `OrgAgentFile`) |
 | `packages/codex` | `@opengeni/codex` | Codex subscription authentication, transport, and provider normalization |
 | `packages/xai-subscription` | `@opengeni/xai-subscription` | SuperGrok/xAI subscription authentication and transport |
 | `packages/subscriptions` | `@opengeni/subscriptions` | Pure provider-neutral subscription policy: settings, eligibility, placement, failover order, quota model, adapter types |
@@ -2396,7 +2432,19 @@ colliding paths get identity-suffixed paths, and invalid definitions are
 skipped, each with a structured `tool_catalog_degraded` warning. Runtime MCP
 listing also collapses repeated tool names per server.
 Event metadata preserves identity and approvals. Local tools use the
-final combined attempt environment.
+final combined attempt environment. Agent Codemode paths are
+`[namespace, tool]` with the same readable server namespace as model wire names
+([MCP surfaces](mcp-surfaces.md#tool-names-the-name-to-call-and-the-name-to-ask-by));
+the workspace gateway behind Sites keeps `[serverId, tool]`. Codemode clients
+resolve reference names with `resolveCatalogTool` (`@opengeni/codemode`), and
+the native client mirrors it. A definition's in-process `discloses` hook names
+tools a model call makes available (a Skill's `tools:`); the lazy transport
+freezes them on the call like an entry tool's companions.
+A renamed first-party tool keeps its former name as a hidden alias that every
+name resolver accepts and no listing shows (the `site_*` tools are now
+`app_*`); see [MCP surfaces](mcp-surfaces.md#tool-names-the-name-to-call-and-the-name-to-ask-by).
+User-facing copy calls Sites "apps" and integrations "connected tools"; code
+identifiers, routes, tables and SDK names keep `site`.
 
 First-party contract projection, opacity checks, omission preservation:
 `apps/api/src/mcp/contract-input.ts`. Union diagnostics:
@@ -2605,6 +2653,11 @@ not a new agent tool result. Workspace import still verifies size and SHA-256,
 replays an already-matching destination, and only replaces a differing file on
 the first authorized dispatch. Its command wait is 20 minutes (curl transfer
 timeout: 15 minutes), separate from the controller's one-minute default request.
+
+Managed Chromium serializes viewport actions with other actions on the same
+tab. A viewer can opt into fitting its panel; this cannot replace a tab's
+explicit viewport, and only viewer-fitted sizes carry to new tabs. The console
+only scales its frames and does not request a fit.
 
 `packages/browserd/src/page-protection.ts` owns the shared protected-field
 policy for DOM reads, editable-value confirmation and accessibility reads.
@@ -2855,6 +2908,12 @@ separately from Documents/editable artifacts. Agents publish signed-upload IDs,
 without hashes/sizes. Source JSON allows 64 MiB; HTML follows storage limits.
 Retrieval yields download URLs; the opaque-origin srcDoc viewer/bridge also
 serves session docks, filtered before pagination by version `sourceSessionId`.
+A version may also carry the files of a split build (`asset_manifest`:
+content-addressed objects per workspace plus a random per-version token); its
+HTML gets a `<base href>` for that version's folder, served immutable by the
+gateway (`/_og/a/...`) and, for the console frame, by the API
+(`/v1/app-assets/...`), with the token as the capability since app frames send
+no credentials ([published-sites.md](published-sites.md#multi-file-apps)).
 
 Site Data gives each published Site persistent JSON collections and files
 (Postgres `site_data_*` tables behind the backend-neutral `SiteDataStore`,
@@ -2862,13 +2921,45 @@ bytes in object storage). Data belongs to the Site, not a version; collection
 access modes are enforced only in the API, Site frames reach it through the
 existing Site HTTP channel with host-pinned `current` routes only and always
 with viewer reach, and managers see it in the Site page's Data tab. See [`site-data.md`](site-data.md).
+App data changes (records added, changed or removed; Site SQL writes) are
+`app.*` facts in `workspace_activity_events`, written only while a "This
+workspace" source or a workspace webhook listens, so automations and webhooks
+react to them with the usual chain limit (`packages/db/src/app-activity-events.ts`).
+
+App data syncs fill Site Data from a connected tool without a model run. A
+sync is a scheduled task with action `app_sync`: the worker's dispatch records
+the run and queues it (`app_sync_queue`), and an executor loop in every API
+replica calls the tool through the workspace tool gateway as the owner or each
+opted-in person and writes through the Site Data write path (or the Site SQL
+service for a table target). Claims carry a lease token that every renewal and
+settle checks; `app_sync_keys` records the keys a sync wrote for
+`removeMissing`. Apps ask the platform host to confirm personal opt-ins
+(bridge `syncs.optIn`). See [`app-sync.md`](app-sync.md).
+
+App webhooks let other services post JSON into one shared collection of an
+app (`app_webhooks`, public `POST /v1/webhooks/apps/:workspaceId/:webhookId`,
+bearer secret or HMAC signature), written through the Site Data write path as
+`webhook:<id>` while the person who saved it still manages the app, so the
+normal change events fire. `site.notify` (inbox notifications from an app
+page) is routed but not enabled yet: its trigger calls an owner definer that
+writes chat-less inbox items and native push once a follow-up migration grants
+the runtime EXECUTE on it. See
+[`app-webhooks.md`](app-webhooks.md).
 
 Site SQL is the optional per-Site database next to it: one SQLite-backed
-Durable Object per Site in the Sites gateway Worker, reached only by the API
+Durable Object per Site in the Sites gateway Worker, stored in Cloudflare's EU
+jurisdiction (older databases move there on first use), reached only by the API
 through a signed internal gateway route. Postgres keeps the definitions
 (settings, migrations and named queries) so the database can be rebuilt; Site
 pages run only named queries with `:viewer` bound by the API. See
 [`site-data.md`](site-data.md#site-sql-optional-cloudflare-storage).
+
+App packages export an app's current version and data definitions (no data
+unless the author includes demo data) as one file and install it into another
+workspace as a new app, or upgrade an existing app in place (a dry-run plan,
+then only what is new; destructive changes need explicit confirmation). Files
+`app_export` stores for agents are recorded in `app_package_exports` and an
+API pump deletes them after 24 hours. See [`app-packages.md`](app-packages.md).
 
 Workspace/session discovery shares `/artifact-catalog` across Sites, editable
 artifacts, generated images, and published files, preserving existing content
@@ -2983,7 +3074,10 @@ not change accepted delivery. The lazy embedded voice entry reuses
 `SessionRealtimeControl` and its catalog rather than owning another call flow.
 
 `OpenGeniChat` uses the reusable `useNewConversation`/`NewConversationView`
-pair (`NewConversation` is the standalone assembled component). The stock
+pair (`NewConversation` is the standalone assembled component), keeping the
+controller above its view switch: from Send until creation settles it renders
+the conversation with a `null` id and the controller's `pendingPrompt`, and the
+same mounted conversation continues with the created id. The stock
 controller owns a click's immutable request/idempotency key, uncertain retry,
 scope fences, and unsent draft/file/policy handoff. `initialDraft` on the native
 composer seeds local content without inventing its server revision. Host
@@ -3049,6 +3143,13 @@ checks desktop/mobile chunks.
 
 Products use server-side SDK proxies/optional React surfaces; in-process
 embedding preserves boundaries.
+
+For human browser and computer viewers the product's session proxy authenticates
+the user as usual. Only attachment POSTs may carry its asserted, deployment-allowed
+viewer origin. The browser opens the returned, scoped frame transport directly;
+human actions still use the authenticated session proxy. This does not add an
+origin to API CORS or change console attachments. See
+[`product-integration.md`](product-integration.md#live-browser-and-computer-viewers).
 
 `.agents/skills/opengeni-client` guides implementation only. Product backends
 select end-user runtime Skills independently; never attach implementation guidance. See
@@ -3381,8 +3482,10 @@ Topics: [`README.md`](README.md).
 | Event-triggered automations | `packages/core/src/domain/event-triggers/` | [`automations-and-events.md`](design/automations-and-events.md) |
 | Child sessions or depth policy | `packages/core/src/domain/sessions.ts`, `packages/core/src/session-authorization.ts` | [`nested-agent-depth.md`](nested-agent-depth.md) |
 | Bots: chat description, avatar and bot templates | `packages/contracts/src/bots.ts`, `apps/api/src/mcp/session-profile-tools.ts`, `apps/api/src/routes/bot-templates.ts`, `packages/core/src/domain/bot-templates.ts`, `packages/db/src/agents.ts` (bot templates are agents) | [`bots.md`](bots.md) |
-| Agents (Slack agents and bot templates merged; expand/contract) | `packages/db/src/agents-schema.ts`, `packages/db/src/agents.ts`, `packages/db/drizzle/1243_agents.sql`, `packages/db/drizzle/1244_session_agents.sql`, `packages/db/drizzle/1380_agent_slack_install_workspace.sql` (contract) | [`agents.md`](agents.md) |
+| Agents (Slack agents and bot templates merged; expand/contract, legacy drop) | `packages/db/src/agents-schema.ts`, `packages/db/src/agents.ts`, `packages/db/drizzle/1243_agents.sql`, `packages/db/drizzle/1244_session_agents.sql`, `packages/db/drizzle/1380_agent_slack_install_workspace.sql` (contract), `packages/db/drizzle/1445_slack_agents_drop.sql` (legacy drop) | [`agents.md`](agents.md) |
 | Agents in the app: Agents page, agent page and form, composer agent chip, chat header chip, Slack availability | `packages/react/src/app/components/agents/`, `packages/react/src/app/lib/agents.tsx`, `packages/react/src/app/lib/composer-agent.tsx`, `packages/react/src/app/lib/session-agent.ts`, `apps/web/src/routes/agents.tsx`, `apps/web/src/components/agents/` | [`agents.md`](agents.md) |
+| Console agents (organization agents): data layer, management API, tool servers and end users' tool logins | `packages/contracts/src/organization-agents.ts`, `packages/db/src/organization-agents.ts`, `packages/db/drizzle/1505_organization_agents.sql`, `packages/core/src/domain/org-tool-servers.ts`, `apps/api/src/routes/organization-agents.ts` | [`agents.md`](agents.md#console-agents) |
+| Console agents at runtime: create, worker chats, claim gate, tool logins, publish moves | `packages/core/src/domain/org-agents.ts`, `packages/core/src/domain/org-agent-moves.ts`, `packages/db/src/organization-agent-runtime.ts`, `apps/worker/src/activities/agent-turn/org-agent-tool-logins.ts`, `apps/worker/src/activities/org-agent-publish-move.ts` | [`run-lifecycle.md`](run-lifecycle.md#organization-agents) |
 | Automatic or human session titles | `packages/contracts/src/session-titles.ts`, `apps/api/src/mcp/server.ts`, `packages/core/src/domain/sessions.ts`, `apps/worker/src/activities/agent-turn/session-title.ts`, `packages/db/src/` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Realtime browser conversation | `packages/sdk/src/realtime.ts`, `packages/react/src/realtime/`, `apps/api/src/session-realtime-context.ts` | [`run-lifecycle.md`](run-lifecycle.md), package READMEs |
 | Conversation target context / cross-session receipt reads | `packages/contracts/src/session-target.ts`, `packages/db/src/session-target.ts`, `apps/api/src/mcp/server.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md); non-authoritative context, existing Send/Steer delivery |
@@ -3403,6 +3506,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Advisory work discovery or durable work claims | `packages/contracts/src/work-claims.ts`, `packages/db/src/work-claims.ts`, `packages/db/src/index.ts`, `apps/api/src/` | [`work-discovery.md`](work-discovery.md), [`agent-session-authority.md`](agent-session-authority.md) |
 | Schema, repository, RLS, or migration | `packages/db/src/`, `packages/db/drizzle/` | [`force-rls-migration-backfills.md`](force-rls-migration-backfills.md) |
 | Organization, personal resources, or private sessions | `packages/db/src/`, `packages/core/src/access/` | [`organization-tenancy.md`](organization-tenancy.md) |
+| Human account deletion | `apps/api/src/routes/account-deletion.ts`, `apps/worker/src/workflows/account-deletion.ts`, `packages/db/src/account-deletion.ts` | [`account-deletion.md`](account-deletion.md) |
 | Opengeni Console review, managed workspaces, review level or audit log | `packages/contracts/src/console.ts`, `packages/db/src/console.ts`, `apps/api/src/routes/console.ts`, the web app's `/console` routes | [`opengeni-console.md`](opengeni-console.md) |
 | Organization API-key policies, presets, or shared-workspace scope | `packages/contracts/src/organization-access.ts`, `packages/core/src/access/`, `apps/api/src/routes/api-keys.ts` | [`product-integration.md`](product-integration.md#explicit-organization-key-policies) |
 | Organization recovery custody or workspace ownership | `packages/contracts/src/organization-recovery.ts`, `packages/db/src/organization-recovery.ts`, `apps/api/src/routes/organization-recovery.ts` | [`organization-recovery.md`](organization-recovery.md), [`organization-tenancy.md`](organization-tenancy.md) |
@@ -3438,7 +3542,11 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Knowledge retrieval, source preparation, or review | `packages/db/src/knowledge-entries.ts`, `packages/core/src/domain/knowledge*.ts`, `apps/api/src/routes/knowledge.ts` | [`knowledge.md`](knowledge.md), [`scoped-knowledge.md`](scoped-knowledge.md) |
 | Knowledge, Skills, instructions, organization identity, or Agent learning | `packages/db/src/`, `packages/runtime/src/workspace-governance.ts`, `packages/runtime/src/agent-instructions/` | [`workspace-state.md`](workspace-state.md) and the linked authority doc |
 | Editable artifacts | `packages/artifact-tool/`, `packages/core/src/domain/editable-artifacts/` | [`artifact-engine.md`](artifact-engine.md), [`artifact-collaboration.md`](artifact-collaboration.md) |
-| Site Data (Site collections, files, access modes, quotas) | `packages/db/src/site-data.ts`, `packages/db/src/site-data-policy.ts`, `apps/api/src/site-data/`, `apps/api/src/routes/site-data.ts`, `apps/api/src/mcp/site-data-tools.ts`, `packages/sdk/src/site-data.ts` | [`site-data.md`](site-data.md) |
+| App webhooks and app notifications (`site.notify`) | `packages/contracts/src/app-webhook.ts`, `packages/db/src/app-webhooks.ts`, `apps/api/src/app-webhooks/service.ts`, `apps/api/src/app-notify/service.ts`, `apps/api/src/routes/app-webhooks.ts`, `apps/api/src/mcp/app-webhook-tools.ts` | [`app-webhooks.md`](app-webhooks.md) |
+| App server code (`site.server.fetch`, Dynamic Workers) | `packages/contracts/src/app-server.ts`, `packages/db/src/app-server.ts`, `apps/api/src/app-server/`, `apps/api/src/routes/app-server.ts`, `apps/api/src/mcp/app-server-tools.ts`, `apps/site-gateway/src/app-server.ts`, `packages/sdk/src/site-server.ts` | [`app-server-code.md`](app-server-code.md) |
+| App data sync (no-model refresh of Site Data from a connected tool) | `packages/contracts/src/app-sync.ts`, `packages/db/src/app-sync.ts`, `apps/api/src/app-sync/service.ts`, `apps/api/src/routes/app-sync.ts`, `apps/api/src/mcp/app-sync-tools.ts`, `apps/worker/src/activities/scheduled-tasks.ts`, `packages/react/src/app/lib/app-sync-opt-in.tsx` | [`app-sync.md`](app-sync.md) |
+| Site Data (Site collections, files, access modes, quotas, App change events) | `packages/db/src/site-data.ts`, `packages/db/src/site-data-policy.ts`, `packages/db/src/app-activity-events.ts`, `apps/api/src/site-data/`, `apps/api/src/routes/site-data.ts`, `apps/api/src/mcp/site-data-tools.ts`, `packages/sdk/src/site-data.ts` | [`site-data.md`](site-data.md) |
+| App packages (export, install, upgrade with Skills and automations, updates and going back, the Apps page, export file cleanup, syncs hook) | `packages/contracts/src/app-package.ts`, `apps/api/src/app-packages/`, `apps/api/src/routes/app-packages.ts`, `apps/api/src/mcp/app-package-tools.ts`, `packages/react/src/app/routes/apps.tsx` | [`app-packages.md`](app-packages.md) |
 | Generated images or media | `apps/worker/src/activities/generated-images.ts`, `packages/contracts/src/image-generation.ts` | [`image-generation.md`](image-generation.md) |
 | Composer voice input and dictation | `packages/contracts/src/recordings.ts`, `apps/api/src/routes/recordings.ts`, `packages/react/src/hooks/use-voice-input.ts` | [`transcription.md`](transcription.md) |
 | Stateless model calls (chat and typed decisions) or session titles | `apps/api/src/model-calls/`, `apps/api/src/routes/chat-completions.ts`, `apps/api/src/routes/decisions.ts`, `packages/runtime/src/single-model-call.ts`, `packages/runtime/src/configured-decision-model.ts` | [`chat-completions.md`](chat-completions.md), [`model-inference.md`](model-inference.md) |
@@ -3607,6 +3715,12 @@ generation checks. SQL scheduled-run admission and live claim lock the selected
 installation before its sharing row and validate the frozen sharing generation
 and target workspace; neither requires installing another bot locally. Personal Slack Add and Reconnect use distinct creation and
 exact-identity replacement semantics. See [Slack](slack-bot.md).
+A verified Slack event callback is recorded into the Slack event source of the
+bot's home workspace and of every workspace the live share covers
+(`packages/core/src/domain/event-triggers/slack-source.ts`, migrations 1538
+and 1552, one indexed lookup per callback once 1552's definer is granted);
+the shared workspaces' deliveries are written after Slack is acknowledged;
+see [Slack events for automations](slack-bot.md#slack-events-for-automations).
 
 Workspace `defaultExecutionTarget` selects the placement of new root chats.
 Explicit session placement and child inheritance take precedence. Schedules

@@ -19,6 +19,7 @@ import {
   automationCadence,
   automationDraftFromTemplate,
   automationTemplatesFor,
+  automationTemplatesWithoutAgent,
   automationTemplateWhenWords,
   builtinAutomationTemplates,
   automationCadenceIssue,
@@ -291,23 +292,79 @@ export function newScheduleDraft(defaults: DraftDefaults, timeZone?: string): Sc
   };
 }
 
+const WEEKDAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"] as const;
+
+/**
+ * The simplified interface's built-in templates, in place of the shared ones:
+ * the work of a small business on the apps it connects (mail, calendar,
+ * files, Slack) rather than repositories, pull requests and cloud spend. They
+ * run on a schedule only, so every deployment can offer them, and like every
+ * template they fill the ordinary form and nothing is sent without asking.
+ */
+export const SIMPLIFIED_INTERFACE_AUTOMATION_TEMPLATES: readonly AutomationTemplate[] = [
+  {
+    id: "day-brief",
+    name: "Morning brief",
+    description: "Today's meetings and the emails that need you, before you start.",
+    instructions:
+      "Look at my calendar for today and my inbox since yesterday morning. Write a short brief: each meeting with who it is with and what I should prepare, then the emails that still need a reply or a decision from me, most urgent first, with a link to each. Don't reply to or change anything.",
+    schedule: { type: "calendar", hour: 7, minute: 30, daysOfWeek: [...WEEKDAYS] },
+    triggers: [],
+  },
+  {
+    id: "client-update",
+    name: "Weekly client update",
+    description: "A drafted update for each client, ready for you to send.",
+    instructions:
+      "For each client I emailed or met last week, go through those emails, meetings and shared files and draft a short update for them: what we did, what comes next, and anything we need from them. Save each one as a draft reply in my email so I can check it. Don't send anything.",
+    schedule: { type: "calendar", hour: 8, minute: 0, daysOfWeek: ["MONDAY"] },
+    triggers: [],
+  },
+  {
+    id: "friday-report",
+    name: "Friday report",
+    description: "What got done this week, what is still open, and next week.",
+    instructions:
+      "Look through my email, calendar, Slack and shared files from this week. Write a one-page report: what got done, what is still open and who it is waiting on, and what is coming up next week. Link to the emails and files it mentions.",
+    schedule: { type: "calendar", hour: 15, minute: 0, daysOfWeek: ["FRIDAY"] },
+    triggers: [],
+  },
+];
+
 /**
  * The built-in templates this deployment can offer: the ones on events only
  * where events run. They are the shared ones from @opengeni/react, so these
- * pages and the embeddable panel offer the same.
+ * pages and the embeddable panel offer the same; the simplified interface
+ * offers its own (`SIMPLIFIED_INTERFACE_AUTOMATION_TEMPLATES`).
  */
-export function scheduleTemplates(eventTriggers: boolean): AutomationTemplate[] {
-  return automationTemplatesFor(builtinAutomationTemplates(t), {
-    eventTriggers,
-    workspaceEvents: true,
-  });
+export function scheduleTemplates(
+  eventTriggers: boolean,
+  simplified = false,
+): AutomationTemplate[] {
+  // A template a ready-made agent already does is offered once, under Agents.
+  return automationTemplatesWithoutAgent(allScheduleTemplates(eventTriggers, simplified));
 }
 
+function allScheduleTemplates(eventTriggers: boolean, simplified = false): AutomationTemplate[] {
+  return automationTemplatesFor(
+    simplified ? SIMPLIFIED_INTERFACE_AUTOMATION_TEMPLATES : builtinAutomationTemplates(t),
+    { eventTriggers, workspaceEvents: true },
+  );
+}
+
+/**
+ * The built-in template a `?template=` link names. Either interface's
+ * templates open in both, so a shared link never lands on a blank form.
+ */
 export function templateById(
   id: string | undefined,
   eventTriggers = true,
 ): AutomationTemplate | undefined {
-  return scheduleTemplates(eventTriggers).find((template) => template.id === id);
+  // Links to a template a ready-made agent does (a card, an old bookmark) still open.
+  return [
+    ...allScheduleTemplates(eventTriggers),
+    ...allScheduleTemplates(eventTriggers, true),
+  ].find((template) => template.id === id);
 }
 
 /**
@@ -455,6 +512,25 @@ export function createRequestFromDraft(
   const schedule: ScheduledTaskScheduleSpec = draft.cadence
     ? specFromCadence(draft.cadence, options.now)
     : { type: "manual" };
+  // An agent's automation names its agent; the chat must be the agent's.
+  if (draft.runMode === "existing_session" && draft.agentId)
+    return {
+      name: scheduleName(draft),
+      schedule,
+      runMode: "existing_session",
+      targetSessionId: draft.targetSessionId,
+      ...(draft.visibility === "private" ? { visibility: "private" as const } : {}),
+      overlapPolicy: overlapPolicyForCreate(draft),
+      metadata: taskMetadataFromFormState(draft),
+      agentConfig: {
+        agentId: draft.agentId,
+        prompt: draft.prompt.trim(),
+        resources: [],
+        tools: [],
+        metadata: {},
+      },
+      ...eventsForCreate(draft),
+    };
   if (draft.runMode === "existing_session")
     return {
       name: scheduleName(draft),
@@ -522,14 +598,18 @@ export function updateRequestFromDraft(
       pinnedAccountsRequired: _pinsRequired,
       slackBotConnectionId: _bot,
       slackBotChannelId: _channel,
+      agentId: _agent,
       ...retained
     } = {
       pinnedAccounts: undefined,
       pinnedAccountsRequired: undefined,
+      agentId: undefined,
       ...task.agentConfig,
     };
     return {
       ...retained,
+      // A change of agent travels with the config; the server checks it.
+      ...(form.agentId ? { agentId: form.agentId } : {}),
       prompt: form.prompt,
       resources: form.resources,
       ...(form.slackBotConnectionId ? { slackBotConnectionId: form.slackBotConnectionId } : {}),
@@ -541,6 +621,7 @@ export function updateRequestFromDraft(
   const oldConfig = editableConfig(initial);
   const nextConfig = editableConfig(draft);
   const onlyPromptChanged = same({ ...oldConfig, prompt: nextConfig.prompt }, nextConfig);
+  const agentChanged = (initial.agentId ?? null) !== (draft.agentId ?? null);
   const oldMetadata = taskMetadataFromFormState(initial, task);
   const nextMetadata = taskMetadataFromFormState(draft, task);
   return {
@@ -588,6 +669,10 @@ export function updateRequestFromDraft(
       : same(oldConfig, nextConfig)
         ? {}
         : { agentConfig: nextConfig }),
+    // An existing chat keeps its config; only its agent changes (the chat must be the agent's).
+    ...(draft.runMode === "existing_session" && agentChanged
+      ? { agentConfigPatch: { agentId: draft.agentId ?? null } }
+      : {}),
     ...(inheritsChatSettings || initial.rigId === draft.rigId ? {} : { rigId: draft.rigId }),
     ...(inheritsChatSettings ||
     same(narrowedVaultPolicy(initial.vaultPolicy), narrowedVaultPolicy(draft.vaultPolicy))

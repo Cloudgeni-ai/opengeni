@@ -734,7 +734,15 @@ describe("Claude full-history Messages adapter", () => {
       "system",
       "assistant",
     ]);
-    expect(messages[1]!.content[0]).toMatchObject({ type: "tool_use", id: "a" });
+    // The reply ends with its tool call; the searches' four records move before it.
+    expect(messages[1]!.content.map((block) => block.type)).toEqual([
+      "text",
+      "text",
+      "text",
+      "text",
+      "tool_use",
+    ]);
+    expect(messages[1]!.content.at(-1)).toMatchObject({ type: "tool_use", id: "a" });
     expect(messages[2]!.content).toEqual([
       { type: "tool_result", tool_use_id: "a", content: [{ type: "text", text: "listed" }] },
     ]);
@@ -1041,9 +1049,42 @@ test.each([
     (async () => new Response(detail, { status: 403 })) as typeof fetch,
   );
   const error = await model.getResponse(request()).catch((e) => e);
-  expect(error).toMatchObject({ status: 403, code: "anthropic_permission_denied" });
+  expect(error).toMatchObject({
+    status: 403,
+    code: "anthropic_permission_denied",
+    subscriptionHttpPermissionRefusal: false,
+  });
   expect(error.message).toContain("permissions");
   expect(error.message).not.toContain("synthetic-private-value");
+});
+
+test("subscription stream and non-generic HTTP failures don't prove an account refusal", async () => {
+  const subscription = {
+    ...provider,
+    anthropic: {
+      auth: "oauth" as const,
+      identity: { accountUuid: "10000000-0000-4000-8000-000000000001", deviceId: "d".repeat(64) },
+      cacheTtl: "5m" as const,
+      maxOutputTokens: 32_000,
+      streamIdleTimeoutMs: 600_000,
+    },
+  };
+  const model = new AnthropicMessagesModel(subscription, "claude-test", (async () =>
+    stream([{ type: "error", error: { type: "permission_error" } }])) as typeof fetch);
+  await expect(collect(model)).rejects.toMatchObject({
+    status: 403,
+    code: "anthropic_permission_denied",
+    subscriptionHttpPermissionRefusal: false,
+  });
+  const denied = new AnthropicMessagesModel(
+    subscription,
+    "claude-test",
+    (async () => new Response("Non-Anthropic 403", { status: 403 })) as typeof fetch,
+  );
+  await expect(denied.getResponse(request())).rejects.toMatchObject({
+    code: "anthropic_permission_denied",
+    subscriptionHttpPermissionRefusal: false,
+  });
 });
 
 test("SSE permission errors preserve the model suspension", async () => {

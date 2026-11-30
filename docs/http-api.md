@@ -27,6 +27,8 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
 - `GET /v1/access/me`
 - `POST /v1/workspaces/:workspaceId/decisions` (stateless typed judgments;
   see [`model-inference.md`](model-inference.md))
+- `POST /v1/workspaces/:workspaceId/embeddings` (stateless OpenAI-compatible
+  embeddings on an organization embedding model; see [`embeddings.md`](embeddings.md))
 - `GET /v1/organization-memberships` (managed-human self membership and personal-workspace identity)
 - `POST /v1/organizations/additional` (managed-human creation of another isolated organization with its first shared workspace)
 - bounded/keyset `GET /v1/organization-invitations` and exact subject-bound
@@ -35,23 +37,51 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
   creation, plus explicit invitation revoke
 - `GET /v1/organizations/:id/members` and revision-fenced member lifecycle `PATCH`
 - `GET|PATCH /v1/organizations/:id/retention-policy`
-- `/v1/organizations/:id/console/*` for organization owners and admins:
+- `/v1/organizations/:id/console/*` for organization owners and admins, and
+  members by Console role (`GET access`, `GET|PUT member-roles`):
   summary, workspaces (managed by product or team), reviewable sessions with
   audited transcript reads, review level settings, audit log and API key
   usage; never available to API keys (see [`opengeni-console.md`](opengeni-console.md)).
   On a Console host, auth emails, invitation links, Google and GitHub sign-in
   returns and Stripe returns use the request's allowed host
   (`OPENGENI_BETTER_AUTH_ALLOWED_HOSTS`)
+- `GET /v1/console-sign-in/start`, `POST /v1/console-sign-in/authorize` and
+  `GET /v1/console-sign-in/callback`: Console's sign-in handoff from the app
+  host (browser-only; see [`opengeni-console.md`](opengeni-console.md#signing-in))
 - `GET|POST /v1/organizations/:id/personal-api-keys` and
   `DELETE /v1/organizations/:id/personal-api-keys/:apiKeyId` (keys that act as
   the person who created them; see [`credentials.md`](credentials.md))
+- `/v1/organizations/:id/agents/*` for Console agents (organization agents),
+  for organization keys holding `agents:read` / `agents:manage` and the
+  organization's owners and admins: agents and their versions (`GET|POST`,
+  `GET|PATCH /:agentId`, `PUT /:agentId/draft`, `GET /:agentId/versions[/:version]`,
+  `POST /:agentId/publish`, `GET /:agentId/publish-operations`,
+  `GET /:agentId/movable-chats` (`agents:manage`), `POST /:agentId/archive`, owner-only
+  `POST /:agentId/management`), code deploys (`GET /by-key/:key`,
+  `PUT /by-key/:key/apply`), tool servers (`/tool-servers[/:key[/tools]]`),
+  chats and usage per agent (`GET /:agentId/sessions|usage`, also
+  `sessions:read`), the Console test workspace (`POST /test-workspace`) and
+  test chats (`POST /:agentId/test-chats`, `idempotencyKey` to start once;
+  the tester's own chat through `GET /:agentId/test-chats/:sessionId[/events]`
+  and `POST /:agentId/test-chats/:sessionId/messages|approvals/:approvalId|control`).
+  Tool server writes and
+  publishing with `moveRunningChats` need a key for all workspaces. See
+  [`agents.md` § Console agents](agents.md#console-agents)
+- `PUT|GET|DELETE /v1/workspaces/:workspaceId/end-users/:externalUserId/tool-credentials/:toolServerKey`
+  (an end user's stored login for an organization tool server; `PUT`/`DELETE`
+  need `tool_credentials:write`, `GET` returns metadata only and needs
+  `agents:read`) and `GET /v1/workspaces/:workspaceId/organization-agents`
+  (published organization agents chats in the workspace can name)
 - `GET /v1/workspaces`
 - `POST /v1/workspaces`
 - `POST /v1/workspaces/:workspaceId/sessions`
 - `GET /v1/workspaces/:workspaceId/sessions/:sessionId`
+- `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/model-settings`
 - `GET /v1/workspaces/:workspaceId/sessions/:sessionId/events`
 - `GET /v1/workspaces/:workspaceId/sessions/:sessionId/events/stream` (SSE; backfills from Postgres by event sequence)
 - `POST /v1/workspaces/:workspaceId/sessions/:sessionId/events`
+- `GET /v1/workspaces/:workspaceId/sessions/:sessionId/links` (`?fresh=true` skips the status cache), `POST .../links` and `DELETE .../links/:linkId`: the chat's Linked items with live status ([session-status-and-links.md](session-status-and-links.md))
+- `GET /v1/workspaces/:workspaceId/sessions/:sessionId/links/:linkId/pull-request` (`?fresh=true`): a linked pull request's header, files, discussion, commits and checks for the PR tab
 
 `GET /v1/workspaces/:workspaceId/sessions?view=page&sessionIds=<id>,<id>`
 selects up to 200 known sessions (SDK: `listSessionSummaryPage(workspaceId,
@@ -63,6 +93,45 @@ including `search`, still apply, and the response carries
 last queued turn, else the executing turn, else the most recently finished one.
 Hosts that keep their own record of a chat read its title and state this way
 instead of copying events.
+
+### Changing a session's model settings
+
+`PUT /v1/workspaces/:workspaceId/sessions/:sessionId/model-settings` requires
+`sessions:control` and ordinary access to the target session. A workspace API
+key with that permission can update sessions it can access in its own workspace.
+Agent attempts keep using the existing `session_set_model` tool; their attempt
+credentials are not accepted on this endpoint.
+Pass all three desired settings and a UUID `idempotencyKey`. For example:
+
+```json
+{
+  "model": "gpt-5.6-sol",
+  "reasoningEffort": "high",
+  "latencyMode": "standard",
+  "expected": { "model": "gpt-5.6-terra", "latencyMode": "ultrafast" },
+  "idempotencyKey": "2348d108-9bc0-436d-8428-74e8f23e2b57"
+}
+```
+
+- **200:** Returns `sessionId`, the applied `model`, `reasoningEffort`,
+  `latencyMode`, `effectiveFrom: "future_turns"`, and
+  `releasedCapacityWaitTurnId` (a turn ID or `null`). An exact retry with the
+  same key returns the original result, even if defaults or policy changed later.
+- **400:** Invalid input, a model disallowed by policy, or a model that cannot
+  run with the requested reasoning effort or latency mode. The server does
+  not substitute a different setting.
+- **409:** If any field supplied in `expected` differs from the current
+  session defaults (as exposed by `GET`), nothing changes and
+  `error.details.current` contains all three current settings. Omitting
+  `expected` is an unconditional update. Using an applied key with different
+  input returns `idempotency_conflict`.
+
+No message is sent and idle or paused sessions are not resumed. Newly
+admitted turns, including scheduled and automated turns that continue the
+session, inherit the new defaults unless they specify an override. A running
+turn and already accepted queued turns keep their execution settings. As with
+the existing model switch, an eligible turn waiting on subscription capacity
+can continue on the new model; its ID is returned if it was moved.
 
 `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/retention` with
 `{ "keepLive": true | false }` exempts a session from the idle-session archive

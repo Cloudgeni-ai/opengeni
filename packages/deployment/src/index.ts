@@ -83,6 +83,12 @@ export const SANDBOX_REQUIRED_ENV: Record<SandboxBackend, SandboxEnvBackendSpec>
       "OPENGENI_MODAL_IDLE_TIMEOUT_SECONDS",
       "OPENGENI_MODAL_SANDBOX_CPU",
       "OPENGENI_MODAL_SANDBOX_MEMORY_MIB",
+      "OPENGENI_MODAL_SANDBOX_CPU_LIMIT",
+      "OPENGENI_MODAL_SANDBOX_MEMORY_LIMIT_MIB",
+      "OPENGENI_MODAL_UNPAID_SANDBOX_CPU_LIMIT",
+      "OPENGENI_MODAL_UNPAID_SANDBOX_MEMORY_LIMIT_MIB",
+      "OPENGENI_MODAL_UNPAID_OUTBOUND_CIDR_ALLOWLIST",
+      "OPENGENI_MODAL_UNPAID_OUTBOUND_DOMAIN_ALLOWLIST",
       "OPENGENI_MODAL_REGIONS",
       "OPENGENI_MODAL_WORKSPACE_PERSISTENCE",
       "OPENGENI_SANDBOX_ROTATION_BATCH_SIZE",
@@ -192,6 +198,7 @@ export const SANDBOX_SURFACING_PASSTHROUGH_ENV: readonly string[] = [
 export const SANDBOX_LIFECYCLE_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_SANDBOX_IDLE_GRACE_MS",
   "OPENGENI_SANDBOX_IDLE_COMMAND_CONTAINMENT_MS",
+  "OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS",
   "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS",
   "OPENGENI_SANDBOX_LEASE_TTL_MS",
   "OPENGENI_SANDBOX_LEASE_WARMING_TTL_MS",
@@ -289,7 +296,9 @@ export const JEV_CODE_SEARCH_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_DECISION_MODEL_ID",
   "OPENGENI_DECISION_MODEL_API_KEY",
   "OPENGENI_DECISION_MODEL_BASE_URL",
+  "OPENGENI_DECISION_MODEL_ENDPOINT",
   "OPENGENI_DECISION_MODEL_AUTH",
+  "OPENGENI_TOOL_SEARCH_LOAD_THRESHOLD",
   "OPENGENI_JEV_API_KEY",
   "OPENGENI_JEV_BASE_URL",
   "OPENGENI_JEV_MODEL",
@@ -346,6 +355,34 @@ export const PAID_HOSTED_TOOLS_PASSTHROUGH_ENV: readonly string[] = [
 export const API_CONNECTED_SUBSCRIPTIONS_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED",
 ];
+
+/** Amazon Bedrock (docs/amazon-bedrock.md). None is a secret: AWS credentials
+ * come from the pod's identity (IRSA, EKS Pod Identity), never from this env. */
+export const BEDROCK_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_BEDROCK_REGION",
+  "OPENGENI_BEDROCK_ENDPOINT_URL",
+  "OPENGENI_BEDROCK_MODELS",
+  "OPENGENI_BEDROCK_MODEL_DISCOVERY",
+  "OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN",
+];
+
+/** A Bedrock-only deployment needs no OpenAI key; one that sets it still passes it. */
+function openAiKeyRequired(env: Record<string, string | undefined>): boolean {
+  if (env.OPENGENI_OPENAI_API_KEY || !env.OPENGENI_BEDROCK_REGION) return true;
+  // Unset, the allowed list is the built-in OpenAI models.
+  if (!env.OPENGENI_OPENAI_ALLOWED_MODELS) return true;
+  // A Bedrock-only deployment: its default and every allowed model are on Bedrock.
+  const models = [
+    env.OPENGENI_OPENAI_MODEL ?? "",
+    ...(env.OPENGENI_OPENAI_ALLOWED_MODELS ?? "").split(","),
+  ]
+    .map((model) => model.trim())
+    .filter(Boolean);
+  return !(
+    (env.OPENGENI_OPENAI_MODEL ?? "").startsWith("bedrock/") &&
+    models.every((model) => model.startsWith("bedrock/"))
+  );
+}
 
 /** Public workspace MCP OAuth rollout settings. The enable switch is
  * deployment-sensitive because OAuth needs a canonical managed/local human
@@ -1589,7 +1626,7 @@ export function requiredRuntimeEnvVars(
       vars.push("OPENGENI_AZURE_OPENAI_API_VERSION");
     }
   } else {
-    vars.push("OPENGENI_OPENAI_API_KEY");
+    if (openAiKeyRequired(env)) vars.push("OPENGENI_OPENAI_API_KEY");
   }
   if (env.OPENGENI_VERCEL_AI_GATEWAY_API_KEY) {
     vars.push("OPENGENI_VERCEL_AI_GATEWAY_API_KEY");
@@ -1603,6 +1640,7 @@ export function requiredRuntimeEnvVars(
     "OPENGENI_CREDITS_DEFAULT_REASONING_EFFORT",
     "OPENGENI_OPENROUTER_API_KEY",
     "OPENGENI_OPPER_API_KEY",
+    "OPENGENI_SKILL_IMPORT_GITHUB_TOKEN",
   ] as const) {
     if (env[key]) vars.push(key);
   }
@@ -1684,6 +1722,7 @@ export function requiredRuntimeEnvVars(
       "OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_SECRET",
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID",
       "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET",
+      ...MANAGED_AUTH_APPLE_ENV,
     ] as const) {
       if (env[key]) vars.push(key);
     }
@@ -2645,6 +2684,10 @@ function runtimeEnvValues(
             "OPENGENI_SIGNUP_CHALLENGE_ENABLED",
             env.OPENGENI_SIGNUP_CHALLENGE_ENABLED ?? "false",
           ),
+          valueEnv(
+            "OPENGENI_SIGN_IN_CHALLENGE_ENABLED",
+            env.OPENGENI_SIGN_IN_CHALLENGE_ENABLED ?? "false",
+          ),
           ...[
             "OPENGENI_SIGNUP_CHALLENGE_SITE_KEY",
             "OPENGENI_SIGNUP_CHALLENGE_SECRET_KEY",
@@ -2654,6 +2697,16 @@ function runtimeEnvValues(
               ? requiredEnv(key, env[key])
               : valueEnv(key, env[key]),
           ),
+          // Heedeo signup scoring: optional; inert until the operator mode is
+          // not off and both keys are set. The secret key goes to the runtime
+          // env Secret like the signup challenge secret, never Helm values.
+          ...[
+            "OPENGENI_HEEDEO_PUBLISHABLE_KEY",
+            "OPENGENI_HEEDEO_SECRET_KEY",
+            "OPENGENI_HEEDEO_API_URL",
+            "OPENGENI_HEEDEO_SCRIPT_URL",
+            "OPENGENI_HEEDEO_TIMEOUT_MS",
+          ].map((key) => valueEnv(key, env[key])),
           valueEnv(
             "OPENGENI_BETTER_AUTH_TRUSTED_ORIGINS",
             env.OPENGENI_BETTER_AUTH_TRUSTED_ORIGINS ?? publicBaseUrl ?? "",
@@ -2677,6 +2730,7 @@ function runtimeEnvValues(
             "OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET",
             env.OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET,
           ),
+          ...MANAGED_AUTH_APPLE_ENV.map((key) => valueEnv(key, env[key])),
           requiredEnv(
             "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
             env.OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY,
@@ -2782,14 +2836,14 @@ function runtimeEnvValues(
     valueEnv("OPENGENI_OPENAI_PROVIDER", inferredOpenAiProvider(env)),
     valueEnv(
       "OPENGENI_OPENAI_MODEL",
-      env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6-astra",
+      env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6.2-astra",
     ),
     valueEnv(
       "OPENGENI_OPENAI_ALLOWED_MODELS",
       env.OPENGENI_OPENAI_ALLOWED_MODELS ??
         env.OPENGENI_OPENAI_MODEL ??
         env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ??
-        "gpt-6-astra,gpt-6-sol,gpt-6-luna",
+        "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna",
     ),
     valueEnv("OPENGENI_OPENAI_REASONING_EFFORT", env.OPENGENI_OPENAI_REASONING_EFFORT ?? "low"),
     valueEnv(
@@ -2824,7 +2878,9 @@ function runtimeEnvValues(
             : []),
           requiredEnv("OPENGENI_AZURE_OPENAI_API_KEY", env.OPENGENI_AZURE_OPENAI_API_KEY),
         ]
-      : [requiredEnv("OPENGENI_OPENAI_API_KEY", env.OPENGENI_OPENAI_API_KEY)]),
+      : openAiKeyRequired(env)
+        ? [requiredEnv("OPENGENI_OPENAI_API_KEY", env.OPENGENI_OPENAI_API_KEY)]
+        : []),
     ...(env.OPENGENI_VERCEL_AI_GATEWAY_API_KEY
       ? [requiredEnv("OPENGENI_VERCEL_AI_GATEWAY_API_KEY", env.OPENGENI_VERCEL_AI_GATEWAY_API_KEY)]
       : []),
@@ -2833,6 +2889,9 @@ function runtimeEnvValues(
       : []),
     ...(env.OPENGENI_OPPER_API_KEY
       ? [requiredEnv("OPENGENI_OPPER_API_KEY", env.OPENGENI_OPPER_API_KEY)]
+      : []),
+    ...(env.OPENGENI_SKILL_IMPORT_GITHUB_TOKEN
+      ? [requiredEnv("OPENGENI_SKILL_IMPORT_GITHUB_TOKEN", env.OPENGENI_SKILL_IMPORT_GITHUB_TOKEN)]
       : []),
   ];
 
@@ -3009,6 +3068,9 @@ function runtimeEnvValues(
   for (const key of API_CONNECTED_SUBSCRIPTIONS_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
+  for (const key of BEDROCK_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
 
   return dedupeRuntimeEnv(entries);
 }
@@ -3043,6 +3105,14 @@ function platformRuntimeEnv(contract: DeploymentContract, key: string): string |
 function requiredEnv(key: string, value: string | undefined): RuntimeEnvEntry {
   return { key, value: nonEmpty(value), required: true };
 }
+
+const MANAGED_AUTH_APPLE_ENV = [
+  "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID",
+  "OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID",
+  "OPENGENI_MANAGED_AUTH_APPLE_KEY_ID",
+  "OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY",
+  "OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER",
+] as const;
 
 function valueEnv(key: string, value: string | undefined): RuntimeEnvEntry {
   return { key, value: nonEmpty(value), required: false };
@@ -3171,12 +3241,12 @@ function addRuntimeConfigHelmValues(
     env.OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED ?? "false";
   values["config.OPENGENI_OPENAI_PROVIDER"] = inferredOpenAiProvider(env);
   values["config.OPENGENI_OPENAI_MODEL"] =
-    env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6-astra";
+    env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6.2-astra";
   values["config.OPENGENI_OPENAI_ALLOWED_MODELS"] =
     env.OPENGENI_OPENAI_ALLOWED_MODELS ??
     env.OPENGENI_OPENAI_MODEL ??
     env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ??
-    "gpt-6-astra,gpt-6-sol,gpt-6-luna";
+    "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna";
   values["config.OPENGENI_OPENAI_REASONING_EFFORT"] = env.OPENGENI_OPENAI_REASONING_EFFORT ?? "low";
   values["config.OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS"] =
     env.OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS ?? "low,medium,high,xhigh,max";

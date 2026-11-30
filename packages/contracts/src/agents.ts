@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { defineSchema } from "./define-schema";
 import { SessionAvatar } from "./bots";
+import { AutomationTemplateSchedule, AutomationTemplateTrigger } from "./automation-templates";
+import { ReadyMadeSetup } from "./ready-made-setup";
 import {
   SlackAgentChannelListResponse,
   SlackAgentIntroRequest,
@@ -51,8 +53,8 @@ export const AGENT_FIRST_MESSAGE_LEAD = "When a chat starts:";
  * An agent's Instructions with an older First message joined as its own
  * paragraph after them, led by `AGENT_FIRST_MESSAGE_LEAD`. Nothing is added
  * when there is no First message or the Instructions already contain it, so
- * joining twice changes nothing. The database's `agentInstructionsSql` reads
- * stored revisions the same way.
+ * joining twice changes nothing. Migration 1452 joined stored revisions the
+ * same way.
  */
 export function agentInstructionsWithFirstMessage(
   instructions: string,
@@ -118,8 +120,23 @@ export const AGENT_ERROR_CODES = [
   "agent_not_found",
   /** `POST /sessions`: an Only me agent's chats are Only me. */
   "agent_requires_private_chat",
-  /** `POST /sessions`: a chat started from another chat cannot start an agent. */
+  /**
+   * @deprecated Never returned: a chat started from another chat can start an
+   * agent (delegation, see `session_create`'s `agent`). Kept so the exported
+   * type does not narrow within a major.
+   */
   "agent_child_chat",
+  /** A Can use rule or Skill list is malformed; `details.problem` says how. */
+  "agent_setup_invalid",
+  /** `POST /agent-templates/:key/agents`: no ready-made agent has this key. */
+  "agent_template_not_found",
+  /** Two agents the caller can use share this name: use the agent's id. */
+  "agent_name_ambiguous",
+  /**
+   * A ready-made agent's trigger can't be turned on yet: a required
+   * connection is missing. `details.missing` lists each with its reason.
+   */
+  "agent_setup_incomplete",
 ] as const;
 export type AgentErrorCode = (typeof AGENT_ERROR_CODES)[number];
 
@@ -170,6 +187,18 @@ export const AgentVisibility = /* @__PURE__ */ defineSchema(() =>
   z.enum(["private", "workspace", "organization"]),
 );
 export type AgentVisibility = z.infer<typeof AgentVisibility>;
+
+/**
+ * Who can edit a shared agent: `creator_and_admins` (whoever made it, or an
+ * admin of its workspace) or `everyone` in its workspace who can start chats
+ * there. Who can use or edit it, and deleting it, stay with its creator and
+ * admins either way. An Only me agent is only ever its owner's. Clients must
+ * tolerate values added later.
+ */
+export const AgentEditAccess = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["creator_and_admins", "everyone"]),
+);
+export type AgentEditAccess = z.infer<typeof AgentEditAccess>;
 
 /** Shared with its workspace, and maybe beyond: anything but Only me. */
 export function agentVisibilityIsShared(visibility: AgentVisibility): boolean {
@@ -224,14 +253,144 @@ export const AgentSlackAvailability = /* @__PURE__ */ defineSchema(() =>
 );
 export type AgentSlackAvailability = z.infer<typeof AgentSlackAvailability>;
 
+export const AGENT_TOOL_PERMISSIONS_MAX = 200;
+export const AGENT_SKILLS_MAX = 50;
+export const AGENT_TEMPLATE_KEY_MAX_LENGTH = 120;
+
+/**
+ * One Can use choice for a tool in an agent's chats. `allow` follows the
+ * connection's own setting; `ask` asks the person first; `block` refuses the
+ * call. Agent rules only make chats stricter than the connection's settings.
+ */
+export const AgentToolPermission = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["allow", "ask", "block"]),
+);
+export type AgentToolPermission = z.infer<typeof AgentToolPermission>;
+
+/**
+ * One Can use rule. `connector` is a connection's server id (as the
+ * tool-permissions API lists it), a provider domain such as `github.com`
+ * (what ready-made agents use, matching any connection to that provider), or
+ * `*` for every connection. `tool` is one tool name, or `*` for all of the
+ * connector's tools. See {@link agentToolPermissionFor}.
+ */
+export const AgentToolPermissionRule = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    connector: z.string().trim().min(1).max(512),
+    tool: z.string().trim().min(1).max(256).default("*"),
+    permission: AgentToolPermission,
+  }),
+);
+export type AgentToolPermissionRule = z.output<typeof AgentToolPermissionRule>;
+export type AgentToolPermissionRuleInput = z.input<typeof AgentToolPermissionRule>;
+
+const AgentToolPermissions = /* @__PURE__ */ defineSchema(() =>
+  z.array(AgentToolPermissionRule).max(AGENT_TOOL_PERMISSIONS_MAX, {
+    message: `An agent keeps at most ${AGENT_TOOL_PERMISSIONS_MAX} Can use rules.`,
+  }),
+);
+
+/** A Skill the agent relies on, by name. Display only: Skills stay available to every chat. */
+export const AgentSkillRef = /* @__PURE__ */ defineSchema(() =>
+  z.object({ name: z.string().trim().min(1).max(200) }),
+);
+export type AgentSkillRef = z.infer<typeof AgentSkillRef>;
+
+const AgentSkills = /* @__PURE__ */ defineSchema(() =>
+  z.array(AgentSkillRef).max(AGENT_SKILLS_MAX, {
+    message: `List at most ${AGENT_SKILLS_MAX} Skills.`,
+  }),
+);
+
+/** The tool call a Can use choice is looked up for. */
+export interface AgentToolPermissionTarget {
+  /** The connection's canonical server id. */
+  serverId: string;
+  /** The provider's domain, such as `github.com`, when known. */
+  providerDomain?: string | null | undefined;
+  toolName: string;
+}
+
+function ruleConnectorRank(
+  connector: string,
+  target: AgentToolPermissionTarget,
+): number | undefined {
+  if (connector === target.serverId) return 3;
+  const domain = target.providerDomain?.trim().toLowerCase();
+  if (domain && connector.toLowerCase() === domain) return 2;
+  if (connector === "*") return 1;
+  return undefined;
+}
+
+const PERMISSION_STRICTNESS: Record<AgentToolPermission, number> = {
+  allow: 0,
+  ask: 1,
+  block: 2,
+};
+
+/**
+ * The agent's Can use choice for one tool call, or null when no rule names
+ * it. The most specific rule wins: a server id beats a provider domain,
+ * which beats `*`; at the same connector an exact tool beats `*`. Rules
+ * equally specific resolve to the strictest.
+ */
+export function agentToolPermissionFor(
+  rules: readonly AgentToolPermissionRuleInput[],
+  target: AgentToolPermissionTarget,
+): AgentToolPermission | null {
+  return agentToolPermissionRuleFor(rules, target)?.permission ?? null;
+}
+
+/**
+ * The rule {@link agentToolPermissionFor} decides by, with its tool
+ * normalized (`*` when omitted), or null when no rule names the call.
+ */
+export function agentToolPermissionRuleFor(
+  rules: readonly AgentToolPermissionRuleInput[],
+  target: AgentToolPermissionTarget,
+): AgentToolPermissionRule | null {
+  let best: { rank: number; rule: AgentToolPermissionRule } | null = null;
+  for (const rule of rules) {
+    const connector = rule.connector.trim();
+    const connectorRank = ruleConnectorRank(connector, target);
+    if (connectorRank === undefined) continue;
+    const tool = (rule.tool ?? "*").trim();
+    if (tool !== "*" && tool !== target.toolName) continue;
+    const rank = connectorRank * 2 + (tool === "*" ? 0 : 1);
+    if (
+      best === null ||
+      rank > best.rank ||
+      (rank === best.rank &&
+        PERMISSION_STRICTNESS[rule.permission] > PERMISSION_STRICTNESS[best.rule.permission])
+    ) {
+      best = { rank, rule: { connector, tool, permission: rule.permission } };
+    }
+  }
+  return best?.rule ?? null;
+}
+
+/**
+ * The connector key Can use names Opengeni's built-in GitHub tools by. It is
+ * GitHub's domain, so one rule also covers every GitHub connection, as the
+ * ready-made agents' rules do.
+ */
+export const AGENT_BUILT_IN_GITHUB_CONNECTOR = "github.com";
+
 /** What the reader may do with an agent. */
 export const AgentViewerAccess = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /**
-     * Rename it, change its Instructions, First message, Memory and who can
-     * use it, or delete it: whoever made it, or an admin of its workspace.
+     * Rename it, change its Instructions, Remember across chats, Can use and Skills:
+     * whoever made it, an admin of its workspace, or, when its
+     * `editAccess` is `everyone`, anyone in its workspace who can start chats.
      */
     canEdit: z.boolean(),
+    /**
+     * Change who can use or edit it, or delete it: whoever made it, or an
+     * admin of its workspace. Absent from older servers, where `canEdit`
+     * covered it.
+     */
+    canManage: z.boolean().optional(),
     /** Make it available in Slack, or not: an admin of its workspace. */
     canManageSlack: z.boolean(),
     /**
@@ -256,6 +415,8 @@ export const AgentSummary = /* @__PURE__ */ defineSchema(() =>
     visibility: AgentVisibility,
     /** Whose Only me agent it is; null for a shared one. */
     ownerSubjectId: z.string().nullable(),
+    /** Who can edit it when shared. Absent from older servers, whose rule was `creator_and_admins`. */
+    editAccess: AgentEditAccess.default("creator_and_admins"),
     origin: AgentOrigin,
     /** The chat it was made from, when it was made from one. */
     sourceSessionId: Uuid.nullable(),
@@ -265,6 +426,12 @@ export const AgentSummary = /* @__PURE__ */ defineSchema(() =>
     /** Always false: agents no longer have a First message. Kept for older clients. */
     hasFirstMessage: z.boolean(),
     memory: AgentMemory,
+    /** Can use: per tool Allow, Ask first or Block in its chats. Absent from older servers. */
+    toolPermissions: z.array(AgentToolPermissionRule).default([]),
+    /** The Skills it relies on, listed on its page. Absent from older servers. */
+    skills: z.array(AgentSkillRef).default([]),
+    /** The ready-made agent it was added from, if any. Absent from older servers. */
+    templateKey: z.string().nullable().default(null),
     /** Slack workspaces it is available in. The app is always on. */
     slack: z.array(AgentSlackAvailability),
     viewer: AgentViewerAccess,
@@ -310,6 +477,11 @@ export const CreateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       avatar: SessionAvatar.nullable().default(null),
       /** Only a person can keep an agent to themselves. */
       visibility: AgentVisibility.default("workspace"),
+      /**
+       * Who can edit it when shared. Omitted, its creator and admins, as
+       * before this field; Opengeni's own apps send `everyone`.
+       */
+      editAccess: AgentEditAccess.default("creator_and_admins"),
       instructions: AgentInstructions.default(""),
       /** Older field: joins the Instructions as its own paragraph. */
       firstMessage: AgentFirstMessage.default(""),
@@ -317,6 +489,8 @@ export const CreateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       memoryEnabled: z.boolean().default(false),
       /** A chat in this workspace the caller can open ("Make this an agent"). */
       sourceSessionId: Uuid.nullable().default(null),
+      toolPermissions: AgentToolPermissions.default([]),
+      skills: AgentSkills.default([]),
     })
     .strict(),
 );
@@ -332,10 +506,16 @@ export const UpdateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       description: AgentDescription.optional(),
       avatar: SessionAvatar.nullable().optional(),
       visibility: AgentVisibility.optional(),
+      /** Who can edit it when shared: its creator or an admin may change this. */
+      editAccess: AgentEditAccess.optional(),
       instructions: AgentInstructions.optional(),
       /** Older field: joins the Instructions as its own paragraph. */
       firstMessage: AgentFirstMessage.optional(),
       memoryEnabled: z.boolean().optional(),
+      /** Replaces every Can use rule. */
+      toolPermissions: AgentToolPermissions.optional(),
+      /** Replaces the Skills list. */
+      skills: AgentSkills.optional(),
     })
     .strict(),
 );
@@ -414,6 +594,12 @@ export const AgentSlackInstall = /* @__PURE__ */ defineSchema(() =>
     connectionId: Uuid,
     slackTeamId: z.string(),
     slackTeamName: z.string().nullable(),
+    /**
+     * The Opengeni app's name in this Slack workspace, which people mention
+     * (`Opengeni Staging`). Absent from older servers and for an installation
+     * no longer linked here; read it as `Opengeni`.
+     */
+    botDisplayName: z.string().optional(),
     /** Null when the agent is not available in this Slack workspace. */
     availability: AgentSlackAvailability.nullable(),
     /**
@@ -422,6 +608,18 @@ export const AgentSlackInstall = /* @__PURE__ */ defineSchema(() =>
      * Slack workspace unless something here stops it.
      */
     unavailable: z.enum(AGENT_ERROR_CODES).nullable().default(null),
+    /**
+     * False when this Slack app can't sign posts with the agent's name and
+     * icon (no `chat:write.customize`): its replies show as Opengeni until
+     * Slack is updated. Absent from older servers and for an installation no
+     * longer linked here.
+     */
+    postsAsAgent: z.boolean().optional(),
+    /**
+     * The Opengeni workspace that holds this Slack installation, where an
+     * admin updates it. Absent with `postsAsAgent`.
+     */
+    installWorkspaceId: Uuid.optional(),
   }),
 );
 export type AgentSlackInstall = z.infer<typeof AgentSlackInstall>;
@@ -465,3 +663,190 @@ export const AgentSlackIntroRequest = SlackAgentIntroRequest;
 export type AgentSlackIntroRequest = z.infer<typeof AgentSlackIntroRequest>;
 export const AgentSlackIntroResponse = SlackAgentIntroResponse;
 export type AgentSlackIntroResponse = z.infer<typeof AgentSlackIntroResponse>;
+
+/**
+ * A trigger a ready-made agent suggests. Nothing is created until the person
+ * opens it, picks the repository, channel or source, and saves: it becomes
+ * an ordinary automation that starts a chat with the agent.
+ */
+export const AgentTemplateTrigger = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** Short, for the agent page: "When a pull request opens". */
+    name: z.string().min(1).max(120),
+    /** What each run asks the agent to do. */
+    instructions: z.string().min(1).max(AGENT_INSTRUCTIONS_MAX_LENGTH),
+    /** Null: it runs only on its events. */
+    schedule: AutomationTemplateSchedule.nullable().default(null),
+    triggers: z.array(AutomationTemplateTrigger).default([]),
+    /**
+     * Added in one click from the agent page, with no form: it needs no
+     * choices beyond the workspace's GitHub connection.
+     */
+    oneClick: z.boolean().optional(),
+  }),
+);
+export type AgentTemplateTrigger = z.output<typeof AgentTemplateTrigger>;
+
+/** What a common trigger listens on: GitHub events, or a schedule that needs nothing. */
+export type CommonAgentTriggerNeed = "github" | null;
+
+/**
+ * A common trigger: an on/off choice offered for every agent (in the new
+ * agent form and on its page) when the agent can use what it listens on. It
+ * saves as an ordinary automation that starts a chat with the agent, so the
+ * full trigger form can change it later. The create-an-agent chat offers the
+ * same list (the bundled `agents` Skill names each by its event types).
+ */
+export const COMMON_AGENT_TRIGGER_KEYS = [
+  "pull_request_opened",
+  "mentioned_on_pull_request",
+  "weekday_morning",
+] as const;
+
+export interface CommonAgentTrigger {
+  key: (typeof COMMON_AGENT_TRIGGER_KEYS)[number];
+  needs: CommonAgentTriggerNeed;
+  trigger: AgentTemplateTrigger;
+}
+
+const MENTION_AUTHORS = { op: "in", value: ["OWNER", "MEMBER", "COLLABORATOR"] } as const;
+
+/**
+ * The common triggers, in the order they are offered. Given the agent's name,
+ * "When mentioned on a PR" also needs the comment to name it, so one mention
+ * of Opengeni's GitHub App starts only the agents it names.
+ */
+export function commonAgentTriggers(
+  options: { agentName?: string | undefined } = {},
+): readonly CommonAgentTrigger[] {
+  const agentName = options.agentName?.trim();
+  const named = agentName
+    ? [{ field: "data.comment.body", op: "contains" as const, value: agentName }]
+    : [];
+  return [
+    {
+      key: "pull_request_opened",
+      needs: "github",
+      trigger: AgentTemplateTrigger.parse({
+        name: "When a pull request opens",
+        instructions: "A pull request was opened or marked ready for review. Handle it.",
+        oneClick: true,
+        triggers: [
+          {
+            source: { kind: "github" },
+            eventTypes: ["pull_request.opened", "pull_request.ready_for_review"],
+            conditions: [{ field: "data.pull_request.draft", op: "equals", value: false }],
+          },
+        ],
+      }),
+    },
+    {
+      key: "mentioned_on_pull_request",
+      needs: "github",
+      trigger: AgentTemplateTrigger.parse({
+        name: "When mentioned on a PR",
+        instructions:
+          "Someone on the team mentioned you in a comment on this pull request. Read their comment, do what they ask, and answer them on it.",
+        oneClick: true,
+        triggers: [
+          {
+            source: { kind: "github" },
+            eventTypes: ["issue_comment.created"],
+            conditions: [
+              { field: "data.issue.pull_request", op: "equals", value: true },
+              { field: "data.comment.mentions_app", op: "equals", value: true },
+              { field: "data.comment.author_association", ...MENTION_AUTHORS },
+              ...named,
+            ],
+          },
+          {
+            source: { kind: "github" },
+            eventTypes: ["pull_request_review_comment.created"],
+            conditions: [
+              { field: "data.comment.mentions_app", op: "equals", value: true },
+              { field: "data.comment.author_association", ...MENTION_AUTHORS },
+              ...named,
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      key: "weekday_morning",
+      needs: null,
+      trigger: AgentTemplateTrigger.parse({
+        name: "Every weekday morning",
+        instructions: "Do your scheduled work.",
+        oneClick: true,
+        schedule: {
+          type: "calendar",
+          hour: 9,
+          minute: 0,
+          daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+        },
+      }),
+    },
+  ];
+}
+
+/**
+ * Where a new agent starts in Opengeni's own form: short working rules
+ * people can keep or replace, and Can use that asks a person before merging.
+ */
+export const NEW_AGENT_DEFAULT_INSTRUCTIONS = [
+  "Work on your own until the job is done. Check Memory for how this team works before you start.",
+  "Ask a person before anything risky or hard to undo, such as deleting data, deploying, or messaging customers.",
+  "When you finish, say in a few lines what you did and what is left.",
+].join("\n");
+
+export const NEW_AGENT_DEFAULT_TOOL_PERMISSIONS: readonly AgentToolPermissionRule[] = [
+  { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+  { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
+];
+
+/** The team a piece of ready-made content is for, as people say it: "Engineering", "Sales". */
+export const ReadyMadeTeam = /* @__PURE__ */ defineSchema(() => z.string().trim().min(1).max(60));
+
+/** A ready-made agent people can add from the "Add an agent" gallery. Content, not code. */
+export const AgentTemplate = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    key: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,63}$/u)
+      .max(AGENT_TEMPLATE_KEY_MAX_LENGTH),
+    name: AgentName,
+    description: AgentDescription,
+    /** The team it is for ("Engineering"); Ready-made groups by it. */
+    team: ReadyMadeTeam.nullish(),
+    avatar: SessionAvatar.nullable().default(null),
+    instructions: AgentInstructions,
+    memoryEnabled: z.boolean().default(true),
+    toolPermissions: AgentToolPermissions.default([]),
+    skills: AgentSkills.default([]),
+    suggestedTriggers: z.array(AgentTemplateTrigger).max(10).default([]),
+    /**
+     * What it needs and says about itself on the Enable page. Absent from
+     * older servers and from templates that need nothing.
+     */
+    setup: ReadyMadeSetup.nullable().default(null),
+  }),
+);
+export type AgentTemplate = z.output<typeof AgentTemplate>;
+
+export const ListAgentTemplatesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ templates: z.array(AgentTemplate) }),
+);
+export type ListAgentTemplatesResponse = z.output<typeof ListAgentTemplatesResponse>;
+
+/** Add a ready-made agent. Optional overrides; everything else comes from the template. */
+export const CreateAgentFromTemplateRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      name: AgentName.optional(),
+      visibility: AgentVisibility.optional(),
+      /** Who can edit it when shared; omitted, its creator and admins. */
+      editAccess: AgentEditAccess.optional(),
+    })
+    .strict(),
+);
+export type CreateAgentFromTemplateRequest = z.input<typeof CreateAgentFromTemplateRequest>;

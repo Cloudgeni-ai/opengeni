@@ -59,6 +59,7 @@ import {
   DetailPageHeader,
 } from "@opengeni/react/ui/detail-page";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
+import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { Field, FieldStack, TextInput } from "@opengeni/react/ui/field";
@@ -460,6 +461,13 @@ export interface ProviderConnectionView {
   modelSlugExists: boolean;
   modelSlugInvalid: boolean;
   modelSlugHelp: string;
+  /**
+   * What a new custom model serves, where a model can also be an embeddings
+   * model (OpenAI and Azure OpenAI). Absent where every model is a chat model.
+   */
+  modelKind?: { value: "chat" | "embedding"; set(value: "chat" | "embedding"): void } | undefined;
+  /** Replaces the provider's example model id while a different kind is chosen. */
+  modelSlugPlaceholder?: string | undefined;
   removingModelId: string | null;
   modelPendingRemoval: CustomModelLike | null;
   modelInputRef: RefObject<HTMLInputElement | null>;
@@ -1269,6 +1277,20 @@ export function ProviderCustomModels({
             defaultOpen={!isClaude}
           >
             <div ref={state.addWorkflowRef} className="flex min-w-0 flex-col gap-1.5">
+              {state.modelKind ? (
+                <SegmentedControl
+                  size="sm"
+                  aria-label={`What the ${noun} serves`}
+                  options={[
+                    { value: "chat", label: "Chat" },
+                    { value: "embedding", label: "Embeddings" },
+                  ]}
+                  value={state.modelKind.value}
+                  onValueChange={state.modelKind.set}
+                  disabled={state.modelBusy}
+                  className="mb-1 self-start"
+                />
+              ) : null}
               <div className="flex min-w-0 gap-2">
                 <TextInput
                   ref={state.modelInputRef}
@@ -1283,7 +1305,7 @@ export function ProviderCustomModels({
                   }}
                   disabled={state.modelBusy}
                   className="min-w-0 flex-1"
-                  placeholder={config.customModelPlaceholder}
+                  placeholder={state.modelSlugPlaceholder ?? config.customModelPlaceholder}
                   aria-label={config.customModelInputAriaLabel}
                   aria-describedby={modelSlugHelpId}
                   aria-invalid={state.modelSlugInvalid || undefined}

@@ -23,11 +23,13 @@ export type SessionListEntryInput = Omit<
   | "archiveVersion"
   | "description"
   | "avatar"
+  | "agentId"
   | "latestTurn"
 > & {
   /** Absent from older servers' rows and SDK-projected sessions. */
   description?: string | null | undefined;
   avatar?: Session["avatar"] | undefined;
+  agentId?: Session["agentId"] | undefined;
 } & Partial<
     Pick<
       Session,
@@ -71,6 +73,8 @@ export function sessionListEntry(session: SessionListEntryInput): SessionListEnt
     titleSource: session.titleSource,
     description: session.description ?? null,
     avatar: session.avatar ?? null,
+    // Lets a row show the agent's icon; absent from older servers' rows.
+    ...(session.agentId !== undefined ? { agentId: session.agentId } : {}),
     displayTitle: deriveSessionDisplayTitle(session),
     renameSeed: sessionTitleIsPending(session)
       ? (deriveAutomaticSessionTitlePreview(session.initialMessage) ?? "")
@@ -86,12 +90,14 @@ export function sessionListEntry(session: SessionListEntryInput): SessionListEnt
     rootSessionId: session.rootSessionId,
     effectiveControl: session.effectiveControl,
     inputWait: session.inputWait,
+    ...(session.waitingOn ? { waitingOn: session.waitingOn } : {}),
     lastSequence: session.lastSequence,
     pinned: session.pinned ?? false,
     pinnedAt: session.pinnedAt ?? null,
     pinVersion: session.pinVersion ?? 0,
     unread: session.unread ?? false,
     ...(session.failureHandled ? { failureHandled: true } : {}),
+    ...(session.questionWithAgent ? { questionWithAgent: true } : {}),
     activelyWorking: session.activelyWorking ?? false,
     attentionVersion: session.attentionVersion ?? 0,
     archived: session.archived ?? false,
@@ -101,6 +107,7 @@ export function sessionListEntry(session: SessionListEntryInput): SessionListEnt
     archiveVersion: session.archiveVersion ?? 0,
     treeStats: session.treeStats,
     requiresActionSince: session.requiresActionSince,
+    awaitingConnectionSince: session.awaitingConnectionSince,
     // Lets lists tell a runtime-held session apart from one waiting on a person.
     ...(session.admissionBlock !== undefined ? { admissionBlock: session.admissionBlock } : {}),
     createdAt: session.createdAt,

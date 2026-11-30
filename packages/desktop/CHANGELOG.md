@@ -1,5 +1,330 @@
 # @opengeni/desktop
 
+## 6.43.0
+
+### Patch Changes
+
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [2d054b6]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [3b59865]
+  - @opengeni/sdk@6.43.0
+  - @opengeni/agent-host@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.42.1
+- @opengeni/sdk@6.42.1
+
+## 6.42.0
+
+### Patch Changes
+
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [cd461f0]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [b7064b0]
+- Updated dependencies [ebca2a8]
+  - @opengeni/sdk@6.42.0
+  - @opengeni/agent-host@6.42.0
+
+## 6.41.0
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+  - @opengeni/sdk@6.41.0
+  - @opengeni/agent-host@6.41.0
+
+## 6.40.0
+
+### Patch Changes
+
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+  - @opengeni/sdk@6.40.0
+  - @opengeni/agent-host@6.40.0
+
+## 6.39.0
+
+### Patch Changes
+
+- Updated dependencies [e4598af]
+- Updated dependencies [e4598af]
+- Updated dependencies [fb71d94]
+- Updated dependencies [b8a49e1]
+  - @opengeni/sdk@6.39.0
+  - @opengeni/agent-host@6.39.0
+
+## 6.38.0
+
+### Patch Changes
+
+- Updated dependencies [f1289fa]
+- Updated dependencies [5b2cd0d]
+- Updated dependencies [b193d0c]
+- Updated dependencies [47f4951]
+- Updated dependencies [b902e4e]
+  - @opengeni/sdk@6.38.0
+  - @opengeni/agent-host@6.38.0
+
+## 6.37.3
+
+### Patch Changes
+
+- @opengeni/sdk@6.37.3
+- @opengeni/agent-host@6.37.3
+
+## 6.37.2
+
+### Patch Changes
+
+- @opengeni/sdk@6.37.2
+- @opengeni/agent-host@6.37.2
+
+## 6.37.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.37.1
+- @opengeni/sdk@6.37.1
+
+## 6.37.0
+
+### Patch Changes
+
+- Updated dependencies [c778f4a]
+- Updated dependencies [a2ad192]
+- Updated dependencies [ee17f5d]
+- Updated dependencies [9f7efdb]
+- Updated dependencies [a0b9135]
+  - @opengeni/sdk@6.37.0
+  - @opengeni/agent-host@6.37.0
+
+## 6.36.0
+
+### Patch Changes
+
+- d7cdd12: When a recorded call ends, the desktop app's "Meeting over?" card, which stays until answered, now also posts a system notification saying the recording continues. Clicking it shows the recording. The notification goes away when the card is answered or the recording stops. If the card is still unanswered after 10 minutes, and at that point no call is on the microphone and the app can watch the microphone, the recording stops by itself, and the card and a notification say "Recording stopped". Pressing OK on that card also removes its notification. If a call takes the microphone again for a few seconds while the card is up (a rejoin, not a blip), the card goes away and is shown again when that call ends. Keep recording still keeps the recording going, and recordings started without asking still stop when their call ends.
+
+  When a meeting tab keeps the microphone after the meeting, the call never seems to end. If the recording is of a meeting on the active account's calendar (calendar reminders on), the same card asks once, 5 minutes after that meeting's scheduled end. A meeting joined from its reminder counts as the recorded one even while the previous meeting still runs. This card doesn't stop the recording by itself while a call still holds the microphone, since the meeting may be running over, and it gives way to the next meeting's reminder.
+
+  API additions: `MeetingDetectionOptions` takes optional `notify` and `words`. `createMeetingDetection` posts Electron notifications through the new `postMeetingNotice`, unless it is given `notify: false`. `MeetingWords` adds the optional `calendarEnded`, `autoStopped` and `autoStoppedReason` (with `{minutes}`). `STOP_UNANSWERED_MS`, `CALENDAR_OVERRUN_MS` and `UnansweredStop` are exported, and `CalendarReminders.meetingRecorded()` is new.
+
+  `MeetingPrompt` has a new `"stopped"` kind, and the stop prompt has an optional `calendar` flag. Code that maps every kind exhaustively needs a `"stopped"` entry. A custom `MeetingPromptView` gets an empty `action` for it and should show only the dismiss button.
+
+- Updated dependencies [f2c07c2]
+- Updated dependencies [8ace4d4]
+- Updated dependencies [27832fd]
+- Updated dependencies [27832fd]
+- Updated dependencies [27832fd]
+- Updated dependencies [59235cb]
+- Updated dependencies [b1abd39]
+- Updated dependencies [7c70b38]
+- Updated dependencies [e765d11]
+- Updated dependencies [4e1a07f]
+- Updated dependencies [86bef5d]
+- Updated dependencies [55539f1]
+- Updated dependencies [66fc51d]
+- Updated dependencies [db606a9]
+- Updated dependencies [27832fd]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [b1abd39]
+- Updated dependencies [837e58f]
+- Updated dependencies [b7b28cf]
+- Updated dependencies [92fb3ca]
+  - @opengeni/sdk@6.36.0
+  - @opengeni/agent-host@6.36.0
+
+## 6.35.0
+
+### Patch Changes
+
+- b626e29: Branded browser extensions use their own native host registration so they can run alongside Opengeni Browser and connect to their own desktop runtime. Update the branded extension and its agent together; the standard Opengeni Browser host name is unchanged.
+- Updated dependencies [5fe41ba]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [b626e29]
+- Updated dependencies [fa938cd]
+- Updated dependencies [e7eb28c]
+- Updated dependencies [5c3c4e6]
+- Updated dependencies [8bf1ec2]
+  - @opengeni/sdk@6.35.0
+  - @opengeni/agent-host@6.35.0
+
+## 6.34.0
+
+### Patch Changes
+
+- Updated dependencies [e292b4a]
+  - @opengeni/sdk@6.34.0
+  - @opengeni/agent-host@6.34.0
+
+## 6.33.0
+
+### Patch Changes
+
+- Updated dependencies [03d58fd]
+  - @opengeni/sdk@6.33.0
+  - @opengeni/agent-host@6.33.0
+
+## 6.32.0
+
+### Patch Changes
+
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+  - @opengeni/sdk@6.32.0
+  - @opengeni/agent-host@6.32.0
+
+## 6.31.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.31.1
+- @opengeni/sdk@6.31.1
+
+## 6.31.0
+
+### Patch Changes
+
+- 46d677b: When a Claude, ChatGPT or SuperGrok subscription account stops accepting its sign-in, the person who connected it now gets one inbox notice and phone notification, for example "Sign in to Claude again", with the account's email. If that person can no longer manage the account, the organization's owners and admins get it instead. The notice's "Sign in again" opens that account's own sign-in step. For Claude, the step names the email to sign in as, and the person signs in with Claude and pastes the code. The notice goes away once the account works again, and a later lapse gets a new notice.
+
+  Each account's page shows how long ago it was signed in. A Claude account signed in 25 or more days ago shows a warning with "Sign in again" before Claude stops accepting the sign-in, which tends to happen around 28 to 30 days.
+
+  `GET /v1/inbox` returns these notices in a new optional `notices` list (`InboxNotice`: shaped like a notification item, with `sessionId: null` and always a `link`). `items`, `needsYouCount` and `unreadCount` are unchanged. Subscription account listings carry an optional `signedInAt`. A phone notification about something other than a chat carries the address to open in `url`.
+
+- Updated dependencies [cafa73f]
+- Updated dependencies [993bd7b]
+- Updated dependencies [46d677b]
+  - @opengeni/sdk@6.31.0
+  - @opengeni/agent-host@6.31.0
+
+## 6.30.1
+
+### Patch Changes
+
+- @opengeni/agent-host@6.30.1
+- @opengeni/sdk@6.30.1
+
+## 6.30.0
+
+### Patch Changes
+
+- Updated dependencies [133db2c]
+- Updated dependencies [df0c5ac]
+  - @opengeni/sdk@6.30.0
+  - @opengeni/agent-host@6.30.0
+
+## 6.29.2
+
+### Patch Changes
+
+- @opengeni/agent-host@6.29.2
+- @opengeni/sdk@6.29.2
+
+## 6.29.1
+
+### Patch Changes
+
+- Updated dependencies [5b05b73]
+- Updated dependencies [825e714]
+  - @opengeni/sdk@6.29.1
+  - @opengeni/agent-host@6.29.1
+
+## 6.29.0
+
+### Patch Changes
+
+- @opengeni/sdk@6.29.0
+- @opengeni/agent-host@6.29.0
+
+## 6.28.0
+
+### Patch Changes
+
+- @opengeni/sdk@6.28.0
+- @opengeni/agent-host@6.28.0
+
+## 6.27.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.27.1
+- @opengeni/agent-host@6.27.1
+
+## 6.27.0
+
+### Patch Changes
+
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+  - @opengeni/sdk@6.27.0
+  - @opengeni/agent-host@6.27.0
+
+## 6.26.0
+
+### Patch Changes
+
+- Updated dependencies [6d7ea1e]
+- Updated dependencies [c8efcb0]
+- Updated dependencies [20e4937]
+  - @opengeni/sdk@6.26.0
+  - @opengeni/agent-host@6.26.0
+
+## 6.25.0
+
+### Patch Changes
+
+- Updated dependencies [e126cb5]
+- Updated dependencies [81570f9]
+- Updated dependencies [bfd2970]
+  - @opengeni/sdk@6.25.0
+  - @opengeni/agent-host@6.25.0
+
+## 6.24.1
+
+### Patch Changes
+
+- Updated dependencies [e5ce845]
+  - @opengeni/sdk@6.24.1
+  - @opengeni/agent-host@6.24.1
+
+## 6.24.0
+
+### Patch Changes
+
+- Updated dependencies [e6c9e45]
+  - @opengeni/agent-host@6.24.0
+  - @opengeni/sdk@6.24.0
+
+## 6.23.0
+
+### Patch Changes
+
+- Updated dependencies [f6a7c28]
+  - @opengeni/sdk@6.23.0
+  - @opengeni/agent-host@6.23.0
+
 ## 6.22.0
 
 ### Patch Changes

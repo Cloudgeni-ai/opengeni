@@ -236,7 +236,7 @@ export type WorkerItem = {
   title?: string | null | undefined;
   /** The target/spawned worker session id, when parseable from args/output. */
   workerSessionId: string | null;
-  /** Bounded structured failure retained from session_create/session_send_message. */
+  /** Bounded structured failure retained from session_create/session_queue_message. */
   failure: { code: string; message: string } | null;
   status: "running" | "complete" | "failed" | "cancelled";
   occurredAt: string;
@@ -491,6 +491,12 @@ export type NoticeItem = {
     /** automatic_reject: Opengeni declined it, not the person. */
     decision?: "approve" | "reject" | "automatic_reject";
   }>;
+  /**
+   * A decision recorded for this wait's turn while it waited that names none
+   * of its actions (an older request without its approvals list): proof it
+   * was answered, by the person or automatically. Presentation only.
+   */
+  unmatchedDecision?: "person" | "automatic";
   /** Presentation-only evidence that a historical approval wait resumed. */
   resolvedAt?: string;
   /**
@@ -694,10 +700,16 @@ export type AuthNeededItem = {
   /** `chrome`: the Connected Machine card is for the person's own Chrome. */
   purpose?: "chrome" | undefined;
   /**
-   * A later Connected Machine card in this chat asks for the same thing, so
-   * this one is shown as a short note instead of a second full card.
+   * A later card in this chat asks for the same connection, so this one is
+   * shown as a short note instead of a second full card. A repeated request
+   * for more access to the same account shows only its latest card.
    */
   askedAgainLater?: boolean | undefined;
+  /**
+   * The person finished this card: the chat recorded that setup from it
+   * finished, so the card shows that instead of offering its action again.
+   */
+  setupFinished?: boolean | undefined;
   occurredAt: string;
 };
 

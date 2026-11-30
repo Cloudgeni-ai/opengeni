@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Dialog } from "radix-ui";
+import { ModalLayer } from "../lib/modal-layer";
 import type { IntegrationExperienceIcon } from "../integration-presentation";
 import { containedPortal } from "../ui/portal-container";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
@@ -69,6 +70,11 @@ export type SessionCapabilityFrameProps = {
   details?: ReactNode;
   /** Protected setup can stay in the conversation instead of opening a dialog. */
   inlineSetup?: ReactNode;
+  /**
+   * Still finding out whether setup is needed: show the description only, with
+   * no action, so the card never offers a step it may not need.
+   */
+  pending?: boolean | undefined;
 };
 
 const MARK_ICONS: Readonly<Record<IntegrationExperienceIcon, LucideIcon>> = {
@@ -149,6 +155,7 @@ export function SessionCapabilityFrame({
   actionUnavailable,
   details,
   inlineSetup,
+  pending = false,
 }: SessionCapabilityFrameProps) {
   const t = useOpenGeniText();
   const localOpener = useRef<HTMLButtonElement>(null);
@@ -176,7 +183,7 @@ export function SessionCapabilityFrame({
         ref={sectionRef}
         tabIndex={-1}
         aria-label={t("sessionCapabilityFrame.nameSetup", { name })}
-        data-state={complete ? "complete" : expanded ? "setup" : "suggested"}
+        data-state={complete ? "complete" : pending ? "pending" : expanded ? "setup" : "suggested"}
         className="og-session-capability-shell"
       >
         <div className="og-session-capability-header">
@@ -200,7 +207,7 @@ export function SessionCapabilityFrame({
             >
               {description}
             </p>
-            {inlineSetup ? (
+            {pending ? null : inlineSetup ? (
               <div className="og-session-capability-setup">{inlineSetup}</div>
             ) : actionUnavailable ? (
               <div className="og-session-capability-actions" data-unavailable="">
@@ -233,51 +240,52 @@ export function SessionCapabilityFrame({
         )}
         {details}
       </section>
-      {!complete && !dialogOnly && note ? (
+      {!complete && !pending && !dialogOnly && note ? (
         <p className="og-session-capability-note">{note}</p>
       ) : null}
       <Dialog.Root
-        open={expanded && !complete}
+        open={expanded && !complete && !pending}
         onOpenChange={(open) => {
           if (!open && !busy) onClose();
         }}
       >
         <DialogContainedPortal>
-          <Dialog.Overlay className="og-root og-session-capability-overlay" style={portalStyle} />
-          <Dialog.Content
-            className="og-root og-session-capability-dialog"
-            style={portalStyle}
-            onEscapeKeyDown={(event) => {
-              if (busy) event.preventDefault();
-            }}
-            onInteractOutside={(event) => {
-              if (busy) event.preventDefault();
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              const target = buttonRef.current?.isConnected
-                ? buttonRef.current
-                : sectionRef.current;
-              // Keep the view where the conversation is; focus alone must not scroll.
-              if (target?.isConnected) target.focus({ preventScroll: true });
-            }}
-          >
-            <div className="og-session-capability-dialog-header">
-              <Mark src={logo} name={name} icon={icon} />
-              <div>
-                <Dialog.Title>{name}</Dialog.Title>
-                <Dialog.Description>
-                  {[typeLabel, shownSubtitle].filter(Boolean).join(" · ")}
-                </Dialog.Description>
+          <ModalLayer className="og-root og-session-capability-overlay" style={portalStyle}>
+            <Dialog.Content
+              className="og-root og-session-capability-dialog"
+              style={portalStyle}
+              onEscapeKeyDown={(event) => {
+                if (busy) event.preventDefault();
+              }}
+              onInteractOutside={(event) => {
+                if (busy) event.preventDefault();
+              }}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                const target = buttonRef.current?.isConnected
+                  ? buttonRef.current
+                  : sectionRef.current;
+                // Keep the view where the conversation is; focus alone must not scroll.
+                if (target?.isConnected) target.focus({ preventScroll: true });
+              }}
+            >
+              <div className="og-session-capability-dialog-header">
+                <Mark src={logo} name={name} icon={icon} />
+                <div>
+                  <Dialog.Title>{name}</Dialog.Title>
+                  <Dialog.Description>
+                    {[typeLabel, shownSubtitle].filter(Boolean).join(" · ")}
+                  </Dialog.Description>
+                </div>
+                {!busy ? (
+                  <Dialog.Close aria-label={t("sessionCapabilityFrame.closeConnectionSetup")}>
+                    <XIcon size={18} />
+                  </Dialog.Close>
+                ) : null}
               </div>
-              {!busy ? (
-                <Dialog.Close aria-label={t("sessionCapabilityFrame.closeConnectionSetup")}>
-                  <XIcon size={18} />
-                </Dialog.Close>
-              ) : null}
-            </div>
-            <div className="og-session-capability-dialog-body">{children}</div>
-          </Dialog.Content>
+              <div className="og-session-capability-dialog-body">{children}</div>
+            </Dialog.Content>
+          </ModalLayer>
         </DialogContainedPortal>
       </Dialog.Root>
     </div>

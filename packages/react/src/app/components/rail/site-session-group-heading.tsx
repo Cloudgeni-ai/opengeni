@@ -10,6 +10,7 @@ import {
   InfoIcon,
   LinkIcon,
   PanelsTopLeftIcon,
+  PanelLeftIcon,
   PinIcon,
 } from "lucide-react";
 import { OpenPublishedSiteItem, useSiteActions, type SiteActions } from "../artifacts/site-actions";
@@ -56,6 +57,8 @@ export type SiteRowActions = {
   move?:
     | ((origin: SessionSiteOrigin, fromChannelId: string | null, channelId: string | null) => void)
     | undefined;
+  /** Add the app to the person's sidebar; `has` leaves the item out once it's there. */
+  sidebar?: { has: (appId: string) => boolean; add: (appId: string) => void } | undefined;
 };
 export const SiteRowActionsContext = createContext<SiteRowActions | null>(null);
 
@@ -164,7 +167,7 @@ export function SiteSessionGroupHeading({
         activeOptions={{ exact: true, includeSearch: true }}
         aria-current={active ? "page" : undefined}
         // Without conversations there is no status to announce.
-        aria-label={`Open ${origin.title}. Site${pinned ? ". Pinned" : ""}${count > 0 ? `, ${conversations}. ${summary.label}` : ""}`}
+        aria-label={`Open ${origin.title}. App${pinned ? ". Pinned" : ""}${count > 0 ? `, ${conversations}. ${summary.label}` : ""}`}
         // Drag onto a project to move the row there, like a chat row.
         draggable={canMove}
         onDragStart={(event) => {
@@ -203,7 +206,7 @@ export function SiteSessionGroupHeading({
         <>
           <div className={RAIL_ROW_QUICK_ACTIONS_CLASS} data-site-quick-actions={origin.siteId}>
             <RailRowQuickAction
-              label={`${pinLabel} Site`}
+              label={`${pinLabel} app`}
               tooltip={pinLabel}
               data-site-actions={origin.siteId}
               data-site-action="pin"
@@ -212,7 +215,7 @@ export function SiteSessionGroupHeading({
               <PinIcon className={pinned ? "size-3.5 fill-current" : "size-3.5"} />
             </RailRowQuickAction>
             <RailRowQuickAction
-              label="Archive Site"
+              label="Archive app"
               tooltip="Archive"
               data-site-actions={origin.siteId}
               data-site-action="archive"
@@ -316,6 +319,15 @@ function SiteRowMenuItems({
         <PinIcon className={pinned ? "size-4 fill-current" : "size-4"} />
         {pinned ? "Unpin" : "Pin"}
       </Item>
+      {actions.sidebar && !actions.sidebar.has(origin.siteId) ? (
+        <Item
+          data-site-action="add-to-sidebar"
+          onSelect={() => actions.sidebar?.add(origin.siteId)}
+        >
+          <PanelLeftIcon className="size-4" />
+          Add to sidebar
+        </Item>
+      ) : null}
       {site.duplicate ? (
         <Item
           data-site-action="duplicate"
@@ -329,7 +341,7 @@ function SiteRowMenuItems({
       <Item asChild data-site-action="details">
         <Link {...site.details}>
           <InfoIcon className="size-4" />
-          Site details
+          App details
         </Link>
       </Item>
       <Item onSelect={() => actions.archive(origin)}>

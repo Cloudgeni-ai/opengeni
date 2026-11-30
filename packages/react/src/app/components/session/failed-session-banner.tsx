@@ -1,3 +1,4 @@
+import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { AlertTriangleIcon } from "lucide-react";
 import { machineAccessNeededMessage } from "@opengeni/contracts/machine-access";
 import { Link } from "../../lib/navigation";
@@ -23,6 +24,14 @@ import { freeModelConnectRemedy, freeModelDailyLimitReason } from "../../lib/fre
 import { isCodexUsageLimitFailure } from "../../lib/unavailable-session-model";
 import { ContinueAtResetSwitch, type CodexUsageChoice } from "./codex-usage-notice";
 import { FailedSessionActions } from "./failed-session-actions";
+import { AddCardButton } from "../add-card-button";
+import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
+import { useOptionalAppContext } from "../../app-context";
+import {
+  CARD_VERIFIED_EVENT,
+  SANDBOX_CARD_REQUIRED_CODE,
+  takeCardVerified,
+} from "../../lib/card-verification";
 import {
   SandboxRecoveryActions,
   type SandboxRecoveryActionsProps,
@@ -45,7 +54,7 @@ export function FailedSessionBanner({
   freeCreditGap = null,
   onChooseModel,
   workspaceId,
-  canBuyCredits = false,
+  canBuyCredits: hasBillingPermission = false,
   onAddCredits,
   canConnectModel = false,
   modelChanged = false,
@@ -108,6 +117,8 @@ export function FailedSessionBanner({
    */
   allowMachine?: AllowMachineAction | undefined;
 }) {
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const canBuyCredits = showPurchasePrompts && hasBillingPermission;
   useTurnFailureJourney(analyticsKey, turnFailureClass(failure, creditExhausted), modelChanged);
   const structuralFailure = Boolean(failure.structuralSandboxFailure);
   const billingFailure = creditExhausted && !structuralFailure;
@@ -122,8 +133,26 @@ export function FailedSessionBanner({
     compaction,
     creditRefusal,
     machineAccess,
-  } = failedSessionCopy(failure, billingFailure, modelChanged, chooseModel, creditGap, stopRefusal);
+  } = failedSessionCopy(
+    failure,
+    billingFailure,
+    modelChanged,
+    chooseModel,
+    creditGap,
+    stopRefusal,
+    showPurchasePrompts,
+  );
   const machineAllow = machineAccess && !structuralFailure ? allowMachine : undefined;
+  // A Free organization without a verified card: Add a card is the one
+  // action, and the chat continues once the card is added.
+  const cardRequired =
+    failure.failureCode === SANDBOX_CARD_REQUIRED_CODE && !structuralFailure && !billingFailure;
+  const appContext = useOptionalAppContext();
+  const workspaces = appContext?.workspaces ?? [];
+  const cardAccountId = cardRequired
+    ? (workspaces.find((workspace) => workspace.id === workspaceId)?.accountId ?? null)
+    : null;
+  useContinueAfterCard(showPurchasePrompts && cardRequired, actions?.onRetry);
   // Offer the switch until the composer selects a model that can run. An
   // own-key or API stop has one fix, never another model.
   const switchTo =
@@ -134,7 +163,9 @@ export function FailedSessionBanner({
   // ways to keep going. Every other model keeps the generic daily-limit copy.
   const freeModelLimit = freeModel && dailyLimit && !structuralFailure;
   const offerCredits = Boolean(workspaceId && canBuyCredits);
-  const offerConnect = Boolean(workspaceId && canConnectModel);
+  // The simplified interface runs on credits only, so it never offers a provider account.
+  const { simplified } = useSimplifiedInterface();
+  const offerConnect = Boolean(workspaceId && canConnectModel && !simplified);
   const codexUsageFailure =
     codexUsage && isCodexUsageLimitFailure(failure.failureCode) && !structuralFailure
       ? codexUsage
@@ -151,7 +182,7 @@ export function FailedSessionBanner({
             subscriptions,
             canChooseModel: hasModelPicker ?? canChooseModel,
           })
-        : creditRefusal && !offerCredits
+        : showPurchasePrompts && creditRefusal && !offerCredits
           ? // Without billing access the one fix is asking an owner.
             creditRefusalHeadline(t, creditRefusal, false)
           : reason;
@@ -172,6 +203,10 @@ export function FailedSessionBanner({
   // once the limit resets. Another model from the picker continues at once.
   const retryActions = machineAllow ? (
     <AllowMachineButton action={machineAllow} />
+  ) : cardRequired ? (
+    showPurchasePrompts ? (
+      <AddCardButton client={appContext?.client} accountId={cardAccountId} />
+    ) : null
   ) : codexUsageFailure ? (
     <>
       <ContinueAtResetSwitch {...codexUsageFailure} />
@@ -283,7 +318,7 @@ export function FailedSessionBanner({
             </>
           ) : workspaceId && canBuyCredits ? (
             <BuyCreditsLink workspaceId={workspaceId} primary onAddCredits={onAddCredits} />
-          ) : workspaceId && canConnectModel ? (
+          ) : workspaceId && offerConnect ? (
             <ConnectModelLink workspaceId={workspaceId} label="Use your own provider account" />
           ) : null
         ) : sandboxRecovery ? (
@@ -300,6 +335,24 @@ export function FailedSessionBanner({
       </div>
     </div>
   );
+}
+
+/** Retries the refused turn once, right after a card is verified on return from checkout. */
+function useContinueAfterCard(
+  cardRequired: boolean,
+  onRetry: (() => Promise<boolean>) | undefined,
+): void {
+  const retry = useRef(onRetry);
+  retry.current = onRetry;
+  useEffect(() => {
+    if (!cardRequired) return;
+    const continueIfVerified = () => {
+      if (retry.current && takeCardVerified()) void retry.current();
+    };
+    continueIfVerified();
+    window.addEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
+    return () => window.removeEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
+  }, [cardRequired]);
 }
 
 /** The banner's one unblocking action is the primary; next to Connect it is the outline. */

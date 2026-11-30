@@ -1,5 +1,86 @@
 # @opengeni/network
 
+## 6.43.0
+
+### Patch Changes
+
+- e4b5533: A Codex WebSocket response that keeps sending only status events (such as `response.in_progress`) after the model stops making progress now fails within 10 minutes as a `progress_stream` timeout, and the turn recovers, instead of running to the 30-minute whole-request deadline. Status-only frames no longer count as progress; reasoning, output and tool-call events do. HTTP responses keep only the 5-minute silence bound. The SSE progress scanner the OpenAI-compatible idle timeout uses moves to `@opengeni/network/stream-progress` so both share it.
+- 31d82e7: Persistent Responses WebSockets now send a protocol ping as each request starts and every 30 seconds while it streams, and record the answers. Each request's transport receipt carries `liveness` (pings sent, pongs received, time since the socket's last pong, socket age and the idle gap before a reused socket's request), and a Codex response timeout carries the same record as `socketLiveness` and `socketReused`. This is measurement only: a missing pong never closes, retires or retries a socket, a failed ping is ignored, and pongs never count as response progress or reset any timeout.
+- 5932b7c: The stream progress scanner recognises a status or keepalive event by its SSE `event:` name, or by its top-level JSON `type` in any property order, so status frames such as `{"sequence_number":1,"type":"response.in_progress"}` no longer count as model progress and cannot hold off a progress deadline.
+- bbb0e01: The stream progress scanner judges each SSE event when the blank line ends it, with its fields in any order, the way an SSE client dispatches it: an `event:` name after the data still marks a keepalive, multi-line data is read as one value, and a CRLF split across chunks no longer ends an event early.
+
+## 6.42.1
+
+## 6.42.0
+
+## 6.41.0
+
+## 6.40.0
+
+## 6.39.0
+
+## 6.38.0
+
+## 6.37.3
+
+## 6.37.2
+
+## 6.37.1
+
+## 6.37.0
+
+### Patch Changes
+
+- cf218c3: Report refused MCP destinations separately from connection failures. A native account that points to a blocked or unresolvable address now shows what went wrong in connection settings, while a temporary DNS failure still retries normally.
+
+## 6.36.0
+
+## 6.35.0
+
+## 6.34.0
+
+## 6.33.0
+
+### Patch Changes
+
+- d6b29a4: A Responses WebSocket response that contains a hosted web search, file search or code interpreter call no longer starts a continuation chain. The backend keeps those calls' results with the response it holds but leaves them out of the output item, so a continued chain caches the results while every later full request of the chat (a remote compaction checkpoint, a new connection) replays the item without them and misses the prompt cache from the first such call onwards. The next request now replays the call once, which misses only from that call, and every later request and checkpoint matches the cache again. `SERVER_HELD_RESULT_ITEM_TYPES` and `holdsServerOnlyResults` in `@opengeni/network/responses-replay` define the types.
+
+## 6.32.0
+
+## 6.31.1
+
+## 6.31.0
+
+### Patch Changes
+
+- 8e1f06d: A request on a Responses WebSocket now continues the previous response after any item type, including hosted web searches, image generation, file search, code interpreter, computer, shell, apply_patch and MCP calls, instead of resending the whole input. The continuation check used to recognize only a fixed list of types, so every response containing another type ended the chain, and the backend's different rendering of the full input missed the prompt cache from the first differing item. One shared function (`replayedResponsesItem` in `@opengeni/network/responses-replay`) now defines what replay strips, a provider id and an output-only status. The Codex request normalizer applies it on replay, and the continuation check applies it to both sides before comparing. A real difference in content, action, arguments or a required status still sends the full request. The replay-status list moves to the same module; `@opengeni/codex` re-exports it unchanged.
+
+## 6.30.1
+
+## 6.30.0
+
+## 6.29.2
+
+## 6.29.1
+
+## 6.29.0
+
+## 6.28.0
+
+## 6.27.1
+
+## 6.27.0
+
+## 6.26.0
+
+## 6.25.0
+
+## 6.24.1
+
+## 6.24.0
+
+## 6.23.0
+
 ## 6.22.0
 
 ## 6.21.0

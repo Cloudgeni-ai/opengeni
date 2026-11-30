@@ -32,9 +32,11 @@ import {
   resolveTurnBillingOrigin,
   scheduledTaskViewerForGrant,
   updateEventSourceForViewer,
+  withSlackSourceSharing,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
+  eventSummariesForReader,
   getEventRunOccurrence,
   getInboundEvents,
   listEventDeliveries,
@@ -210,7 +212,7 @@ export function registerEventTools(
     "event_sources_list",
     {
       description:
-        "List the event sources automations can trigger on: connected apps such as GitHub, Slack and Gmail, webhook endpoints, and MCP connections that offer events. readyToAdd lists sources that need no setup (MCP servers the user is signed in to that offer events, their Gmail, This workspace for meetings): a readyToAdd id works anywhere a source id does, and the user's source is added the first time it is used. Pass sourceId to get the event types that source offers, the fields conditions can match, and an MCP event type's subscription arguments. Use them in the events field of scheduled_tasks_create and scheduled_tasks_update.",
+        "List the event sources automations can trigger on: connected apps such as GitHub, Slack and Gmail, webhook endpoints, and MCP connections that offer events. readyToAdd lists sources that need no setup (MCP servers the user is signed in to that offer events, their Gmail, This workspace for meetings and app data changes): a readyToAdd id works anywhere a source id does, and the user's source is added the first time it is used. Pass sourceId to get the event types that source offers, the fields conditions can match, and an MCP event type's subscription arguments. Use them in the events field of scheduled_tasks_create and scheduled_tasks_update.",
       inputSchema: { sourceId: EventSourceRef.optional() },
     },
     async ({ sourceId }) => {
@@ -242,6 +244,13 @@ export function registerEventTools(
             throw error;
           });
         }
+        source = (
+          await withSlackSourceSharing(
+            deps.db,
+            { accountId: grant.accountId, workspaceId: grant.workspaceId },
+            [source],
+          )
+        )[0]!;
         const eventTypes = await listEventSourceTypes({
           db: deps.db,
           settings: deps.settings,
@@ -277,11 +286,19 @@ export function registerEventTools(
         });
       }
       const [sources, ready] = await Promise.all([
-        listEventSources(deps.db, grant.workspaceId, reader.subjectId).then((all) =>
-          all
-            .filter((source) => eventSourceAccess(reader, source) !== "none")
-            .map((source) => sourceForModel(source)),
-        ),
+        listEventSources(deps.db, grant.workspaceId, reader.subjectId)
+          .then((all) =>
+            withSlackSourceSharing(
+              deps.db,
+              { accountId: grant.accountId, workspaceId: grant.workspaceId },
+              all,
+            ),
+          )
+          .then((all) =>
+            all
+              .filter((source) => eventSourceAccess(reader, source) !== "none")
+              .map((source) => sourceForModel(source)),
+          ),
         canAddSources
           ? listReadyEventSources(network, {
               accountId: grant.accountId,
@@ -339,9 +356,12 @@ export function registerEventTools(
       }
       const run = await getEventRunOccurrence(deps.db, grant.workspaceId, scheduledTaskRunId!);
       if (!run) throw new ToolArgumentError(`Run ${scheduledTaskRunId} is not an event run`);
-      await requireVisibleTask(run.taskId);
+      const task = await requireVisibleTask(run.taskId);
       const start = offset ?? 0;
-      const events = run.occurrence.events.slice(start, start + RUN_EVENTS_PAGE_SIZE);
+      const events = eventSummariesForReader(
+        run.occurrence.events.slice(start, start + RUN_EVENTS_PAGE_SIZE),
+        { ownerSubjectId: task.ownerSubjectId, readerSubjectId: (await viewer()).subjectId },
+      );
       const next = start + events.length;
       return json({
         scheduledTaskRunId,

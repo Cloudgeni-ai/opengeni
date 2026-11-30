@@ -7,7 +7,12 @@ import {
   UpcomingMeetingsResponse,
   CreateRecordingTranscriptRequest,
   CreateRecordingUploadsRequest,
+  ImportRecordingTranscriptRequest,
+  importedRecordingTranscriptSegments,
   RecordingCapturePurpose,
+  RecordingClientTimings,
+  recordingTranscriptImported,
+  RECORDING_UPLOAD_BATCH_MAX,
   FinalizeRecordingRequest,
   RecordingNoteKind,
   RememberRecordingPersonVoiceRequest,
@@ -51,6 +56,8 @@ import {
   getRecordingTrackPreparedObject,
   getRecordingTranscriptPage,
   getWorkspace,
+  importRecordingTranscript,
+  importedRecordingNoAudioError,
   workspaceMemberDisplayName,
   listRecordingChunks,
   listRecordingLiveSegments,
@@ -61,6 +68,7 @@ import {
   ownMeetingsReaching,
   ownRecordingWorkspaces,
   recordingVisible,
+  sharedRecordingHome,
   listRecordingTranscriptVersions,
   markRecordingChunksUploaded,
   markRecordingDeleting,
@@ -86,10 +94,17 @@ import {
   voiceInputCreditBillingActive,
   type VoiceInputPricing,
 } from "@opengeni/config";
+import {
+  recordRecordingTiming,
+  recordingTimingContext,
+  startRecordingTiming,
+  type RecordingTimingStage,
+} from "@opengeni/observability";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { ApiHttpError } from "../http/api-error";
 import { parseRequestJson } from "../http/request-body";
+import { aiProcessingConsentRefusal, requireAiProcessingConsent } from "./ai-processing-consent";
 import { userContentSignedGetUrlOptions } from "../http/user-content";
 import {
   createSpeechToTextDeployment,
@@ -116,6 +131,39 @@ const TRANSCRIPT_WAIT_MAX_SECONDS = 25;
 const TRANSCRIPT_WAIT_FAST_CHECK_MILLISECONDS = 100;
 const TRANSCRIPT_WAIT_FAST_SECONDS = 5;
 const TRANSCRIPT_WAIT_SLOW_CHECK_MILLISECONDS = 1_000;
+
+const putTimingsSchema = z.object({
+  purpose: RecordingCapturePurpose,
+  puts: z
+    .array(
+      z.tuple([
+        z.number().int().nonnegative(),
+        z
+          .number()
+          .min(0)
+          .max(7 * 24 * 60 * 60 * 1_000),
+      ]),
+    )
+    .max(RECORDING_UPLOAD_BATCH_MAX),
+});
+
+function readPutTimings(query: string | undefined) {
+  if (!query || query.length > 4_096) return undefined;
+  try {
+    return putTimingsSchema.safeParse(JSON.parse(query)).data;
+  } catch {
+    // Advisory data: malformed observations never change upload acceptance.
+    return undefined;
+  }
+}
+
+const clientTimingStages = {
+  stopToLastPutMs: "stop_to_last_put",
+  finalizeMs: "client_finalize",
+  transcriptWaitMs: "client_transcript_wait",
+  stopToTranscriptMs: "stop_to_transcript",
+  stopToComposerMs: "stop_to_composer",
+} as const satisfies Record<Exclude<keyof RecordingClientTimings, "purpose">, RecordingTimingStage>;
 
 /** The type the worker stored a prepared track with, read from its key's extension. */
 function preparedTrackContentType(objectKey: string): string {
@@ -207,6 +255,11 @@ export function registerRecordingRoutes(
    * they belong to, so it is read and changed where it is stored, as them, and
    * only with the access this request has there (the same permission, for the
    * same person). Without it the meeting is not found.
+   *
+   * A meeting shared with this workspace from its owner's Personal workspace
+   * is read there too, as the person, with this workspace's access: it is
+   * read only for them, so only its owner may change it, with their own
+   * access there.
    */
   async function actorFor(c: Context, permission: "sessions:read" | "sessions:create") {
     const workspaceId = c.req.param("workspaceId") ?? "";
@@ -228,20 +281,45 @@ export function registerRecordingRoutes(
     ) {
       return actor;
     }
+    const shared = await sharedRecordingHome(db, { ...actor, recordingId });
+    if (shared && shared.ownerSubjectId !== actor.subjectId) {
+      if (permission !== "sessions:read") {
+        throw new ApiHttpError(403, {
+          code: "forbidden",
+          message: "Only the person who recorded this meeting can change it.",
+          retryable: false,
+        });
+      }
+      return { ...actor, workspaceId: shared.workspaceId };
+    }
     const home = await ownRecordingHome(db, {
       subjectId: actor.subjectId,
       recordingId,
       workspaces: await ownRecordingWorkspaces(db, actor),
       reachingWorkspaceId: await ownMeetingsReaching(db, actor),
     });
-    const there = home ? await sameGrantIn(c, home.id, permission, actor) : null;
-    if (!home || !there) return actor;
+    // Their own meeting they shared with this workspace opens as their own.
+    const own =
+      home ??
+      (shared
+        ? ((await ownRecordingWorkspaces(db, actor)).find(
+            (workspace) => workspace.id === shared.workspaceId,
+          ) ?? null)
+        : null);
+    const there = own ? await sameGrantIn(c, own.id, permission, actor) : null;
+    if (!own || !there) {
+      // Their own meeting shared here, on access that reaches only here: they
+      // read it here as everyone it is shared with does.
+      return shared && permission === "sessions:read"
+        ? { ...actor, workspaceId: shared.workspaceId }
+        : actor;
+    }
     return {
       ...actor,
-      workspaceId: home.id,
+      workspaceId: own.id,
       accountId: there.accountId,
       creditAttribution: creditDebitAttributionForGrant(there),
-      sourceWorkspace: { id: home.id, name: home.name },
+      sourceWorkspace: { id: own.id, name: own.name },
     };
   }
 
@@ -1012,6 +1090,44 @@ export function registerRecordingRoutes(
     return c.json(result.recording, result.created ? 201 : 200);
   });
 
+  /**
+   * A meeting from a transcript that already exists, such as one exported
+   * from another meeting tool, or a fixture for tests: ready at once, with
+   * no audio and nothing to pay for. Its notes are written as a recorded
+   * meeting's are once its transcript is ready.
+   */
+  app.post(`${base}/import-transcript`, async (c) => {
+    await requireAiProcessingConsent(c, deps);
+    const actor = await actorFor(c, "sessions:create");
+    const body = await parseRequestJson(c, ImportRecordingTranscriptRequest);
+    const workspace = await getWorkspace(db, actor.workspaceId);
+    const settings = resolveWorkspaceRecordingSettings(workspace?.settings);
+    const result = await guard(() =>
+      importRecordingTranscript(db, {
+        ...actor,
+        recordingId: body.recordingId ?? crypto.randomUUID(),
+        versionId: crypto.randomUUID(),
+        title: body.title,
+        startedAt: body.startedAt ? new Date(body.startedAt) : undefined,
+        visibility: body.visibility ?? settings.defaultVisibility ?? "private",
+        externalRef: body.externalRef,
+        metadata: body.metadata,
+        language: body.language,
+        segments: importedRecordingTranscriptSegments(body.segments),
+      }),
+    );
+    // Starting it again for a repeated import does nothing once it has run,
+    // and starts it when the first attempt's start was lost.
+    await deps.workflowClient.startImportedRecordingSummary?.({
+      accountId: actor.accountId,
+      workspaceId: result.recording.workspaceId,
+      recordingId: result.recording.id,
+      versionId: result.version.id,
+      ownerSubjectId: result.recording.ownerSubjectId,
+    });
+    return c.json(result.recording, result.created ? 201 : 200);
+  });
+
   // The caller's own meetings about to start, with the links that join them,
   // for a reminder that joins one and starts its recording (the desktop app's).
   app.get("/v1/workspaces/:workspaceId/upcoming-meetings", async (c) => {
@@ -1050,14 +1166,50 @@ export function registerRecordingRoutes(
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, UpdateRecordingRequest);
-    // Sharing shares with the workspace that stores the meeting, so it is
-    // done there, where everyone it is shared with sees it.
-    if (actor.sourceWorkspace && body.visibility !== undefined && body.visibility !== "private") {
+    // A team workspace to share it with implies sharing it.
+    const sharedWorkspaceId =
+      body.sharedWorkspaceId === actor.workspaceId ? null : body.sharedWorkspaceId;
+    if (sharedWorkspaceId && body.visibility === "private") {
+      throw invalid("sharedWorkspaceId needs visibility workspace");
+    }
+    const visibility = body.sharedWorkspaceId ? (body.visibility ?? "workspace") : body.visibility;
+    // Sharing without naming a workspace shares with the one that stores the
+    // meeting, so it is done there, where everyone it is shared with sees it.
+    if (
+      actor.sourceWorkspace &&
+      visibility === "workspace" &&
+      body.sharedWorkspaceId === undefined
+    ) {
       throw new ApiHttpError(409, {
         code: "conflict",
         message: "Share this meeting from the workspace it was recorded in.",
         retryable: false,
       });
+    }
+    // Another workspace to share it with: one of the owner's team workspaces
+    // of the organization where they may start work, for a meeting stored in
+    // their Personal workspace. A meeting a team workspace stores is shared
+    // only there, where it always shows once shared.
+    if (sharedWorkspaceId) {
+      // A meeting this person can't change here is not found, as elsewhere.
+      await guard(() => getRecording(db, { ...actor, recordingId }));
+      if ((await ownMeetingsReaching(db, actor)) !== null) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: actor.sourceWorkspace
+            ? `This meeting belongs to ${actor.sourceWorkspace.name}, so it can be shared only there.`
+            : "This meeting belongs to this workspace, so it can be shared only here.",
+          retryable: false,
+        });
+      }
+      const target = (await ownRecordingWorkspaces(db, actor)).find(
+        (workspace) => workspace.id === sharedWorkspaceId && workspace.personal !== true,
+      );
+      if (!target || !(await sameGrantIn(c, target.id, "sessions:create", actor))) {
+        throw invalid(
+          "sharedWorkspaceId must be a team workspace of this organization you belong to",
+        );
+      }
     }
     // Where an Only me meeting works: the owner's own other workspaces of the
     // organization. Its own workspace and their Personal workspace always
@@ -1079,6 +1231,8 @@ export function registerRecordingRoutes(
             ...actor,
             recordingId,
             ...body,
+            visibility,
+            ...(body.sharedWorkspaceId === undefined ? {} : { sharedWorkspaceId }),
             ...(reachWorkspaceIds === undefined ? {} : { reachWorkspaceIds }),
           }),
         ),
@@ -1209,6 +1363,21 @@ export function registerRecordingRoutes(
         chunkNumbers: present,
       }),
     );
+    const timing = observability ? readPutTimings(c.req.query("putTimings")) : undefined;
+    if (timing) {
+      const context = recordingTimingContext(recordingId, timing.purpose);
+      const durations = new Map(timing.puts);
+      for (const row of updated) {
+        const duration = durations.get(row.chunkNumber);
+        if (row.state !== "uploaded" || duration === undefined) continue;
+        recordRecordingTiming(observability, context, "chunk_put", duration, {
+          recordingTimingSource: "client",
+          chunkNumber: row.chunkNumber,
+          trackNumber: body.trackNumber,
+          audioBytes: row.byteLength,
+        });
+      }
+    }
     // About every half minute of a meeting's audio, make sure its speakers
     // are being told apart while it records (starting it again is a no-op).
     if (deps.workflowClient.startRecordingSpeakerScan && present.some((n) => n % 30 === 0)) {
@@ -1233,50 +1402,89 @@ export function registerRecordingRoutes(
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, FinalizeRecordingRequest);
     const current = await guard(() => getRecording(db, { ...actor, recordingId }));
-    // Capture always ends here. A transcript the payer can't pay for is stored
-    // failed with the refusal's code, so the meeting says what to fix and can
-    // be transcribed again once it is fixed, instead of staying unfinished.
-    const { refused, ...transcription } = await versionChoice(
-      actor,
-      current,
-      current.transcription,
-    );
-    const result = await guard(() =>
-      finalizeRecording(db, {
-        ...actor,
+    const end = startRecordingTiming(
+      observability,
+      recordingTimingContext(
         recordingId,
-        endedAt: body.endedAt ? new Date(body.endedAt) : undefined,
-        tracks: body.tracks,
-        transcription,
-        versionId: crypto.randomUUID(),
-        transcriptRefusedCode: refused ? refusalCode(refused) : undefined,
-      }),
+        current.purpose === "dictation" ? "dictation" : "meeting",
+      ),
+      "finalize",
     );
-    // Finalizing again restarts a lost start; a running workflow is left alone.
-    if (result.version.state === "queued" || result.version.state === "processing") {
-      await startTranscript(actor.accountId, result.recording, result.version.id);
-    }
-    // A live charge whose debit failed is paid now rather than on the
-    // workspace's next voice use. Best effort: the recording is finalized.
-    const billing = deps.transcription?.billing;
-    if (
-      billing?.reconcile &&
-      result.recording.tracks.some(
-        (track) =>
-          track.live && liveChargedInCredits(registry.get(track.live.providerId), actor.accountId),
-      )
-    ) {
-      await billing
-        .reconcile({ accountId: actor.accountId, workspaceId: actor.workspaceId })
-        .catch((error: unknown) => {
-          observability?.error("live transcript debits weren't reconciled at finalize", {
-            workspaceId: actor.workspaceId,
-            recordingId,
-            error: error instanceof Error ? error.message.slice(0, 500) : String(error),
+    let finalized = false;
+    try {
+      // Finish saving captured audio even when we cannot process it. Do not
+      // select a provider or bill for a transcription the person hasn't allowed.
+      const consentRefusal = await aiProcessingConsentRefusal(c, deps);
+      const { refused, ...transcription } = consentRefusal
+        ? {
+            providerId: current.transcription.providerId ?? "not_selected",
+            model: current.transcription.model ?? "not_selected",
+            options: storedTranscription(current.transcription),
+            refused: consentRefusal,
+          }
+        : await versionChoice(actor, current, current.transcription);
+      const result = await guard(() =>
+        finalizeRecording(db, {
+          ...actor,
+          recordingId,
+          endedAt: body.endedAt ? new Date(body.endedAt) : undefined,
+          tracks: body.tracks,
+          transcription,
+          versionId: crypto.randomUUID(),
+          transcriptRefusedCode: refused ? refusalCode(refused) : undefined,
+        }),
+      );
+      // Finalizing again restarts a lost start; a running workflow is left alone.
+      if (
+        !consentRefusal &&
+        (result.version.state === "queued" || result.version.state === "processing")
+      ) {
+        await startTranscript(actor.accountId, result.recording, result.version.id);
+      }
+      // A live charge whose debit failed is paid now rather than on the
+      // workspace's next voice use. Best effort: the recording is finalized.
+      const billing = deps.transcription?.billing;
+      if (
+        billing?.reconcile &&
+        result.recording.tracks.some(
+          (track) =>
+            track.live &&
+            liveChargedInCredits(registry.get(track.live.providerId), actor.accountId),
+        )
+      ) {
+        await billing
+          .reconcile({ accountId: actor.accountId, workspaceId: actor.workspaceId })
+          .catch((error: unknown) => {
+            observability?.error("live transcript debits weren't reconciled at finalize", {
+              workspaceId: actor.workspaceId,
+              recordingId,
+              error: error instanceof Error ? error.message.slice(0, 500) : String(error),
+            });
           });
-        });
+      }
+      finalized = true;
+      return c.json({ recording: result.recording, transcript: result.version });
+    } finally {
+      end(finalized ? "complete" : "failed");
     }
-    return c.json({ recording: result.recording, transcript: result.version });
+  });
+
+  app.post(`${base}/:recordingId/timings`, async (c) => {
+    // Authenticated diagnostic data, not a read or mutation of the recording.
+    // A dictation must already be deleted when its composer insertion is measured.
+    await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const body = await parseRequestJson(c, RecordingClientTimings);
+    const context = recordingTimingContext(recordingId, body.purpose);
+    for (const key of Object.keys(clientTimingStages) as Array<keyof typeof clientTimingStages>) {
+      const duration = body[key];
+      if (duration !== undefined) {
+        recordRecordingTiming(observability, context, clientTimingStages[key], duration, {
+          recordingTimingSource: "client",
+        });
+      }
+    }
+    return c.body(null, 204);
   });
 
   app.get(`${base}/:recordingId/transcripts`, async (c) => {
@@ -1289,34 +1497,72 @@ export function registerRecordingRoutes(
       throw invalid(`waitSeconds must be between 0 and ${TRANSCRIPT_WAIT_MAX_SECONDS}`);
     }
     const list = () => guard(() => listRecordingTranscriptVersions(db, { ...actor, recordingId }));
+    const timing = recordingTimingContext(recordingId);
+    const workStarted = performance.now();
+    let sleepingMs = 0;
+    let endWait: ReturnType<typeof startRecordingTiming> | undefined;
     let versions = await list();
     // Answer the moment the awaited version (or the newest) is heard or fails,
     // so a client learns its text is ready without checking every second.
     const started = Date.now();
     const deadline = started + wait * 1_000;
     const signal = c.req.raw.signal;
-    while (Date.now() < deadline && !signal.aborted) {
-      const awaited = waitFor
+    const awaitedVersion = () =>
+      waitFor
         ? versions.find((version) => version.id === waitFor)
         : [...versions].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
-      if (!awaited || awaited.state === "complete" || awaited.state === "failed") break;
-      const check =
-        Date.now() - started < TRANSCRIPT_WAIT_FAST_SECONDS * 1_000
-          ? TRANSCRIPT_WAIT_FAST_CHECK_MILLISECONDS
-          : TRANSCRIPT_WAIT_SLOW_CHECK_MILLISECONDS;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(check, deadline - Date.now())));
-      versions = await list();
+    try {
+      while (Date.now() < deadline && !signal.aborted) {
+        const awaited = awaitedVersion();
+        if (!awaited || awaited.state === "complete" || awaited.state === "failed") break;
+        const check =
+          Date.now() - started < TRANSCRIPT_WAIT_FAST_SECONDS * 1_000
+            ? TRANSCRIPT_WAIT_FAST_CHECK_MILLISECONDS
+            : TRANSCRIPT_WAIT_SLOW_CHECK_MILLISECONDS;
+        endWait ??= startRecordingTiming(observability, timing, "transcript_long_poll_wait");
+        const sleepStarted = performance.now();
+        await new Promise((resolve) => setTimeout(resolve, Math.min(check, deadline - Date.now())));
+        sleepingMs += performance.now() - sleepStarted;
+        versions = await list();
+      }
+      const awaited = endWait ? awaitedVersion() : undefined;
+      endWait?.(
+        signal.aborted
+          ? "cancelled"
+          : awaited?.state === "failed"
+            ? "failed"
+            : awaited?.state === "complete" || !awaited
+              ? "ready"
+              : "timeout",
+      );
+    } catch (error) {
+      endWait?.("failed");
+      throw error;
+    } finally {
+      recordRecordingTiming(
+        observability,
+        timing,
+        "transcript_list_work",
+        performance.now() - workStarted - sleepingMs,
+      );
     }
     return c.json({ versions });
   });
 
   app.post(`${base}/:recordingId/transcripts`, async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, CreateRecordingTranscriptRequest);
     const recording = await guard(() => getRecording(db, { ...actor, recordingId }));
     if (recording.purpose === "dictation" && body.transcription) {
       throw invalid("A dictation uses the workspace's voice input model");
+    }
+    // Said before choosing a model, which a meeting without audio never needs.
+    if (recordingTranscriptImported(recording.transcript)) {
+      await guard(async () => {
+        throw importedRecordingNoAudioError();
+      });
     }
     // Dictations are paid for with credits, which their ledger debit counts.
     if (recording.purpose !== "dictation") await admitRecordingUsage(actor);
@@ -1709,6 +1955,7 @@ export function registerRecordingRoutes(
    * single-use credential, never the workspace's key.
    */
   app.post(`${base}/:recordingId/live-session`, async (c) => {
+    await requireAiProcessingConsent(c, deps);
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, CreateRecordingLiveSessionRequest);

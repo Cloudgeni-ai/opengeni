@@ -116,7 +116,7 @@ describe("SessionRowHoverDetails", () => {
     );
     const text = host.textContent ?? "";
     expect(text).toContain("Astra strategy takeover");
-    expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Running");
+    expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Working");
     expect(text).toContain("GPT-6 Astra");
     expect(text).toContain("Max reasoning");
     expect(host.querySelector("[data-model-vendor=openai]")).not.toBeNull();
@@ -126,7 +126,7 @@ describe("SessionRowHoverDetails", () => {
     expect(text).not.toContain("2 failed");
     expect(text).not.toContain("0 queued");
     expect(text).toContain("Maja Berg");
-    expect(text).toContain("Updated 4 min ago");
+    expect(text).toContain("Updated 4\u00a0min ago");
     expect(text).toContain(
       `Created ${formatAbsoluteTime(minutesAgo(180), { now: NOW }).replace("Today", "today")}`,
     );
@@ -223,7 +223,7 @@ describe("SessionRowHoverDetails", () => {
       }),
     );
     const text = host.textContent ?? "";
-    expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Idle");
+    expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Done");
     expect(text).not.toContain("sub-agent");
     expect(text).not.toContain("reasoning");
     expect(text).not.toMatch(/\b0\b/);

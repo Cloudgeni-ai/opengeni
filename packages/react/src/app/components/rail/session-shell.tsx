@@ -27,7 +27,7 @@ import { findPickerRow } from "../../../model-policy";
 import { sessionDisplayTitle, withLineageAutomationFacts } from "../../../session-list-model";
 import { useLastStartedTurnPolicy } from "../../../hooks/use-last-started-turn-policy";
 import { useSessionLineage } from "../../../hooks/use-session-lineage";
-import { BrandMark, Wordmark } from "../brand-mark";
+import { Wordmark, WordmarkMark } from "../brand-mark";
 import { SessionHeader } from "./session-header";
 import { SessionStartupProvider } from "../../../lib/session-startup";
 import {
@@ -66,6 +66,7 @@ import { useAppContext } from "../../app-context";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { isIntelligenceEffort } from "../../lib/session-tools";
 import { useSessionRepliesMute } from "../../lib/inbox";
+import { appViewerKey } from "../../lib/viewer-key";
 import { useSessionAdminAccess } from "../session/session-admin-access";
 import { applySessionArchiveProjection } from "../../lib/session-pagination";
 import { notifySessionListChanged } from "../../lib/session-list-invalidation";
@@ -84,7 +85,8 @@ const LazySessionTenancyRouteControl = lazy(() =>
 /** The rail body — shared between the fixed desktop column and the mobile drawer. */
 export function RailBody() {
   const rail = useRail();
-  const { switcher, mobileWorkspacePanel, railFooter } = useContext(SessionShellSlotsContext);
+  const { switcher, mobileWorkspacePanel, railFooter, layout } =
+    useContext(SessionShellSlotsContext);
   const [mobileSection, setMobileSection] = useState<"sessions" | "workspace">("sessions");
   const sessionsTabRef = useRef<HTMLButtonElement>(null);
   const workspaceTabRef = useRef<HTMLButtonElement>(null);
@@ -173,6 +175,7 @@ export function RailBody() {
                   className="mt-2 flex shrink-0 flex-col"
                 >
                   <PrimaryNav />
+                  {layout}
                   <SessionList />
                 </div>
               ) : (
@@ -191,6 +194,7 @@ export function RailBody() {
               {/* Sessions are the primary object. Workspace administration remains
               secondary on desktop and becomes its own screen on phones. */}
               <PrimaryNav />
+              {rail.collapsed ? null : layout}
               <div className="mt-2 flex shrink-0 flex-col">
                 {rail.collapsed ? <CollapsedSessionsButton /> : <SessionList />}
               </div>
@@ -274,7 +278,7 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
   const rail = useRail();
   const chatList = useSessionUiFeature("chatList");
   const context = useAppContext();
-  const { canvasBanners } = useContext(SessionShellSlotsContext);
+  const { canvasBanners, windowBarSection } = useContext(SessionShellSlotsContext);
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
@@ -411,7 +415,10 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
           {...windowBarRow}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
-          <WindowBarPageTitle enabled={pageTitleInWindowBar}>
+          <WindowBarPageTitle
+            enabled={pageTitleInWindowBar}
+            section={pageTitleInWindowBar ? (windowBarSection?.(pathname) ?? null) : null}
+          >
             <SessionStartupProvider session={context.session}>
               <CanvasTopStrip hamburgerRef={hamburgerRef} />
               {canvasBanners}
@@ -450,6 +457,7 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
   const lineage = useSessionLineage(context.session?.id ?? null, {
     events: sessionEvents,
     pollIntervalMs: 30_000,
+    viewer: appViewerKey(context),
   });
   const ancestors = lineage.lineage?.ancestors ?? [];
 
@@ -507,10 +515,12 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
           params={{ workspaceId: rail.workspaceId }}
           className="flex items-center gap-2 text-fg"
         >
-          <BrandMark className="w-5" />
+          <WordmarkMark className="w-5" tileClassName="size-6" />
           <Wordmark className="text-[17px]" />
         </Link>
       ) : null}
+      {/* A page's own controls at the strip's end (an app page's chat button). */}
+      <div data-canvas-strip-end="" className="ml-auto flex items-center empty:hidden" />
     </header>
   );
 }
@@ -619,6 +629,7 @@ function SessionRouteHeader({
       keyAuthRequired={context.keyAuthRequired}
       onForgetAccessKey={context.forgetAccessKey}
       inspectorOpen={context.inspectorOpen}
+      inspectorHint={context.inspectorHint === true}
       onToggleInspector={
         dock
           ? () => {

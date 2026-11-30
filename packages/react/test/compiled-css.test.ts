@@ -286,7 +286,7 @@ describe("compiled CSS contract", () => {
   test("registers independent defaults and keeps derived defaults live", () => {
     expect(tokenRegistration("--og-color-bg")).toEqual({
       inherits: "true",
-      initialValue: "#303030",
+      initialValue: "#141414",
     });
     expect(tokenRegistration("--og-color-accent-soft")).toBeNull();
     expect(effectiveTokens).toContain("--_og-color-accent-soft: var(--og-color-accent-soft);");
@@ -354,7 +354,8 @@ describe("compiled CSS contract", () => {
       "utf8",
     );
     const timelineShared = await readFile(join(packageRoot, "src/timeline/shared.tsx"), "utf8");
-    expect(fileBrowser).toContain('<AlertDialog.Overlay className="og-root');
+    expect(fileBrowser).toContain("overlay={AlertDialog.Overlay}");
+    expect(fileBrowser).toContain('className="og-root fixed inset-0');
     expect(lightbox.match(/style=\{portalStyle\}/gu)?.length).toBe(2);
     expect(
       timelineShared.match(/lightbox\.open\(src, caption, event\.currentTarget/gu)?.length,

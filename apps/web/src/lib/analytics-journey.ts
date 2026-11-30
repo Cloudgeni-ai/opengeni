@@ -18,6 +18,8 @@ const PAGES = new Set([
   "automations",
   "bot-templates",
   "artifacts",
+  "apps",
+  "sidebar",
   "settings",
   "organization",
   "insights",
@@ -28,11 +30,14 @@ const PAGES = new Set([
   "secrets",
   "rigs",
   "playground",
+  "tool-approval",
   "archived",
   "read-only-chats",
   "inbox",
   "sites",
   "meetings",
+  "get-started",
+  "enable",
 ]);
 // Top-level routes outside a workspace, by exact path shape. A concrete id in
 // the path is never reported for these; everything unlisted is "other".
@@ -46,7 +51,9 @@ const TOP_LEVEL_PAGES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/device$/, "device"],
   [/^\/connect-agent$/, "connect-agent"],
   [/^\/native-sign-in$/, "native-sign-in"],
+  [/^\/console-sign-in$/, "console-sign-in"],
   [/^\/site-auth\/authorize$/, "site-auth"],
+  [/^\/native-view\/workspaces\/[^/]+\/(?:sites|artifacts\/editable)\/[^/]+$/, "native-view"],
   [/^\/reset-password$/, "reset-password"],
   [/^\/share\/[^/]+$/, "shared-chat"],
   [/^\/setup-account$/, "setup-account"],

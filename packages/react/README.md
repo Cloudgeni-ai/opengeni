@@ -1279,7 +1279,7 @@ or scripted clients work unchanged.
 
 `buildTimeline(events)` is a pure, tested reducer from the raw event log to
 renderable items (user/agent messages with streaming flags, tool calls matched
-to outputs, `session_create`/`session_send_message` calls promoted to worker
+to outputs, `session_create`/`session_queue_message` calls promoted to worker
 items, sandbox operations with command output, goal markers, status changes,
 notices). User messages carry their attached `resources` and requested `tools`
 so consumers can render attachment chips. `groupTimeline` clusters consecutive
@@ -1366,6 +1366,22 @@ The timeline is extensible: `createToolRegistry` / `defaultToolRegistry` plug
 per-tool renderers, and the rendering primitives (`ActivityDisclosure`,
 `ScreenshotFigure`, `TermBlock`, `LightboxProvider`, …) compose custom rows with
 the same semantics.
+
+To keep tool-call rows from opening at all, pass `toolRows="static"` to
+`OpenGeniProvider`. Every tool-call row, stock or custom, then stays a single
+line with no chevron. A row that shows a failure (failed status, red icon or a
+bad chip such as a non-zero exit) still opens, because its body is where the
+error is; a failed custom row passed `expandable={false}` has no such body and
+stays a line. A row its renderer opens by default (`defaultOpen`) also stays as it
+is, because its body is the result: a generated image, or a published file and
+its download. Reasoning and other non-tool rows, and the turn's collapsed work
+summary, still open. The default, `"expandable"`, is unchanged.
+
+```tsx
+<OpenGeniProvider client={client} workspaceId={workspaceId} toolRows="static">
+  <SessionConversation sessionId={sessionId} />
+</OpenGeniProvider>
+```
 
 Collapsed turn summaries can also be customized per `MessageTimeline` instance.
 Omit `turnSummary` to keep the built-in facets unchanged, use `add`/`remove` for
@@ -1634,6 +1650,52 @@ The conversation's "usage limit reached" row is customized on
 replaced with `renderAllowanceExhausted`. See
 [usage allowances](../../docs/usage-allowances.md#react-components-and-the-console).
 
+## Skills page (`@opengeni/react/skills`)
+
+`SkillsPanel` is a workspace's whole Skills page: the list, one Skill's page
+with its folder editor (SKILL.md plus supporting text files), save and
+remove, version history and restore when the client can read them, and
+upload of a SKILL.md, a skill folder or a .zip (picked or dropped on the
+list). Uploading a skill whose name already exists opens that skill with the
+uploaded files as unsaved changes, so nothing is replaced until the person
+saves.
+
+The client only needs the four Skill calls (`listWorkspaceSkills`,
+`readWorkspaceSkill`, `saveWorkspaceSkill`, `removeWorkspaceSkill`); history
+and restore appear when it also has `getPreferenceRegistry` and
+`restoreWorkspaceSkill`. `scopes` limits what is listed and offered, and
+`canManage` decides who may change what: people who can't see the same
+page with read-only instructions.
+A relay that refuses some writes itself (a name the host's built-in Skills
+use, a scope it doesn't offer) can answer with an `error.details.code` and
+pass those codes as `refusalCodes`; the page then shows the relay's own
+sentence instead of generic advice.
+
+```tsx
+import { SkillsPanel } from "@opengeni/react/skills";
+import "@opengeni/react/connect.css";
+
+<SkillsPanel
+  client={client}
+  workspaceId={workspaceId}
+  scopes={["workspace"]}
+  canManage={() => isWorkspaceAdmin}
+  description="Instructions agents in this workspace load when a task needs them."
+/>;
+```
+
+The list and the skill page use the scoped `@opengeni/react/connect.css`
+styles, so import it once next to `@opengeni/react/styles.css`; without it
+the list rows lose their layout.
+
+`slot` and `controllerRef` let a host put the open Skill on its own route;
+`renderHeader`, `addMenuItems` and the `children` render prop add host
+headers, extra add options and dialogs. The upload readers
+(`readSkillUpload`, `unzipSkillArchive`, `filesFromDrop`) and `SkillPage` are
+exported for hosts that build their own layout. `demo/skills.html` runs the
+page against an in-memory client (`?role=member`, `?empty=1`,
+`?scopes=all`, `?theme=light`).
+
 ## Terminal startup input
 
 `SandboxTerminal` captures bounded early typing while attaching. Supported stock
@@ -1812,10 +1874,11 @@ turns on.
 Omit `levels`, or pass an empty list, to show the full picker; that is the
 switch for people who should keep every model. Levels whose model the workspace
 cannot run are left out, and with none left the full picker is shown. A new
-chat starts on the first level, so list the everyday level first. A chat
-already on a model or effort outside the levels keeps it: the control shows
-that model's name until the person picks a level. Levels restrict the picker
-only; they do not limit which models the API accepts.
+chat keeps the host's chosen default. Without one, it uses the first runnable
+level if the workspace default is outside the levels, so list the everyday
+level first. An existing chat on a model or effort outside the levels keeps
+it: the control shows that model's name until the person picks a level.
+Levels do not limit which models the API accepts.
 
 `ModelLevelPicker` is the control itself and takes the same props as
 `ModelPolicyPicker` plus `levels`; `ComposerModelPicker` picks between the two.

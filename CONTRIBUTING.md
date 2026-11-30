@@ -65,10 +65,6 @@ described in [SECURITY.md](SECURITY.md).
 - Main merges go through the [merge batcher](docs/merge-batcher.md): run the
   relevant local suites, get review, then add `queue-ready` or turn on
   auto-merge. Batch green is not release green; main's cadence CI is.
-- Changes to what Opengeni sends to model providers (the model request section
-  of [`.github/CODEOWNERS`](.github/CODEOWNERS)) land only after the maintainer
-  approves the PR's current head; open them as drafts with a plain risk note.
-  See AGENTS.md, "Model request changes".
 - Include tests for behavior changes.
 - Update README or docs when setup, public API, configuration, or user-facing behavior changes.
 - Do not commit secrets, local `.env` files, generated credentials, or private infrastructure details.
@@ -141,11 +137,20 @@ and artifacts afterward. Never print values or commit them to Git.
 
 **Promote `main` → `production`:** open a GitHub PR with base `production` and compare `main`. Merge with a **merge commit** (never squash, never GitHub rebase-and-merge: both rewrite SHAs and poison the next promote). The extra merge commit lives only on `production`. The next ship is the same PR shape again. Do not PR `production` back to `main` just because of that merge commit. Do not force-push `production`.
 
-**Hotfix:** PR `hotfix/*` into `production` (freeze-head source admission applies).
-Then bring the hotfix back to `main` so daily work is not stranded. Once the main
-queue is enabled, queue that PR with a merge commit. Before activation, follow
-the currently allowed main merge method and the same local-test/review process.
-Production protections and the incident hotfix lane are unchanged.
+**Hotfix (urgent fix to production):** a merged hotfix can always be shipped
+without waiting for a release and without rolling back. Follow
+[Ship an urgent fix to production](https://github.com/Cloudgeni-ai/opengeni-ops/blob/main/docs/runbooks/ship-urgent-fix.md):
+
+1. Branch `hotfix/<name>` from `production`, PR it into `production`, get an
+   approving review of the exact head from someone other than the author, and
+   merge with a merge commit. Put the changeset in the forward-port, not here.
+2. In opengeni-ops run `bun run release:hotfix -- --pr <number>`. It builds the
+   candidate with `release-candidate.yml` `lane=hotfix` (pending changesets are
+   allowed; the chart version is `<live version>-hotfix-<sha12>`) and rolls
+   production forward through the ordinary release operator.
+3. Open the forward-port PR into `main` at the same time (the same patch plus
+   the changeset) and land it through the batcher, so the next ordinary release
+   ships it.
 
 **Official cut:** dispatch `open-version-pr.yml` on `main` (or set `VERSION_PR_ON_PUSH=true`). Merge the Version PR, promote that SHA to `production`, then `workflow_dispatch` the evidence-bound candidate / acceptance / publication workflows. Do not commit version bumps onto `production`. Official source ancestry is `origin/production`. The `production` pointer already exists; do not recreate it and do not force-push.
 
@@ -280,7 +285,7 @@ rejects a superseded attempt: dispatch a new workflow instead of retrying the
 older one. Fixed package groups remain aligned. An admitted retry publishes a fresh set rather than
 overwriting or removing any partially published versions.
 
-**Lockstep versions.** Every published `@opengeni/*` package is in one Changesets `fixed` group and always releases at one shared version (the line restarted at `1.0.0`); a new published package must join that group (`scripts/release/lockstep-version.test.ts` enforces it). Published manifests pin sibling packages exactly (`workspace:*` becomes the exact version), so consumers install every `@opengeni` package at the same version. The retired pre-reset line already burned some 1.x versions (for example `@opengeni/contracts@1.0.1`, `@opengeni/runtime@1.4.2`); `bun run changeset:version` runs `scripts/release/lockstep-version.ts`, which moves the whole group to the next free patch when the computed version is one of them (`1.0.1` → `1.0.2`), and rewrites the new CHANGELOG heading. The retired list in that script is closed history; never publish an `@opengeni` version by hand.
+**Lockstep versions.** Every published `@opengeni/*` package, and the unscoped `opengeni` CLI, is in one Changesets `fixed` group and always releases at one shared version (the line restarted at `1.0.0`); the CLI is published best-effort (`scripts/publish-unscoped-first.ts`): if npm refuses it, the release warns and continues, and it is never part of release candidates, expected package sets or canary cohorts; a new published package must join that group (`scripts/release/lockstep-version.test.ts` enforces it). Published manifests pin sibling packages exactly (`workspace:*` becomes the exact version), so consumers install every `@opengeni` package at the same version. The retired pre-reset line already burned some 1.x versions (for example `@opengeni/contracts@1.0.1`, `@opengeni/runtime@1.4.2`); `bun run changeset:version` runs `scripts/release/lockstep-version.ts`, which moves the whole group to the next free patch when the computed version is one of them (`1.0.1` → `1.0.2`), and rewrites the new CHANGELOG heading. The retired list in that script is closed history; never publish an `@opengeni` version by hand.
 
 A publish-coherence rule learned the hard way:
 

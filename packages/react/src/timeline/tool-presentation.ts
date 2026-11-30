@@ -1,5 +1,11 @@
 import { withoutProviderTracking } from "@opengeni/contracts/citation-urls";
-import { isConnectedMachineOutcomeUnknownOutput, type GitFileDiff } from "@opengeni/sdk";
+import {
+  isConnectedMachineOutcomeUnknownOutput,
+  normalizeMcpOutput,
+  type GitFileDiff,
+} from "@opengeni/sdk";
+import { humanizeName, skillReadLabels } from "../app/lib/skill-names";
+import { parsePartialJson } from "../interactive-answer-model";
 import { stringifyPayload, tryParseJson } from "../lib/format";
 import {
   applyPatchOpsFromToolItem,
@@ -217,6 +223,12 @@ export type ToolPresentationContext = {
   computeLabel?: string | null | undefined;
   /** See `ToolDetails`. Defaults to `full`. */
   details?: ToolDetails | undefined;
+  /**
+   * Skill titles the timeline already knows, from `knownSkillTitles`. A skill
+   * step whose own result carries no title (a reference read, a running or a
+   * failed read) shows the title instead of the skill's folder name.
+   */
+  skillTitles?: ReadonlyMap<string, string> | undefined;
 };
 
 /** Prefix a collapsed preview with the host-supplied active compute label. */
@@ -879,34 +891,102 @@ const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 function readableSkillName(name: string): string | null {
   const bare = name.trim().replace(/^builtin:/, "");
   if (!bare || UUID_LIKE.test(bare)) return null;
-  const plain = bare.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
-  if (!plain) return null;
-  return plain.charAt(0).toUpperCase() + plain.slice(1);
+  return humanizeName(bare) || null;
 }
 
-/** The `name:` in a returned SKILL.md's front matter, read from raw or JSON-escaped text. */
-function skillNameInOutput(output: unknown): string | null {
-  const { text } = unwrapMcpOutput(output);
-  const head = text
-    .slice(0, 4_000)
-    .replace(/\\r/g, "")
-    .replace(/\r/g, "")
-    .replace(/\\n/g, "\n")
-    .replace(/\\"/g, '"');
-  const start = /(?:^|\n|")---[ \t]*\n/.exec(head);
-  if (!start) return null;
-  const rest = head.slice(start.index + start[0].length);
-  const end = /\n---[ \t]*(?:\n|$)/.exec(rest);
-  const frontMatter = end ? rest.slice(0, end.index + 1) : rest;
-  const match = /(?:^|\n)name:[ \t]*["']?([^"'\n\\]+?)["']?[ \t]*(?:\n|$)/.exec(frontMatter);
-  return match?.[1]?.trim() || null;
+const SKILL_OUTPUT_CUT =
+  /\n…\[\d+ characters omitted from this preview\]…\n|…\[\d+ bytes omitted\]…/u;
+
+function skillMarkdown(value: unknown): string | null {
+  if (typeof value === "string") return /^\uFEFF?---\r?\n/.test(value) ? value : null;
+  const files = value && typeof value === "object" && "files" in value ? value.files : undefined;
+  if (!Array.isArray(files)) return null;
+  const skill = files.find((file) => file?.path === "SKILL.md");
+  return typeof skill?.content === "string" ? skill.content : null;
+}
+
+function skillMarkdownInOutput(output: unknown): string | null {
+  const { value, text, isError } = normalizeMcpOutput(output);
+  if (isError) return null;
+  const markdown = skillMarkdown(value);
+  if (markdown !== null) {
+    const cut = markdown.search(SKILL_OUTPUT_CUT);
+    return cut < 0 ? markdown : completeLines(markdown.slice(0, cut));
+  }
+  // The timeline can receive only the head and tail of the JSON result. Use
+  // the head's complete fields, never infer a heading across omitted text.
+  const cut = text.search(SKILL_OUTPUT_CUT);
+  const head = cut < 0 ? null : skillMarkdown(parsePartialJson(text.slice(0, cut)));
+  return head === null ? null : completeLines(head);
+}
+
+function completeLines(text: string): string {
+  return text.slice(0, text.lastIndexOf("\n") + 1);
+}
+
+/** The skill a skill step was called with: its name, else its id. */
+function requestedSkill(args: Record<string, unknown>): string | null {
+  return typeof args.skill === "string"
+    ? args.skill
+    : typeof args.name === "string"
+      ? args.name
+      : typeof args.skillId === "string"
+        ? args.skillId
+        : null;
+}
+
+/** One key per skill however it was named: "builtin:Documents" and "documents" match. */
+function skillTitleKey(name: string): string {
+  return name
+    .trim()
+    .replace(/^builtin:/, "")
+    .toLowerCase();
 }
 
 /**
- * Which skill a skill step used: the name in the SKILL.md it returned, else the
- * name or query it was called with. A bare id is never shown.
+ * The titles of the skills whose SKILL.md the timeline holds, keyed by the
+ * name or id each was called with and by its stable name. Every other step
+ * for the same skill then reads with that title (`skillTitles`).
  */
-export function skillToolPreview(item: ToolCallItem): string | null {
+export function knownSkillTitles(items: readonly { kind: string }[]): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const entry of items) {
+    if (entry.kind !== "tool-call") continue;
+    const item = entry as ToolCallItem;
+    if (item.status === "running" || !SKILL_TOOLS.has(mcpToolLeaf(item.name))) continue;
+    const markdown = skillMarkdownInOutput(item.output);
+    if (markdown === null) continue;
+    const labels = skillReadLabels(markdown);
+    const title = labels.title ?? readableSkillName(labels.name ?? "");
+    if (!title) continue;
+    for (const name of [requestedSkill(parseToolArgs(item.arguments)), labels.name]) {
+      if (name && name.trim()) titles.set(skillTitleKey(name), title);
+    }
+  }
+  return titles;
+}
+
+/** "references/plan.md" → "plan.md": the files a reference read opened, SKILL.md aside. */
+function skillReferenceNote(args: Record<string, unknown>): string | null {
+  if (!Array.isArray(args.paths)) return null;
+  const files = args.paths
+    .filter((path): path is string => typeof path === "string")
+    .map((path) => path.trim().split("/").pop() ?? "")
+    .filter((file) => file && file !== "SKILL.md");
+  return files.length > 0 ? files.join(", ") : null;
+}
+
+/**
+ * Which skill a skill step used: its authored title, else its stable name or
+ * the name or query it was called with. A step whose result carries no title
+ * (a reference read, a running or a failed read) takes the title the timeline
+ * already knows for the same skill (`skillTitles`), so one skill never reads
+ * as two. A reference read names the files it opened. A bare id is never shown.
+ */
+export function skillToolPreview(
+  item: ToolCallItem,
+  skillTitles?: ReadonlyMap<string, string>,
+): string | null {
   const leaf = mcpToolLeaf(item.name);
   if (!SKILL_TOOLS.has(leaf)) return null;
   const args = parseToolArgs(item.arguments);
@@ -915,17 +995,19 @@ export function skillToolPreview(item: ToolCallItem): string | null {
       ? truncatePreview(args.query, 72)
       : null;
   }
-  const returned = item.status === "running" ? null : skillNameInOutput(item.output);
-  const requested =
-    typeof args.skill === "string"
-      ? args.skill
-      : typeof args.name === "string"
-        ? args.name
-        : typeof args.skillId === "string"
-          ? args.skillId
-          : null;
-  const name = readableSkillName(returned ?? requested ?? "");
-  return name ? truncatePreview(name, 72) : null;
+  const markdown = item.status === "running" ? null : skillMarkdownInOutput(item.output);
+  const returned = markdown === null ? null : skillReadLabels(markdown);
+  const requested = requestedSkill(args);
+  const known = (name: string | null | undefined) =>
+    name && name.trim() ? skillTitles?.get(skillTitleKey(name)) : undefined;
+  const name =
+    returned?.title ??
+    known(returned?.name) ??
+    known(requested) ??
+    readableSkillName(returned?.name ?? requested ?? "");
+  const reference = skillReferenceNote(args);
+  const shown = name && reference ? `${name} · ${reference}` : (name ?? reference);
+  return shown ? truncatePreview(shown, 72) : null;
 }
 
 /**
@@ -945,6 +1027,8 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   setGoal: "target",
   noteProgress: "target",
   completeGoal: "target",
+  setWaitingOn: "wait",
+  updateLinks: "share",
   pauseGoal: "target",
   resumeGoal: "target",
   wait: "wait",
@@ -954,6 +1038,7 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   checkNotes: "brain",
   checkMeetings: "record",
   saveMeetingNotes: "record",
+  updateMeeting: "record",
   saveNote: "brain",
   archiveNote: "brain",
   proposeUpdate: "brain",
@@ -988,6 +1073,7 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   openBrowser: "browser",
   useBrowser: "browser",
   readPage: "browser",
+  readToolOutput: "file",
   lookAtPage: "browser",
   workInBrowser: "browser",
   download: "download",
@@ -999,6 +1085,8 @@ const TOOL_STEP_ICONS: Readonly<Record<ToolStepId, ToolIconKind>> = {
   // Projects, other chats and helpers
   checkProjects: "folder",
   organizeProjects: "folder",
+  checkSidebar: "folder",
+  updateSidebar: "folder",
   checkChats: "sessions",
   chooseChat: "sessions",
   checkProgress: "progress",
@@ -1344,9 +1432,17 @@ function computerActPreview(action: ComputerActAction): string | undefined {
  * status preview (Running… / Done / error snippet).
  */
 export function genericToolPresentation(t: OpenGeniText, item: ToolCallItem): ToolRowPresentation {
+  return genericToolRow(t, item, {});
+}
+
+function genericToolRow(
+  t: OpenGeniText,
+  item: ToolCallItem,
+  context: ToolPresentationContext,
+): ToolRowPresentation {
   const goalPreview =
     goalToolPreview(item.name, parseToolArgs(item.arguments)) ??
-    skillToolPreview(item) ??
+    skillToolPreview(item, context.skillTitles) ??
     callUserPreview(t, item);
   const title = toolDisplayName(t, item.name, item.display, callStepPhase(item));
   if (item.status !== "running") {
@@ -2054,7 +2150,7 @@ function presentedToolRow(
     case "write_stdin":
       return writeStdinPresentation(t, item);
     case "apply_patch":
-      return applyPatchPresentation(t, item) ?? genericToolPresentation(t, item);
+      return applyPatchPresentation(t, item) ?? genericToolRow(t, item, context);
     case "web_search":
       return webSearchPresentation(t, item);
     case "ask":
@@ -2070,6 +2166,6 @@ function presentedToolRow(
     case "machine":
       return machinePresentation(t, item);
     default:
-      return genericToolPresentation(t, item);
+      return genericToolRow(t, item, context);
   }
 }

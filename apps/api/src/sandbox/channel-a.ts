@@ -21,10 +21,18 @@ import {
   applyGitAuthPointerEnvironment,
   hasGitCredentialRepositorySelection,
   sandboxLifecycleTransitionWaitMs,
+  sandboxFleetLimits,
+  sandboxPlanLimits,
+  settingsForSandboxPlanTier,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
   type Settings,
 } from "@opengeni/config";
+import {
+  sandboxActingPerson,
+  sandboxComputeRefusal,
+  sandboxComputeStandingFallbackObserver,
+} from "./compute-bounds";
 import type { AccessGrant, Session } from "@opengeni/contracts";
 import {
   acquireLease,
@@ -39,6 +47,7 @@ import {
   SandboxProviderReadLockUnavailableError,
   SandboxRigConflictError,
   SandboxPaidComputeAdmissionError,
+  SandboxOrganizationBoxLimitError,
   waitWhileLeaseWarming,
   withSandboxProviderReadLock,
   type Database,
@@ -117,7 +126,9 @@ export type ChannelAServices = {
   db: Database;
   settings: Settings;
   bus: EventBus;
-  objectStorage?: ObjectStorage | null;
+  /** Restores a parked sandbox's workspace archive when this operation starts it
+   * again; required so no route can forget it. */
+  objectStorage: ObjectStorage | null | undefined;
   observability?: Observability | undefined;
   /** Wakes a session waiting on a background command a request settles.
    * Absent: the periodic wake dispatcher delivers the committed wake. */
@@ -187,6 +198,11 @@ export type ChannelAContext = {
   allowOperationReplay?: boolean | undefined;
   /** Exact existing interaction provider; may not spawn/rotate on image drift. */
   retainedInstanceId?: string | undefined;
+  /** The callback addresses the session's own managed group box (a browser or
+   * desktop placed there), not its current route. A machine-home session then
+   * reaches that box even while it routes to a Connected Machine, exactly as
+   * it does when no machine is selected. */
+  managedHome?: boolean | undefined;
 };
 
 export type ChannelAOperationFailureReason =
@@ -870,13 +886,15 @@ async function withChannelAOperation<T>(
     try {
       ctx.waitSignal?.throwIfAborted();
       const pointer = await readActiveSandbox(db, workspaceId, session.id);
-      if (!pointer?.activeSandboxId) {
+      if (!pointer?.activeSandboxId || (ctx.managedHome === true && !machineOnlyHome)) {
         if (machineOnlyHome) {
           throw new HTTPException(409, { message: "sandbox not available" });
         }
         // A machine-home session with no selected machine uses the deployment's
-        // managed group box, exactly like the worker turn path. Keep the durable
-        // home label honest; only this request's effective backend changes.
+        // managed group box, exactly like the worker turn path. A request for a
+        // controller placed on that box goes there even while a machine is
+        // selected. Keep the durable home label honest; only this request's
+        // effective backend changes.
         const groupBackend = managedSessionGroupBackend(
           settings.sandboxBackend,
           session.sandboxBackend,
@@ -1084,6 +1102,15 @@ async function withChannelAOperation<T>(
       leaseTtlMs,
       warmingLeaseTtlMs: settings.sandboxWarmingTimeoutMs,
       captureWaitMs: sandboxLifecycleTransitionWaitMs(settings),
+      // A direct operation that would start a new box counts against the
+      // organization's running-box limit (429 at the limit).
+      sandboxPlanLimits: sandboxPlanLimits(settings),
+      subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      sandboxFleetLimits: sandboxFleetLimits(settings),
+      // The person behind the operation (an agent attempt's initiating
+      // human): their other organizations count toward the per-person bounds.
+      actingSubjectId: sandboxActingPerson((await machineAuthority()).subjectId),
+      onComputeStandingFallback: sandboxComputeStandingFallbackObserver(services.observability),
       ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
     });
     // Close the commit/abort race before any provider handle is established.
@@ -1289,7 +1316,10 @@ async function withChannelAOperation<T>(
         );
         const result = await establishApiSandboxSpawner({
           db,
-          settings: providerSettings,
+          // A Free or unpaid organization's box gets the unpaid ceilings.
+          settings: settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+            paidHistory: acquired.sandboxPaidHistory,
+          }),
           accountId,
           workspaceId,
           sandboxGroupId,
@@ -1509,6 +1539,7 @@ export function mapChannelAError(error: unknown, waitSignal?: AbortSignal): unkn
   if (error instanceof HTTPException) return error;
   if (error instanceof SandboxPaidComputeAdmissionError)
     return new HTTPException(402, { message: error.message, cause: error });
+  if (error instanceof SandboxOrganizationBoxLimitError) return sandboxComputeRefusal(error);
   if (isChannelARequestCancellation(error, waitSignal))
     return new HTTPException(499 as never, {
       message: "request cancelled",
@@ -1634,6 +1665,20 @@ export function channelAOperationFailureDiagnostic(
     return {
       reason: "request_rejected",
       status: error.reasonCode === "authority_revoked" ? 403 : 409,
+      errorCode: "sandbox_channel_a_operation_failed",
+    };
+  }
+  // Compute admission refusals (insufficient credits as 402, the organization's
+  // running-box limit as 403 or 429) are deliberate answers, not server faults.
+  // Report the status the route returns so the log and metric match the response.
+  if (
+    error instanceof SandboxPaidComputeAdmissionError ||
+    error instanceof SandboxOrganizationBoxLimitError
+  ) {
+    const mapped = mapChannelAError(error, waitSignal);
+    return {
+      reason: "request_rejected",
+      status: mapped instanceof HTTPException ? mapped.status : 500,
       errorCode: "sandbox_channel_a_operation_failed",
     };
   }

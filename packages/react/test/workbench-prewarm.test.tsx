@@ -12,7 +12,8 @@ import type { ChatClient } from "@opengeni/sdk";
    hidden live provider read. No embedder events-at-mount contract is required
    and the choice latches before real content paints.
    -------------------------------------------------------------------------- */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
+import { dropdownMenuStub } from "./dropdown-menu-stub";
 import { act, type ReactElement, type ReactNode, useMemo } from "react";
 import type { GetWorkspaceCaptureResponse, WorkspaceCaptureManifest } from "@opengeni/sdk";
 import { registerDom, renderComponent, flush } from "./render-hook";
@@ -43,6 +44,8 @@ import {
 } from "../src/components/sandbox-workspace";
 
 registerDom({ clock: "virtual" });
+// Radix menus never mount content under the virtual clock; read the menu in place.
+mock.module("../src/ui/dropdown-menu", dropdownMenuStub);
 
 const EMPTY_MACHINES = { activeSandboxId: null, activeEpoch: 0, machines: [] };
 const SECOND_SESSION_ID = "33333333-3333-4333-8333-333333333333";
@@ -455,6 +458,60 @@ describe("workbench prewarm gating (Refinement 1)", () => {
     await rendered.unmount();
   });
 
+  test("the interaction event already held at mount reads capabilities once, a later one again", async () => {
+    let capabilityReads = 0;
+    const { client } = coldClient({
+      getStreamCapabilities: async () => {
+        capabilityReads += 1;
+        return fakeColdCapabilities();
+      },
+    });
+    const interaction = (revision: number) => ({
+      workspaceId: WORKSPACE_ID,
+      sequence: revision,
+      revision,
+      type: "workspace.interaction.changed" as const,
+      occurredAt: "2026-08-13T10:00:00.000Z",
+    });
+
+    function Harness({ revision }: { revision: number }) {
+      const context = useMemo<OpenGeniContextValue<ChatClient>>(
+        () => ({
+          client,
+          workspaceId: WORKSPACE_ID,
+          workspaceControlEvent: null,
+          workspaceControlConnectionState: "idle",
+          // The workspace stream delivers its latest revision when it connects,
+          // long before a chat opens.
+          workspaceInteractionEvent: interaction(revision),
+          workspaceInteractionConnectionState: "live",
+          registerSessionReconciler: () => () => undefined,
+          reconcileSession: async () => undefined,
+        }),
+        [revision],
+      );
+      return (
+        <OpenGeniContext.Provider value={context}>
+          <Probe />
+        </OpenGeniContext.Provider>
+      );
+    }
+
+    function Probe() {
+      useSandboxWorkspaceTabs({ sessionId: SESSION_ID, events: [] });
+      return null;
+    }
+
+    const rendered = await renderComponent(<Harness revision={15} />);
+    await flush(60);
+    expect(capabilityReads).toBe(1);
+
+    await rendered.rerender(<Harness revision={16} />);
+    await flush(60);
+    expect(capabilityReads).toBe(2);
+    await rendered.unmount();
+  });
+
   test("pending capability negotiation cannot replay captured history into Channel-A", async () => {
     const historicalEvents = [
       fakeEvent(1, "git.changed", { revision: 3 }),
@@ -764,12 +821,25 @@ describe("workbench prewarm gating (Refinement 1)", () => {
     expect(rendered.container.textContent).toContain(
       "Open the live workspace to view current changes.",
     );
-    await clickButton("Uncommitted");
+    // The comparison lives in the Changes view menu.
+    const chooseComparison = async (label: string) => {
+      const option = Array.from(
+        rendered.container.querySelectorAll<HTMLElement>("[data-changes-comparison-option]"),
+      ).find(
+        (candidate) => !candidate.closest("[hidden]") && candidate.textContent?.trim() === label,
+      );
+      expect(option).toBeDefined();
+      await act(async () => {
+        option!.click();
+      });
+      await flush(60);
+    };
+    await chooseComparison("Uncommitted");
     expect(rendered.container.textContent).toContain("Saved changes preview is unavailable");
-    await clickButton("Staged");
+    await chooseComparison("Staged");
     expect(rendered.container.textContent).not.toContain("Saved changes preview is unavailable");
     expect(rendered.container.textContent).toContain("Wake the sandbox to inspect staged changes.");
-    await clickButton("Branch");
+    await chooseComparison("Branch");
     expect(rendered.container.textContent).toContain("Saved changes preview is unavailable");
     expect(notifications).toEqual([]);
     expect(spy.attachCalls).toBe(0);

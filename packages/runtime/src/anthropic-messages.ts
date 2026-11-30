@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { AnthropicRequestError } from "./anthropic-request-error";
+import { bedrockFetch } from "./bedrock";
 import { isCompactionSummary } from "./context-compaction";
 import {
   ANTHROPIC_IMAGE_MAX_ENCODED_BYTES,
@@ -403,6 +404,8 @@ export class AnthropicProviderRejection extends Error {
     readonly request_id?: string,
     readonly suspendedUntil?: string,
     readonly headers: Record<string, string> = {},
+    /** A subscription HTTP permission error, before any stream, with no recognized narrower scope. */
+    readonly subscriptionHttpPermissionRefusal = false,
   ) {
     super(
       code === "anthropic_model_access_suspended"
@@ -435,6 +438,7 @@ function providerRejection(
   status: number,
   detail: unknown,
   responseHeaders: Headers,
+  subscriptionHttpResponse = false,
 ): AnthropicProviderRejection | undefined {
   if (status !== 403) return undefined;
   const requestId = responseHeaders.get("request-id") ?? undefined;
@@ -457,6 +461,7 @@ function providerRejection(
     requestId,
     undefined,
     headers,
+    subscriptionHttpResponse && error.type === "permission_error",
   );
 }
 
@@ -835,13 +840,14 @@ export function anthropicMessages(
  * readable text. Every decision depends only on the messages themselves, so a
  * later request reproduces the same prefix.
  *
- * A reply with thinking must end with its tool calls: when it carries anything
- * after its first tool call and is followed only by tool results, Claude reads
- * the request as an assistant prefill and rejects it. Claude itself can emit a
- * search after our tool call in such a reply, so that search (and a result
- * after the call) becomes readable text, and text after the first tool call
- * moves to just before it, keeping its order. Replies without thinking keep
- * their exact shape, where a deferred search does continue.
+ * A reply must end with its tool calls: when it carries anything after its
+ * first tool call and is followed only by tool results (a system message after
+ * them does not count), Claude reads the request as an assistant prefill, which
+ * Claude 4.6 and later reject, with or without thinking. Claude itself can emit
+ * a search after our tool call, so that search (and a result after the call)
+ * becomes readable text, and text after the first tool call moves to just
+ * before it, keeping its order. This depends only on the reply itself, so every
+ * later request sends it in the same shape.
  */
 function withoutUncontinuableSearches(messages: Message[]): void {
   const nativeCalls = new Set<string>();
@@ -869,10 +875,7 @@ function withoutUncontinuableSearches(messages: Message[]): void {
   let convertedResult = false;
   for (const [index, message] of messages.entries()) {
     if (message.role !== "assistant") continue;
-    const thinks = message.content.some(
-      (block) => block.type === "thinking" || block.type === "redacted_thinking",
-    );
-    const firstCall = thinks ? message.content.findIndex((block) => block.type === "tool_use") : -1;
+    const firstCall = message.content.findIndex((block) => block.type === "tool_use");
     const afterCall = (position: number) => firstCall >= 0 && position > firstCall;
     message.content = message.content.map((block, position) => {
       if (block.type === "server_tool_use" && block.name === ANTHROPIC_WEB_SEARCH_TOOL_NAME) {
@@ -1473,11 +1476,15 @@ export class AnthropicMessagesModel implements Model {
   private readonly refusedApiKeys = new Set<string>();
   /** The pooled API key each accepted response was sent with. */
   private readonly responseApiKeys = new WeakMap<Response, string>();
+  private readonly fetch: typeof globalThis.fetch;
   constructor(
     readonly provider: ResolvedModelProvider,
     readonly model: string,
-    private readonly fetch: typeof globalThis.fetch = globalThis.fetch,
-  ) {}
+    fetch: typeof globalThis.fetch = globalThis.fetch,
+  ) {
+    // Amazon Bedrock: the same Messages requests, SigV4-signed with AWS credentials.
+    this.fetch = provider.bedrock ? bedrockFetch(provider, fetch) : fetch;
+  }
 
   /**
    * The provider as this request sends it: with an organization's several
@@ -1659,7 +1666,7 @@ export class AnthropicMessagesModel implements Model {
       betas.add("mid-conversation-system-2026-04-07");
       headers.set("anthropic-beta", [...betas].join(","));
     }
-    if (provider.kind !== "anonymous") {
+    if (provider.kind !== "anonymous" && !provider.bedrock) {
       if (!provider.apiKey) throw new AnthropicProtocolError("Claude credentials are unavailable");
       if (provider.anthropic?.auth === "oauth") {
         headers.delete("x-api-key");
@@ -1813,7 +1820,12 @@ export class AnthropicMessagesModel implements Model {
       } catch {
         /* Diagnostics can be truncated. */
       }
-      const rejection = providerRejection(response.status, providerError, response.headers);
+      const rejection = providerRejection(
+        response.status,
+        providerError,
+        response.headers,
+        this.provider.anthropic?.auth === "oauth",
+      );
       if (rejection) throw rejection;
       // An organization admin can switch Claude's web search off; the request
       // then fails as a whole instead of returning a search error.

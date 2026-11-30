@@ -7,14 +7,13 @@ import {
   parseNotificationText,
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
-import type { ChatClient } from "@opengeni/sdk";
-import type { InboxItem, ListInboxResponse, OpenGeniClient } from "@opengeni/sdk";
+import { formatRelativeTime } from "@opengeni/react/time-format";
+import type { InboxEntry } from "@opengeni/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActionSheetIOS,
   Alert,
   Animated,
-  AppState,
   PanResponder,
   Platform,
   Pressable,
@@ -30,90 +29,22 @@ import { withAlpha } from "./primitives";
 import { SectionLabel } from "./session-list";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
+import {
+  isNeedsYouKind,
+  snoozedNow,
+  type NativeInboxClient,
+  type useNativeInbox,
+} from "./inbox-state";
 
-export type NativeInboxClient = Pick<
-  ChatClient<OpenGeniClient>,
-  | "listInbox"
-  | "updateInboxItem"
-  | "sendApprovalDecision"
-  | "getHumanInputRequest"
-  | "submitHumanInputResponse"
->;
+export {
+  isNeedsYouKind,
+  nativeInboxAttentionCount,
+  useNativeInbox,
+  type NativeInboxClient,
+} from "./inbox-state";
+import { LabelText } from "./label-text";
 
-type InboxState = { data: ListInboxResponse | null; error: unknown; loading: boolean };
-
-function snoozedNow(item: InboxItem, now: number): boolean {
-  return item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now;
-}
-
-/** Questions, approvals and paused goals wait on the person; notes and replies don't. */
-export function isNeedsYouKind(kind: InboxItem["kind"]): boolean {
-  return kind === "question" || kind === "approval" || kind === "goal_paused";
-}
-
-/** What waits on the person right now: needs-you items plus unread notes, unsnoozed. */
-export function nativeInboxAttentionCount(data: ListInboxResponse | null): number {
-  if (!data) return 0;
-  const now = Date.now();
-  return data.items.filter(
-    (item) => !snoozedNow(item, now) && (isNeedsYouKind(item.kind) || item.unread),
-  ).length;
-}
-
-/**
- * An item as this app reads it. Servers from before rich notifications leave
- * out the subtitle, facts, link and moment; read those as empty.
- */
-function normalizeInboxItem(item: InboxItem): InboxItem {
-  return {
-    ...item,
-    subtitle: item.subtitle ?? "",
-    facts: Array.isArray(item.facts) ? item.facts : [],
-    link: item.link ?? null,
-    eventSequence: item.eventSequence ?? null,
-    choices: Array.isArray(item.choices) ? item.choices : [],
-    serverQuestion: item.serverQuestion ?? null,
-  };
-}
-
-/** The person's inbox, refreshed on an interval, on foreground and after every action. */
-export function useNativeInbox(client: NativeInboxClient, options: { pollMs?: number } = {}) {
-  const [state, setState] = useState<InboxState>({ data: null, error: null, loading: true });
-  const pollMs = options.pollMs ?? 30_000;
-  const generation = useRef(0);
-  const refresh = useCallback(async () => {
-    const request = ++generation.current;
-    try {
-      const listed = await client.listInbox();
-      const data = { ...listed, items: listed.items.map(normalizeInboxItem) };
-      if (request === generation.current) setState({ data, error: null, loading: false });
-    } catch (error) {
-      if (request === generation.current)
-        setState((current) => ({ ...current, error, loading: false }));
-    }
-  }, [client]);
-  useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), pollMs);
-    const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") void refresh();
-    });
-    return () => {
-      clearInterval(timer);
-      subscription.remove();
-    };
-  }, [pollMs, refresh]);
-  const patch = useCallback((update: (items: InboxItem[]) => InboxItem[]) => {
-    setState((current) =>
-      current.data
-        ? { ...current, data: { ...current.data, items: update(current.data.items) } }
-        : current,
-    );
-  }, []);
-  return { ...state, refresh, patch };
-}
-
-const KIND_ICON: Record<InboxItem["kind"], NativeIconName> = {
+const KIND_ICON: Record<InboxEntry["kind"], NativeIconName> = {
   question: "message-circle-question",
   approval: "shield-check",
   goal_paused: "circle-pause",
@@ -121,7 +52,7 @@ const KIND_ICON: Record<InboxItem["kind"], NativeIconName> = {
   reply: "message-square-text",
 };
 
-function kindIcon(item: InboxItem): NativeIconName {
+function kindIcon(item: InboxEntry): NativeIconName {
   // An MCP server's question is an approval of its call, but reads as a question.
   if (item.kind === "approval" && item.serverQuestion) return "message-circle-question";
   return item.kind === "notification" && item.urgency === "time_sensitive"
@@ -154,7 +85,7 @@ function Spans({ spans }: { spans: NotificationSpan[] }) {
         key={index}
         accessibilityRole="link"
         onPress={() => openLink(span.href)}
-        style={{ color: c.fg, textDecorationLine: "underline" }}
+        style={{ color: c.link, textDecorationLine: "underline" }}
       >
         {span.text}
       </Text>
@@ -169,7 +100,7 @@ function Spans({ spans }: { spans: NotificationSpan[] }) {
  * An agent's notification under its title: the subtitle, the message (short
  * paragraphs and bullets) and its facts as a quiet two-column list.
  */
-function NotificationContent({ item }: { item: InboxItem }) {
+function NotificationContent({ item }: { item: InboxEntry }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const blocks = parseNotificationText(item.body);
@@ -180,12 +111,11 @@ function NotificationContent({ item }: { item: InboxItem }) {
   return (
     <>
       {item.subtitle ? (
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 20, color: c["fg-subtle"] }}
         >
           {item.subtitle}
-        </Text>
+        </LabelText>
       ) : null}
       {blocks.length > 0 ? (
         <View style={{ gap: 6, marginTop: 2 }}>
@@ -225,8 +155,7 @@ function NotificationContent({ item }: { item: InboxItem }) {
         <View style={{ marginTop: 8, gap: 2 }}>
           {item.facts.map((fact) => (
             <View key={fact.label} style={{ flexDirection: "row", gap: 16 }}>
-              <Text
-                numberOfLines={1}
+              <LabelText
                 style={{
                   ...fontStyle(theme),
                   width: labelWidth,
@@ -236,9 +165,8 @@ function NotificationContent({ item }: { item: InboxItem }) {
                 }}
               >
                 {fact.label}
-              </Text>
-              <Text
-                numberOfLines={1}
+              </LabelText>
+              <LabelText
                 style={{
                   ...fontStyle(theme),
                   flex: 1,
@@ -249,7 +177,7 @@ function NotificationContent({ item }: { item: InboxItem }) {
                 }}
               >
                 {fact.value}
-              </Text>
+              </LabelText>
             </View>
           ))}
         </View>
@@ -364,7 +292,8 @@ function SwipeRow(props: {
     extrapolateRight: "clamp",
   });
   const snoozeOpacity = x.interpolate({
-    inputRange: [-SWIPE_FULL, -SWIPE_ACTION * 2 - 24, 0],
+    // Fully shown up to the Dismiss threshold, gone 24pt past it (ranges must increase).
+    inputRange: [-SWIPE_FULL - 24, -SWIPE_FULL, 0],
     outputRange: [0, 1, 1],
     extrapolate: "clamp",
   });
@@ -437,19 +366,6 @@ function SwipeRow(props: {
   );
 }
 
-function relative(t: OpenGeniText, iso: string): string {
-  const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-  if (seconds < 60) return t("native.timeline.inbox.justNow");
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return t("native.timeline.inbox.minutesMinAgo", { minutes });
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return days === 1
-    ? t("native.timeline.inbox.yesterday")
-    : t("native.timeline.inbox.daysDaysAgo", { days });
-}
-
 function tomorrowMorning(): Date {
   const date = new Date();
   date.setDate(date.getDate() + 1);
@@ -458,9 +374,13 @@ function tomorrowMorning(): Date {
 }
 
 /** How long ago, or until when a snoozed item stays hidden. */
-function when(t: OpenGeniText, item: InboxItem): string {
+function when(t: OpenGeniText, item: InboxEntry): string {
   if (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= Date.now()) {
-    return relative(t, item.updatedAt);
+    const updatedAt = Date.parse(item.updatedAt);
+    if (Number.isNaN(updatedAt)) return "";
+    // An item stamped a little ahead of this clock was just now.
+    const now = Date.now();
+    return formatRelativeTime(Math.min(updatedAt, now), { now, text: t });
   }
   const until = new Date(item.snoozedUntil);
   const time = until.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -476,7 +396,7 @@ export interface NativeInboxListProps {
   client: NativeInboxClient;
   inbox: ReturnType<typeof useNativeInbox>;
   /** Open the item's session (and its question or approval there). */
-  onOpenSession: (item: InboxItem) => void;
+  onOpenSession: (item: InboxEntry) => void;
   /** Names for the workspace line when items span workspaces. */
   workspaceNames?: ReadonlyMap<string, string> | undefined;
   /** A short confirmation after an action ("Approved"). */
@@ -526,23 +446,34 @@ export function NativeInboxList({
     return () => clearTimeout(timer);
   }, [client, items]);
 
-  const leave = (item: InboxItem) =>
+  const leave = (item: InboxEntry) =>
     inbox.patch((current) => current.filter((each) => each.id !== item.id));
 
   // Opening an item reads it.
-  const open = (item: InboxItem) => {
+  const open = (item: InboxEntry) => {
     if (item.unread) {
       inbox.patch((current) =>
         current.map((each) => (each.id === item.id ? { ...each, unread: false } : each)),
       );
       void client.updateInboxItem(item.id, { seen: true }).catch(() => undefined);
     }
+    // A notice about something other than a chat opens its link.
+    if (item.sessionId === null) {
+      if (item.link && /^https:\/\//iu.test(item.link.url)) openLink(item.link.url);
+      return;
+    }
     // Another member's private session would not open for this person.
     if (item.sessionAvailable === false) return;
     onOpenSession(item);
   };
 
-  const run = async (item: InboxItem, label: string, action: () => Promise<void>) => {
+  // Questions and approvals always come from a chat.
+  const chatOf = (item: InboxEntry): string => {
+    if (item.sessionId === null) throw new Error(t("native.timeline.inbox.tryAgain"));
+    return item.sessionId;
+  };
+
+  const run = async (item: InboxEntry, label: string, action: () => Promise<void>) => {
     setBusy((current) => ({ ...current, [item.id]: label }));
     try {
       await action();
@@ -557,9 +488,9 @@ export function NativeInboxList({
     }
   };
 
-  const decide = (item: InboxItem, decision: "approve" | "reject") =>
+  const decide = (item: InboxEntry, decision: "approve" | "reject") =>
     void run(item, decision, async () => {
-      await client.sendApprovalDecision(item.workspaceId, item.sessionId, {
+      await client.sendApprovalDecision(item.workspaceId, chatOf(item), {
         approvalId: item.sourceKey,
         decision,
         // An MCP server's confirmation is answered for the question shown.
@@ -577,11 +508,11 @@ export function NativeInboxList({
       );
     });
 
-  const choose = (item: InboxItem, choice: { id: string; label: string }) =>
+  const choose = (item: InboxEntry, choice: { id: string; label: string }) =>
     void run(item, `choice:${choice.id}`, async () => {
       const request = await client.getHumanInputRequest(
         item.workspaceId,
-        item.sessionId,
+        chatOf(item),
         item.sourceKey,
       );
       const question = request.questions[0];
@@ -590,7 +521,7 @@ export function NativeInboxList({
         onNotice?.(t("native.timeline.inbox.alreadyAnswered"));
         return;
       }
-      await client.submitHumanInputResponse(item.workspaceId, item.sessionId, item.sourceKey, {
+      await client.submitHumanInputResponse(item.workspaceId, chatOf(item), item.sourceKey, {
         outcome: "answered",
         answers: [{ questionId: question.id, values: [choice.id] }],
       });
@@ -598,7 +529,7 @@ export function NativeInboxList({
       onNotice?.(t("native.timeline.inbox.answeredLabel", { label: choice.label }));
     });
 
-  const snooze = (item: InboxItem, until: Date | null) =>
+  const snooze = (item: InboxEntry, until: Date | null) =>
     void run(item, "snooze", async () => {
       const snoozedUntil = until ? until.toISOString() : null;
       inbox.patch((current) =>
@@ -607,7 +538,7 @@ export function NativeInboxList({
       await client.updateInboxItem(item.id, { snoozedUntil });
     });
 
-  const dismiss = (item: InboxItem) =>
+  const dismiss = (item: InboxEntry) =>
     void run(item, "dismiss", async () => {
       leave(item);
       await client.updateInboxItem(item.id, { dismissed: true });
@@ -640,7 +571,7 @@ export function NativeInboxList({
   };
 
   // A swipe toward the right snoozes: pick how long, or bring a snoozed one back.
-  const swipeSnooze = (item: InboxItem) => {
+  const swipeSnooze = (item: InboxEntry) => {
     if (snoozedNow(item, Date.now())) {
       snooze(item, null);
       onNotice?.(t("native.timeline.inbox.backInYourInbox"));
@@ -658,7 +589,7 @@ export function NativeInboxList({
     ]);
   };
 
-  const openMenu = (item: InboxItem) => {
+  const openMenu = (item: InboxEntry) => {
     const isSnoozed = snoozedNow(item, Date.now());
     const actions: Array<{ label: string; run: () => void; destructive?: boolean }> = [
       { label: t("native.timeline.inbox.openSession"), run: () => open(item) },
@@ -686,7 +617,7 @@ export function NativeInboxList({
   };
 
   // Where it comes from; the time sits apart so a long session title never hides it.
-  const meta = (item: InboxItem): string => {
+  const meta = (item: InboxEntry): string => {
     const parts: string[] = [];
     // Another member's agent sent it: say who, first.
     if (item.sender) parts.push(t("native.timeline.inbox.fromLabel", { label: item.sender.label }));
@@ -712,7 +643,7 @@ export function NativeInboxList({
     return parts.join(" · ");
   };
 
-  const actions = (item: InboxItem) => {
+  const actions = (item: InboxEntry) => {
     const pending = busy[item.id];
     if (item.kind === "approval" && item.serverQuestion) {
       // A plain confirmation is answered here; fields are filled in the session.
@@ -803,7 +734,7 @@ export function NativeInboxList({
     return null;
   };
 
-  const row = (item: InboxItem, index: number) => {
+  const row = (item: InboxEntry, index: number) => {
     const unread = !isNeedsYouKind(item.kind) && (item.unread || shownUnread.current.has(item.id));
     const rowActions = actions(item);
     return (
@@ -905,12 +836,12 @@ export function NativeInboxList({
               ) : null}
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text
-                numberOfLines={2}
+              <LabelText
+                lines={2}
                 style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}
               >
                 {item.title}
-              </Text>
+              </LabelText>
               {item.kind === "notification" ? (
                 <NotificationContent item={item} />
               ) : item.kind === "reply" && item.body ? (
@@ -927,8 +858,7 @@ export function NativeInboxList({
                 </Text>
               ) : null}
               <View style={{ flexDirection: "row", marginTop: 2 }}>
-                <Text
-                  numberOfLines={1}
+                <LabelText
                   style={{
                     ...fontStyle(theme),
                     flexShrink: 1,
@@ -938,9 +868,8 @@ export function NativeInboxList({
                   }}
                 >
                   {meta(item)}
-                </Text>
-                <Text
-                  numberOfLines={1}
+                </LabelText>
+                <LabelText
                   style={{
                     ...fontStyle(theme),
                     fontSize: 12,
@@ -949,7 +878,7 @@ export function NativeInboxList({
                   }}
                 >
                   {` · ${when(t, item)}`}
-                </Text>
+                </LabelText>
               </View>
               {rowActions ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
@@ -983,7 +912,7 @@ export function NativeInboxList({
     );
   };
 
-  const section = (title: string, list: InboxItem[], first: boolean) =>
+  const section = (title: string, list: InboxEntry[], first: boolean) =>
     list.length === 0 ? null : (
       <View key={title} style={{ marginTop: first ? 16 : 32 }}>
         <View style={{ paddingHorizontal: 2 }}>

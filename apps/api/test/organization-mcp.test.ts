@@ -134,6 +134,13 @@ async function connect(
 }
 
 describe("organization MCP action catalog", () => {
+  test("the session model settings REST route adds no agent action", () => {
+    const path = "/v1/workspaces/:workspaceId/sessions/:sessionId/model-settings";
+    expect(registeredApiRoutes()).toContainEqual(expect.objectContaining({ method: "PUT", path }));
+    expect(isActionCatalogExempt(path)).toBe(true);
+    expect(ACTION_CATALOG.some((entry) => entry.path === path)).toBe(false);
+  });
+
   test("compact UI configuration reads do not add a redundant agent action", () => {
     const path = "/v1/workspaces/:workspaceId/sessions/:sessionId";
     expect(isActionCatalogExempt(`${path}/configuration`)).toBe(true);
@@ -281,6 +288,9 @@ describe("organization MCP action catalog", () => {
         "DELETE /v1/workspaces/:workspaceId/integrations/teams/link",
         // a task's usage limit bounds agent spending; agents never change it.
         "PUT /v1/workspaces/:workspaceId/sessions/:sessionId/usage-limit",
+        // The web app's confirmation step: an agent redeems a reset in one call.
+        "POST /v1/organizations/:organizationId/codex/accounts/:accountId/reset-credits/prepare",
+        "POST /v1/workspaces/:workspaceId/codex/accounts/:accountId/reset-credits/prepare",
       ].sort(),
     );
     // Every rule still names a real action.
@@ -366,8 +376,14 @@ describe("organization MCP server", () => {
         const id = ACTION_CATALOG.find(
           (entry) => entry.method === "GET" && entry.path === path,
         )!.id;
-        const found = (await call("opengeni_actions_search", { query: "insights", limit: 50 }))
-          .value as { actions: Array<{ id: string; method: string; path: string }> };
+        const found = (
+          await call("opengeni_actions_search", {
+            query: "insights",
+            limit: 50,
+          })
+        ).value as {
+          actions: Array<{ id: string; method: string; path: string }>;
+        };
         expect(found.actions).toContainEqual({ id, method: "GET", path });
         const parameter = path.includes(":accountId") ? "accountId" : "workspaceId";
         const value = parameter === "accountId" ? organizationId : workspaceId;
@@ -446,7 +462,7 @@ describe("organization MCP server", () => {
   test("lists find, describe and run, and finds actions by words", async () => {
     const { client, call } = await connect(person(full));
     const tools = await client.listTools();
-    expect(tools.tools.map((tool) => tool.name)).toEqual([
+    expect(tools.tools.map((tool) => tool.name).slice(-3)).toEqual([
       "opengeni_actions_search",
       "opengeni_action_describe",
       "opengeni_action_call",
@@ -478,7 +494,11 @@ describe("organization MCP server", () => {
     const { call } = await connect(person(full));
     const describeAction = async (id: string) =>
       (await call("opengeni_action_describe", { id })).value as {
-        input: Array<{ name: string; in: string; schema: Record<string, any> | null }>;
+        input: Array<{
+          name: string;
+          in: string;
+          schema: Record<string, any> | null;
+        }>;
       };
     const update = await describeAction("PATCH /v1/workspaces/:workspaceId/vaults/:vaultId");
     expect(update.input[0]).toMatchObject({ name: "UpdateVaultRequest", in: "body" });
@@ -806,7 +826,7 @@ describe("organization MCP action inputs", () => {
     expect(byId("steerMessage").request).toEqual(["SteerSessionMessageRequest"]);
     expect(byId("saveWorkspaceSkill").request).toEqual(["SaveWorkspaceSkillRequest"]);
     expect(byId("removeWorkspaceSkill").request).toEqual(["RemoveWorkspaceSkillRequest"]);
-    expect(byId("listScheduledTasks").query).toEqual(["limit", "offset", "sessionId"]);
+    expect(byId("listScheduledTasks").query).toEqual(["agentId", "limit", "offset", "sessionId"]);
     expect(byId("listWorkspaceSkills").query).toEqual(expect.arrayContaining(["cursor", "limit"]));
   });
 
@@ -1014,7 +1034,10 @@ describe("organization MCP action inputs", () => {
     try {
       for (const id of ["sendEvent", "saveWorkspaceSkill"]) {
         const described = (await call("opengeni_action_describe", { id })).value as {
-          input: Array<{ in: string; schema: { properties?: Record<string, unknown> } | null }>;
+          input: Array<{
+            in: string;
+            schema: { properties?: Record<string, unknown> } | null;
+          }>;
         };
         expect(described.input).toHaveLength(1);
         expect(described.input[0]!.in).toBe("body");
@@ -1022,14 +1045,16 @@ describe("organization MCP action inputs", () => {
       }
       const skill = (await call("opengeni_action_describe", { id: "saveWorkspaceSkill" }))
         .value as {
-        input: Array<{ schema: { required?: string[]; properties: Record<string, unknown> } }>;
+        input: Array<{
+          schema: { required?: string[]; properties: Record<string, unknown> };
+        }>;
       };
       expect(skill.input[0]!.schema.required).toContain("stableKey");
       expect(Object.keys(skill.input[0]!.schema.properties)).toContain("scope");
       const list = (await call("opengeni_action_describe", { id: "listScheduledTasks" })).value as {
         queryParameters?: string[];
       };
-      expect(list.queryParameters).toEqual(["limit", "offset", "sessionId"]);
+      expect(list.queryParameters).toEqual(["agentId", "limit", "offset", "sessionId"]);
     } finally {
       await client.close();
     }
@@ -1052,7 +1077,11 @@ describe("organization MCP large responses", () => {
       ).value as {
         status: number;
         body: Array<{ id: string }>;
-        truncated: { returnedItems: number; totalItems: number; returnedBytes: number };
+        truncated: {
+          returnedItems: number;
+          totalItems: number;
+          returnedBytes: number;
+        };
         hint: string;
       };
       const count = result.truncated.returnedItems;

@@ -39,11 +39,38 @@ describe("console Content-Security-Policy sources", () => {
     expect(result.directives["img-src"]).toContain("https://avatars.githubusercontent.com");
     expect(result.directives["form-action"]).toEqual([]);
     expect(result.htmlFrameHost).toBe("https://og.example.site");
+    // The console's live connection to a Site it shows.
+    expect(result.directives["connect-src"]).toContain("wss://og.example.site");
     expect(result.imageProxyPath).toBe("/v1/image-proxy");
     for (const source of allSources(result)) {
       expect(source).not.toBe("*");
       expect(source).not.toMatch(/^[a-z]+:$/u);
     }
+  });
+
+  test("lists Heedeo's script origin for script and identify only when both keys are set", async () => {
+    const configured = await consoleContentSecuritySources({
+      settings: testSettings({
+        productAccessMode: "managed",
+        sitesDomain: undefined,
+        heedeoPublishableKey: "pk_test",
+        heedeoSecretKey: "sk_test",
+      } as never),
+      objectStorage: null,
+    });
+    expect(configured.directives["script-src"]).toEqual(["https://heedeo.dev"]);
+    expect(configured.directives["connect-src"]).toContain("https://heedeo.dev");
+    expect(configured.directives["frame-src"]).toEqual([]);
+    const oneKey = await consoleContentSecuritySources({
+      settings: testSettings({
+        productAccessMode: "managed",
+        sitesDomain: undefined,
+        heedeoPublishableKey: "pk_test",
+      } as never),
+      objectStorage: null,
+    });
+    expect(oneKey.directives["script-src"]).toEqual([]);
+    expect(oneKey.directives["connect-src"]).not.toContain("https://heedeo.dev");
   });
 
   test("adds nothing that is not configured", async () => {

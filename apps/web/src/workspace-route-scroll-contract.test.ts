@@ -8,6 +8,7 @@ type ScrollContract =
 const workspaceRouteContracts = {
   workspaceIndexRoute: { kind: "redirect" },
   workspaceAgentRoute: { kind: "redirect" },
+  workspaceReadyMadeAgentRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceRetiredPriorityRoute: { kind: "redirect" },
   workspaceSessionsRoute: {
     kind: "self-managed",
@@ -31,6 +32,8 @@ const workspaceRouteContracts = {
   workspaceReadOnlyChatsRoute: { kind: "page", source: "routes/read-only-chats.tsx" },
   workspaceLegacyReadOnlyChatsRoute: { kind: "redirect" },
   workspaceInboxRoute: { kind: "page", source: "routes/inbox.tsx" },
+  workspaceGetStartedRoute: { kind: "page", source: "routes/get-started.tsx" },
+  workspaceEnableRoute: { kind: "page", source: "routes/enable.tsx" },
   workspaceInsightsRoute: { kind: "page", source: "routes/insights.tsx" },
   workspaceCapabilitiesRoute: {
     kind: "self-managed",
@@ -47,6 +50,7 @@ const workspaceRouteContracts = {
   workspaceAgentDetailRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentEditRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentIntroRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentSettingsRoute: { kind: "page", source: "routes/agents.tsx" },
   // Bot templates became agents.
   workspaceBotTemplatesRoute: { kind: "redirect" },
   workspaceEventSourcesRoute: { kind: "page", source: "routes/automations.tsx" },
@@ -70,6 +74,10 @@ const workspaceRouteContracts = {
     kind: "page",
     source: "../../../packages/react/src/app/routes/artifacts.tsx",
   },
+  workspaceAppsRoute: {
+    kind: "page",
+    source: "../../../packages/react/src/app/routes/apps.tsx",
+  },
   workspaceArtifactDetailRoute: {
     kind: "page",
     source: "../../../packages/react/src/app/routes/artifacts.tsx",
@@ -83,6 +91,13 @@ const workspaceRouteContracts = {
     kind: "self-managed",
     source: "../../../packages/react/src/app/routes/site-view.tsx",
   },
+  // An App opened from the sidebar fills the canvas; the rail shell draws it
+  // (kept open across switches) and the App scrolls itself.
+  workspaceAppPageRoute: {
+    kind: "self-managed",
+    source: "../../../packages/react/src/app/routes/app-page.tsx",
+  },
+  workspaceSidebarRoute: { kind: "page", source: "routes/sidebar-customize.tsx" },
   workspaceEditableArtifactRoute: {
     kind: "self-managed",
     source: "routes/editable-artifact.tsx",
@@ -98,6 +113,8 @@ const workspaceRouteContracts = {
     scrollSource: "components/settings/settings-sidebar.tsx",
   },
   workspaceAccountRoute: { kind: "redirect" },
+  // The tool approval page is a standalone consent frame that scrolls itself.
+  workspaceToolApprovalRoute: { kind: "self-managed", source: "routes/tool-approval.tsx" },
 } satisfies Record<string, ScrollContract>;
 
 async function source(path: string): Promise<string> {

@@ -3,7 +3,8 @@ import { ToolActionReviewCard } from "../components/tool-action-review";
 import { SecretRefText } from "../components/secret-ref-chip";
 import type { ToolReviewStatus } from "@opengeni/sdk";
 import { KnowledgeReceiptRow } from "./knowledge-receipt";
-import { paymentPageOf } from "./payment-page";
+import { isBillingAppAction, paymentPageOf } from "./payment-page";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { defaultUrlTransform } from "react-markdown";
 import { isRetainedImageContentType, useRetainedImageObjectUrl } from "./retained-image";
 import { parseSandboxFileArtifactReceipt, type RetainedArtifactReference } from "@opengeni/sdk";
@@ -27,6 +28,7 @@ import { lazy, useContext, useMemo, useState, type ReactNode } from "react";
 import { redactDeep, signedValuesDeep } from "./credential-redaction";
 import { formatBytes, tryParseJson } from "../lib/format";
 import { useTimelineComputeLabel } from "./compute-label";
+import { useTimelineSkillTitles } from "./skill-titles";
 import { useToolDetails } from "./tool-details";
 import type { ToolCallItem } from "./types";
 import { ConnectorLogoIcon, useToolConnectorLogo } from "./provider-logo";
@@ -393,15 +395,20 @@ function UnreviewedGenericRenderer({ item, loadRetainedScreenshot }: ToolRendere
   const msg = useOpenGeniText();
   const details = useToolDetails();
   const logo = useToolConnectorLogo(item.display);
+  const skillTitles = useTimelineSkillTitles();
   const { images, output } = retainedToolResultImages(item.output);
   if (images.length === 0 || item.status === "running") {
     return (
-      <PresentedToolRow presentation={toolRowPresentation(msg, item)} item={item} logo={logo} />
+      <PresentedToolRow
+        presentation={toolRowPresentation(msg, item, { skillTitles })}
+        item={item}
+        logo={logo}
+      />
     );
   }
   // A tool that returned images shows them like a viewed image, with its
   // ordinary result text (and any further images) in the expanded body.
-  const presentation = toolRowPresentation(msg, { ...item, output }, { details });
+  const presentation = toolRowPresentation(msg, { ...item, output }, { details, skillTitles });
   const Icon = toolIcon(presentation.icon);
   const [first, ...rest] = images;
   return (
@@ -2059,6 +2066,8 @@ const LazyPaymentPageCard = lazy(() =>
 
 /** An app action that opened a payment page shows it as a button; every other one reads as usual. */
 function AppActionCallRenderer(props: ToolRendererProps) {
+  const showPurchasePrompts = useShowPurchasePrompts();
+  if (!showPurchasePrompts && isBillingAppAction(props.item)) return null;
   const page = paymentPageOf(props.item);
   return page ? (
     <LazyPart>

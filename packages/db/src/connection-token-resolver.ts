@@ -20,6 +20,12 @@ import type {
 
 import { type ConnectionUseAttribution } from "@opengeni/contracts/connection-authority";
 import {
+  containsSecretReference,
+  credentialHeadersHaveSecretReferences,
+  isVaultCredentialConnection,
+  MCP_DESTINATION_CONNECTION_ERRORS,
+} from "@opengeni/contracts";
+import {
   isNangoConnectionCredential,
   isNangoProviderDomain,
   nangoAuthHeaders,
@@ -69,6 +75,11 @@ import type {
   AcceptedConnectionUseResolution,
 } from "./connection-authority";
 import { connectionScopeKey } from "./connection-scopes";
+import {
+  oauthGrantFamilyForTokenEndpoint,
+  type OAuthGrantLookup,
+  type OAuthGrantSibling,
+} from "./oauth-grant-siblings";
 
 const MAX_CREDENTIAL_PLACEMENTS = 32;
 const MAX_CREDENTIAL_NAME_BYTES = 256;
@@ -104,6 +115,8 @@ export type ConnectionCredentialForBroker = {
   /** Immutable execution authority generation; distinct from token refresh version. */
   authorityGeneration?: number;
   metadata: Record<string, unknown>;
+  /** The connection's saved diagnostic, such as an MCP destination refusal. */
+  lastError?: string | null;
 };
 
 export type ConnectionCredentialLookupInput = {
@@ -145,6 +158,21 @@ export type ResolveConnectionCredentialResult =
       connectionId: string;
       /** Exact durable version when the credential came from the local connection store. */
       connectionVersion?: number;
+      /**
+       * Record that MCP setup could not use the connector's address, on the
+       * exact native credential version that was used. The connection stays
+       * active: an address failure says nothing about the credential, and the
+       * next setup tries again. Resolves false, writing nothing, when the same
+       * diagnostic is already saved or the connection changed since.
+       */
+      reportMcpDestinationRefusal?: (
+        reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS,
+      ) => Promise<boolean>;
+      /**
+       * Clear a saved destination diagnostic once setup reached the address.
+       * Present only while one is saved, so a healthy connection writes nothing.
+       */
+      clearMcpDestinationRefusal?: () => Promise<boolean>;
       /** Actual provider grants; never inferred from requested connection scopes. */
       grantedScopes?: string[];
       /** Metadata-only owner attribution from the immediate pre-use fence. */
@@ -510,6 +538,16 @@ export type ConnectionBrokerDeps = {
   refresh: typeof refreshOAuthConnectionCredential;
   /** Test/adapter seam; standalone defaults to the database-backed refresh lock. */
   withRefreshLock?: typeof withConnectionRefreshLock;
+  /**
+   * Deployment-wide lookup of the other active connections that may share a
+   * grant the provider just refused (migration 1611), each then confirmed with
+   * its own refresh. Null while it is not granted; absent means siblings are
+   * never checked.
+   */
+  findGrantReauthSiblings?: (
+    db: Database,
+    input: OAuthGrantLookup,
+  ) => Promise<OAuthGrantSibling[] | null>;
   encrypt: typeof encryptEnvironmentValue;
   keyBytes: typeof environmentsEncryptionKeyBytes;
   now: () => Date;
@@ -563,6 +601,40 @@ export type ConnectionTokenResolverOptions = {
    * status race never calls it, so the owner can be told exactly once.
    */
   onConnectionNeedsReauth?: (broken: ConnectionNeedsReauth) => void | Promise<void>;
+  /**
+   * Receives the started check of the other connections that may share a
+   * grant the provider just refused (it never rejects). Defaults to leaving
+   * it running detached; tests await it.
+   */
+  scheduleGrantSiblingCheck?: (check: Promise<void>) => void;
+  /**
+   * Swaps the vault values into a shared service connection's stored headers
+   * (its credential holds `{{secret:…}}` references, see docs/secrets.md)
+   * for one request. Runs with the connection's own vault reach, records the
+   * use, and throws when a reference can't be resolved. Without it such a
+   * connection never resolves: the result is auth_needed, and no reference
+   * text is ever sent to the tool.
+   */
+  resolveCredentialReferences?: (
+    input: CredentialReferenceResolution,
+  ) => Promise<Record<string, string>>;
+};
+
+/** One request's shared-key resolution (see `resolveCredentialReferences`). */
+export type CredentialReferenceResolution = {
+  connection: {
+    id: string;
+    accountId: string;
+    workspaceId: string;
+    providerDomain: string;
+  };
+  /** The stored headers, references and all. */
+  headers: Record<string, string>;
+  serverId: string;
+  toolName?: string;
+  destinationUrl: string;
+  /** Who and what caused this request, for the vault audit entry only. */
+  onBehalfOf?: { subjectId?: string; sessionId?: string; turnId?: string };
 };
 
 /** A connection this resolve just found broken: only reconnecting fixes it. */
@@ -591,6 +663,13 @@ export type RefreshTransportOptions = {
 const inflight = new Map<string, Promise<ConnectionCredentialForBroker>>();
 const REFRESH_WINDOW_MS = 60_000;
 const CONNECTION_REFRESH_TIMEOUT_MS = 10_000;
+/** last_error of a connection refused along with another one of the same grant. */
+export const SHARED_GRANT_REFUSED_ERROR =
+  "The provider ended the sign-in this connection shares with another connection of the same account (invalid_grant). Reconnect to restore access.";
+
+function detachGrantSiblingCheck(check: Promise<void>): void {
+  void check;
+}
 
 export function buildConnectionTokenResolver(
   db: Database,
@@ -647,6 +726,11 @@ export function buildConnectionTokenResolver(
     connectionUseAttribution?: ConnectionUseAttribution,
     recordUsage = true,
     acceptedTransports: readonly string[] = [],
+    use: {
+      serverId: string;
+      toolName?: string;
+      onBehalfOf?: CredentialReferenceResolution["onBehalfOf"];
+    } = { serverId: "" },
   ): Promise<ResolveConnectionCredentialResult> => {
     if (cred.status !== "active") {
       return authNeededForStatus(cred, ref);
@@ -690,15 +774,90 @@ export function buildConnectionTokenResolver(
           : {}),
       };
     }
+    let headers = material.headers;
+    if (!isVaultCredentialConnection(cred.metadata)) {
+      // A reference stored without the shared-key marker (for example a key
+      // saved by an older replica during a rolling deploy) is never sent as
+      // text and never resolved: only a connection set up as a shared key may
+      // read a vault. Fail closed and send nothing.
+      if (
+        credentialHeadersHaveSecretReferences(material.headers) ||
+        material.placements?.some((placement) => containsSecretReference(placement.value))
+      )
+        return authNeeded(ref, "designated_credential_unavailable", cred.id);
+    } else {
+      // A shared service connection: its headers hold vault references. Only
+      // a workspace-owned header key qualifies, and the values are read only
+      // for a real request; the credential-free preflight sends nothing.
+      if (cred.subjectId !== null || cred.kind !== "api_key" || material.placements)
+        return authNeeded(ref, "unsupported_auth", cred.id);
+      if (!recordUsage) headers = {};
+      else {
+        if (!options.resolveCredentialReferences)
+          return authNeeded(ref, "designated_credential_unavailable", cred.id);
+        try {
+          headers = normalizedCredentialHeaders(
+            await options.resolveCredentialReferences({
+              connection: {
+                id: cred.id,
+                accountId: cred.accountId,
+                workspaceId: cred.workspaceId,
+                providerDomain: cred.providerDomain,
+              },
+              headers: material.headers,
+              serverId: use.serverId,
+              ...(use.toolName ? { toolName: use.toolName } : {}),
+              ...(use.onBehalfOf ? { onBehalfOf: use.onBehalfOf } : {}),
+              destinationUrl,
+            }),
+          );
+        } catch {
+          // Missing item, no access, provider down: fail closed. The reason
+          // tells the person an admin must fix the shared key; nothing about
+          // the item or its value leaves here.
+          return authNeeded(ref, "designated_credential_unavailable", cred.id);
+        }
+      }
+    }
     if (recordUsage) {
       await deps.recordUsed(db, cred.workspaceId, cred.id, cred.subjectId);
     }
+    // An address the deployment refused or could not find is a fact about the
+    // destination, not the credential, and can pass on its own (DNS answers
+    // NXDOMAIN while a record is being changed, an allowlist is updated). Keep
+    // the connection active and only record what happened; the guard is the
+    // exact active version this resolve read, so a reconnect or a newer
+    // diagnostic always wins.
+    const savedDestinationError = Object.values<string>(MCP_DESTINATION_CONNECTION_ERRORS).find(
+      (message) => message === cred.lastError,
+    );
+    const recordDestinationDiagnostic = (lastError: string | null) =>
+      deps.setStatus(db, cred.workspaceId, "active", lastError, {
+        id: cred.id,
+        version: cred.version,
+        subjectId: cred.subjectId,
+      });
+    const destinationDiagnostics =
+      recordUsage && inputCredentialTarget === "mcp" && connectionUseAttribution
+        ? {
+            reportMcpDestinationRefusal: async (
+              reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS,
+            ) =>
+              MCP_DESTINATION_CONNECTION_ERRORS[reason] === savedDestinationError
+                ? false
+                : await recordDestinationDiagnostic(MCP_DESTINATION_CONNECTION_ERRORS[reason]),
+            ...(savedDestinationError
+              ? { clearMcpDestinationRefusal: () => recordDestinationDiagnostic(null) }
+              : {}),
+          }
+        : {};
     return {
       status: "ok",
-      headers: material.headers,
+      headers,
       ...(material.placements ? { placements: material.placements } : {}),
       connectionId: cred.id,
       connectionVersion: cred.version,
+      ...destinationDiagnostics,
       // Reviewed bridges gate each tool on the provider's actual OAuth grants.
       ...(cred.providerDomain.toLowerCase() === "slack.com"
         ? { grantedScopes: normalizeSlackScopes(cred.grantedScopes) }
@@ -810,6 +969,127 @@ export function buildConnectionTokenResolver(
     });
     inflight.set(key, promise);
     return promise;
+  };
+
+  /**
+   * Moves a connection whose provider refused its grant to needs_reauth (or
+   * lets the provider adapter own that) and tells the owner once. True when
+   * this call made the transition (or the adapter owned it).
+   */
+  const recordPermanentRefreshFailure = async (
+    cred: ConnectionCredentialForBroker,
+    error: ConnectionRefreshHttpError,
+    use?: AcceptedConnectionUseContext,
+    lastError: string = error.message,
+  ): Promise<boolean> => {
+    if (options.transitionPermanentRefreshFailure) {
+      try {
+        const handled = await options.transitionPermanentRefreshFailure({
+          workspaceId: cred.workspaceId,
+          connectionId: cred.id,
+          connectionVersion: cred.version,
+          subjectId: cred.subjectId,
+          providerDomain: cred.providerDomain,
+          httpStatus: error.httpStatus,
+          oauthErrorCode: error.oauthErrorCode,
+        });
+        if (handled) return true;
+      } catch {
+        // Falls back to the generic transition.
+      }
+    }
+    const transitioned = await deps
+      // A personal credential may originate outside the workspace
+      // consuming it. Apply the CAS to the same row we refreshed.
+      .setStatus(db, cred.workspaceId, "needs_reauth", lastError, {
+        id: cred.id,
+        version: cred.version,
+        subjectId: cred.subjectId,
+      })
+      .catch(() => false);
+    if (!transitioned) return false;
+    if (!options.onConnectionNeedsReauth) return true;
+    try {
+      await options.onConnectionNeedsReauth({
+        workspaceId: cred.workspaceId,
+        connectionId: cred.id,
+        subjectId: cred.subjectId,
+        providerDomain: cred.providerDomain,
+        httpStatus: error.httpStatus,
+        ...(use
+          ? {
+              use: {
+                workspaceId: use.workspaceId,
+                sessionId: use.sessionId,
+                turnId: use.turnId,
+                attemptId: use.attemptId,
+                executionGeneration: use.executionGeneration,
+              },
+            }
+          : {}),
+      });
+    } catch {
+      // Telling the owner never changes the credential result.
+    }
+    return true;
+  };
+
+  /**
+   * A provider that ends a whole grant (see OAuthGrantFamily) refused this
+   * connection's grant with invalid_grant. Every other active connection that
+   * may hold the same grant, wherever it is, is refreshed with its own token
+   * under its own lock: only one the provider refuses too moves to
+   * needs_reauth, through the normal path. One token's invalid_grant doesn't
+   * prove the grant ended (a password change, the per-client token cap or an
+   * unused token's expiry ends only that token), so a sibling that still
+   * works stays connected. Runs detached from the failing resolve; best
+   * effort, never changes its result.
+   */
+  const checkGrantSiblings = async (cred: ConnectionCredentialForBroker): Promise<void> => {
+    if (!deps.findGrantReauthSiblings) return;
+    // The endpoint and client the refresh itself used.
+    const family = oauthGrantFamilyForTokenEndpoint(
+      stringValue(cred.credential.token_endpoint) ?? stringValue(cred.metadata.tokenEndpoint),
+    );
+    const clientId = stringValue(cred.credential.client_id) ?? stringValue(cred.metadata.clientId);
+    if (!family || !clientId) return;
+    const siblings = await deps.findGrantReauthSiblings(db, {
+      connectionId: cred.id,
+      clientId,
+      family,
+    });
+    for (const sibling of siblings ?? []) {
+      const ref: McpServerConnectionRef = {
+        providerDomain: sibling.providerDomain,
+        connectionId: sibling.connectionId,
+        kind: "oauth2",
+        subjectScope: sibling.subjectId ? "subject" : "workspace",
+      };
+      try {
+        const current = await load({
+          workspaceId: sibling.workspaceId,
+          connectionRef: ref,
+          ...(sibling.subjectId ? { subjectId: sibling.subjectId } : {}),
+        });
+        if (!current || current.status !== "active" || current.version !== sibling.version) {
+          continue;
+        }
+        try {
+          await refreshSingleFlight(current, ref);
+        } catch (error) {
+          if (isPermanentRefreshError(error)) {
+            await recordPermanentRefreshFailure(
+              current,
+              error,
+              undefined,
+              error.oauthErrorCode === "invalid_grant" ? SHARED_GRANT_REFUSED_ERROR : error.message,
+            );
+          }
+        }
+      } catch {
+        // One sibling never stops the others.
+      }
+    }
   };
 
   return async (input) => {
@@ -936,57 +1216,17 @@ export function buildConnectionTokenResolver(
         // Only a rejected grant may poison the connection; transient failures
         // (network errors, AS 5xx) leave it active so the next resolve retries.
         if (isPermanentRefreshError(error)) {
-          let handled = false;
-          if (options.transitionPermanentRefreshFailure) {
-            try {
-              handled = await options.transitionPermanentRefreshFailure({
-                workspaceId: cred.workspaceId,
-                connectionId: cred.id,
-                connectionVersion: cred.version,
-                subjectId: cred.subjectId,
-                providerDomain: cred.providerDomain,
-                httpStatus: error.httpStatus,
-                oauthErrorCode: error.oauthErrorCode,
-              });
-            } catch {
-              handled = false;
-            }
-          }
-          if (!handled) {
-            const transitioned = await deps
-              // A personal credential may originate outside the workspace
-              // consuming it. Apply the CAS to the same row we refreshed.
-              .setStatus(db, cred.workspaceId, "needs_reauth", error.message, {
-                id: cred.id,
-                version: cred.version,
-                subjectId: cred.subjectId,
-              })
-              .catch(() => false);
-            if (transitioned && options.onConnectionNeedsReauth) {
-              const use = input.connectionUseContext;
-              try {
-                await options.onConnectionNeedsReauth({
-                  workspaceId: cred.workspaceId,
-                  connectionId: cred.id,
-                  subjectId: cred.subjectId,
-                  providerDomain: cred.providerDomain,
-                  httpStatus: error.httpStatus,
-                  ...(use
-                    ? {
-                        use: {
-                          workspaceId: use.workspaceId,
-                          sessionId: use.sessionId,
-                          turnId: use.turnId,
-                          attemptId: use.attemptId,
-                          executionGeneration: use.executionGeneration,
-                        },
-                      }
-                    : {}),
-                });
-              } catch {
-                // Telling the owner never changes the credential result.
-              }
-            }
+          const moved = await recordPermanentRefreshFailure(
+            cred,
+            error,
+            input.connectionUseContext,
+          );
+          // Only the request that moved it checks the siblings, not every
+          // request that waited on the same refused refresh.
+          if (moved && error.oauthErrorCode === "invalid_grant" && deps.findGrantReauthSiblings) {
+            (options.scheduleGrantSiblingCheck ?? detachGrantSiblingCheck)(
+              checkGrantSiblings(cred).catch(() => undefined),
+            );
           }
         } else if (!(error instanceof ConnectionNotRefreshableError)) {
           options.onTransientRefreshFailure?.({ connectionId: cred.id });
@@ -1008,6 +1248,19 @@ export function buildConnectionTokenResolver(
       connectionUseAttribution,
       credentialResolutionMode === "execution",
       input.acceptedTransports ?? [],
+      {
+        serverId: input.serverId,
+        ...((input.toolName ?? input.toolId) ? { toolName: input.toolName ?? input.toolId } : {}),
+        onBehalfOf: {
+          ...((subjectId ?? input.subjectId) ? { subjectId: (subjectId ?? input.subjectId)! } : {}),
+          ...(input.connectionUseContext
+            ? {
+                sessionId: input.connectionUseContext.sessionId,
+                turnId: input.connectionUseContext.turnId,
+              }
+            : {}),
+        },
+      },
     );
   };
 }

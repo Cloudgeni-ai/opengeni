@@ -20,7 +20,17 @@ import { oneLine, type NormalizedEventInput } from "./normalize";
  * a chat finished, failed, was stopped, waits for an approval, asked a
  * question or sent a notification, and usage thresholds. A chat event counts
  * as Opengeni's own when an automation run caused it, and carries that run's
- * chain depth.
+ * chain depth. App data changes (migration 1519) come from the same table:
+ * records added, changed or removed in an App's collection and App SQL
+ * writes, with the same causation and chain depth.
+ *
+ * Every event says in `data.visibility` whether everyone in the workspace may
+ * see what it is about (`workspace`) or only the source's owner may
+ * (`private`: their private meeting or chat, an Only me App, a member's
+ * usage). A run caused by a private event is an Only me chat for the
+ * automation's owner, whatever the automation's own visibility, and the run
+ * history hides what it was about from everyone else (event-triggers.ts in
+ * @opengeni/db, `ownerOnly`).
  */
 
 /** One recording fact as the feed keeps it in a delivery body. */
@@ -32,6 +42,8 @@ export type WorkspaceRecordingFact = {
   occurredAt: string;
   title: string | null;
   purpose: string | null;
+  /** Absent in bodies stored before it existed: then `data.visibility` decides. */
+  sharedWithWorkspace?: boolean | undefined;
 };
 
 type CatalogEntry = { description: string; summary: string };
@@ -55,7 +67,13 @@ type ActivityEventType = Exclude<WorkspaceEventType, RecordingEventType | keyof 
 
 type Field = [string, string];
 
+const VISIBILITY_FIELD: Field = [
+  "data.visibility",
+  "workspace when everyone in the workspace may see it, otherwise private; a private event runs in an Only me chat",
+];
+
 const CHAT_FIELDS: Field[] = [
+  VISIBILITY_FIELD,
   ["data.sessionId", "The chat, for the chat tools"],
   ["data.turnId", "The turn in that chat"],
   ["data.chatTitle", "The chat's title"],
@@ -68,6 +86,7 @@ const CHAT_FIELDS: Field[] = [
 ];
 
 const USAGE_FIELDS: Field[] = [
+  VISIBILITY_FIELD,
   ["data.scope", "workspace for the workspace's limit, member for one member's"],
   ["data.forYou", "true when it is about your own limit"],
   ["data.usedCredits", "Credits used in this period"],
@@ -79,6 +98,29 @@ const USAGE_FIELDS: Field[] = [
 const THRESHOLD_FIELD: Field = [
   "data.threshold",
   "The share of the limit reached, such as 0.8; 1 is the whole limit",
+];
+
+const APP_FIELDS: Field[] = [
+  VISIBILITY_FIELD,
+  ["data.appId", "The app, for the app tools"],
+  ["data.appTitle", "The app's title"],
+  [
+    "data.writtenByYou",
+    "true when the change was made for you: by you, your agent or your own automation",
+  ],
+  ["data.writer", "Who wrote it: user, guest, agent, schedule, service or other"],
+  ["data.automationId", "The automation whose run made the change; absent when a person did"],
+  ["data.automationRunId", "That automation's run"],
+];
+
+const APP_RECORD_FIELDS: Field[] = [
+  ...APP_FIELDS,
+  ["data.collection", "The collection the record is in"],
+  ["data.recordId", "The record's id"],
+  ["data.recordKey", "The record's key, if it has one"],
+  ["data.version", "The record's version after the change"],
+  ["data.recordOwnerSubjectId", "The person who owns the record, when a person does"],
+  ["data.record", "The record's data (up to 4 KB; larger records set data.recordTruncated)"],
 ];
 
 const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[] }> = {
@@ -139,6 +181,30 @@ const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[]
     summary: "New usage period",
     fields: USAGE_FIELDS,
   },
+  "app.record.added": {
+    description: "A record was added to an app's collection",
+    summary: "Record added",
+    fields: APP_RECORD_FIELDS,
+  },
+  "app.record.changed": {
+    description: "A record in an app's collection was changed",
+    summary: "Record changed",
+    fields: APP_RECORD_FIELDS,
+  },
+  "app.record.removed": {
+    description: "A record was removed from an app's collection",
+    summary: "Record removed",
+    fields: APP_RECORD_FIELDS,
+  },
+  "app.sql.changed": {
+    description: "Rows were written to an app's SQL database",
+    summary: "App database changed",
+    fields: [
+      ...APP_FIELDS,
+      ["data.query", "The saved query that wrote, if one did"],
+      ["data.rowsWritten", "How many rows were written"],
+    ],
+  },
 };
 
 /** Every recording event type, so a new one can't be left out of the source. */
@@ -178,7 +244,10 @@ const RECORDING_FIELDS: Array<[string, string]> = [
   ["data.title", "The recording's title"],
   ["data.purpose", "meeting, or browser for a browser tab an agent recorded"],
   ["data.recordingId", "The recording, for the meeting tools"],
-  ["data.visibility", "private, or workspace when it is shared with the workspace"],
+  [
+    "data.visibility",
+    "workspace when it is shared with the workspace, otherwise private; a private meeting runs in an Only me chat",
+  ],
   ["data.ownerSubjectId", "Who recorded it"],
   ["data.recordedByYou", "true when you recorded it, false when someone shared it with you"],
   ["data.externalRef", "The id the recording app gave it, if any"],
@@ -247,6 +316,16 @@ function madeByOpengeni(fact: WorkspaceRecordingFact): boolean {
 }
 
 /**
+ * An event's data with its `visibility` first, so it survives when the
+ * stored data has to be cut down to its first scalars; a value the fact's
+ * own data carried never overrides it.
+ */
+function withVisibility(shared: boolean, data: Record<string, unknown>): Record<string, unknown> {
+  const { visibility: _ignored, ...rest } = data;
+  return { visibility: shared ? "workspace" : "private", ...rest };
+}
+
+/**
  * One recording fact as a normalized event for the person whose source read
  * it: `viewerSubjectId` is that source's owner.
  */
@@ -256,6 +335,7 @@ export function workspaceRecordingEvent(
 ): NormalizedEventInput {
   const what = recordingEntry(fact.type)?.summary ?? fact.type;
   const title = fact.title ? oneLine(fact.title, 300) : null;
+  const shared = fact.sharedWithWorkspace ?? fact.data.visibility === "workspace";
   return {
     externalId: fact.id,
     type: fact.type,
@@ -264,13 +344,13 @@ export function workspaceRecordingEvent(
     summary: title ? `${what}: ${title}` : what,
     url: null,
     actor: { kind: madeByOpengeni(fact) ? "opengeni" : "unknown", name: null },
-    data: {
+    data: withVisibility(shared, {
       ...fact.data,
       recordingId: fact.recordingId,
       ...(title ? { title } : {}),
       ...(fact.purpose ? { purpose: fact.purpose } : {}),
       recordedByYou: viewerSubjectId !== null && fact.data.ownerSubjectId === viewerSubjectId,
-    },
+    }),
   };
 }
 
@@ -298,6 +378,11 @@ export type WorkspaceActivityFact = {
   automationName: string | null;
   subjectLabel: string | null;
   url: string | null;
+  /** The App an app.* fact is about, and its title the reader saw. */
+  appId?: string | null;
+  appTitle?: string | null;
+  /** Everyone in the workspace may see what it is about; absent (older bodies) is private. */
+  sharedWithWorkspace?: boolean | undefined;
 };
 
 function percent(value: unknown): string | null {
@@ -333,6 +418,7 @@ export function workspaceActivityEvent(
   const mine = viewerSubjectId !== null && fact.subjectId === viewerSubjectId;
   const what = activityEntry(fact.type)?.summary ?? fact.type;
   const occurredAt = new Date(fact.occurredAt);
+  const shared = fact.sharedWithWorkspace === true;
   if (fact.type.startsWith("usage.")) {
     return {
       externalId: fact.id,
@@ -342,10 +428,11 @@ export function workspaceActivityEvent(
       summary: usageSummary(fact, mine),
       url: null,
       actor: { kind: "unknown", name: null },
-      data: { ...fact.data, forYou: mine },
+      data: withVisibility(shared, { ...fact.data, forYou: mine }),
       chainDepth: 0,
     };
   }
+  if (fact.type.startsWith("app.")) return appActivityEvent(fact, mine, what, occurredAt, shared);
   const title = fact.chatTitle ? oneLine(fact.chatTitle, 300) : null;
   const byAutomation = fact.automationRunId !== null || fact.turnId === null;
   const forYou =
@@ -362,7 +449,7 @@ export function workspaceActivityEvent(
     actor: byAutomation
       ? { kind: "opengeni", name: fact.automationName }
       : { kind: "person", name: fact.subjectLabel },
-    data: {
+    data: withVisibility(shared, {
       ...fact.data,
       sessionId: fact.sessionId,
       turnId: fact.turnId,
@@ -371,7 +458,48 @@ export function workspaceActivityEvent(
       ...(fact.automationId ? { automationId: fact.automationId } : {}),
       ...(fact.automationRunId ? { automationRunId: fact.automationRunId } : {}),
       ...forYou,
-    },
+    }),
+    chainDepth: fact.chainDepth,
+  };
+}
+
+/**
+ * An App data change: a record added, changed or removed in a collection, or
+ * an App SQL write. It is Opengeni's own when an automation run made it, and
+ * otherwise the person's it was made for (or unknown, for guests and keys).
+ */
+function appActivityEvent(
+  fact: WorkspaceActivityFact,
+  mine: boolean,
+  what: string,
+  occurredAt: Date,
+  shared: boolean,
+): NormalizedEventInput {
+  const appTitle = fact.appTitle ? oneLine(fact.appTitle, 200) : null;
+  const collection = text(fact.data.collection);
+  const where = [appTitle, collection].filter((part): part is string => part !== null).join(" / ");
+  const recordKey = text(fact.data.recordKey);
+  const byAutomation = fact.automationRunId !== null;
+  return {
+    externalId: fact.id,
+    type: fact.type,
+    occurredAt,
+    subject: recordKey ?? text(fact.data.recordId) ?? appTitle,
+    summary: where ? `${what} in ${where}` : what,
+    url: fact.url,
+    actor: byAutomation
+      ? { kind: "opengeni", name: fact.automationName }
+      : fact.subjectId !== null
+        ? { kind: "person", name: fact.subjectLabel }
+        : { kind: "unknown", name: null },
+    data: withVisibility(shared, {
+      ...fact.data,
+      ...(fact.appId ? { appId: fact.appId } : {}),
+      ...(appTitle ? { appTitle } : {}),
+      writtenByYou: mine,
+      ...(fact.automationId ? { automationId: fact.automationId } : {}),
+      ...(fact.automationRunId ? { automationRunId: fact.automationRunId } : {}),
+    }),
     chainDepth: fact.chainDepth,
   };
 }
@@ -419,6 +547,9 @@ function activityFact(entry: unknown): WorkspaceActivityFact | null {
     automationName: nullableText(fact.automationName),
     subjectLabel: nullableText(fact.subjectLabel),
     url: nullableText(fact.url),
+    appId: nullableText(fact.appId),
+    appTitle: nullableText(fact.appTitle),
+    sharedWithWorkspace: fact.sharedWithWorkspace === true,
   };
 }
 
@@ -475,6 +606,9 @@ export function workspaceDeliveryEvents(
           occurredAt,
           title: text(fact.title),
           purpose: text(fact.purpose),
+          ...(typeof fact.sharedWithWorkspace === "boolean"
+            ? { sharedWithWorkspace: fact.sharedWithWorkspace }
+            : {}),
         },
         viewerSubjectId,
       ),

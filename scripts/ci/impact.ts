@@ -12,7 +12,11 @@ import {
   workspaceForPath,
   type WorkspaceGraph,
 } from "./workspace";
-import { changesetIgnoreSet } from "../publishable-workspaces";
+import {
+  changesetIgnoreSet,
+  isPublishedPackageName,
+  publishedPackageOfSpecifier,
+} from "../publishable-workspaces";
 
 export type ImpactReason = { path: string; reason: string };
 export type BrowserAcceptanceLane =
@@ -224,6 +228,11 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/sdk",
     "@opengeni/api-router",
   ],
+  "test/e2e/browser-viewer-fit.browser.e2e.ts": [
+    "@opengeni/react",
+    "@opengeni/sdk",
+    "@opengeni/testing",
+  ],
   "test/e2e/artifact-library.browser.e2e.ts": [
     "opengeni-web",
     "@opengeni/react",
@@ -236,6 +245,13 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/testing",
   ],
   "test/e2e/embedded-artifact-viewer.browser.e2e.ts": [
+    "@opengeni/react",
+    "@opengeni/sdk",
+    "@opengeni/testing",
+  ],
+  "test/e2e/embedded-interaction-viewer.browser.e2e.ts": [
+    "@opengeni/api-router",
+    "@opengeni/browserd",
     "@opengeni/react",
     "@opengeni/sdk",
     "@opengeni/testing",
@@ -269,6 +285,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/codex-account.browser.e2e.ts": ["opengeni-web", "@opengeni/sdk", "@opengeni/testing"],
   "test/e2e/code-editor.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/composer-responsive.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
+  "test/e2e/modal-layer.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/workspace-pause-timers.browser.e2e.ts": [
     "opengeni-web",
     "@opengeni/api-router",
@@ -291,6 +308,12 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/developer-settings.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/organization-workspace-administration.browser.e2e.ts": [
     "opengeni-web",
+    "@opengeni/testing",
+  ],
+  "test/e2e/ios-purchase-presentation.browser.e2e.ts": [
+    "opengeni-web",
+    "@opengeni/react",
+    "@opengeni/sdk",
     "@opengeni/testing",
   ],
   "test/e2e/usage-allowances.browser.e2e.ts": [
@@ -351,6 +374,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/compact-session-view.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/queue-surface.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/annotation-scroll.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
+  "test/e2e/approval-room.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/user-message-disclosure.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/realtime-demo.browser.e2e.ts": [
     "@opengeni/react",
@@ -358,6 +382,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/testing",
   ],
   "test/e2e/react-compiled-css.browser.e2e.ts": ["@opengeni/react"],
+  "test/e2e/site-ui-visual-quality.browser.e2e.ts": ["@opengeni/sdk"],
   "test/e2e/session-relay-headers.browser.e2e.ts": ["@opengeni/sdk", "@opengeni/contracts"],
   "test/e2e/secrets-fake-login-suite.browser.e2e.ts": ["@opengeni/testing"],
   "test/e2e/external-vaults.e2e.ts": [
@@ -459,6 +484,11 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/browser-account-read-diagnostics.test.ts": [],
   "test/e2e/personal-workspace-accessibility.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/appearance.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
+  "test/e2e/form-page-footer.browser.e2e.ts": [
+    "opengeni-web",
+    "@opengeni/react",
+    "@opengeni/testing",
+  ],
   "test/e2e/signed-out-page.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/capability-catalog.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/plugin-discovery.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
@@ -700,8 +730,8 @@ function importedWorkspaceDependencies(graph: WorkspaceGraph, path: string): Set
   const workspaceNames = new Set(graph.packages.map((pkg) => pkg.name));
   const dependencies = new Set<string>();
   for (const specifier of imports) {
-    if (specifier.startsWith("@opengeni/")) {
-      const name = specifier.split("/").slice(0, 2).join("/");
+    const name = publishedPackageOfSpecifier(specifier);
+    if (name) {
       if (!workspaceNames.has(name)) {
         throw new Error(`${path} imports unknown workspace dependency ${name}`);
       }
@@ -807,7 +837,7 @@ function fullPlan(
     browserAcceptanceLanes: ["accounts", "interaction", "knowledge", "onboarding", "workbench"],
     artifactRuntimeRequired: true,
     buildPackages: graph.packages
-      .filter((pkg) => pkg.name.startsWith("@opengeni/") && pkg.packageJson.private !== true)
+      .filter((pkg) => isPublishedPackageName(pkg.name) && pkg.packageJson.private !== true)
       .filter((pkg) => !ignoredBuildPackages.has(pkg.name))
       .map((pkg) => pkg.name)
       .sort(),
@@ -1041,7 +1071,7 @@ export function createImpactPlan(
     .filter(
       (pkg) =>
         affected.has(pkg.name) &&
-        pkg.name.startsWith("@opengeni/") &&
+        isPublishedPackageName(pkg.name) &&
         pkg.packageJson.private !== true,
     )
     .map((pkg) => pkg.name)

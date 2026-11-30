@@ -102,7 +102,7 @@ test("same-client grant loss masks composer status before old responses; restora
     context.accessContext = allowed;
     context.client = {
       listCapabilities: async () => ({ items: [entry] }),
-      listConnections: () => {
+      listOwnConnectionAccounts: () => {
         reads++;
         return reads === 1
           ? Promise.resolve([cached])
@@ -170,7 +170,7 @@ test("composer treats bootstrapping as unknown and accepts an admin read grant",
   context.accessContext = null;
   context.client = {
     listCapabilities: async () => ({ items: [] }),
-    listConnections: async () => {
+    listOwnConnectionAccounts: async () => {
       reads++;
       return [];
     },
@@ -223,7 +223,7 @@ test("a catalog failure and connection 403 mask cached composer account status",
       if (failure !== "none") throw new Error("Catalog unavailable");
       return { items: [entry] };
     },
-    listConnections: async () => {
+    listOwnConnectionAccounts: async () => {
       if (failure === "transient") throw new Error("Connections unavailable");
       if (failure === "denied") throw { status: 403 };
       return [connection];
@@ -290,7 +290,7 @@ async function concurrentComposerReads(order: "late-denial" | "later-success" | 
         throw new Error("Catalog unavailable");
       return { items: [entry] };
     },
-    listConnections: async () => {
+    listOwnConnectionAccounts: async () => {
       calls++;
       return calls === 1
         ? [connection]
@@ -406,12 +406,12 @@ test("a late denial from a replaced client cannot mask the current composer", as
   } as ConnectionMetadata;
   const oldClient = {
     listCapabilities: async () => ({ items: [entry] }),
-    listConnections: async () => stale.promise,
+    listOwnConnectionAccounts: async () => stale.promise,
     catalogAssetUrl: () => null,
   } as unknown as ChatClient<OpenGeniBrowserClient>;
   const newClient = {
     listCapabilities: async () => ({ items: [entry] }),
-    listConnections: async () => [connection],
+    listOwnConnectionAccounts: async () => [connection],
     catalogAssetUrl: () => null,
   } as unknown as ChatClient<OpenGeniBrowserClient>;
   const props = {
@@ -461,7 +461,7 @@ test("A -> B -> A masks cached composer status before the new A read and fences 
   let aReads = 0;
   const clientA = {
     listCapabilities: async () => ({ items: [entry] }),
-    listConnections: async () => {
+    listOwnConnectionAccounts: async () => {
       aReads++;
       return aReads === 1 ? [connection] : aReads === 2 ? staleA.promise : freshA.promise;
     },
@@ -469,7 +469,7 @@ test("A -> B -> A masks cached composer status before the new A read and fences 
   } as unknown as ChatClient<OpenGeniBrowserClient>;
   const clientB = {
     listCapabilities: async () => ({ items: [entry] }),
-    listConnections: async () => staleB.promise,
+    listOwnConnectionAccounts: async () => staleB.promise,
     catalogAssetUrl: () => null,
   } as unknown as ChatClient<OpenGeniBrowserClient>;
   const props = {
@@ -515,14 +515,14 @@ test("A -> B -> A masks cached composer status before the new A read and fences 
 test("a new identity's transient connection failure does not inherit another identity's denial", async () => {
   const clientA = {
     listCapabilities: async () => ({ items: [] }),
-    listConnections: async () => {
+    listOwnConnectionAccounts: async () => {
       throw { status: 403 };
     },
     catalogAssetUrl: () => null,
   } as unknown as ChatClient<OpenGeniBrowserClient>;
   const clientB = {
     listCapabilities: async () => ({ items: [] }),
-    listConnections: async () => {
+    listOwnConnectionAccounts: async () => {
       throw { status: 503 };
     },
     catalogAssetUrl: () => null,
@@ -576,7 +576,7 @@ test("a pending OAuth start cannot redirect after a connection 403, even after a
   let starts = 0;
   context.client = {
     listCapabilities: async () => ({ items: [entry] }),
-    listConnections: async () => {
+    listOwnConnectionAccounts: async () => {
       reads++;
       if (reads === 2) throw { status: 403 };
       return [connection];
@@ -650,7 +650,7 @@ test("a failed connector OAuth return explains an expired link and strips the ca
   toastErrors.length = 0;
   context.client = {
     listCapabilities: async () => ({ items: [] }),
-    listConnections: async () => [],
+    listOwnConnectionAccounts: async () => [],
     catalogAssetUrl: () => null,
   } as unknown as ChatClient<OpenGeniBrowserClient>;
   const props = {
@@ -697,7 +697,7 @@ test("a composer that mounts again opens Connectors from the last rows, refreshi
   let reads = 0;
   const client = {
     listCapabilities: async () => ({ items: [entry] }),
-    listConnections: async () => (++reads === 1 ? [connection] : second.promise),
+    listOwnConnectionAccounts: async () => (++reads === 1 ? [connection] : second.promise),
     catalogAssetUrl: () => null,
   } as unknown as ChatClient<OpenGeniBrowserClient>;
   const props = {
@@ -731,4 +731,106 @@ test("a composer that mounts again opens Connectors from the last rows, refreshi
   expect(composer!.servers[0]?.connectionStatus).toBe("reconnect");
   await act(async () => againRoot.unmount());
   again.remove();
+});
+
+test("Reconnect required comes from the server, so it survives a reload or another device until reconnected", async () => {
+  // A Personal workspace's connector carried from another workspace: the
+  // catalog keeps listing it while the person's account there needs
+  // reconnecting, and the account inventory says so.
+  const entry = {
+    id: "mcp:atlassian",
+    name: "Atlassian",
+    kind: "mcp",
+    enabled: true,
+    // Listed, not runnable, while the account needs reconnecting.
+    runtime: { available: false, mcpServerId: "atlassian" },
+    lifecycle: { readiness: "attention" },
+    connectionRef: {
+      providerDomain: "mcp.atlassian.com",
+      kind: "oauth2",
+      subjectScope: "subject",
+    },
+  } as CapabilityCatalogItem;
+  const account = {
+    id: "atlassian-account",
+    providerDomain: "mcp.atlassian.com",
+    kind: "oauth2",
+    subjectId: "user-a",
+    authorityId: "authority-a",
+    turnedOnHere: true,
+    status: "needs_reauth",
+  } as ConnectionMetadata;
+  const server = {
+    items: [entry],
+    connections: [account],
+  };
+  // Each mount gets its own client, as after a reload or on another device:
+  // nothing is remembered between them.
+  const freshClient = () =>
+    ({
+      listCapabilities: async () => ({ items: server.items }),
+      listOwnConnectionAccounts: async () => server.connections,
+      catalogAssetUrl: () => null,
+    }) as unknown as ChatClient<OpenGeniBrowserClient>;
+  const props = {
+    workspaceId: "workspace-a",
+    servers: [{ id: "atlassian", name: "Atlassian" }],
+    selection: { mcpServerIds: new Set(["atlassian"]), firstPartyToolIds: new Set() },
+    firstPartyTools: [],
+    fileUploadsEnabled: false,
+    onToolSelectionChange: () => {},
+  } as unknown as ComponentProps<typeof WorkspaceComposerPlus>;
+  const status = () =>
+    composer!.servers.find((candidate) => candidate.id === "atlassian")?.connectionStatus;
+  const mount = async (mountProps = props) => {
+    context.client = freshClient();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<WorkspaceComposerPlus {...mountProps} />);
+      await Bun.sleep(0);
+    });
+    return async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    };
+  };
+  const refocus = async () =>
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Bun.sleep(0);
+    });
+
+  let unmount = await mount();
+  expect(status()).toBe("reconnect");
+  expect(composer!.connectorActions?.onReconnect).toBeDefined();
+  await refocus();
+  await refocus();
+  expect(status()).toBe("reconnect");
+  await unmount();
+
+  // A reload (or another device) reads it again from the server.
+  unmount = await mount();
+  expect(status()).toBe("reconnect");
+
+  // Reconnected: the account works again and the connector can run.
+  server.connections = [{ ...account, status: "active" } as ConnectionMetadata];
+  server.items = [
+    {
+      ...entry,
+      runtime: { ...entry.runtime, available: true },
+      lifecycle: { ...entry.lifecycle, readiness: "ready" },
+    } as CapabilityCatalogItem,
+  ];
+  await refocus();
+  expect(status()).toBe("ready");
+  await unmount();
+
+  // A connector gone from both the chat's connectors and the catalog leaves no row.
+  server.items = [];
+  server.connections = [account];
+  unmount = await mount({ ...props, servers: [] } as typeof props);
+  expect(status()).toBeUndefined();
+  await unmount();
 });

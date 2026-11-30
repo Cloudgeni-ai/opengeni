@@ -1,11 +1,19 @@
-import { connectionAccountIdentityLabel } from "@opengeni/contracts/connection-account-label";
+import { MCP_DESTINATION_CONNECTION_ERRORS } from "@opengeni/contracts";
+import {
+  CONNECTION_LABEL_MAX_LENGTH,
+  connectionAccountIdentityLabel,
+  connectionAccountLabel,
+  normalizeConnectionLabel,
+} from "@opengeni/contracts/connection-account-label";
 import type { ConnectionMetadata } from "@opengeni/sdk";
-import { PlusIcon, RefreshCwIcon, TrashIcon } from "lucide-react";
-import { useState } from "react";
+import { PencilIcon, PlusIcon, RefreshCwIcon, TrashIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@opengeni/react/ui/button";
 import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
+import { Field, TextInput } from "@opengeni/react/ui/field";
+import { FormDialog } from "@opengeni/react/ui/form-dialog";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { Notice } from "@opengeni/react/ui/notice";
 import { StatusBadge, type ProductStatus } from "@opengeni/react/ui/status-badge";
@@ -23,6 +31,7 @@ import {
   OwnWhereItWorks,
   ownReachHasNothingToChoose,
   useOwnResourceReach,
+  type OwnLoginConnector,
   type OwnReachClient,
 } from "@opengeni/react/app/components/own-where-it-works";
 
@@ -32,6 +41,15 @@ const ACCOUNT_STATUS = {
   error: "failed",
   revoked: "not_connected",
 } as const satisfies Record<ConnectionMetadata["status"], ProductStatus>;
+
+/** The address diagnostic MCP setup saved on this account, which stays usable and retried. */
+export function mcpDestinationConnectionError(account: ConnectionMetadata | null) {
+  return account && account.status !== "revoked"
+    ? Object.values(MCP_DESTINATION_CONNECTION_ERRORS).find(
+        (message) => message === account.lastError,
+      )
+    : undefined;
+}
 
 /** Per-account management. The API re-checks every action; these rules only
  * keep the page from offering what the server would refuse. */
@@ -53,6 +71,10 @@ export type CatalogConnectedAccountsManagement = {
   onReconnect?: (account: ConnectionMetadata) => void;
   /** Disconnect exactly this account. Resolve false to keep the dialog open. */
   onRemove: (account: ConnectionMetadata) => Promise<boolean | void>;
+  /** Name exactly this account, or clear its name with null. Offered only for
+   * accounts whose service doesn't say who they are. Resolve false to keep
+   * the dialog open. */
+  onRename?: (account: ConnectionMetadata, label: string | null) => Promise<boolean | void>;
   /** Sign in a further account; omit when the connector holds a single account. */
   onAdd?: () => void;
   /** Who a further account would belong to, so Add follows the account rule. */
@@ -71,7 +93,17 @@ export type CatalogConnectedAccountsProps = {
   workspaceId?: string | undefined;
   workspaces?: readonly AccountOriginWorkspace[] | undefined;
   /** Your own logins: choose where each works for your own messages, asked from this workspace. */
-  ownReach?: { client: OwnReachClient; workspaceId: string } | undefined;
+  ownReach?: OwnLoginReach | undefined;
+};
+
+/**
+ * Your own logins, asked from this workspace. Turning one on where its
+ * connector isn't on turns the connector on there too: the page reads it again.
+ */
+type OwnLoginReach = {
+  client: OwnReachClient;
+  workspaceId: string;
+  onConnectorTurnedOn?: ((workspaceId: string) => void) | undefined;
 };
 
 /** Under your own login: the workspaces where it works for your own messages. */
@@ -79,10 +111,12 @@ function OwnLoginWhereItWorks({
   ownReach,
   account,
   label,
+  connector,
 }: {
-  ownReach: { client: OwnReachClient; workspaceId: string };
+  ownReach: OwnLoginReach;
   account: ConnectionMetadata;
   label: string;
+  connector: OwnLoginConnector;
 }) {
   const reach = useOwnResourceReach({
     ...ownReach,
@@ -96,7 +130,7 @@ function OwnLoginWhereItWorks({
     <div className="min-w-0 basis-full">
       <p className="m-0 text-xs leading-4.5 font-medium text-fg">{OWN_WHERE_IT_WORKS_TITLE}</p>
       <p className="m-0 text-xs leading-4.5 text-fg-muted">{OWN_WHERE_IT_WORKS_DESCRIPTION}</p>
-      <OwnWhereItWorks name={label} reach={reach} />
+      <OwnWhereItWorks name={label} reach={reach} connector={connector} />
     </div>
   );
 }
@@ -179,6 +213,7 @@ export function CatalogConnectedAccounts({
     label: string;
     origin: string | null;
   } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ConnectionMetadata | null>(null);
   if (
     item.kind !== "mcp" ||
     item.surfaceType === "codex_apps" ||
@@ -291,6 +326,7 @@ export function CatalogConnectedAccounts({
               const row = rows.get(account.id)!;
               const label = row.label;
               const unfinished = connectedAccountSignInUnfinished(account);
+              const destinationError = mcpDestinationConnectionError(account);
               // Re-signing in refreshes the same row wherever it was added. An
               // account from before its service could be identified offers it too.
               const reconnect =
@@ -302,6 +338,7 @@ export function CatalogConnectedAccounts({
                   ? management.onReconnect
                   : null;
               const removable = canRemoveConnectedAccount(account, management, workspaceId);
+              const renamable = canRenameConnectedAccount(account, management, workspaceId);
               return (
                 <li
                   key={account.id}
@@ -312,6 +349,11 @@ export function CatalogConnectedAccounts({
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       <MetaChip>{row.scope}</MetaChip>
                     </div>
+                    {destinationError ? (
+                      <p className="m-0 mt-1 text-xs leading-4.5 text-fg-muted">
+                        {destinationError}
+                      </p>
+                    ) : null}
                   </div>
                   {unfinished ? (
                     <StatusBadge status="needs_reconnect" variant="dot">
@@ -320,7 +362,7 @@ export function CatalogConnectedAccounts({
                   ) : (
                     <StatusBadge status={ACCOUNT_STATUS[account.status]} variant="dot" />
                   )}
-                  {reconnect || removable ? (
+                  {reconnect || renamable || removable ? (
                     <div className="flex shrink-0 items-center gap-2">
                       {reconnect ? (
                         <Button
@@ -334,6 +376,20 @@ export function CatalogConnectedAccounts({
                         >
                           <RefreshCwIcon aria-hidden="true" />
                           Reconnect
+                        </Button>
+                      ) : null}
+                      {renamable ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-9 text-fg-muted"
+                          disabled={busy}
+                          aria-label={`Rename ${label}`}
+                          onClick={() => setRenameTarget(account)}
+                        >
+                          <PencilIcon aria-hidden="true" />
+                          Rename
                         </Button>
                       ) : null}
                       {removable ? (
@@ -355,7 +411,14 @@ export function CatalogConnectedAccounts({
                   {ownReach &&
                   account.subjectId !== null &&
                   account.subjectId === management?.viewerSubjectId ? (
-                    <OwnLoginWhereItWorks ownReach={ownReach} account={account} label={label} />
+                    <OwnLoginWhereItWorks
+                      // Turning the connector on changes what each workspace says: read again.
+                      key={`${account.id}:${item.enabled}`}
+                      ownReach={ownReach}
+                      account={account}
+                      label={label}
+                      connector={{ name: item.name }}
+                    />
                   ) : null}
                 </li>
               );
@@ -384,11 +447,101 @@ export function CatalogConnectedAccounts({
           }
         />
       ) : null}
+      {management?.onRename ? (
+        <RenameAccountDialog
+          open={renameTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setRenameTarget(null);
+          }}
+          serviceName={item.name}
+          current={renameTarget?.label ?? null}
+          onRename={async (label) =>
+            renameTarget && management.onRename
+              ? await management.onRename(renameTarget, label)
+              : undefined
+          }
+        />
+      ) : null}
     </DetailSection>
+  );
+}
+
+/** Whether to offer naming this account: the viewer could sign it in again,
+ * and its service doesn't say who it is (a name never replaces a verified
+ * identity). */
+export function canRenameConnectedAccount(
+  account: ConnectionMetadata,
+  management:
+    | Pick<
+        CatalogConnectedAccountsManagement,
+        "viewerSubjectId" | "canWrite" | "canReconnectOwnIn" | "onRename"
+      >
+    | undefined,
+  workspaceId: string | undefined,
+): boolean {
+  return (
+    management?.onRename !== undefined &&
+    connectionAccountIdentityLabel(account.metadata, "") === "" &&
+    canReconnectConnectedAccount(account, management, workspaceId)
+  );
+}
+
+function RenameAccountDialog({
+  open,
+  onOpenChange,
+  serviceName,
+  current,
+  onRename,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  serviceName: string;
+  current: string | null;
+  onRename: (label: string | null) => Promise<boolean | void>;
+}) {
+  const [name, setName] = useState(current ?? "");
+  const [error, setError] = useState<string | undefined>();
+  useEffect(() => {
+    if (open) {
+      setName(current ?? "");
+      setError(undefined);
+    }
+  }, [current, open]);
+  return (
+    <FormDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      size="sm"
+      title="Name this account"
+      description={`${serviceName} doesn't say which account a key belongs to. A name tells it apart for you and your agents.`}
+      submitLabel="Save name"
+      pendingLabel="Saving…"
+      onSubmit={async () => {
+        if (Array.from(name.trim()).length > CONNECTION_LABEL_MAX_LENGTH) {
+          setError(`Keep the name under ${CONNECTION_LABEL_MAX_LENGTH} characters.`);
+          return false;
+        }
+        const label = normalizeConnectionLabel(name);
+        if (label === normalizeConnectionLabel(current)) return true;
+        return (await onRename(label)) !== false;
+      }}
+    >
+      <Field label="Name" hint="Leave it empty to remove the name." error={error}>
+        <TextInput
+          value={name}
+          placeholder="Team inbox"
+          onChange={(event) => {
+            setName(event.target.value);
+            if (error) setError(undefined);
+          }}
+          suppressAutofill
+        />
+      </Field>
+    </FormDialog>
   );
 }
 
 function connectionSignInLabel(account: ConnectionMetadata, itemName: string): string {
   if (connectedAccountSignInUnfinished(account)) return `${itemName} account`;
-  return connectionAccountIdentityLabel(account.metadata, `${itemName} account`);
+  return connectionAccountLabel(account, `${itemName} account`);
 }

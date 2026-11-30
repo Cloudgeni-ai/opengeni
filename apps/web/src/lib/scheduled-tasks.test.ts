@@ -8,7 +8,6 @@ import {
   groupScheduledTasksForList,
   newScheduledTaskFormState,
   nextScheduledRunAt,
-  nextScheduledRunLabel,
   notableLastRunSummary,
   recurringSessionTaskFormState,
   scheduleFromFormState,
@@ -173,6 +172,17 @@ describe("scheduled task form projection", () => {
       agentConfigFromFormState({ ...form, runMode: "existing_session" }, task),
     ).not.toHaveProperty("slackBotChannelId");
     expect(newScheduledTaskFormState(true).slackBotChannelId).toBe("");
+  });
+
+  test("keeps the automation's agent in every chat mode", () => {
+    const task = scheduledTask();
+    const agentId = "aaaaaaaa-0000-4000-8000-000000000009";
+    task.agentConfig.agentId = agentId;
+    const form = formStateFromScheduledTask(task);
+    expect(form.agentId).toBe(agentId);
+    expect(agentConfigFromFormState(form, task).agentId).toBe(agentId);
+    for (const runMode of ["existing_session", "reusable_session"] as const)
+      expect(agentConfigFromFormState({ ...form, runMode }, task).agentId).toBe(agentId);
   });
 
   test("keeps the human description separate from agent instructions", () => {
@@ -493,9 +503,6 @@ describe("scheduleLabel", () => {
     expect(
       nextScheduledRunAt({ type: "interval", everySeconds: 6 * 60 * 60 }, now)?.toISOString(),
     ).toBe("2026-08-20T12:00:00.000Z");
-    expect(nextScheduledRunLabel({ type: "interval", everySeconds: 6 * 60 * 60 }, now)).toBe(
-      "Next in 2h",
-    );
     expect(
       nextScheduledRunAt(
         {

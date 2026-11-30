@@ -21,6 +21,7 @@ import {
   getSessionEvent,
   listSessionSystemUpdatesForTurn,
   listTurnOpenSuffixToolCalls,
+  turnHasPendingToolCalls,
   readActiveSessionHistory,
   readSubscriptionHistoryProvenance,
   type ActiveSessionHistoryFootprint,
@@ -39,6 +40,7 @@ import {
   projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
   hasOpaqueProviderArtifact,
+  TURN_OPERATIONAL_NOTICE_PREFIX,
   type HistoryProviderApi,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
@@ -170,6 +172,7 @@ export type TurnInputOptions = {
   turnId: string;
   /** Frozen initiating-human authority for every model-visible file read. */
   fileAuthority: { accountId: string; subjectId: string | null };
+  /** An earlier execution of this turn was cut off; see turnExecutionInterrupted. */
   recovering?: boolean;
   unavailableSandboxFilesNote?: string;
   runCredentialsNote?: string;
@@ -879,6 +882,21 @@ export function withCurrentUserAttachmentRefs(
   return historyItems;
 }
 
+/**
+ * Whether an earlier execution of this turn may have stopped mid-step, so the
+ * model must check actual state before repeating side effects. Resuming from
+ * an answered approval or question also advances the generation, but that
+ * execution ended cleanly at the pause.
+ * A recovery claim that re-pauses before any model request leaves the note
+ * unsent; each cut-off call's own result still says to check before repeating.
+ */
+export function turnExecutionInterrupted(turn: {
+  executionGeneration: number;
+  resumedFromPause?: boolean | undefined;
+}): boolean {
+  return turn.executionGeneration > 1 && turn.resumedFromPause !== true;
+}
+
 export async function turnInput(
   db: Database,
   runtime: OpenGeniRuntime,
@@ -1064,7 +1082,16 @@ async function openSuffixMessageInput(
     trigger.sessionId,
     options.turnId,
   );
-  if (suffixRows.length === 0 && !options.programmaticApprovalAcknowledged) {
+  // Terminal settlement (a failed or cancelled turn) pairs every call of the
+  // turn in durable history and deletes its receipts, and Retry reopens such
+  // a turn only when none remain. That run continues from durable history:
+  // the decided call and its result are already there. A missing suffix while
+  // receipts remain is still an inconsistent resume.
+  if (
+    suffixRows.length === 0 &&
+    !options.programmaticApprovalAcknowledged &&
+    (await turnHasPendingToolCalls(db, trigger.workspaceId, trigger.sessionId, options.turnId))
+  ) {
     throw new Error("Open suffix resume has no interruption rows");
   }
   if (suffixRows.some((row) => row.resultItem == null)) {
@@ -1220,6 +1247,24 @@ async function messageInput(
   };
   const historyItems = await project(stored, true);
   const turnId = preparationOptions.turnId;
+  // Compare against the last notice of this logical turn only. An identical
+  // notice from an earlier turn is historical and cannot stand in for this one.
+  let lastOperationalNotice: string | undefined;
+  if (turnId && internalContext) {
+    for (let index = stored.length - 1; index >= 0; index -= 1) {
+      const { turnId: owner, item } = stored[index]!;
+      if (
+        owner === turnId &&
+        item.type === "message" &&
+        item.role === "system" &&
+        typeof item.content === "string" &&
+        item.content.startsWith(TURN_OPERATIONAL_NOTICE_PREFIX)
+      ) {
+        lastOperationalNotice = item.content;
+        break;
+      }
+    }
+  }
   const prepared = await measureHistoryPreparationPhase(
     preparationOptions,
     "runtime_input_assembly",
@@ -1228,6 +1273,7 @@ async function messageInput(
         kind: "message",
         ...(text ? { text } : {}),
         ...(internalContext ? { internalContext } : {}),
+        ...(lastOperationalNotice !== undefined ? { lastOperationalNotice } : {}),
         historyItems: historyItems as any,
         sandboxEnvelope: envelope,
         ...(projectModelHistory ? { modelInputAlreadyProjected: true } : {}),

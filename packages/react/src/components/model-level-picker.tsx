@@ -23,6 +23,7 @@ import {
   modelLevelChoice,
   modelLevelsView,
   type ModelLevel,
+  type ModelLevelChoice,
   type ModelLevelsView,
 } from "../model-levels";
 import { ModelPolicyPicker, type ModelPolicyPickerProps } from "./model-policy-picker";
@@ -36,12 +37,13 @@ export type ModelLevelPickerProps = ModelPolicyPickerProps & {
    */
   levels: readonly ModelLevel[];
   /**
-   * A new chat starts on the first level: when its model or effort is outside
-   * the levels (for example the workspace default), the first level is chosen
-   * once the catalog loads. Without it, an existing chat on another model
-   * keeps that model and shows its name.
+   * Legacy opt-in for a standalone picker: choose the first level once the
+   * catalog loads if the current policy is outside the levels. The stock new
+   * conversation instead resolves the default in its draft controller.
    */
   startOnFirstLevel?: boolean | undefined;
+  /** Apply the complete level policy instead of calling the individual setters. */
+  onLevelChoice?: ((choice: ModelLevelChoice) => void) | undefined;
 };
 
 /*
@@ -137,6 +139,10 @@ export function ModelLevelPicker(props: ModelLevelPickerProps) {
     if (!view) return;
     const choice = modelLevelChoice(view, index, ultrafast);
     if (!choice) return;
+    if (props.onLevelChoice) {
+      props.onLevelChoice(choice);
+      return;
+    }
     if (choice.model !== props.model) props.onModelChange(choice.model);
     if (choice.effort !== props.effort) props.onEffortChange(choice.effort as ReasoningEffort);
     if (choice.latencyMode !== props.latencyMode) props.onLatencyModeChange(choice.latencyMode);
@@ -163,7 +169,7 @@ export function ModelLevelPicker(props: ModelLevelPickerProps) {
     );
   }
   if (!view) {
-    const { levels: _levels, startOnFirstLevel: _start, ...picker } = props;
+    const { levels: _levels, startOnFirstLevel: _start, onLevelChoice: _choice, ...picker } = props;
     return <ModelPolicyPicker {...picker} />;
   }
   return (
@@ -184,12 +190,16 @@ export function ModelLevelPicker(props: ModelLevelPickerProps) {
 export function ComposerModelPicker(
   props: ModelPolicyPickerProps & {
     levels?: readonly ModelLevel[] | undefined;
-    startOnFirstLevel?: boolean | undefined;
-  },
+  } & Pick<ModelLevelPickerProps, "startOnFirstLevel" | "onLevelChoice">,
 ) {
-  const { levels, startOnFirstLevel, ...picker } = props;
+  const { levels, startOnFirstLevel, onLevelChoice, ...picker } = props;
   return levels && levels.length > 0 ? (
-    <ModelLevelPicker {...picker} levels={levels} startOnFirstLevel={startOnFirstLevel} />
+    <ModelLevelPicker
+      {...picker}
+      levels={levels}
+      startOnFirstLevel={startOnFirstLevel}
+      onLevelChoice={onLevelChoice}
+    />
   ) : (
     <ModelPolicyPicker {...picker} />
   );
@@ -435,8 +445,10 @@ function LevelStrip(props: {
   };
 
   const current = view.levels[index]!.level.label;
+  // Off the levels the value is the chat's own model and effort, read as two
+  // phrases; the slider role already says it can be moved onto a level.
   const valueText = custom
-    ? t("modelLevelPicker.outsideLevels", { label: view.customLabel })
+    ? view.customParts.join(", ")
     : view.ultrafast
       ? t("modelLevelPicker.levelWithUltrafast", { label: current })
       : current;
@@ -479,15 +491,13 @@ function LevelStrip(props: {
     >
       <motion.span
         aria-hidden
-        className="pointer-events-none absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-transparent to-og-charge/30"
+        className="pointer-events-none absolute inset-y-0 left-0 rounded-full bg-og-charge/20"
         style={{ width: fill, opacity: glow }}
       />
-      <LevelDots
-        count={count}
-        index={custom ? -1 : index}
-        charge={charge}
-        ultrafast={view.ultrafast}
-      />
+      {/* Off the levels, or with one level, there is nothing to place. */}
+      {custom || count < 2 ? null : (
+        <LevelDots count={count} index={index} charge={charge} ultrafast={view.ultrafast} />
+      )}
       {custom ? (
         <span className="block max-w-40 truncate px-[5px] leading-[18px] text-og-fg-muted">
           {view.customLabel}

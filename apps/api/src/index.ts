@@ -1,3 +1,6 @@
+import { accountDeletionWork } from "@opengeni/db";
+import { z } from "zod";
+import { startAccountDeletionDispatch } from "./account-deletion";
 import { createHash } from "node:crypto";
 import {
   dbSearchPath,
@@ -31,6 +34,7 @@ import {
   type EventOccurrenceToStart,
 } from "@opengeni/db";
 import { createNatsEventBus, type ResponderConnection } from "@opengeni/events";
+import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
 import {
   createObservability,
   errorCauseAttributes,
@@ -48,6 +52,7 @@ import {
   SESSION_WORKFLOW_WAKE_DISPATCH_REQUESTED_SIGNAL,
   SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_ID,
   SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_TYPE,
+  settleSlackEventRecordings,
 } from "@opengeni/core";
 import {
   Connection,
@@ -55,6 +60,7 @@ import {
   ScheduleNotFoundError,
   ScheduleOverlapPolicy,
   WorkflowExecutionAlreadyStartedError,
+  WorkflowNotFoundError,
 } from "@temporalio/client";
 import type { ScheduleOptions, ScheduleSpec, ScheduleUpdateOptions } from "@temporalio/client";
 import {
@@ -79,6 +85,8 @@ import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
 import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
 import { startNativePushDispatchPump } from "./native-push-dispatch";
 import { startWorkspaceWebhookDispatchPump } from "./workspace-webhook-dispatch";
+import { startAppSyncPump } from "./app-sync/service";
+import { startAppPackageExportSweepPump } from "./app-packages/exports";
 import {
   startEventIntakePrunePump,
   startEventTriggerDispatchPump,
@@ -150,6 +158,11 @@ export async function createTemporalWorkflowClient(
   client: SessionWorkflowClient;
   documentIndexer: DocumentIndexClient;
   startScheduledTaskEventRun: (occurrence: EventOccurrenceToStart) => Promise<void>;
+  startOrgAgentPublishMove: (input: {
+    accountId: string;
+    agentId: string;
+    operationId: string;
+  }) => Promise<void>;
   close: () => Promise<void>;
 }> {
   const connection = await Connection.connect(temporalConnectionOptions(settings));
@@ -373,6 +386,20 @@ export async function createTemporalWorkflowClient(
         throw error;
       }
     },
+    startImportedRecordingSummary: async (input) => {
+      try {
+        await temporal.workflow.start("recordingImportedSummaryWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          // One per version: a repeated import never starts a second summary.
+          workflowId: `recording-imported-summary:${input.versionId}`,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [input],
+        });
+      } catch (error) {
+        if (isWorkflowAlreadyStarted(error)) return;
+        throw error;
+      }
+    },
     startBrowserRecordingVideo: async (input) => {
       try {
         await temporal.workflow.start("browserRecordingVideoWorkflow", {
@@ -428,6 +455,26 @@ export async function createTemporalWorkflowClient(
       } catch (error) {
         if (isWorkflowAlreadyStarted(error)) return;
         throw error;
+      }
+    },
+    startAccountDeletion: async (requestId) => {
+      const workflowId = `account-deletion-${requestId}`;
+      try {
+        const execution = await temporal.workflow.getHandle(workflowId).describe();
+        if (execution.status.name === "RUNNING") return;
+      } catch (error) {
+        if (!(error instanceof WorkflowNotFoundError)) throw error;
+      }
+      const ticket = await accountDeletionWork(db, "ticket", { requestId }, z.uuid());
+      try {
+        await temporal.workflow.start("accountDeletionWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE",
+          args: [{ requestId, ticket }],
+        });
+      } catch (error) {
+        if (!isWorkflowAlreadyStarted(error)) throw error;
       }
     },
     scheduleTransientObjectDeletion: async ({ workspaceId, objectKeys, deleteAfter }) => {
@@ -487,6 +534,25 @@ export async function createTemporalWorkflowClient(
         if (!isWorkflowAlreadyStarted(error)) throw error;
       }
     },
+    // A publish that moves running chats. One operation, one run.
+    startOrgAgentPublishMove: async (input) => {
+      try {
+        await temporal.workflow.start("orgAgentPublishMoveWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: `org-agent-publish-move-${input.operationId}`,
+          workflowIdReusePolicy: "REJECT_DUPLICATE",
+          args: [
+            {
+              accountId: input.accountId,
+              agentId: input.agentId,
+              operationId: input.operationId,
+            },
+          ],
+        });
+      } catch (error) {
+        if (!isWorkflowAlreadyStarted(error)) throw error;
+      }
+    },
     close: async () => {
       await connection.close();
     },
@@ -522,6 +588,13 @@ export async function startApi(options: StartApiOptions = {}) {
   const settings = options.settings ?? getSettings();
   const observability =
     options.observability ?? createObservability(settings, { component: "api" });
+  // Amazon Bedrock: list the Claude models the account offers before serving.
+  await startBedrockModelDiscovery(settings, {
+    onError: (error) =>
+      observability.warn("Amazon Bedrock model discovery failed", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+  });
   // Step I: standalone → dbSchema unset → searchPath undefined → today's plain
   // handle (public). Embedded → scoped to the dedicated schema + the host's RLS
   // strategy.
@@ -644,6 +717,7 @@ export async function startApi(options: StartApiOptions = {}) {
       bus,
       workflowClient: traceClientCalls(workflowClient.client, "temporal"),
       documentIndexer: traceClientCalls(workflowClient.documentIndexer, "temporal"),
+      orgAgentPublishMoveStarter: workflowClient.startOrgAgentPublishMove,
       objectStorage,
       ...(editableArtifactComposition
         ? {
@@ -769,6 +843,7 @@ export async function startApi(options: StartApiOptions = {}) {
           dbClient.db,
           routeDeps.managedEmailTransport,
           billingAppUrl,
+          { environment: settings.environment },
         )
       : undefined;
   const stopSlackInteractionPump = settings.slackSigningSecret
@@ -796,6 +871,7 @@ export async function startApi(options: StartApiOptions = {}) {
     },
     observability,
   });
+  const stopAccountDeletionDispatch = startAccountDeletionDispatch(routeDeps);
   const stopScheduledTaskLifecyclePump = startScheduledTaskLifecyclePump({
     db: dbClient.db,
     sync: (task) => workflowClient.client.syncScheduledTask({ task }),
@@ -807,6 +883,15 @@ export async function startApi(options: StartApiOptions = {}) {
     settings,
     bus,
     startRun: (occurrence) => workflowClient.startScheduledTaskEventRun(occurrence),
+    observability,
+  });
+  // App data syncs: runs the worker queued, executed here where connected
+  // tools and Site Data are (docs/app-sync.md).
+  const stopAppSyncPump = startAppSyncPump(routeDeps);
+  // Package files app_export stored for download, deleted once they expire.
+  const stopAppPackageExportSweepPump = startAppPackageExportSweepPump({
+    db: dbClient.db,
+    objectStorage: routeDeps.objectStorage,
     observability,
   });
   const stopEventIntakePrunePump = startEventIntakePrunePump({ db: dbClient.db, observability });
@@ -907,8 +992,11 @@ export async function startApi(options: StartApiOptions = {}) {
       stopMetricsIngestion?.();
       stopHelloIngestion?.();
       await stopTemporalScheduleCleanupPump();
+      await stopAccountDeletionDispatch();
       await stopScheduledTaskLifecyclePump();
       await stopEventTriggerDispatchPump();
+      await stopAppSyncPump();
+      await stopAppPackageExportSweepPump();
       await stopEventIntakePrunePump();
       await stopBrowserHoldRenewalPump();
       await stopEventSubscriptionPump();
@@ -916,6 +1004,9 @@ export async function startApi(options: StartApiOptions = {}) {
       await stopNativePushDispatchPump();
       await billingAutoTopUpsStopped;
       await httpDrained;
+      // Slack callbacks answered during the drain may still be recording into
+      // the workspaces their bot is shared with.
+      await settleSlackEventRecordings(httpDrainDeadline);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
       await routeDeps.decisions?.flushUsage().catch(() => {

@@ -1,3 +1,4 @@
+import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ChatClient } from "@opengeni/sdk";
 import {
@@ -23,6 +24,7 @@ import {
   type ConnectWindowHost,
   type InChatConnectSource,
 } from "@opengeni/react/in-chat-connect-model";
+import type { MachineMoveChat } from "@opengeni/react/machine-request-model";
 import type { AuthNeededItem, TimelineItem } from "@opengeni/react/session";
 import type { HumanInputSecretSpec, OpenGeniClient } from "@opengeni/sdk";
 import {
@@ -42,8 +44,15 @@ import { Icon, type NativeIconName } from "./icon";
 import { useInlineInputFocus } from "./inline-input-focus";
 import { SecureValueInput } from "./secret-field";
 import { defaultSecretFieldMessages, secretInputTraits } from "./secret-field-model";
+import {
+  NativeMachineRequestCard,
+  NativeRepeatedCapabilityRequestNote,
+  NativeRepeatedMachineRequestNote,
+  type NativeMachineRequestClient,
+} from "./machine-request-card";
 import { Selector } from "./selector";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    An agent's "connect your account" request, finished in the chat: the same
@@ -152,12 +161,22 @@ export function useNativeInChatConnect({
   sessionId,
   items,
   options,
+  chat,
+  onChatMoved,
 }: {
   client: ChatClient<OpenGeniClient> | undefined;
   workspaceId: string;
   sessionId: string;
   items: readonly TimelineItem[];
   options: NativeInChatConnectOptions | undefined;
+  /**
+   * What a composer Send would carry now, so allowing a machine the agent
+   * asked for moves the chat there by the composer's own rules. Without it a
+   * machine request offers only the link to open this chat on that computer.
+   */
+  chat?: (() => MachineMoveChat) | undefined;
+  /** Re-read the session once the chat moved to another machine. */
+  onChatMoved?: (() => Promise<void> | void) | undefined;
 }): ((item: AuthNeededItem) => ReactNode) | undefined {
   const needed = useMemo(
     () => items.some((item) => item.kind === "auth-needed" && isInChatConnectRequest(item)),
@@ -175,12 +194,44 @@ export function useNativeInChatConnect({
   );
   const latest = useRef(options);
   latest.current = options;
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
+  const movedRef = useRef(onChatMoved);
+  movedRef.current = onChatMoved;
+  const hasChat = chat !== undefined;
+  const readChat = useCallback(() => chatRef.current!(), []);
+  const moved = useCallback(() => movedRef.current?.(), []);
   return useCallback(
     (item: AuthNeededItem) => {
       const host = latest.current;
-      // A computer connects from the computer itself, never from this phone.
-      if (item.capability?.id === "api:connected-machine")
-        return <NativeAuthNeededRow item={item} onShareConversation={host?.shareConversation} />;
+      if (item.capability?.id === "api:connected-machine") {
+        // The same request was made again further down, where its card is live.
+        if (item.askedAgainLater)
+          return <NativeRepeatedMachineRequestNote chrome={item.purpose === "chrome"} />;
+        // A computer (and its Chrome) connects from the computer itself,
+        // never from this phone: offer the link to open this chat there.
+        const share = (
+          <NativeAuthNeededRow item={item} onShareConversation={host?.shareConversation} />
+        );
+        if (item.purpose === "chrome" || !client || !hasChat) return share;
+        // A machine already connected can be chosen right here.
+        return (
+          <NativeMachineRequestCard
+            key={`${workspaceId}:${sessionId}:${item.id}`}
+            item={item}
+            client={client as unknown as NativeMachineRequestClient}
+            workspaceId={workspaceId}
+            sessionId={sessionId}
+            chat={readChat}
+            onMoved={moved}
+            onShareConversation={host?.shareConversation}
+            fallback={share}
+          />
+        );
+      }
+      // The same connection was asked for again further down, where its card is live.
+      if (item.capability && item.askedAgainLater && !item.setupRequest)
+        return <NativeRepeatedCapabilityRequestNote name={item.capability.name} />;
       if (!client || !host || !chatConnections) return <NativeAuthNeededRow item={item} />;
       const key = `${workspaceId}:${sessionId}:${item.id}`;
       // A failed read says nothing about this person's access: offer to try
@@ -236,7 +287,7 @@ export function useNativeInChatConnect({
         );
       return <NativeAuthNeededRow item={item} />;
     },
-    [client, workspaceId, sessionId, support, chatConnections],
+    [client, workspaceId, sessionId, support, chatConnections, hasChat, readChat, moved],
   );
 }
 
@@ -249,12 +300,12 @@ function NativeConnectLoadFailed({ item, onRetry }: { item: AuthNeededItem; onRe
     <DecisionCard settled style={{ padding: 16, gap: 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
         <Mark name={name} />
-        <Text
-          numberOfLines={2}
+        <LabelText
+          lines={2}
           style={{ ...fontStyle(theme, 600), fontSize: theme.size.md, color: c.fg, flex: 1 }}
         >
           {name}
-        </Text>
+        </LabelText>
       </View>
       <Line icon="circle-alert" role="status">
         {t("native.timeline.inChatConnect.couldNotLoad")}
@@ -363,7 +414,7 @@ function Line({
   return (
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
       <View style={{ paddingTop: tone === "small" ? 1 : 3 }}>
-        <Icon name={icon} size={13} color={color ?? text.c["fg-subtle"]} />
+        <Icon scaleWithText name={icon} size={13} color={color ?? text.c["fg-subtle"]} />
       </View>
       {line}
     </View>
@@ -409,9 +460,9 @@ function CapabilityFrame({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <Mark name={name} />
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text
+            <LabelText
               accessibilityRole="header"
-              numberOfLines={2}
+              lines={2}
               style={{
                 ...fontStyle(theme, 600),
                 fontSize: theme.size.md,
@@ -420,14 +471,10 @@ function CapabilityFrame({
               }}
             >
               {name}
-            </Text>
-            {subtitle ? (
-              <Text numberOfLines={1} style={text.small}>
-                {subtitle}
-              </Text>
-            ) : null}
+            </LabelText>
+            {subtitle ? <LabelText style={text.small}>{subtitle}</LabelText> : null}
           </View>
-          {complete ? <Icon name="check" size={18} color={c["status-idle"]} /> : null}
+          {complete ? <Icon scaleWithText name="check" size={18} color={c["status-idle"]} /> : null}
         </View>
         {complete ? (
           <Line tone="body" role="status">
@@ -455,11 +502,16 @@ function PrimaryAction({
   onPress,
   busy,
   disabled,
+  lead,
+  secondary,
 }: {
   label: string;
   onPress: () => void;
   busy?: boolean | undefined;
   disabled?: boolean | undefined;
+  /** Under the action; "You choose what to authorize" unless given. `null` shows none. */
+  lead?: ReactNode | null | undefined;
+  secondary?: ReactNode | undefined;
 }) {
   const t = useOpenGeniText();
   return (
@@ -474,10 +526,15 @@ function PrimaryAction({
           onPress={onPress}
         />
       }
+      secondary={secondary}
       lead={
-        <Line tone="small" icon="shield-check">
-          {t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
-        </Line>
+        lead === undefined ? (
+          <Line tone="small" icon="shield-check">
+            {t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
+          </Line>
+        ) : (
+          lead
+        )
       }
     />
   );
@@ -647,8 +704,10 @@ function PlainInput({
 }) {
   const { c } = useText();
   const focus = useInlineInputFocus(() => inputRef.current);
+  const textFieldColors = useTextFieldSelectionColors();
   return (
     <TextInput
+      {...textFieldColors}
       ref={inputRef}
       accessibilityLabel={label}
       editable={!disabled}
@@ -1103,7 +1162,7 @@ function WaitingForSignIn({
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Icon name="loader-circle" size={14} color={c["status-running"]} />
+        <Icon scaleWithText name="loader-circle" size={14} color={c["status-running"]} />
         <View style={{ flex: 1 }}>
           <Line tone="body" role="status">
             {text}
@@ -1148,8 +1207,32 @@ export function NativeMcpCapabilityCard({
     reconnectConnectionId,
   });
   const reconnecting = Boolean(reconnectConnectionId);
-  const { item, personalOnly, busy, waiting, reconciling, connected, ownership } = flow;
+  const { item, personalOnly, busy, waiting, reconciling, connected, ownership, offHere } = flow;
   const title = item?.name ?? name;
+  // Your own login, off here or for a connector not set up here yet: one tap
+  // uses it here instead of signing in again, as on the web card. It comes
+  // first even where others could use a shared connection: you already chose
+  // to connect your own account. Connecting one for everyone stays a choice.
+  const useOwnLoginHere = offHere !== null && !connected && item !== null;
+  const ownLoginAccount = useOwnLoginHere
+    ? connectionAccountLabel(
+        offHere,
+        t("sessionMcpCapabilityCard.yourNameAccount", { name: item.name }),
+      )
+    : "";
+  const ownLoginQuestion = useOwnLoginHere
+    ? `${
+        offHere.workspaceId === workspaceId
+          ? t("sessionMcpCapabilityCard.useYourLoginHere", { account: ownLoginAccount })
+          : t("sessionMcpCapabilityCard.useYourLoginHereToo", { account: ownLoginAccount })
+      } ${t("sessionMcpCapabilityCard.useYourLoginHereScope")}`
+    : null;
+  // Who can use a new connection: asked only where someone else could.
+  const canShare = item !== null && !item.connectionRef && !personalOnly && !reconnecting;
+  const forEveryoneInstead = (andOpen: boolean) => {
+    flow.setOwnership("workspace");
+    if (andOpen) void flow.open();
+  };
   return (
     <CapabilityFrame
       name={title}
@@ -1158,9 +1241,26 @@ export function NativeMcpCapabilityCard({
       description={rationale || item?.description || undefined}
       clampDescription={Boolean(rationale)}
       complete={flow.complete}
-      note={t("sessionMcpCapabilityCard.reviewAccessBeforeSigningIn")}
+      note={ownLoginQuestion ?? t("sessionMcpCapabilityCard.reviewAccessBeforeSigningIn")}
     >
-      {flow.complete ? null : !flow.expanded ? (
+      {flow.complete ? null : !flow.expanded && useOwnLoginHere ? (
+        <PrimaryAction
+          label={t("sessionMcpCapabilityCard.useMyNameHere", { name: item.name })}
+          busy={busy}
+          onPress={() => void flow.useHere()}
+          // No sign-in: there is nothing to authorize, so no line about it.
+          lead={null}
+          secondary={
+            canShare ? (
+              <DecisionButton
+                label={t("sessionMcpCapabilityCard.connectAnAccountForEveryone")}
+                disabled={busy}
+                onPress={() => forEveryoneInstead(true)}
+              />
+            ) : undefined
+          }
+        />
+      ) : !flow.expanded ? (
         <PrimaryAction
           label={
             connected
@@ -1209,9 +1309,34 @@ export function NativeMcpCapabilityCard({
                   : t("sessionMcpCapabilityCard.preparingYourConnection")}
               </Line>
             )
+          ) : ownLoginQuestion ? (
+            // Your own login first, without asking who can use it; a new
+            // connection for everyone stays a choice where others could use it.
+            <>
+              <Line tone="small">{ownLoginQuestion}</Line>
+              <Button
+                icon="check"
+                variant="primary"
+                size="form"
+                label={t("sessionMcpCapabilityCard.useMyNameHere", { name: item.name })}
+                disabled={flow.view.busy}
+                onPress={() => void flow.useHere()}
+              />
+              <Button
+                icon="external-link"
+                label={t("sessionMcpCapabilityCard.connectADifferentAccount")}
+                onPress={flow.signIn}
+              />
+              {canShare ? (
+                <Button
+                  label={t("sessionMcpCapabilityCard.connectAnAccountForEveryone")}
+                  onPress={() => forEveryoneInstead(false)}
+                />
+              ) : null}
+            </>
           ) : !connected ? (
             <>
-              {!item.connectionRef && !personalOnly && !reconnecting ? (
+              {canShare ? (
                 <View
                   accessibilityRole="radiogroup"
                   accessibilityLabel={t("sessionMcpCapabilityCard.whoCanUseThisConnection")}

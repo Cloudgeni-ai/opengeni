@@ -5,7 +5,7 @@
 import { t } from "./console-text";
 import { creatorIdentityKey, creatorType, machineCreatorLabel } from "./creator-initials";
 import { formatWaitingSince } from "./format";
-import { awaitsPerson } from "./needs-you";
+import { awaitingPersonSince, awaitsPerson } from "./needs-you";
 import { failureHandledByAgent, needsFailureReview } from "./session-failure";
 import { sessionInputWait } from "./session-rail";
 import { sessionSiteOrigin, type SessionSiteOrigin } from "./session-site-origin";
@@ -166,7 +166,7 @@ function ownRailStatusCounts(
     total: 1,
     sendFailed: localDeliveryAttention.get(session.id) ?? 0,
     attention: awaitsPerson(session) ? 1 : 0,
-    attentionSince: awaitsPerson(session) ? (session.requiresActionSince ?? null) : null,
+    attentionSince: awaitsPerson(session) ? awaitingPersonSince(session) : null,
     // Failed is a review signal in the rail, not a permanent copy of the
     // lifecycle badge. Opening the session acknowledges the failure together
     // with the unread frontier; a failure its parent agent consumed is that
@@ -576,8 +576,15 @@ export function sessionCreatorLabel(session: Session): string {
   if (session.createdBy.kind === "service") {
     return `Service · ${session.createdBy.subjectId}`;
   }
+  // A managed person's id is a random UUID that names no one; a host's own
+  // subject ids stay displayed as they are. Older rows may lack a subject id.
+  const subjectId: unknown = session.createdBy.subjectId;
+  if (typeof subjectId === "string" && subjectId.startsWith("user:")) return UNNAMED_PERSON_LABEL;
   return session.createdBy.subjectId;
 }
+
+/** What a person without a known name is called in creator lists. */
+export const UNNAMED_PERSON_LABEL = "Unnamed person";
 
 export type SessionCreatorOption = {
   value: string;
@@ -598,9 +605,11 @@ export function sessionCreatorLabelMap(sessions: Session[]): ReadonlyMap<string,
     const key = sessionCreatorKey(session);
     // One API key's older subject-frozen and newer service-frozen sessions are
     // one creator; prefer a session that carries the key's name.
+    // The same goes for a person: keep the session that carries their name.
     if (
       byKey.has(key) &&
-      creatorType(session.createdBy) === "api_key" &&
+      (creatorType(session.createdBy) === "api_key" ||
+        creatorType(session.createdBy) === "person") &&
       !session.createdBy.label?.trim()
     ) {
       continue;
@@ -625,9 +634,10 @@ export function sessionCreatorLabelMap(sessions: Session[]): ReadonlyMap<string,
         const machine = machineCreatorLabel({ kind: creator.kind, subjectId: creator.subjectId });
         return {
           value,
-          label: machine
-            ? `${creator.label} (${shared.indexOf(value) + 1})`
-            : `${creator.label} · ${creator.kind === "service" ? "Service" : "Subject"} · ${creator.subjectId}`,
+          label:
+            machine || creator.label === UNNAMED_PERSON_LABEL
+              ? `${creator.label} (${shared.indexOf(value) + 1})`
+              : `${creator.label} · ${creator.kind === "service" ? "Service" : "Subject"} · ${creator.subjectId}`,
         };
       })
       .sort(
@@ -952,7 +962,7 @@ function siteRowSummaries(
     const current = rows.get(key);
     if (!current) {
       // A Site this viewer cannot read and that kept no label still needs a name.
-      const origin = { siteId, title: title.trim() || "Untitled Site" };
+      const origin = { siteId, title: title.trim() || "Untitled app" };
       rows.set(key, { origin, channelId, summary: { ...summary } });
       continue;
     }
@@ -1475,6 +1485,45 @@ export function buildPinnedRailSections(
           }),
       now,
     ),
+  };
+}
+
+/**
+ * The Apps section's rows without the apps pinned to the person's sidebar
+ * above it (`inSidebar`): a pinned app sits there, never in both places.
+ */
+export function withoutSidebarApps<Node extends Pick<SessionTreeNode, "siteGroup">>(
+  nodes: readonly Node[],
+  inSidebar: ((appId: string) => boolean) | undefined,
+): Node[] {
+  if (!inSidebar) return [...nodes];
+  return nodes.filter((node) => !node.siteGroup || !inSidebar(node.siteGroup.siteId));
+}
+
+/**
+ * The rail sections one part of the list shows when apps have a section of
+ * their own: the Apps section keeps only app rows, Sessions everything else.
+ * Without a part (null) the sections are unchanged. `complete` stays whole
+ * for lookups.
+ */
+export function railSectionsFor(
+  sections: PinnedRailSections,
+  part: "sessions" | "apps" | null,
+  /** Rows the part also leaves out (the Apps section's Needs you). */
+  also: ((node: SessionTreeNode) => boolean) | null = null,
+): PinnedRailSections {
+  if (part === null) return sections;
+  const keep = (node: SessionTreeNode) =>
+    Boolean(node.siteGroup) === (part === "apps") && (also === null || also(node));
+  return {
+    complete: sections.complete,
+    pinned: sections.pinned.filter(keep),
+    ordinary: {
+      running: sections.ordinary.running.filter(keep),
+      grouped: sections.ordinary.grouped
+        .map((bucket) => ({ ...bucket, sessions: bucket.sessions.filter(keep) }))
+        .filter((bucket) => bucket.sessions.length > 0),
+    },
   };
 }
 

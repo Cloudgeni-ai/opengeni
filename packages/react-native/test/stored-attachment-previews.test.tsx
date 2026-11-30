@@ -113,7 +113,8 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -130,7 +131,7 @@ for (const [path, stand] of [
     "../src/timeline/annotations.tsx",
     { AnnotationsChip: () => null, AnnotationsSheet: () => null },
   ],
-  ["../src/timeline/composer.tsx", { SessionComposer: () => null }],
+  ["../src/timeline/composer.tsx", { SessionComposer: () => null, composerRestingBottom: () => 0 }],
   ["../src/timeline/message-attachments.tsx", { NativeMessageAttachments: () => null }],
 ] as const) {
   mock.module(new URL(path, import.meta.url).pathname, () => stand);

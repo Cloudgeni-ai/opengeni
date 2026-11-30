@@ -1,4 +1,9 @@
-import { isVerifiedDelegatedHumanAuthorization, knowledgeContextForGateway } from "@opengeni/core";
+import {
+  isVerifiedDelegatedHumanAuthorization,
+  knowledgeContextForGateway,
+  outsideAgentReach,
+  serviceConnectionCredentialReferences,
+} from "@opengeni/core";
 import { createHash, randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -27,10 +32,14 @@ import {
   toolPolicyActionName,
   isSecretReferenceError,
   type AccessGrant,
+  type ToolAuthNeededPayload,
   type ToolGatewayIdentity,
   type ToolReviewContext,
   type ToolRef,
   type ToolGatewayTarget,
+  currentFirstPartyToolIdentity,
+  currentFirstPartyToolReference,
+  firstPartyMcpToolAliasTarget,
 } from "@opengeni/contracts";
 import {
   availableMcpAccountBindings,
@@ -76,6 +85,9 @@ import {
 import {
   ConnectionApprovalPreflightError,
   isMcpAccountParameterChoiceError,
+  isMcpRequestNotSentError,
+  isMcpServerUnreachableError,
+  mcpServerNamespace,
   type LocalMcpServerRegistration,
   type PreparedWorkspaceToolGatewayTools,
   type ResolveConnectionCredentialInput,
@@ -102,6 +114,14 @@ import { ApiHttpError } from "./http/api-error";
 import { buildDocumentsMcpServer } from "./mcp/documents";
 import { buildFilesMcpServer } from "./mcp/files";
 import { buildOpenGeniMcpServer, resolveSlackBotToolAvailability } from "./mcp/server";
+import {
+  buildPersonalGitHubToolsServer,
+  PERSONAL_GITHUB_TOOLS_SERVER_ID,
+  readPersonalGitHubToolsAuthority,
+  samePersonalGitHubToolsAuthority,
+  withPersonalGitHubToolsServer,
+  type PersonalGitHubToolsAuthority,
+} from "./personal-github-tools";
 import { startWorkspaceToolGatewayObservation } from "./workspace-tool-gateway-observability";
 import {
   withSiteSecretContext,
@@ -132,6 +152,12 @@ export type PreparedWorkspaceToolGateway = Pick<
   toolGatewayCatalog: NonNullable<PreparedWorkspaceToolGatewayTools["toolGatewayCatalog"]>;
   reauthorize?: () => Promise<void>;
   /**
+   * Servers that dropped out of this preparation because they could not be
+   * reached (`PreparedAgentTools.unreachableMcpServers`), so a missing tool
+   * on one of them is answered as "try again", not as a tool that isn't there.
+   */
+  unreachable?: ReadonlySet<string>;
+  /**
    * The provider's own review of exact arguments (for Gmail, the message as it
    * would be sent), read through the same fenced connection. Empty when the
    * provider has none.
@@ -141,6 +167,18 @@ export type PreparedWorkspaceToolGateway = Pick<
     args: Record<string, unknown>,
   ) => Promise<Partial<ToolReviewContext>>;
 };
+
+/**
+ * A provider review that stopped because the account must first sign in again
+ * or allow more access. `payload` is the connector's own typed auth-needed
+ * report for that exact tool, raised while reading the review; nothing ran.
+ */
+export class ToolReviewAuthNeededError extends Error {
+  constructor(readonly payload: ToolAuthNeededPayload) {
+    super("tool review needs the account's sign-in or more access");
+    this.name = "ToolReviewAuthNeededError";
+  }
+}
 
 type WorkspaceSiteToolContext = {
   siteArtifactId: string;
@@ -220,6 +258,14 @@ export function requireWorkspaceToolApprovalAuthorization(
   ) {
     throw new HTTPException(403, { message: "tool approval requires a person" });
   }
+  // A coding agent connected as the person asks; the person decides, in the
+  // Opengeni app. Its retry then claims the stored approval.
+  if (outsideAgentReach(grant)) {
+    throw new HTTPException(403, {
+      message:
+        "Connected agents can't approve tool calls. The person approves this call in Opengeni, from the link tool_call returned.",
+    });
+  }
   return grant;
 }
 
@@ -238,13 +284,20 @@ export async function prepareWorkspaceToolGateway(
   const grant = requireWorkspaceToolGatewayAuthorization(authorization);
   if (isPublishedSiteToolAuthorization(authorization)) {
     const site = publishedSiteToolAuthority(authorization);
-    const same = (left: ToolGatewayIdentity, right: ToolGatewayIdentity) =>
-      left.serverId === right.serverId && left.toolName === right.toolName;
-    const allowed = site.requestedTools.filter(
-      (identity) =>
-        !options.allowedIdentities ||
-        options.allowedIdentities.some((item) => same(item, identity)),
-    );
+    // A former first-party name (site_*) stands for the current tool (app_*),
+    // whether the page declared it, targets it or lists it.
+    const same = (left: ToolGatewayIdentity, right: ToolGatewayIdentity) => {
+      const a = currentFirstPartyToolIdentity(left);
+      const b = currentFirstPartyToolIdentity(right);
+      return a.serverId === b.serverId && a.toolName === b.toolName;
+    };
+    const allowed = site.requestedTools
+      .map(currentFirstPartyToolIdentity)
+      .filter(
+        (identity) =>
+          !options.allowedIdentities ||
+          options.allowedIdentities.some((item) => same(item, identity)),
+      );
     // A declared canonical identity runs on the viewer's own account route.
     const route = options.siteRoute;
     if (
@@ -259,15 +312,7 @@ export async function prepareWorkspaceToolGateway(
     // Targeted preparation replaces its allowlist with the target. It must be
     // an exact declared identity first; paths are resolved by the Site adapter.
     const target = options.target;
-    if (
-      target &&
-      (!("identity" in target) ||
-        !allowed.some(
-          (item) =>
-            item.serverId === target.identity.serverId &&
-            item.toolName === target.identity.toolName,
-        ))
-    )
+    if (target && (!("identity" in target) || !allowed.some((item) => same(item, target.identity))))
       throw new HTTPException(403, { message: "site_tool_not_authorized" });
     await site.reauthorize();
     const prepared = await prepareWorkspaceToolGatewayForGrantInternal(
@@ -402,7 +447,8 @@ export async function prepareAttestedWorkspaceToolGateway(
   attestations: WorkspaceToolGatewayCatalogAttestations | undefined,
   prepare: typeof prepareWorkspaceToolGateway = prepareWorkspaceToolGateway,
 ): Promise<PreparedWorkspaceToolGateway> {
-  const prepared = await prepare(routeDeps, authorization);
+  // Listing only: a remote server that fails is left out of the list.
+  const prepared = await prepare(routeDeps, authorization, { listing: true });
   attestations?.record(
     workspaceToolGatewayAttestationScope(authorization),
     prepared.toolGatewayCatalog,
@@ -421,7 +467,7 @@ export async function prepareAttestedWorkspaceToolGateway(
 export async function callWorkspaceToolGatewayForCaller(
   routeDeps: ApiRouteDeps,
   authorization: AccessGrantAuthorization,
-  request: ToolGatewayCallRequest,
+  requested: ToolGatewayCallRequest,
   options: {
     attestations?: WorkspaceToolGatewayCatalogAttestations;
     observability?: Observability;
@@ -440,6 +486,11 @@ export async function callWorkspaceToolGatewayForCaller(
   // attestation lookup below grants nothing and reveals nothing to a caller
   // that preparation then rejects.
   const grant = authorization.grant;
+  // A first-party tool's hidden alias names the same tool as its current name.
+  const request = {
+    ...requested,
+    identity: currentFirstPartyToolIdentity(requested.identity),
+  };
   const prepare = options.prepare ?? prepareWorkspaceToolGateway;
   const callGateway = (
     prepared: PreparedWorkspaceToolGateway,
@@ -465,7 +516,11 @@ export async function callWorkspaceToolGatewayForCaller(
         authorization,
         // A target-only call must behave exactly like the complete call: only
         // provider construction narrows, never the settings first-party tools see.
-        allowedIdentities ? { allowedIdentities, firstPartySettings: "caller" } : {},
+        // The complete catalog only checks the digest: another server that is
+        // down is left out, and the called tool's own server stays required.
+        allowedIdentities
+          ? { allowedIdentities, firstPartySettings: "caller" }
+          : { callServerId: request.identity.serverId },
       );
     } finally {
       prepareMs += performance.now() - startedAt;
@@ -564,11 +619,12 @@ export async function prepareMcpOAuthWorkspaceToolGateway(
   routeDeps: ApiRouteDeps,
   grant: AccessGrant,
   allowedIdentities: readonly { serverId: string; toolName: string }[],
+  options: WorkspaceToolGatewayPreparationOptions = {},
 ): Promise<PreparedWorkspaceToolGateway> {
   if (grant.metadata?.mcpOAuth !== true || grant.principalKind !== "human_session") {
     throw new HTTPException(403, { message: "MCP OAuth authority is invalid" });
   }
-  return await prepareWorkspaceToolGatewayForGrant(routeDeps, grant, allowedIdentities);
+  return await prepareWorkspaceToolGatewayForGrant(routeDeps, grant, allowedIdentities, options);
 }
 
 export async function prepareWorkspaceToolGatewayForGrant(
@@ -589,6 +645,28 @@ export async function prepareWorkspaceToolGatewayForGrant(
 export type WorkspaceToolGatewayPreparationOptions = {
   target?: ToolGatewayTarget;
   signal?: AbortSignal;
+  /**
+   * Trusted (never a request-body field): this preparation only lists tools
+   * (catalog, declarations, MCP tools/list, the MCP consent screen). A remote
+   * MCP server that fails to connect is left out of the list instead of
+   * failing it.
+   */
+  listing?: boolean;
+  /**
+   * Trusted (never a request-body field): the server of the one tool this
+   * preparation calls or approves. Every other remote server only shapes the
+   * catalog, so one that fails is left out, as in a listing; this server stays
+   * required, so a call to a server that is down still reports its failure.
+   * An id that names no configured server keeps every server required.
+   */
+  callServerId?: string;
+  /**
+   * Trusted: the tool names one MCP request calls (`tools/call`), as the
+   * request wrote them. A remote server whose namespace could own one of them
+   * stays required; every other one is left out when it fails, as in a
+   * listing. A misspelled name therefore answers "tool not found".
+   */
+  calledToolNames?: readonly string[];
   /** Trusted transport callback, never a request-body field. */
   reauthorize?: () => Promise<void>;
   /**
@@ -691,6 +769,19 @@ export function withTargetFenceConnectionAuthorization(
 }
 
 /**
+ * The API integration routes a targeted fence compares between preparation
+ * and the provider request. `connectionLastUsedAt` is use tracking, not
+ * authority: the credential resolve of the call itself stamps it between those
+ * two reads, so a digest that covers it reports a changed route for every
+ * call. The connection's status and authority generation stay compared.
+ */
+export function targetFenceIntegrationRoutes(
+  routes: readonly ApiIntegrationRuntime[],
+): Omit<ApiIntegrationRuntime, "connectionLastUsedAt">[] {
+  return routes.map(({ connectionLastUsedAt: _lastUsedAt, ...route }) => route);
+}
+
+/**
  * The route part of a targeted fence. It reads only the rows that can produce
  * the selected servers (their capability installations and explicit claimants,
  * integrations with their runtime keys, the selected connections, and Codex
@@ -699,15 +790,19 @@ export function withTargetFenceConnectionAuthorization(
  */
 function workspaceToolGatewayTargetRouteCheck(input: {
   grant: AccessGrant;
+  deploymentSettings: Settings;
   staticSettings: Settings;
   gatewaySettings: Settings;
   integrations: readonly ApiIntegrationRuntime[];
   capabilityServers: readonly EnabledMcpCapabilityServer[];
   accountBindings: Awaited<ReturnType<typeof availableMcpAccountBindings>>;
   bindingSource: Parameters<typeof availableMcpAccountBindings>[0]["source"];
+  personalGitHub: PersonalGitHubToolsAuthority | null;
 }): (db: Database, stop: AbortSignal) => Promise<void> {
   const { grant, gatewaySettings, bindingSource } = input;
   const gatewayServerIds = new Set(gatewaySettings.mcpServers.map((server) => server.id));
+  const usesPersonalGitHub =
+    input.personalGitHub !== null && gatewayServerIds.has(PERSONAL_GITHUB_TOOLS_SERVER_ID);
   const selectedBindings = input.accountBindings.filter((binding) =>
     gatewayServerIds.has(binding.serverId),
   );
@@ -738,11 +833,13 @@ function workspaceToolGatewayTargetRouteCheck(input: {
     integrations: readonly ApiIntegrationRuntime[],
     bindings: typeof input.accountBindings,
   ) =>
-    expandApiIntegrationAccountRoutes({
-      integrations,
-      bindings,
-      tools: allGatewayToolRefs(gatewaySettings),
-    });
+    targetFenceIntegrationRoutes(
+      expandApiIntegrationAccountRoutes({
+        integrations,
+        bindings,
+        tools: allGatewayToolRefs(gatewaySettings),
+      }),
+    );
   const expectedServers = digestCanonicalJson(gatewaySettings.mcpServers);
   const expectedIntegrations = digestCanonicalJson(
     integrationRoutes(input.integrations, input.accountBindings),
@@ -783,6 +880,16 @@ function workspaceToolGatewayTargetRouteCheck(input: {
       source: bindingSource,
       connections,
     });
+    // The caller's own Your GitHub, still the same connection and grant.
+    const currentPersonalGitHub = usesPersonalGitHub
+      ? await readPersonalGitHubToolsAuthority(db, input.deploymentSettings, grant)
+      : null;
+    stop.throwIfAborted();
+    if (
+      usesPersonalGitHub &&
+      !samePersonalGitHubToolsAuthority(currentPersonalGitHub, input.personalGitHub)
+    )
+      throw changed();
     let currentServers: string;
     let currentIntegrationRoutes: string;
     try {
@@ -792,9 +899,10 @@ function workspaceToolGatewayTargetRouteCheck(input: {
         bindings: currentBindings,
       });
       currentServers = digestCanonicalJson(
-        workspaceToolGatewaySettingsForGrant(currentRoutes.settings, grant).mcpServers.filter(
-          (server) => gatewayServerIds.has(server.id),
-        ),
+        workspaceToolGatewaySettingsForGrant(
+          withPersonalGitHubToolsServer(currentRoutes.settings, currentPersonalGitHub),
+          grant,
+        ).mcpServers.filter((server) => gatewayServerIds.has(server.id)),
       );
       currentIntegrationRoutes = digestCanonicalJson(
         integrationRoutes(currentIntegrations, currentBindings),
@@ -876,7 +984,21 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     tools: allGatewayToolRefs(settings),
     bindings: accountBindings,
   });
-  const callerSettings = workspaceToolGatewaySettingsForGrant(accountRoutes.settings, grant);
+  // Your GitHub tools run on the caller's own connection, when they have one
+  // with All my repositories (read only when this request may use them).
+  // A configured server never takes the reserved id (as in a turn); if one
+  // does, it stays as configured and Your GitHub isn't added.
+  const personalGitHub =
+    !accountRoutes.settings.mcpServers.some(
+      (server) => server.id === PERSONAL_GITHUB_TOOLS_SERVER_ID,
+    ) &&
+    (!targetNamespace || targetNamespace === PERSONAL_GITHUB_TOOLS_SERVER_ID) &&
+    (!allowedIdentities ||
+      allowedIdentities.some((identity) => identity.serverId === PERSONAL_GITHUB_TOOLS_SERVER_ID))
+      ? await readPersonalGitHubToolsAuthority(routeDeps.db, routeDeps.settings, grant)
+      : null;
+  const routedSettings = withPersonalGitHubToolsServer(accountRoutes.settings, personalGitHub);
+  const callerSettings = workspaceToolGatewaySettingsForGrant(routedSettings, grant);
   const targetServerId = options.target
     ? workspaceToolGatewayTargetServer(callerSettings, options.target)
     : undefined;
@@ -886,12 +1008,10 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
   const gatewaySettings = workspaceToolGatewaySettingsForGrant(
     targetServerId
       ? {
-          ...accountRoutes.settings,
-          mcpServers: accountRoutes.settings.mcpServers.filter(
-            (server) => server.id === targetServerId,
-          ),
+          ...routedSettings,
+          mcpServers: routedSettings.mcpServers.filter((server) => server.id === targetServerId),
         }
-      : accountRoutes.settings,
+      : routedSettings,
     grant,
     allowedIdentities,
   );
@@ -905,12 +1025,14 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     fence.setRoute(
       workspaceToolGatewayTargetRouteCheck({
         grant,
+        deploymentSettings: routeDeps.settings,
         staticSettings: resolvedCatalog.settings,
         gatewaySettings,
         integrations,
         capabilityServers,
         accountBindings,
         bindingSource,
+        personalGitHub,
       }),
     );
   const firstPartySettings =
@@ -918,7 +1040,36 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
       ? callerSettings
       : gatewaySettings;
   const deps = { ...routeDeps, catalogSourceSettings, settings: firstPartySettings };
-  const nativeResolveConnection = buildConnectionTokenResolver(routeDeps.db, gatewaySettings);
+  // A shared service connection's vault references resolve with the
+  // connection's own reach, whoever calls (a person, an app, a sync).
+  const nativeResolveConnection = buildConnectionTokenResolver(
+    routeDeps.db,
+    gatewaySettings,
+    undefined,
+    {
+      resolveCredentialReferences: serviceConnectionCredentialReferences({
+        db: routeDeps.db,
+        settings: routeDeps.settings,
+        providers: (workspaceId) =>
+          vaultProviderRegistryFor(routeDeps, { workspaceId, subjectId: null }),
+      }),
+    },
+  );
+  // A person's own account may live in the workspace it was added in and be
+  // turned on here ("Use it here"). Its credential is read where it lives,
+  // exactly as an accepted turn reads it. Only the caller's own routed
+  // accounts qualify: the bindings above are the caller's turned-on logins,
+  // and the fence re-reads them before every provider request.
+  const ownAccountHomes = ownAccountHomeWorkspaces(accountBindings, grant);
+  const callerConnectionRequest = (
+    input: ResolveConnectionCredentialInput,
+  ): ResolveConnectionCredentialInput => {
+    if (input.connectionRef.subjectScope !== "subject") return input;
+    const home = input.connectionRef.connectionId
+      ? ownAccountHomes.get(input.connectionRef.connectionId)
+      : undefined;
+    return { ...input, subjectId: grant.subjectId, ...(home ? { workspaceId: home } : {}) };
+  };
   const resolveConnection = fence
     ? withTargetFenceConnectionAuthorization(nativeResolveConnection, fence, {
         preflight: options.target !== undefined,
@@ -938,10 +1089,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
   const resolveCredential = async (
     input: ResolveConnectionCredentialInput,
   ): Promise<ResolveConnectionCredentialResult> =>
-    await resolveConnection({
-      ...input,
-      ...(input.connectionRef.subjectScope === "subject" ? { subjectId: grant.subjectId } : {}),
-    });
+    await resolveConnection(callerConnectionRequest(input));
   // Read once per gateway request: a backend flip reaches the next request.
   const nangoBackends = await nangoBackendsFor(routeDeps.db, routeDeps.settings);
   const firstPartyServers = await Promise.all([
@@ -974,6 +1122,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
               {
                 knowledge: await knowledgeContextForGateway(routeDeps, grant),
                 settings: firstPartySettings,
+                observability: routeDeps.observability,
               },
             ),
           ),
@@ -992,11 +1141,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
       workspaceId: grant.workspaceId,
       initiatingSubjectId: grant.subjectId,
     },
-    resolveCredential: async (input) =>
-      await resolveConnection({
-        ...input,
-        ...(input.connectionRef.subjectScope === "subject" ? { subjectId: grant.subjectId } : {}),
-      }),
+    resolveCredential: async (input) => await resolveConnection(callerConnectionRequest(input)),
   });
   // Legacy designation without a Codex cutover row; the core designation
   // (rechecked by the database on every request) with an enabled cutover;
@@ -1012,9 +1157,38 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
         codexAppsDesignation,
       )
     : undefined;
-  const localMcpServers = [...firstPartyServers, ...apiIntegrationServers];
+  const personalGitHubServers =
+    personalGitHub && gatewayServerIds.has(PERSONAL_GITHUB_TOOLS_SERVER_ID)
+      ? [
+          buildPersonalGitHubToolsServer({
+            db: routeDeps.db,
+            settings: routeDeps.settings,
+            grant,
+            authority: personalGitHub,
+            resolveCredential: async (request) =>
+              await resolveConnection(callerConnectionRequest(request)),
+            ...(routeDeps.githubPersonalFetch ? { fetchImpl: routeDeps.githubPersonalFetch } : {}),
+          }),
+        ]
+      : [];
+  const localMcpServers = [
+    ...firstPartyServers,
+    ...apiIntegrationServers,
+    ...personalGitHubServers,
+  ];
   const policyTargets = new Map(
     gatewaySettings.mcpServers.map((config) => {
+      // Your GitHub's choices are the person's GitHub action choices for that
+      // connection (Settings, GitHub), exactly as in their chats.
+      if (config.id === PERSONAL_GITHUB_TOOLS_SERVER_ID && personalGitHub)
+        return [
+          config.id,
+          {
+            connectionId: personalGitHub.connectionId,
+            serverId: PERSONAL_GITHUB_TOOLS_SERVER_ID,
+            policyWorkspaceId: grant.workspaceId,
+          },
+        ] as const;
       const binding = accountBindings.find((candidate) => candidate.serverId === config.id);
       return [
         config.id,
@@ -1024,6 +1198,10 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
             config.connectionRef?.connectionId ??
             sessionMcpApprovalConnectionId(config.id, config.url),
           serverId: binding?.canonicalServerId ?? config.id,
+          // A personal login's choices are kept where it was connected and
+          // follow it everywhere, as for a turn (`connectorActionPolicySnapshotForTurn`).
+          policyWorkspaceId:
+            binding?.subjectScope === "subject" ? binding.originWorkspaceId : grant.workspaceId,
         },
       ] as const;
     }),
@@ -1036,6 +1214,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
             id,
             await listConnectorToolPermissionPolicies(routeDeps.db, {
               ...grant,
+              workspaceId: target.policyWorkspaceId,
               connectionId: target.connectionId,
             }),
           ] as const,
@@ -1043,13 +1222,25 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     ),
   );
   const recommendations = new Map<string, "allow" | "ask">();
+  // Connectors report "sign in again" or "allow more access" through their
+  // typed auth-needed hook; a review that stops on one says which.
+  const authNeeded: ToolAuthNeededPayload[] = [];
   const prepared = await prepareWorkspaceToolGatewayTools(
     gatewaySettings,
-    allGatewayToolRefs(gatewaySettings),
+    workspaceToolGatewayPreparationRefs(gatewaySettings, {
+      listing: options.listing === true,
+      ...(options.callServerId === undefined ? {} : { callServerId: options.callServerId }),
+      ...(options.calledToolNames === undefined
+        ? {}
+        : { calledToolNames: options.calledToolNames }),
+    }),
     {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
       subjectId: grant.subjectId,
+      onAuthNeeded: (payload) => {
+        authNeeded.push(payload);
+      },
       ...(options.signal ? { requestSignal: options.signal } : {}),
       ...(authorizeTransportRequest ? { authorizeProviderRequest: authorizeTransportRequest } : {}),
       // A person may confirm an approval-required connection tool here, so
@@ -1123,7 +1314,20 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
           // The filter then hides a tool that still needs approval only when
           // its provider recommends Ask and it has no approval preflight. Its
           // execution still resolves the exact arguments.
-          return { ...definition, approval: permission.approvalRequired ? "human" : "policy" };
+          // A tool whose every action is blocked is refused on call; say so
+          // in the catalog instead of listing it as allowed.
+          const decision =
+            permission.permission === "block" &&
+            permission.actionPermissions.every((action) => action.permission === "block")
+              ? "block"
+              : permission.approvalRequired
+                ? "ask"
+                : "allow";
+          return {
+            ...definition,
+            approval: permission.approvalRequired ? "human" : "policy",
+            permission: { decision, fromSetting: permission.source !== "recommended" },
+          };
         },
         resolveApproval: async ({ call, entry }) => {
           const defaultDecision =
@@ -1135,6 +1339,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
             resolveConnectorActionPolicy(
               await listConnectorToolPermissionPolicies(db, {
                 ...grant,
+                workspaceId: target.policyWorkspaceId,
                 connectionId: target.connectionId,
               }),
               {
@@ -1195,6 +1400,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
     toolGateway: prepared.toolGateway,
     toolGatewayCatalog: prepared.toolGatewayCatalog,
     close: prepared.close,
+    unreachable: prepared.unreachableMcpServers,
     review: async (identity, args) => {
       const server = prepared.mcpServers.find(
         (candidate) => (candidate as { registryId?: unknown }).registryId === identity.serverId,
@@ -1209,9 +1415,20 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
       // The route's own server is always prepared here; failing to find it
       // must not read as "this provider has no review".
       if (!server) throw new Error("tool review server unavailable");
-      return typeof server.reviewContext === "function"
-        ? await server.reviewContext(identity.toolName, args)
-        : {};
+      if (typeof server.reviewContext !== "function") return {};
+      const before = authNeeded.length;
+      try {
+        return await server.reviewContext(identity.toolName, args);
+      } catch (error) {
+        const reported = authNeeded
+          .slice(before)
+          .find(
+            (payload) =>
+              payload.serverId === identity.serverId && payload.toolName === identity.toolName,
+          );
+        if (reported) throw new ToolReviewAuthNeededError(reported);
+        throw error;
+      }
     },
   };
 }
@@ -1250,11 +1467,21 @@ export function workspaceToolGatewayDefinitionFilter(
   /** The provider's own Ask/Allow recommendation, before saved choices. */
   recommendedApproval?: (identity: ToolGatewayIdentity) => "ask" | "allow" | undefined,
 ): (definition: ToolGatewayDefinition) => boolean {
-  const allowedFirstPartyTools: ReadonlySet<string> = new Set(
+  const allowedFirstPartyTools = new Set<string>(
     settings.allowedFirstPartyMcpTools ?? FIRST_PARTY_MCP_TOOL_NAMES,
   );
+  // A deployment allowlist written with a hidden alias allows the current tool.
+  for (const name of [...allowedFirstPartyTools]) {
+    const current = firstPartyMcpToolAliasTarget(name);
+    if (current !== undefined) allowedFirstPartyTools.add(current);
+  }
+  // An identity frozen under a former first-party name keeps the current tool.
   const frozenIdentityKeys = allowedIdentities
-    ? new Set(allowedIdentities.map(workspaceToolGatewayIdentityKey))
+    ? new Set(
+        allowedIdentities.map((identity) =>
+          workspaceToolGatewayIdentityKey(currentFirstPartyToolIdentity(identity)),
+        ),
+      )
     : null;
   return (definition) => {
     if (
@@ -1338,7 +1565,8 @@ export function buildWorkspaceToolGatewayMcpServer(
     };
   });
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const entry = callableEntries.find((candidate) => candidate.modelName === request.params.name);
+    // A first-party tool's hidden alias (its former name) calls the same tool.
+    const entry = workspaceToolGatewayMcpEntry(callableEntries, request.params.name);
     if (!entry) throw new ToolGatewayToolNotFoundError();
     const observation = startWorkspaceToolGatewayObservation(observability, {
       adapter: "mcp",
@@ -1379,7 +1607,9 @@ export async function callWorkspaceToolGateway(
   authorizeSiteTool: AuthorizeWorkspaceSiteTool = requireWorkspaceSiteToolAuthorization,
   resolveOrigin: typeof resolveSiteSessionOrigin = resolveSiteSessionOrigin,
 ) {
-  const request = ToolGatewayCallRequest.parse(input);
+  const parsed = ToolGatewayCallRequest.parse(input);
+  // A first-party tool's hidden alias names the same tool as its current name.
+  const request = { ...parsed, identity: currentFirstPartyToolIdentity(parsed.identity) };
   const operationId = request.operationId ?? crypto.randomUUID();
   const entry = prepared.toolGatewayCatalog.entries.find(
     (candidate) =>
@@ -1392,6 +1622,10 @@ export async function callWorkspaceToolGateway(
     source: entry?.source ?? "aggregate",
   });
   try {
+    // Missing because its server couldn't be reached, not because the catalog
+    // changed: nothing was sent, so the same call can simply be tried again.
+    if (!entry && prepared.unreachable?.has(request.identity.serverId))
+      throw toolServerUnreachableError();
     const siteContext =
       request.siteArtifactId && request.siteVersionId
         ? {
@@ -1449,9 +1683,16 @@ export async function callWorkspaceToolGateway(
     const secretContext = siteContext
       ? { siteId: siteContext.siteArtifactId, siteVersion: siteContext.siteVersionId }
       : null;
-    const result = await withSiteSecretContext(secretContext, () =>
-      origin ? withSiteSessionOrigin(origin, () => preparedCall.execute()) : preparedCall.execute(),
-    );
+    let result: Awaited<ReturnType<PreparedToolGatewayCall["execute"]>>;
+    try {
+      result = await withSiteSecretContext(secretContext, () =>
+        origin
+          ? withSiteSessionOrigin(origin, () => preparedCall.execute())
+          : preparedCall.execute(),
+      );
+    } catch (error) {
+      throwWorkspaceToolGatewayExecuteError(error);
+    }
     observation.end(result.isError ? "tool_error" : "ok");
     return ToolGatewayCallResponse.parse({
       operationId,
@@ -1582,8 +1823,16 @@ export function throwWorkspaceToolGatewayHttpError(error: unknown): never {
     throw new HTTPException(409, { message: error.code, cause: error });
   }
   if (error instanceof ToolGatewayBlockedError) {
-    throw new HTTPException(403, { message: error.code, cause: error });
+    // The message stays the bare code existing callers match on.
+    throw new ApiHttpError(403, {
+      code: "forbidden",
+      message: error.code,
+      retryable: false,
+      outcomeUnknown: false,
+      details: { code: "tool_blocked" },
+    });
   }
+  if (isMcpRequestNotSentError(error)) throw toolServerUnreachableError();
   if (isMcpAccountParameterChoiceError(error)) {
     // Nothing was sent; the message names the account's values to choose from.
     throw new ApiHttpError(422, {
@@ -1634,6 +1883,39 @@ export function throwWorkspaceToolGatewayHttpError(error: unknown): never {
   throw error;
 }
 
+/**
+ * The tool's server could not be reached (connection refused, DNS failure, a
+ * tunnel that is gone), and the call itself was never sent. Safe to retry.
+ */
+export function toolServerUnreachableError(): ApiHttpError {
+  return new ApiHttpError(503, {
+    code: "upstream_unavailable",
+    message: "The tool's server couldn't be reached. Nothing was sent; try again.",
+    retryable: true,
+    outcomeUnknown: false,
+    details: { code: "tool_server_unreachable" },
+  });
+}
+
+/**
+ * A failure while executing a prepared call. A request that provably never
+ * left is retryable; any other typed transport failure may have reached the
+ * provider, so its outcome is unknown. Everything else keeps the ordinary
+ * gateway mapping.
+ */
+export function throwWorkspaceToolGatewayExecuteError(error: unknown): never {
+  if (isMcpRequestNotSentError(error)) throw toolServerUnreachableError();
+  if (!(error instanceof HTTPException) && isMcpServerUnreachableError(error))
+    throw new ApiHttpError(502, {
+      code: "upstream_unavailable",
+      message: "The tool call ended without a confirmed result. Reconcile before retrying.",
+      retryable: false,
+      outcomeUnknown: true,
+      details: { code: "tool_outcome_unknown" },
+    });
+  throwWorkspaceToolGatewayHttpError(error);
+}
+
 /** A saved Site version, only when the caller can see the Site. */
 export type WorkspaceSiteVersionResolver = (
   db: ApiRouteDeps["db"],
@@ -1675,11 +1957,13 @@ export async function requireWorkspaceSiteToolAuthorization(
       context.siteArtifactId,
       context.siteVersionId,
     );
-    const declared = context.declaredIdentity ?? context.identity;
-    const requested = version.requestedTools.some(
-      (identity) =>
-        identity.serverId === declared.serverId && identity.toolName === declared.toolName,
-    );
+    const declared = currentFirstPartyToolIdentity(context.declaredIdentity ?? context.identity);
+    const requested = version.requestedTools
+      .map(currentFirstPartyToolIdentity)
+      .some(
+        (identity) =>
+          identity.serverId === declared.serverId && identity.toolName === declared.toolName,
+      );
     if (status !== "active" || version.id !== context.siteVersionId || !requested) {
       throw new HTTPException(403, { message: "site_tool_not_authorized" });
     }
@@ -1709,6 +1993,91 @@ export function allGatewayToolRefs(settings: Settings): ToolRef[] {
     id: server.id,
     ...(server.connectionRef ? { optional: true } : {}),
   }));
+}
+
+const FIRST_PARTY_GATEWAY_SERVER_IDS: ReadonlySet<string> = new Set(["opengeni", "files", "docs"]);
+
+/**
+ * The tools the gateway connects. A listing (catalog, declarations) shows
+ * what it can reach: a remote server that fails to connect (a custom MCP
+ * server that is down or whose host no longer resolves) is left out, as a
+ * turn leaves it out, instead of failing every app's tool list. A call needs
+ * only its own server (`callServerId`, or the servers whose namespace could
+ * own a called MCP tool name): the others are left out the same way, so a
+ * dead server never fails calls to healthy tools. A preparation that names
+ * none of these, or a `callServerId` that matches no server, keeps every
+ * server required, and first-party servers stay required everywhere.
+ */
+export function workspaceToolGatewayPreparationRefs(
+  settings: Settings,
+  scope: { listing?: boolean; callServerId?: string; calledToolNames?: readonly string[] } = {},
+): ToolRef[] {
+  const refs = allGatewayToolRefs(settings);
+  const { callServerId, calledToolNames } = scope;
+  const callScoped =
+    (callServerId !== undefined && refs.some((ref) => ref.id === callServerId)) ||
+    calledToolNames !== undefined;
+  if (scope.listing !== true && !callScoped) return refs;
+  const required = (id: string) => {
+    if (scope.listing === true) return false;
+    if (id === callServerId) return true;
+    const prefix = `${mcpServerNamespace(id).namespace}__`;
+    return calledToolNames?.some((name) => name.startsWith(prefix)) === true;
+  };
+  return refs.map((ref) =>
+    FIRST_PARTY_GATEWAY_SERVER_IDS.has(ref.id) || required(ref.id)
+      ? ref
+      : { ...ref, optional: true },
+  );
+}
+
+/** The tool names an MCP request calls (`tools/call`); empty when it only lists. */
+export async function mcpRequestCalledToolNames(request: Request): Promise<string[]> {
+  let body: unknown;
+  try {
+    body = await request.clone().json();
+  } catch {
+    // The transport answers malformed bodies itself.
+    return [];
+  }
+  return (Array.isArray(body) ? body : [body]).flatMap((message) => {
+    if (!message || typeof message !== "object") return [];
+    const { method, params } = message as { method?: unknown; params?: unknown };
+    if (method !== "tools/call" || !params || typeof params !== "object") return [];
+    const name = (params as { name?: unknown }).name;
+    return typeof name === "string" ? [name] : [];
+  });
+}
+
+/**
+ * Prepares the gateway behind one MCP request. Listing tools and finding a
+ * called tool only need the catalog, so a remote server that fails is left
+ * out, except a server that could own a called tool's name: a call to a
+ * server that is down reports that server's failure, not "tool not found".
+ */
+export async function prepareWorkspaceToolGatewayForMcpRequest(
+  request: Request,
+  prepare: (options: {
+    calledToolNames: readonly string[];
+  }) => Promise<PreparedWorkspaceToolGateway>,
+): Promise<PreparedWorkspaceToolGateway> {
+  return await prepare({ calledToolNames: await mcpRequestCalledToolNames(request) });
+}
+
+/** The callable catalog entry an MCP tool name (or a first-party alias) names. */
+function workspaceToolGatewayMcpEntry<
+  Entry extends { modelName: string; identity: { serverId: string } },
+>(entries: readonly Entry[], name: string): Entry | undefined {
+  const current = currentFirstPartyToolReference(name);
+  return (
+    entries.find((candidate) => candidate.modelName === name) ??
+    (current === undefined
+      ? undefined
+      : entries.find(
+          (candidate) =>
+            candidate.modelName === current && candidate.identity.serverId === "opengeni",
+        ))
+  );
 }
 
 async function inMemoryMcpRegistration(
@@ -1768,4 +2137,28 @@ export function workspaceToolGatewayDeclarations(
     moduleSpecifier,
     source: generateToolGatewayDeclarations(prepared.toolGatewayCatalog, { moduleSpecifier }),
   });
+}
+
+/** The other workspaces the caller's own turned-on accounts live in, by
+ * connection id. Only accounts the caller owns qualify; a colleague's or a
+ * shared account never redirects a credential read to another workspace. */
+export function ownAccountHomeWorkspaces(
+  bindings: readonly {
+    connectionId: string;
+    subjectScope: string;
+    ownerSubjectId?: string | null;
+    originWorkspaceId: string;
+  }[],
+  caller: { subjectId: string; workspaceId: string },
+): Map<string, string> {
+  return new Map(
+    bindings
+      .filter(
+        (binding) =>
+          binding.subjectScope === "subject" &&
+          binding.ownerSubjectId === caller.subjectId &&
+          binding.originWorkspaceId !== caller.workspaceId,
+      )
+      .map((binding) => [binding.connectionId, binding.originWorkspaceId]),
+  );
 }

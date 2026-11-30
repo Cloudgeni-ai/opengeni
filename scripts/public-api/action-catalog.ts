@@ -33,8 +33,17 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
       "configuration read for compact UI clients; the existing getSession agent action already returns the full configuration",
   },
   {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/model-settings$/,
+    reason: "product API for session defaults; agents keep using session_set_model",
+  },
+  {
     pattern: /^\/v1\/workspaces\/:workspaceId\/decisions$/,
     reason: "stateless product inference API; agents use the internal configured decision model",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/embeddings$/,
+    reason:
+      "stateless product inference API for a product's own embeddings; not an action a person takes",
   },
   { pattern: /^\/v1\/auth\//, reason: "Opengeni sign-in itself" },
   {
@@ -46,8 +55,20 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     reason: "published Site gateway calls, signed by the gateway",
   },
   {
+    pattern: /^\/v1\/app-assets(\/|$)/,
+    reason: "files of multi-file app versions, loaded by the app's frame",
+  },
+  {
     pattern: /^\/v1\/native-app\//,
     reason: "signing the native app in and out, and its push device: the app's own credential",
+  },
+  {
+    pattern: /^\/v1\/me\/ai-processing-consent$/,
+    reason: "the person's own cross-organization disclosure and explicit AI processing permission",
+  },
+  {
+    pattern: /^\/v1\/me\/account-deletion$/,
+    reason: "the person must request deletion in their own signed-in browser or native app",
   },
   { pattern: /^\/v1\/identity(\/|$)/, reason: "sign-in methods and account recovery" },
   {
@@ -89,7 +110,7 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     pattern:
       /^\/v1\/workspaces\/:workspaceId\/(recordings|recording-people|recording-models|upcoming-meetings)(\/|$)/,
     reason:
-      "meeting recordings reach agents through the meetings_search, meeting_read and meeting_notes_save tools",
+      "meeting recordings reach agents through the meetings_search, meeting_read, meeting_notes_save and meeting_update tools",
   },
 ];
 
@@ -107,7 +128,12 @@ export function isActionCatalogExempt(path: string): boolean {
  * reason instead of a bare 401. Everything else an agent with the person's
  * full access can do as them. Matched against "METHOD /path".
  */
-export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
+export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
+  pattern: RegExp;
+  reason: string;
+  /** What an agent uses instead, when the person needn't do it in the browser. */
+  agentAlternative?: string;
+}> = [
   {
     pattern:
       /^(PUT|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/bot$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/(bot|link)\/microsoft-sign-in$|^(POST|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/link$/,
@@ -135,11 +161,20 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{ pattern: RegExp; reaso
     reason:
       "a task's usage limit bounds what agents may spend, so only a person in the Opengeni app or the embedding product's server can change it, never an agent",
   },
+  {
+    pattern: /^POST \/v1\/\w+\/:\w+\/codex\/accounts\/:accountId\/reset-credits\/prepare$/,
+    reason: "it is the web app's confirmation step for redeeming a usage-limit reset",
+    agentAlternative:
+      "Redeem the reset with its reset-credits/redeem action, in one call: the person's approval of that call is the confirmation.",
+  },
 ];
 
-export function actionCatalogBrowserOnlyReason(method: string, path: string): string | undefined {
+export function actionCatalogBrowserOnlyRule(
+  method: string,
+  path: string,
+): (typeof ACTION_CATALOG_BROWSER_ONLY)[number] | undefined {
   const key = `${method} ${path}`;
-  return ACTION_CATALOG_BROWSER_ONLY.find((rule) => rule.pattern.test(key))?.reason;
+  return ACTION_CATALOG_BROWSER_ONLY.find((rule) => rule.pattern.test(key));
 }
 
 /** A registered route and the source of its handlers, which name its inputs. */
@@ -680,7 +715,7 @@ export function buildActionCatalog(
   return included
     .map((route, index) => {
       const name = preferred[index];
-      const browserOnly = actionCatalogBrowserOnlyReason(route.method, route.path);
+      const browserOnly = actionCatalogBrowserOnlyRule(route.method, route.path);
       const secretFields = actionSecretFields(route);
       return {
         id: name && counts.get(name) === 1 ? name : `${route.method} ${route.path}`,
@@ -689,7 +724,10 @@ export function buildActionCatalog(
         request: [...route.request],
         ...(route.query.length > 0 ? { query: [...route.query] } : {}),
         response: [...route.response],
-        ...(browserOnly ? { browserOnly } : {}),
+        ...(browserOnly ? { browserOnly: browserOnly.reason } : {}),
+        ...(browserOnly?.agentAlternative
+          ? { agentAlternative: browserOnly.agentAlternative }
+          : {}),
         ...(route.permission ? { permission: route.permission } : {}),
         ...(secretFields.length > 0 ? { secretFields } : {}),
       };

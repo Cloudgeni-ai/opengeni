@@ -1,4 +1,10 @@
-import type { ApiRouteDeps } from "@opengeni/core";
+import { outsideAgentReach, type ApiRouteDeps } from "@opengeni/core";
+import {
+  requireToolDataReader,
+  resetToolData,
+  siteToolDataTarget,
+  toolDataReaderOf,
+} from "../site-tool-data";
 import type {
   SiteDataCollectionDefinitionRequest,
   SiteDataDescribeResponse,
@@ -22,6 +28,7 @@ import { userContentSignedGetUrlOptions } from "../http/user-content";
 import { requireSitePlatformQuota } from "../site-publishing/platform-usage";
 import {
   assertSiteDataSchema,
+  isPublishedViewer,
   meterSiteData,
   publicSiteDataLimits,
   resolveSiteDataAccess,
@@ -42,6 +49,7 @@ import {
   type SiteDataValidationMeter,
 } from "./service";
 import { errorMessage } from "@opengeni/contracts/values";
+import { SITE_LIVE_TTL_SECONDS } from "@opengeni/contracts";
 
 /** Shared Site Data operations for HTTP routes, the Site bridge and agent tools. */
 
@@ -199,9 +207,23 @@ export async function describeSiteData(
   grant: SiteDataAuthority,
   siteId: string,
 ): Promise<SiteDataDescribeResponse> {
-  const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
+  // An outside agent with viewer reach (the default for connected agents)
+  // still needs the collections to read and write them; it gets the same
+  // description, marked as a viewer's.
+  const outsideViewer = !isPublishedViewer(grant) && outsideAgentReach(grant)?.appData === "viewer";
+  const access = await resolveSiteDataAccess(
+    deps,
+    grant,
+    siteId,
+    outsideViewer ? {} : { management: true },
+  );
   const described = await access.store.describe(access.caller);
-  return { siteId, ...described, limits: publicSiteDataLimits(access.limits) };
+  return {
+    siteId,
+    ...described,
+    limits: publicSiteDataLimits(access.limits),
+    ...(access.caller.role === "viewer" ? { access: "viewer" as const } : {}),
+  };
 }
 
 export async function defineSiteDataCollection(
@@ -253,7 +275,9 @@ export async function deleteSiteDataCollection(
 ) {
   const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
   await consume(access, "write", 1);
-  return access.store.deleteCollection(access.caller, name);
+  const deleted = await access.store.deleteCollection(access.caller, name);
+  await resetCollectionToolData(deps, access, name);
+  return deleted;
 }
 
 export async function resetSiteDataCollection(
@@ -264,7 +288,47 @@ export async function resetSiteDataCollection(
 ) {
   const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
   await consume(access, "write", 1);
-  return access.store.resetCollection(access.caller, name);
+  const reset = await access.store.resetCollection(access.caller, name);
+  await resetCollectionToolData(deps, access, name);
+  return reset;
+}
+
+/** Its records are gone, so the collection's stored tool data marks stop counting. */
+async function resetCollectionToolData(deps: SiteDataDeps, access: SiteDataAccess, name: string) {
+  await resetToolData(
+    deps,
+    { accountId: access.caller.accountId, workspaceId: access.caller.workspaceId },
+    access.site.id,
+    siteToolDataTarget("collection", name),
+  );
+}
+
+/**
+ * Mark the Site watched by a live connection and return its change number
+ * and the collections this caller may read (live hints name only those).
+ */
+/** Stored shared-account tool data is read only by members who may use it (site-tool-data.ts). */
+async function requireCollectionReader(
+  deps: SiteDataDeps,
+  access: SiteDataAccess,
+  collection: string,
+): Promise<void> {
+  await requireToolDataReader(deps, {
+    scope: { accountId: access.caller.accountId, workspaceId: access.caller.workspaceId },
+    siteId: access.site.id,
+    target: siteToolDataTarget("collection", collection),
+    reader: toolDataReaderOf(access),
+  });
+}
+
+export async function watchSiteData(
+  deps: SiteDataDeps,
+  grant: SiteDataAuthority,
+  siteId: string,
+  surface: SiteDataSurface = {},
+): Promise<{ seq: number; collections: string[]; ttlSeconds: number }> {
+  const access = await resolveSiteDataAccess(deps, grant, siteId, surface);
+  return access.store.watch(access.caller, SITE_LIVE_TTL_SECONDS);
 }
 
 export async function querySiteData(
@@ -275,6 +339,7 @@ export async function querySiteData(
   surface: SiteDataSurface = {},
 ) {
   const access = await resolveSiteDataAccess(deps, grant, siteId, surface);
+  await requireCollectionReader(deps, access, query.collection);
   await consume(access, "read", 1);
   return access.store.query(access.caller, {
     collection: query.collection,
@@ -291,10 +356,15 @@ export async function getSiteDataRecord(
   deps: SiteDataDeps,
   grant: SiteDataAuthority,
   siteId: string,
-  request: { collection: string; id?: string | undefined; key?: string | undefined },
+  request: {
+    collection: string;
+    id?: string | undefined;
+    key?: string | undefined;
+  },
   surface: SiteDataSurface = {},
 ): Promise<SiteDataRecord | null> {
   const access = await resolveSiteDataAccess(deps, grant, siteId, surface);
+  await requireCollectionReader(deps, access, request.collection);
   await consume(access, "read", 1);
   return access.store.get(
     access.caller,
@@ -311,6 +381,30 @@ export async function writeSiteData(
   surface: SiteDataSurface = {},
 ) {
   const access = await resolveSiteDataAccess(deps, grant, siteId, surface);
+  return await writeSiteDataWithAccess(deps, access, operations);
+}
+
+/**
+ * Write with an access the caller already resolved: the same quota, rate
+ * window, validation and metering as `writeSiteData`. App data syncs use it
+ * to write as their own principal (see app-sync/service.ts).
+ */
+export async function writeSiteDataWithAccess(
+  deps: SiteDataDeps,
+  access: SiteDataAccess,
+  operations: SiteDataWriteOperation[],
+) {
+  // A write answers with the stored records, so it needs a reader of each collection.
+  for (const collection of new Set(
+    (operations as unknown[]).flatMap((op) =>
+      op !== null &&
+      typeof op === "object" &&
+      typeof (op as { collection?: unknown }).collection === "string"
+        ? [(op as { collection: string }).collection]
+        : [],
+    ),
+  ))
+    await requireCollectionReader(deps, access, collection);
   await requireSitePlatformQuota(deps, access.caller, ["storage_bytes"]);
   const reserved = await consume(access, "write", operations.length, {
     collections: validatedCollections(operations),
@@ -509,7 +603,11 @@ export async function importSiteData(
     // Each batch is atomic; a failure reports how many records were imported.
     for (let start = 0; start < operations.length; start += SITE_DATA_MAX_BATCH) {
       await access.store
-        .write(access.caller, operations.slice(start, start + SITE_DATA_MAX_BATCH), options)
+        .write(access.caller, operations.slice(start, start + SITE_DATA_MAX_BATCH), {
+          ...options,
+          // One coarse change event per batch, without record ids.
+          changeKind: "import",
+        })
         .catch(failed);
       imported.count += Math.min(SITE_DATA_MAX_BATCH, operations.length - start);
     }
@@ -569,6 +667,7 @@ export async function exportSiteData(
   content: string;
 }> {
   const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
+  await requireCollectionReader(deps, access, collection);
   const records: SiteDataRecord[] = [];
   let cursor: string | null = null;
   let truncated = false;
@@ -758,6 +857,26 @@ export async function getSiteDataFileUrl(
     ...userContentSignedGetUrlOptions(file.contentType, file.name),
   });
   return { file, url: signed.url, expiresAt: signed.expiresAt.toISOString() };
+}
+
+/**
+ * A file's bytes, with the same access as its download link (app packages
+ * read shared files this way). Null when the stored object is gone.
+ */
+export async function readSiteDataFileBytes(
+  deps: SiteDataDeps & Pick<ApiRouteDeps, "objectStorage">,
+  grant: SiteDataAuthority,
+  siteId: string,
+  fileId: string,
+  surface: SiteDataSurface = {},
+): Promise<{ file: SiteDataFile; bytes: Uint8Array } | null> {
+  const access = await resolveSiteDataAccess(deps, grant, siteId, surface);
+  await consume(access, "read", 1);
+  const stored = await access.store.getFile(access.caller, fileId);
+  if (!stored) throw new SiteDataError("not_found", "File not found");
+  const { objectKey, ...file } = stored;
+  const object = await storage(deps).getObjectBytes(objectKey);
+  return object ? { file, bytes: object.bytes } : null;
 }
 
 export async function deleteSiteDataFile(

@@ -1,7 +1,8 @@
 // Search across settings: every page in the settings rail, plus the settings
 // inside those pages that people look for by name ("voice input", "MCP",
 // "invoices"). The index is built from the rail itself, so search never offers
-// a page the person can't use: a setting is listed only when its page is.
+// a page the person can't use: a setting is listed only when its page is. A
+// section can add pages outside settings that people look for there (Sidebar).
 import { cloneElement, isValidElement, type ReactElement } from "react";
 import type { LucideIcon } from "lucide-react";
 
@@ -137,7 +138,13 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "llm",
     "compaction",
   ],
-  "organization:integrations": ["allowed integrations", "connectors", "apps", "tools", "plugins"],
+  "organization:integrations": [
+    "allowed connected tools",
+    "integrations",
+    "connectors",
+    "tools",
+    "plugins",
+  ],
   "organization:agents": [
     "mcp",
     "mcp server",
@@ -206,7 +213,10 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     { label: "Sandbox image", keywords: ["docker", "container"] },
     { label: "Voice input", keywords: ["transcription", "dictation", "microphone", "speech"] },
     { label: "Video generation", keywords: ["video"] },
-    { label: "Use connected apps automatically", keywords: ["integrations", "tools"] },
+    {
+      label: "Use connected tools automatically",
+      keywords: ["integrations", "connected apps", "tools"],
+    },
     { label: "Delete workspace", keywords: ["remove workspace", "danger zone"] },
   ],
   "workspace:access": [
@@ -347,30 +357,46 @@ function withSearch(link: ReactElement, extra: Record<string, string> | undefine
 /** Every page in the rail and the settings inside them, in rail order. */
 export function settingsSearchEntries(
   sections: readonly SettingsRailSection[],
+  showPurchasePrompts = true,
 ): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
   for (const section of sections) {
     for (const group of section.groups) {
+      // Under Advanced, a page's place is the scope it belongs to.
+      const location = section.collapsible && group.label ? group.label : section.label;
       for (const item of group.items) {
+        const limitedBilling = item.id === "organization:billing" && !showPurchasePrompts;
         entries.push({
           id: item.id,
           label: item.label,
-          location: section.label,
+          location,
           icon: item.icon,
           link: item.link,
-          keywords: PAGE_KEYWORDS[item.id] ?? [],
+          keywords: limitedBilling
+            ? ["credit balance", "plan", "workspace budgets"]
+            : (PAGE_KEYWORDS[item.id] ?? []),
         });
-        for (const topic of PAGE_TOPICS[item.id] ?? []) {
+        for (const topic of limitedBilling ? [] : (PAGE_TOPICS[item.id] ?? [])) {
           entries.push({
             id: `${item.id}#${topic.label}`,
             label: topic.label,
-            location: `${section.label} · ${item.label}`,
+            location: `${location} · ${item.label}`,
             icon: item.icon,
             link: withSearch(item.link, topic.search),
             keywords: topic.keywords ?? [],
           });
         }
       }
+    }
+    for (const page of section.searchOnly ?? []) {
+      entries.push({
+        id: page.id,
+        label: page.label,
+        location: section.label,
+        icon: page.icon,
+        link: page.link,
+        keywords: page.keywords ?? [],
+      });
     }
   }
   return entries;

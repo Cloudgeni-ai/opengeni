@@ -535,9 +535,34 @@ to hosts that offer them; other pools' teams reach none.
   each draining member it lists, and a host left draining never keeps the
   group from growing. Mind cost and quota while several hosts drain at
   once. A stalled member counts against the maximum. Undraining a host
-  while the group is past its maximum leaves it there: shrinking is only
-  suggested, never done. Remove the drained host (below) to come back
-  within it. List hosts with the operator key:
+  while the group is past its maximum leaves it there until the leader
+  shrinks the group (below), or remove the drained host by hand.
+- **Shrinking.** Once the group has had more spare than it needs for
+  `--scale-shrink-after-s` (30 minutes by default, and as long since it
+  last grew or lost a host; 0 turns shrinking off), the leader drains
+  the live host with the most spare memory and removes its instance from
+  the group once it owns nothing and has drained for a quarter of an hour,
+  one host at a time, never below `--scale-min` (ADR 45). It picks the
+  host with the most memory free without ending VM processes, then the
+  fewest sandboxes, and shrinks only while every host reports
+  `keeps_memory`: upgrade hosts before the control service. A draining
+  host is given no new sandbox. Its drain keeps
+  programs: an idle sandbox still in memory is put to sleep with its
+  memory first, then handed off asked to keep its memory; one in use stays
+  until it is idle. The host is undrained if the group would grow, or if
+  its sandboxes have not all left within `--scale-drain-within-s` (six
+  hours; it then leaves that host be as long), but never while a drain
+  pass runs or once its removal was asked for. The store notes the
+  leader's drain, so a new leader goes on with it. A host of the group
+  that you drain yourself (or drain again while the leader drains it)
+  is yours: the leader removes it only with
+  `--scale-adopt-drained-after-s` set (off by default). The leader logs
+  each step (`draining a host to remove it`, when what is left changes;
+  `removed a drained host from the group`, `took back a host on its way
+  out`) and reports `compute_fleet_shrink_*`; alert on
+  `compute_fleet_shrink_removals_total{outcome="failed"}` rising, on
+  `compute_fleet_shrink_skipped_hosts` above 0 for an hour, and on
+  `compute_fleet_shrink_held_back` at 1 for a day. Its service account needs nothing beyond what resizing needs. List hosts with the operator key:
 
   ```sh
   curl -s -H "X-API-Key: $operator_key" "$COMPUTE_API/v1/hosts" | jq
@@ -1598,10 +1623,19 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   never sets a VM's `memory.high` below what it holds, so such a VM's
   `memory.high` stays where the kernel could bring it, above its bound;
   `cat /sys/fs/cgroup/compute/<sandbox id>/memory.high` shows it. A sandbox
-  guaranteed all of its memory is never compressed. Give the host swap of at least a quarter of its
-  memory and a zswap pool of at least 20 %; the agent warns at start when
-  either is smaller, and on a host without swap running sandboxes are
-  never compressed. On a host shared with VMs or services beyond compute,
+  guaranteed all of its memory is never compressed. Give the host swap at
+  least as large as the sandboxes' memory (host-setup's default) and a
+  zswap pool of at least 20 %: every page zswap compresses takes a swap
+  slot at its original size, and guest memory compresses several times
+  over, so a smaller swap file fills while the pool is mostly empty, and
+  from then on nothing more is compressed and a host short of memory ends
+  VMs. The agent warns at start when either is smaller, reports the slots
+  (`compute.host.swap.total`, `compute.host.swap.free`), and a host with
+  under 15 % of them free for five minutes alerts
+  (`OpenGeniComputeHostSwapSlotsLow`). host-setup makes a swap file
+  smaller than it would now make anew at the next boot; on a running host,
+  swap a new file in while little of the old one is used. On a host
+  without swap running sandboxes are never compressed. On a host shared with VMs or services beyond compute,
   `--memory-total-mib` says how much of its memory compute may use: the
   capacity, the watermarks, both limits and the levels come from that
   share, so sandboxes never take memory promised to the rest. Keep the

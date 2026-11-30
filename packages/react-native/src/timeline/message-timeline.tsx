@@ -24,7 +24,6 @@ import {
   compactedLandmarkCount,
   durationBetween,
   flattenActivityItems,
-  formatClockTime,
   formatRelativeTime,
   isAgentWorkHumanInput,
   isAutomationRunBatch,
@@ -33,9 +32,11 @@ import {
   timelineTurnsWithUnloadedSteps,
   activityHasUnloadedSteps,
   turnGroupHasUnloadedSteps,
+  noticeApprovalAnswered,
   noticeDisplayText,
   noticeIsResolvedApproval,
   noticeTone,
+  knownSkillTitles,
   QUESTION_NAV_MARGIN_PX,
   recordedWaitSummaryText,
   questionNavTarget,
@@ -63,6 +64,7 @@ import {
 import {
   ActivityIndicator,
   Keyboard,
+  Linking,
   Pressable,
   ScrollView,
   Text,
@@ -77,11 +79,27 @@ import {
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { NativeActivityOptionsProvider, type NativeActivityOptions } from "./activity";
 import { Icon } from "./icon";
-import { ActivityDisclosure, ReleaseFollowProvider, withAlpha } from "./primitives";
+import {
+  ActivityDisclosure,
+  ReleaseFollowProvider,
+  useReleaseFollow,
+  withAlpha,
+} from "./primitives";
 import { NativeAuthNeededRow } from "./in-chat-connect";
+import {
+  NativeAllowanceExhaustedRow,
+  NativeCompactionRow,
+  NativeGoalRow,
+  NativeLearningRefusalRow,
+  NativeMachineInputBatchRow,
+  NativeSessionUsageLimitRow,
+  NativeWorkerCompletionRow,
+} from "./landmarks";
 import { humanInputAnswerLines } from "./secret-field-model";
 import { answerReadingOffset } from "./reading-position";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { PROSE_LINE_BREAK } from "./prose-text";
+import { useDragScroll } from "./drag-scroll";
 import {
   ActivityRail,
   FoldMemoryProvider,
@@ -93,7 +111,8 @@ import {
   type NativeTurnStatus,
   type PreparingProps,
 } from "./turn";
-import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
+import { useOpenGeniText } from "@opengeni/react/messages";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import { TurnStepsLoader } from "./turn-steps";
 import { useNativeTimelineMessages } from "./messages";
@@ -113,6 +132,11 @@ import {
   type InlineInputFocus,
   type InlineInputNode,
 } from "./inline-input-focus";
+import { LabelText } from "./label-text";
+import { MessageFooter, nativeClockTime } from "./message-footer";
+import { CollapsibleUserText } from "./collapsible-user-text";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
+import { useKeyboardLifted } from "./keyboard-frame";
 
 /** Room kept above a focused card field, so its label and card stay in view. */
 const INLINE_INPUT_CONTEXT_PX = 96;
@@ -135,8 +159,6 @@ export type NativeMarkdownRenderer = (
 
 /** Start fetching older history this far before the reader reaches the top. */
 const OLDER_HISTORY_PREFETCH_PX = 600;
-/** Web's phone clamp for long user messages (max-h-56). */
-const USER_MESSAGE_COLLAPSED_PX = 224;
 /** The vertical gap between top-level rows (the scroll content's `gap`). */
 const ROW_GAP_PX = 20;
 
@@ -210,6 +232,12 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
    */
   followLatestSignal?: number | undefined;
   /**
+   * Called when the reader starts dragging the conversation. The session
+   * screen folds a pinned approval card here so the history it covered can
+   * be read.
+   */
+  onReaderScrollStart?: (() => void) | undefined;
+  /**
    * Add note on selected message text (iOS): receives the quote as a draft
    * annotation, as the web timeline's selection popover does.
    */
@@ -240,19 +268,21 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const turnDetail = resolveAgentSignals(props.agentSignals).turnDetail;
   const items = useMemo(() => {
-    const built = props.items ?? buildTimeline(t, props.events ?? []);
+    const built = props.items ?? buildTimeline(t, props.events ?? [], { showPurchasePrompts });
     // A person who never sees the agent's work reads an automation run as
     // its line and its answer only.
     return turnDetail ? built : automationRunOutcomesOnly(built);
-  }, [t, props.items, props.events, turnDetail]);
+  }, [t, props.items, props.events, turnDetail, showPurchasePrompts]);
   const pauses = useTimelinePauses(props.events, props.pause);
   const groups = useMemo(
     () => groupTimeline(t, items, { readableTurns: true, pauses }),
     [t, items, pauses],
   );
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(items), [items]);
+  const skillTitles = useMemo(() => knownSkillTitles(items), [items]);
   const unloadedStepTurns = useMemo(() => timelineTurnsWithUnloadedSteps(items), [items]);
   const sources = useMemo(() => annotationSources(items), [items]);
   useNativeTextAnnotation(sources, props.onAnnotate);
@@ -277,6 +307,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // content (the composer floats over the timeline, so it does not shrink),
   // and no floating buttons over the card.
   const [inlineInput, setInlineInput] = useState<{ keyboard: number } | null>(null);
+  // Inside a column that already rises with the keyboard, that room is there.
+  const keyboardLifted = useKeyboardLifted();
   const inlineNode = useRef<InlineInputNode | null>(null);
   // Expanded outer turn headers, for the pinned copy (web: sticky in its section).
   const stickyHeaders = useRef(new Map<string, StickyWorkHeader>()).current;
@@ -610,6 +642,25 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     setShowJump(false);
     followAnswer(true);
   }, [followLatestSignal, followAnswer]);
+  // The pinned header copy and the navigation lane sit outside the scroll
+  // view's touch area. Dragging on them scrolls the transcript, as it would on
+  // the content beneath, instead of being taken as a tap on the header.
+  const dragScroll = useDragScroll({
+    offset: () => scrollY.current,
+    contentHeight: () => contentHeight.current,
+    viewportHeight: () => viewportHeight.current,
+    scrollTo: (y, animated) => {
+      scrollY.current = y;
+      scrollRef.current?.scrollTo({ y, animated });
+    },
+    onStart: () => {
+      following.current = false;
+    },
+    onEnd: (y) => {
+      following.current = contentHeight.current - viewportHeight.current - y < 48;
+      followTail.current = following.current;
+    },
+  });
   // Landing on a moment: each group's offset, read as it lays out.
   const groupTops = useRef(new Map<string, number>()).current;
   const landed = useRef<number | null>(null);
@@ -646,6 +697,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       computeLabel: props.computeLabel,
       renderMarkdown: props.renderMarkdown,
       onOpenSession: props.onOpenSession,
+      skillTitles,
     }),
     [
       props.toolRenderers,
@@ -653,6 +705,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       props.computeLabel,
       props.renderMarkdown,
       props.onOpenSession,
+      skillTitles,
     ],
   );
   const context: GroupContext = {
@@ -698,6 +751,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       // times a second, and snapping to the end on each pass would undo
                       // the drag before it got far. Follow is re-decided when it ends.
                       following.current = false;
+                      props.onReaderScrollStart?.();
                     }}
                     onScrollEndDrag={onScrollEnd}
                     onMomentumScrollEnd={(event) => {
@@ -719,7 +773,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                         Math.max(
                           0,
                           (props.contentInsetBottom ?? 24) - (props.overlayInsetBottom ?? 0),
-                        ) + (inlineInput?.keyboard ?? 0),
+                        ) + (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
                       gap: ROW_GAP_PX,
                       flexGrow: 1,
                     }}
@@ -776,6 +830,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                   </ScrollView>
                   {pinned && stickyHeaders.get(pinned.key) ? (
                     <View
+                      testID="pinned-work-header"
+                      {...dragScroll}
                       style={{
                         position: "absolute",
                         top: 0,
@@ -791,6 +847,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                   ) : null}
                   {/* Navigation owns a lane outside the reading viewport, above the composer. */}
                   <View
+                    testID="timeline-nav-lane"
+                    {...dragScroll}
                     style={{
                       height: 44,
                       flexDirection: "row",
@@ -898,12 +956,12 @@ type GroupContext = {
 function WaitDetail({ text }: { text: string }) {
   const theme = useNativeTimelineTheme();
   return (
-    <Text
-      numberOfLines={2}
+    <LabelText
+      lines={2}
       style={{ ...fontStyle(theme), fontSize: theme.size.sm, color: theme.colors["fg-subtle"] }}
     >
       {text}
-    </Text>
+    </LabelText>
   );
 }
 
@@ -933,9 +991,14 @@ function TimelineGroupView({
       const startupDismissed =
         insideTurn ||
         group.items.some((item) => item.turnId && context.turnsWithOutput.has(item.turnId));
+      // Startup decoration leaves once the reply has output. A turn read back
+      // from history holds only its startup phases until its steps are read,
+      // so steps not loaded yet keep its work row: they are work the reader
+      // can open, not startup.
       if (
         !insideTurn &&
         startupDismissed &&
+        !(group.work?.steps && group.work.steps.state !== "complete") &&
         group.items.every(
           (item) =>
             item.kind === "startup-phase" &&
@@ -1144,51 +1207,25 @@ function TimelineRow({ item, context }: { item: TimelineItem; context: GroupCont
       );
     }
     case "context-compaction":
-      return <SeparatorRow text="context compacted" />;
+      return <NativeCompactionRow item={item} />;
     case "notice":
       return <NoticeRow item={item} />;
     case "goal":
-      return item.text ? (
-        <SeparatorRow text={`goal ${item.action} · ${item.text}`} />
-      ) : (
-        <SeparatorRow text={`goal ${item.action}`} />
-      );
+      return <NativeGoalRow item={item} />;
     case "worker-completion":
-      return (
-        <View
-          style={{
-            borderLeftWidth: 2,
-            borderLeftColor: theme.colors.border,
-            paddingLeft: 12,
-            gap: 4,
-          }}
-        >
-          <Text
-            style={{ ...fontStyle(theme, 500), fontSize: theme.size.base, color: theme.colors.fg }}
-          >
-            {t("native.timeline.messageTimeline.workerReportedBack")}
-          </Text>
-          <Text
-            numberOfLines={3}
-            style={{
-              ...fontStyle(theme),
-              fontSize: theme.size.sm,
-              lineHeight: 18,
-              color: theme.colors["fg-muted"],
-            }}
-          >
-            {item.text}
-          </Text>
-        </View>
-      );
+      return <NativeWorkerCompletionRow item={item} />;
     case "auth-needed":
       // An agent's connect request becomes a card the person can finish
       // here; anything else (a lapsed account, unavailable tools) is a row.
       return context.renderAuthNeeded?.(item) ?? <NativeAuthNeededRow item={item} />;
     case "machine-input-batch":
       // An automation that acted here says what happened in one line; other
-      // machine updates stay out of the native chat.
-      return isAutomationRunBatch(item.members) ? <AutomationRunRow item={item} /> : null;
+      // updates (agents' messages and results, waits ending) open as named rows.
+      return isAutomationRunBatch(item.members) ? (
+        <AutomationRunRow item={item} />
+      ) : (
+        <NativeMachineInputBatchRow item={item} />
+      );
     default:
       return null;
   }
@@ -1219,9 +1256,14 @@ function AutomationRunRow({
         paddingHorizontal: 12,
       }}
     >
-      <Icon name={event ? "zap" : "calendar-clock"} size={14} color={theme.colors["fg-subtle"]} />
-      <Text
-        numberOfLines={2}
+      <Icon
+        scaleWithText
+        name={event ? "zap" : "calendar-clock"}
+        size={14}
+        color={theme.colors["fg-subtle"]}
+      />
+      <LabelText
+        lines={2}
         style={{
           ...fontStyle(theme),
           flexShrink: 1,
@@ -1231,17 +1273,9 @@ function AutomationRunRow({
         }}
       >
         {line}
-      </Text>
+      </LabelText>
     </View>
   );
-}
-
-/**
- * The web footer stamp. Hermes/iOS ICU joins date and time with " at " where the
- * browser's ICU uses ", "; normalize to the web form.
- */
-function nativeClockTime(t: OpenGeniText, iso: string): string {
-  return formatClockTime(t, iso).replace(" at ", ", ");
 }
 
 function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }) {
@@ -1249,12 +1283,17 @@ function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }
   const t = useOpenGeniText();
   const c = theme.colors;
   const [open, setOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  if (item.allowance) return <NativeAllowanceExhaustedRow refusal={item.allowance} />;
+  if (item.sessionUsageLimit) return <NativeSessionUsageLimitRow stop={item.sessionUsageLimit} />;
+  if (item.learningRefusal) return <NativeLearningRefusalRow refusal={item.learningRefusal} />;
   // An agent's own wait is ordinary progress, not a warning: a quiet line that
   // discloses the reason, as on web. So is an attempt a Retry reopened: the
   // turn's outcome carries the failure that still matters.
   if (item.recordedOutcome || item.retriedAttempt) {
     return (
       <Pressable
+        hitSlop={TEXT_CONTROL_SLOP}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen((value) => !value)}
@@ -1262,7 +1301,7 @@ function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-            <Icon name="chevron-right" size={14} color={c["fg-muted"]} />
+            <Icon scaleWithText name="chevron-right" size={14} color={c["fg-muted"]} />
           </View>
           {item.retriedAttempt ? (
             <View
@@ -1297,6 +1336,7 @@ function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }
     );
   }
   const tone = noticeTone(item);
+  const answered = noticeApprovalAnswered(item);
   const accent =
     tone === "failed"
       ? c["status-failed"]
@@ -1318,16 +1358,78 @@ function NoticeRow({ item }: { item: Extract<TimelineItem, { kind: "notice" }> }
         backgroundColor: tone === "neutral" ? c["surface-1"] : withAlpha(accent, 0.1),
       }}
     >
-      <View style={{ marginTop: 2, opacity: item.tone === "cancelled" ? 0.6 : 1 }}>
-        {noticeIsResolvedApproval(item) ? (
-          <Icon name="check" size={16} color={accent} />
+      <View
+        style={{
+          marginTop: 2,
+          opacity:
+            item.tone === "cancelled" || (noticeIsResolvedApproval(item) && !answered) ? 0.6 : 1,
+        }}
+      >
+        {answered ? (
+          <Icon scaleWithText name="check" size={16} color={accent} />
         ) : (
-          <Icon name="triangle-alert" size={16} color={accent} />
+          <Icon scaleWithText name="triangle-alert" size={16} color={accent} />
         )}
       </View>
-      <Text style={{ ...fontStyle(theme), flex: 1, fontSize: 14, lineHeight: 20, color: accent }}>
-        {noticeDisplayText(t, item)}
-      </Text>
+      <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+        <Text style={{ ...fontStyle(theme), fontSize: 14, lineHeight: 20, color: accent }}>
+          {noticeDisplayText(t, item)}
+        </Text>
+        {item.details ? (
+          <View style={{ gap: 6 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: detailsOpen }}
+              onPress={() => setDetailsOpen((value) => !value)}
+              hitSlop={TEXT_CONTROL_SLOP}
+              style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+            >
+              <View style={{ transform: [{ rotate: detailsOpen ? "90deg" : "0deg" }] }}>
+                <Icon scaleWithText name="chevron-right" size={12} color={accent} />
+              </View>
+              <Text style={{ ...fontStyle(theme, 500), fontSize: theme.size.sm, color: accent }}>
+                {item.details.label}
+              </Text>
+            </Pressable>
+            {detailsOpen ? (
+              <Text
+                selectable
+                style={{
+                  ...fontStyle(theme, 400, "mono"),
+                  borderRadius: theme.radius.sm,
+                  backgroundColor: withAlpha(c.fg, 0.05),
+                  padding: 8,
+                  fontSize: theme.size.xs,
+                  lineHeight: 16,
+                  color: c["fg-muted"],
+                }}
+              >
+                {typeof item.details.value === "string"
+                  ? item.details.value
+                  : JSON.stringify(item.details.value, null, 2)}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+      {item.action ? (
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => void Linking.openURL(item.action!.url).catch(() => undefined)}
+          hitSlop={6}
+          style={{
+            borderRadius: theme.radius.sm,
+            borderWidth: 1,
+            borderColor: withAlpha(accent, 0.25),
+            paddingHorizontal: 8,
+            paddingVertical: 4,
+          }}
+        >
+          <Text style={{ ...fontStyle(theme, 500), fontSize: theme.size.sm, color: accent }}>
+            {item.action.label}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -1342,8 +1444,7 @@ function SeparatorRow({ text, dot }: { text: string; dot?: string | undefined })
           style={{ width: 4, height: 4, borderRadius: 2, marginRight: -6, backgroundColor: dot }}
         />
       ) : null}
-      <Text
-        numberOfLines={1}
+      <LabelText
         style={{
           ...fontStyle(theme),
           maxWidth: "70%",
@@ -1352,134 +1453,13 @@ function SeparatorRow({ text, dot }: { text: string; dot?: string | undefined })
         }}
       >
         {text}
-      </Text>
+      </LabelText>
       <View style={{ height: 1, flex: 1, backgroundColor: theme.colors.border }} />
     </View>
   );
 }
 
 /** Copy + time under a message: the web CopyHoverFrame footer at coarse pointer. */
-function MessageFooter({
-  text,
-  occurredAt,
-  align,
-  actions,
-  onCopy,
-}: {
-  text: string;
-  occurredAt: string;
-  align: "start" | "end";
-  actions?: ReactNode;
-  onCopy?: ((text: string) => void) | undefined;
-}) {
-  const theme = useNativeTimelineTheme();
-  const m = useNativeTimelineMessages();
-  const t = useOpenGeniText();
-  const [copied, setCopied] = useState(false);
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        alignSelf: align === "end" ? "flex-end" : "flex-start",
-        gap: 6,
-        height: 44,
-      }}
-    >
-      {onCopy ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={m.copyMessage}
-          onPress={() => {
-            onCopy(text);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1400);
-          }}
-          style={{
-            width: 44,
-            height: 44,
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: theme.radius.sm,
-          }}
-        >
-          <Icon name={copied ? "check" : "copy"} size={14} color={theme.colors["fg-subtle"]} />
-        </Pressable>
-      ) : null}
-      {actions}
-      <Text
-        style={{
-          ...fontStyle(theme),
-          fontSize: theme.size.xs,
-          color: theme.colors["fg-subtle"],
-          fontVariant: ["tabular-nums"],
-        }}
-      >
-        {nativeClockTime(t, occurredAt)}
-      </Text>
-    </View>
-  );
-}
-
-/**
- * Web's long-message disclosure: a sent message taller than the phone clamp
- * shows its top with a fade and "Show more"; the full text stays mounted.
- */
-function CollapsibleUserText({ children }: { children: ReactNode }) {
-  const theme = useNativeTimelineTheme();
-  const m = useNativeTimelineMessages();
-  const [height, setHeight] = useState(0);
-  const [expanded, setExpanded] = useState(false);
-  // A little slack so a message just over the clamp isn't hidden behind a control.
-  const collapsible = height > USER_MESSAGE_COLLAPSED_PX + 48;
-  const collapsed = collapsible && !expanded;
-  const surface = theme.colors["surface-2"];
-  return (
-    <View>
-      <View style={collapsed ? { maxHeight: USER_MESSAGE_COLLAPSED_PX, overflow: "hidden" } : null}>
-        {/* Measure only while unclipped: inside the clip the content is laid out
-            shorter, and re-measuring there would flip collapse on and off. */}
-        <View
-          onLayout={(event) => {
-            if (!collapsed) setHeight(event.nativeEvent.layout.height);
-          }}
-        >
-          {children}
-        </View>
-        {collapsed ? (
-          <View
-            pointerEvents="none"
-            style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 48 }}
-          >
-            {[0.25, 0.5, 0.75, 0.95].map((alpha) => (
-              <View key={alpha} style={{ flex: 1, backgroundColor: withAlpha(surface, alpha) }} />
-            ))}
-          </View>
-        ) : null}
-      </View>
-      {collapsible ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          hitSlop={8}
-          onPress={() => setExpanded((value) => !value)}
-          style={{ alignSelf: "flex-start", paddingTop: 6 }}
-        >
-          <Text
-            style={{
-              ...fontStyle(theme, 500),
-              fontSize: theme.size.sm,
-              color: theme.colors["fg-muted"],
-            }}
-          >
-            {expanded ? m.showLess : m.showMore}
-          </Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
-}
-
 /** Top of the loaded window: a spinner while older history loads, else a manual control. */
 function OlderHistoryRow({ loading, onPress }: { loading: boolean; onPress: () => void }) {
   const t = useOpenGeniText();
@@ -1490,7 +1470,7 @@ function OlderHistoryRow({ loading, onPress }: { loading: boolean; onPress: () =
       {loading ? (
         <ActivityIndicator color={theme.colors["fg-muted"]} accessibilityLabel={m.loadingEarlier} />
       ) : (
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={onPress}>
+        <Pressable accessibilityRole="button" hitSlop={TEXT_CONTROL_SLOP} onPress={onPress}>
           <Text
             style={{
               ...fontStyle(theme, 500),
@@ -1502,6 +1482,95 @@ function OlderHistoryRow({ loading, onPress }: { loading: boolean; onPress: () =
           </Text>
         </Pressable>
       )}
+    </View>
+  );
+}
+
+/**
+ * Marks a message the person spoke in a realtime voice call (or the call's
+ * closing handoff), as on web, so it reads apart from a typed one.
+ */
+function UserMessageVoiceMarker({
+  kind,
+}: {
+  kind: NonNullable<UserMessageItem["presentation"]>["kind"];
+}) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  return (
+    <View
+      testID="user-message-voice"
+      style={{ flexDirection: "row", alignItems: "center", gap: 4, marginBottom: 6 }}
+    >
+      <Icon scaleWithText name="audio-lines" size={14} color={theme.colors["fg-muted"]} />
+      <Text
+        style={{
+          ...fontStyle(theme, 500),
+          fontSize: theme.size.xs,
+          color: theme.colors["fg-muted"],
+        }}
+      >
+        {kind === "realtime_voice_handoff"
+          ? t("messageTimeline.voiceHandoff")
+          : t("messageTimeline.voiceRequest")}
+      </Text>
+    </View>
+  );
+}
+
+/** The full context a voice call sent with the message, closed until asked for. */
+function UserMessageVoiceContext({ context }: { context: string }) {
+  const t = useOpenGeniText();
+  const theme = useNativeTimelineTheme();
+  const releaseFollow = useReleaseFollow();
+  const c = theme.colors;
+  const [open, setOpen] = useState(false);
+  return (
+    <View
+      testID="user-message-voice-context"
+      style={{
+        marginTop: 8,
+        paddingTop: 6,
+        borderTopWidth: 1,
+        borderTopColor: withAlpha(c.border, 0.6),
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => {
+          // Opening it must not pull the reader to the newest message.
+          releaseFollow();
+          setOpen((value) => !value);
+        }}
+        hitSlop={TEXT_CONTROL_SLOP}
+        style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+      >
+        <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
+          <Icon scaleWithText name="chevron-right" size={12} color={c["fg-muted"]} />
+        </View>
+        <Text style={{ ...fontStyle(theme), fontSize: theme.size.xs, color: c["fg-muted"] }}>
+          {t("messageTimeline.voiceContextSent")}
+        </Text>
+      </Pressable>
+      {open ? (
+        <Text
+          selectable
+          style={{
+            ...fontStyle(theme, 400, "mono"),
+            marginTop: 8,
+            padding: 8,
+            borderRadius: theme.radius.sm,
+            overflow: "hidden",
+            backgroundColor: withAlpha(c.fg, 0.05),
+            fontSize: theme.size.xs,
+            lineHeight: 18,
+            color: c["fg-muted"],
+          }}
+        >
+          {context}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -1533,6 +1602,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
               paddingVertical: 10,
             }}
           >
+            {item.presentation ? <UserMessageVoiceMarker kind={item.presentation.kind} /> : null}
             {item.text ? (
               <CollapsibleUserText>
                 <AnnotationSourceView
@@ -1544,6 +1614,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
                   ) : (
                     <Text
                       selectable
+                      {...PROSE_LINE_BREAK}
                       style={{
                         ...fontStyle(theme),
                         fontSize: theme.size.md,
@@ -1565,6 +1636,9 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
                 />
               </View>
             ) : null}
+            {item.presentation ? (
+              <UserMessageVoiceContext context={item.presentation.context} />
+            ) : null}
           </View>
         ) : null}
         <MessageFooter
@@ -1578,7 +1652,12 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           <View
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
           >
-            <Icon name="triangle-alert" size={14} color={theme.colors["status-failed"]} />
+            <Icon
+              scaleWithText
+              name="triangle-alert"
+              size={14}
+              color={theme.colors["status-failed"]}
+            />
             <Text
               style={{
                 ...fontStyle(theme),
@@ -1589,7 +1668,11 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
               {item.delivery?.error || m.messageNotSent}
             </Text>
             {item.delivery?.onRetry ? (
-              <Pressable onPress={item.delivery.onRetry} accessibilityRole="button">
+              <Pressable
+                hitSlop={TEXT_CONTROL_SLOP}
+                onPress={item.delivery.onRetry}
+                accessibilityRole="button"
+              >
                 <Text
                   style={{
                     ...fontStyle(theme, 500),
@@ -1622,6 +1705,7 @@ function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: G
         ) : (
           <Text
             selectable
+            {...PROSE_LINE_BREAK}
             style={{
               ...fontStyle(theme),
               fontSize: theme.size.md,
@@ -1887,7 +1971,7 @@ function HumanInputRow({
               key={line.questionId}
               style={{ marginTop: 4, flexDirection: "row", alignItems: "center", gap: 6 }}
             >
-              <Icon name="key-round" size={14} color={theme.colors["fg-muted"]} />
+              <Icon scaleWithText name="key-round" size={14} color={theme.colors["fg-muted"]} />
               <Text
                 style={{
                   ...fontStyle(theme),

@@ -3,11 +3,15 @@
 // other command's, so on a slow link they can arrive long after the attach.
 
 import { describe, expect, test } from "bun:test";
-import { ErrorCode, ExecRequest } from "@opengeni/agent-proto";
+import { ControlResponse, ErrorCode, ExecRequest, OpFrame, OpState } from "@opengeni/agent-proto";
 import { SelfhostedControlError } from "../src/sandbox/selfhosted/control-rpc";
 import { OpStreamExecClient } from "../src/sandbox/selfhosted/op-stream";
-import { FakeOpRunner, InMemoryOpStreamTransport } from "../src/sandbox/selfhosted/op-testing";
-import { OpStreamUnavailableError } from "../src/sandbox/selfhosted/op-transport";
+import {
+  FakeOpRunner,
+  InMemoryOpStreamTransport,
+  type FakeOpScript,
+} from "../src/sandbox/selfhosted/op-testing";
+import { opFrameSubject, OpStreamUnavailableError } from "../src/sandbox/selfhosted/op-transport";
 import {
   ConnectedCommandCollectionError,
   connectedCommandFailureReason,
@@ -30,7 +34,10 @@ class QueuedLinkTransport extends InMemoryOpStreamTransport {
   }
 }
 
-async function completedCommand(transport: InMemoryOpStreamTransport) {
+async function completedCommand(
+  transport: InMemoryOpStreamTransport,
+  script: FakeOpScript = { frames: [{ channel: "stdout", bytes: "done\n" }] },
+) {
   const runner = new FakeOpRunner({
     transport,
     workspaceId: WORKSPACE,
@@ -38,7 +45,7 @@ async function completedCommand(transport: InMemoryOpStreamTransport) {
     connectionInstanceId: CONNECTION,
   });
   const opId = "slow-link:0";
-  runner.script(opId, { frames: [{ channel: "stdout", bytes: "done\n" }] });
+  runner.script(opId, script);
   await runner.request(
     RPC_SUBJECT,
     {
@@ -72,6 +79,51 @@ async function completedCommand(transport: InMemoryOpStreamTransport) {
 }
 
 describe("connected command terminal replay", () => {
+  test("observes a gap-heal failure even while the initial attach is awaiting its reply", async () => {
+    const opId = "early-gap:0";
+    const transport = new InMemoryOpStreamTransport();
+    const refusal = new SelfhostedControlError({
+      message: "gap heal refused",
+      code: ErrorCode.ERROR_CODE_STREAM,
+      reason: null,
+      retryable: false,
+    });
+    let attaches = 0;
+    const client = new OpStreamExecClient({
+      workspaceId: WORKSPACE,
+      agentId: AGENT,
+      connectionInstanceId: CONNECTION,
+      epoch: 0,
+      rpcSubject: RPC_SUBJECT,
+      transport,
+      controlTimeoutMs: 1000,
+      controlRpc: {
+        async request(_subject, request) {
+          expect(request.op?.$case).toBe("opAttach");
+          if (++attaches === 2) throw refusal;
+          // Replay frames can reach the subscriber before the first RPC
+          // answer. A gap starts a second attach while that answer is pending.
+          transport.deliver(
+            opFrameSubject(WORKSPACE, AGENT, opId, CONNECTION),
+            OpFrame.encode(OpFrame.fromPartial({ opId, seq: "2" })).finish(),
+          );
+          await Bun.sleep(20); // Allow the rejection checkpoint before replying.
+          return ControlResponse.fromPartial({
+            result: {
+              $case: "opStatus",
+              opStatus: { state: OpState.OP_STATE_RUNNING, nextSeq: "3" },
+            },
+          });
+        },
+      },
+    });
+
+    // The outer read owns the error. There must not also be an unhandled
+    // rejection on the inner settlement promise (which would fail this test).
+    await expect(client.readExisting(opId, 500, async () => {})).rejects.toBe(refusal);
+    expect(attaches).toBe(2);
+  });
+
   test("follows one attachment until output queued behind a slow link arrives", async () => {
     // Longer than the five seconds a terminal replay used to wait before it
     // gave up, attached again and left the command for a later retry.
@@ -90,6 +142,35 @@ describe("connected command terminal replay", () => {
     expect(replay.status).toBe("completed");
     expect(captured.join("")).toBe("done\n");
     // The same frames were not requested again behind the ones in flight.
+    expect(runner.runs.get(opId)!.attachCount).toBe(1);
+  }, 15_000);
+
+  test("a look at a running command stores all output retained so far, however long it takes to arrive", async () => {
+    // The look is the only reader once the attempt that started the command
+    // has ended (for example, its session moved to another machine). A look
+    // that stopped at a fixed quarter second stored only the frames that
+    // happened to arrive by then, the same prefix every time.
+    const transport = new QueuedLinkTransport(600);
+    const lines = Array.from({ length: 2_000 }, (_, index) => `line ${index}\n`);
+    const { runner, opId, client } = await completedCommand(transport, {
+      runningRetained: true,
+      frames: lines.map((bytes) => ({ channel: "stdout" as const, bytes })),
+    });
+    const captured: string[] = [];
+    const startedAt = Date.now();
+    const replay = await replayConnectedCommandOutput(
+      client,
+      opId,
+      false,
+      async (frames) => {
+        captured.push(...frames.map((frame) => frame.chunk));
+      },
+      Date.now() + 10_000,
+    );
+    expect(replay.status).toBe("running");
+    expect(captured.join("")).toBe(lines.join(""));
+    // It returned once caught up, not at its deadline.
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
     expect(runner.runs.get(opId)!.attachCount).toBe(1);
   }, 15_000);
 

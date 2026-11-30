@@ -203,6 +203,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "addSessionLink",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/links",
+    "request": [
+      "AddSessionLinkRequest"
+    ],
+    "response": [
+      "SessionLink"
+    ],
+    "permission": "sessions:control"
+  },
+  {
     "id": "addWorkspaceMember",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/members",
@@ -250,6 +262,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ExternalAuthRunResponse"
     ]
+  },
+  {
+    "id": "agentsPath",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents",
+    "request": [],
+    "query": [
+      "includeArchived"
+    ],
+    "response": []
   },
   {
     "id": "answerAgentCall",
@@ -355,6 +377,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "SkillWriteReceipt"
     ],
     "permission": "workspace:read"
+  },
+  {
+    "id": "archiveEditableArtifact",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/editable-artifacts/:artifactId/archive",
+    "request": [],
+    "response": [],
+    "permission": "artifacts:publish"
   },
   {
     "id": "archiveKnowledgeEntry",
@@ -506,6 +536,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ToolGatewayCatalog",
       "ToolGatewayDeclarationsResponse",
       "ToolGatewaySiteConsentResponse",
+      "ToolGatewaySiteReadinessResponse",
+      "ToolGatewaySiteSetupResponse",
       "ToolGatewayTargetApprovalResponse"
     ],
     "permission": "workspace:read",
@@ -654,6 +686,28 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "SiteHostnameAvailability"
+    ]
+  },
+  {
+    "id": "claimClaudeSubscriptionAccountLimitReset",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/claude/accounts/:accountId/limit-resets/claim",
+    "request": [
+      "ClaimClaudeLimitResetRequest"
+    ],
+    "response": [
+      "ClaimClaudeLimitResetResponse"
+    ]
+  },
+  {
+    "id": "claimOrganizationClaudeSubscriptionAccountLimitReset",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/claude/accounts/:accountId/limit-resets/claim",
+    "request": [
+      "ClaimClaudeLimitResetRequest"
+    ],
+    "response": [
+      "ClaimClaudeLimitResetResponse"
     ]
   },
   {
@@ -833,6 +887,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "browserOnly": "organization recovery is for when someone can't sign in, so each step is proven by that person's own browser sign-in"
   },
   {
+    "id": "confirmBillingCardVerification",
+    "method": "POST",
+    "path": "/v1/billing/card-verification/confirm",
+    "request": [
+      "ConfirmBillingCardVerificationRequest"
+    ],
+    "response": [
+      "BillingCardVerificationStatus"
+    ]
+  },
+  {
     "id": "confirmIdentityLink",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/identity-links/:linkId/:operation",
@@ -950,6 +1015,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "createAgentFromTemplate",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/agent-templates/:templateKey/agents",
+    "request": [
+      "CreateAgentFromTemplateRequest"
+    ],
+    "response": [
+      "Agent",
+      "AgentResponse"
+    ]
+  },
+  {
     "id": "createApiKey",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/api-keys",
@@ -961,6 +1038,31 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "secretFields": [
       "response.token"
+    ]
+  },
+  {
+    "id": "createAppSync",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs",
+    "request": [
+      "AppSyncCreateRequest"
+    ],
+    "response": [
+      "AppSync"
+    ]
+  },
+  {
+    "id": "createAppWebhook",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/webhooks",
+    "request": [
+      "AppWebhookCreateRequest"
+    ],
+    "response": [
+      "AppWebhookSaveResponse"
+    ],
+    "secretFields": [
+      "response.secret"
     ]
   },
   {
@@ -984,6 +1086,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "CreateBillingAutoTopUpSetupSessionResponse"
+    ]
+  },
+  {
+    "id": "createBillingCardVerificationSession",
+    "method": "POST",
+    "path": "/v1/billing/card-verification/setup",
+    "request": [
+      "CreateBillingCardVerificationSessionRequest"
+    ],
+    "response": [
+      "CreateBillingCardVerificationSessionResponse"
     ]
   },
   {
@@ -1439,6 +1552,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "permission": "sessions:create",
     "secretFields": [
+      "request.agent.toolServers[].headers",
       "request.mcpServers[].headers"
     ]
   },
@@ -1516,6 +1630,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "WorkspaceArtifactMutationResponse"
     ]
+  },
+  {
+    "id": "createWorkspaceArtifactLiveTicket",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/live",
+    "request": [],
+    "response": []
   },
   {
     "id": "createWorkspaceClaudeCustomModel",
@@ -1601,6 +1722,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "credentialPath",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/end-users/:externalUserId/tool-credentials/:toolServerKey",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "deactivatePreferenceRegistry",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/preferences/:preferenceId/deactivate",
@@ -1642,6 +1770,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "DELETE /v1/organizations/:organizationId/agents/tool-servers/:key",
+    "method": "DELETE",
+    "path": "/v1/organizations/:organizationId/agents/tool-servers/:key",
+    "request": [],
+    "query": [
+      "expectedVersion"
+    ],
+    "response": []
+  },
+  {
     "id": "DELETE /v1/organizations/:organizationId/codex/accounts/:accountId",
     "method": "DELETE",
     "path": "/v1/organizations/:organizationId/codex/accounts/:accountId",
@@ -1671,6 +1809,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "VaultSummary"
     ],
     "permission": "connections:write"
+  },
+  {
+    "id": "DELETE /v1/workspaces/:workspaceId/end-users/:externalUserId/tool-credentials/:toolServerKey",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/end-users/:externalUserId/tool-credentials/:toolServerKey",
+    "request": [],
+    "response": []
   },
   {
     "id": "DELETE /v1/workspaces/:workspaceId/integrations/slack/user-links/:slackUserId",
@@ -1707,6 +1852,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/publication",
     "request": [],
     "response": []
+  },
+  {
+    "id": "DELETE /v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId/subscription",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId/subscription",
+    "request": [],
+    "response": [
+      "AppSyncSubscriptionResponse"
+    ]
   },
   {
     "id": "DELETE /v1/workspaces/:workspaceId/published-artifacts/:siteId/session-access/:sessionId",
@@ -1811,6 +1965,20 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "deleteAppSync",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "deleteAppWebhook",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/webhooks/:webhookId",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "deleteAutomationTemplate",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/automation-templates/:templateId",
@@ -1847,6 +2015,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ConnectionMetadata",
       "ConnectionResponse"
     ]
+  },
+  {
+    "id": "deleteCustomMcpServer",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/capabilities/:capabilityId",
+    "request": [],
+    "response": [],
+    "permission": "connections:write"
   },
   {
     "id": "deleteDocument",
@@ -2399,6 +2575,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "exportAppPackage",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/package",
+    "request": [
+      "AppPackageExportRequest"
+    ],
+    "response": [],
+    "permission": "artifacts:read"
+  },
+  {
     "id": "exportCompanyBrainOkf",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/company-brain/export",
@@ -2560,6 +2746,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "GET /v1/console-sign-in/start",
+    "method": "GET",
+    "path": "/v1/console-sign-in/start",
+    "request": [],
+    "query": [
+      "return"
+    ],
+    "response": []
+  },
+  {
     "id": "GET /v1/image-proxy",
     "method": "GET",
     "path": "/v1/image-proxy",
@@ -2587,6 +2783,132 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId",
+    "request": [],
+    "query": [
+      "includeArchived"
+    ],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId/movable-chats",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/movable-chats",
+    "request": [],
+    "query": [
+      "version"
+    ],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId/publish-operations",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/publish-operations",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId/sessions",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/sessions",
+    "request": [
+      "ListOrgAgentSessionsQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "version"
+    ],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId/events",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId/events",
+    "request": [
+      "OrgAgentTestChatEventsQuery"
+    ],
+    "query": [
+      "after",
+      "limit"
+    ],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId/usage",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/usage",
+    "request": [
+      "OrgAgentUsageQuery"
+    ],
+    "query": [
+      "from",
+      "to"
+    ],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId/versions",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/versions",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/:agentId/versions/:version",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/versions/:version",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/by-key/:key",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/by-key/:key",
+    "request": [],
+    "query": [
+      "includeArchived"
+    ],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/compute",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/compute",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/tool-servers",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/tool-servers",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/tool-servers/:key",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/tool-servers/:key",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/agents/tool-servers/:key/tools",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/agents/tool-servers/:key/tools",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "GET /v1/organizations/:organizationId/codex/accounts",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/codex/accounts",
@@ -2597,6 +2919,20 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "id": "GET /v1/organizations/:organizationId/codex/accounts/:accountId/overview",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/codex/accounts/:accountId/overview",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/console/access",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/console/access",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/console/member-roles",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/console/member-roles",
     "request": [],
     "response": []
   },
@@ -2901,6 +3237,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [],
     "permission": "sessions:create"
+  },
+  {
+    "id": "GET /v1/workspaces/:workspaceId/organization-agents",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/organization-agents",
+    "request": [],
+    "response": [],
+    "permission": "workspace:read"
   },
   {
     "id": "GET /v1/workspaces/:workspaceId/organization-vaults",
@@ -3220,6 +3564,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "Agent",
+      "AgentReadinessListResponse",
       "AgentResponse"
     ]
   },
@@ -3253,6 +3598,57 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "AgentLearningSettingsRecord"
+    ]
+  },
+  {
+    "id": "getAgentReadiness",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agents/:agentId/readiness",
+    "request": [],
+    "query": [
+      "trigger"
+    ],
+    "response": [
+      "SetupReadiness",
+      "SetupReadinessResponse"
+    ]
+  },
+  {
+    "id": "getAgentTemplateReadiness",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agent-templates/:templateKey/readiness",
+    "request": [],
+    "query": [
+      "trigger"
+    ],
+    "response": [
+      "SetupReadiness",
+      "SetupReadinessResponse"
+    ]
+  },
+  {
+    "id": "getAppServerStatus",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/server/status",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "getAppSyncOptInReview",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId/opt-in",
+    "request": [],
+    "response": [
+      "AppSyncOptInReview"
+    ]
+  },
+  {
+    "id": "getAppSyncStatus",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/data/syncs",
+    "request": [],
+    "response": [
+      "AppSyncStatusResponse"
     ]
   },
   {
@@ -3306,6 +3702,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "BillingAutoTopUpSettings"
+    ]
+  },
+  {
+    "id": "getBillingCardVerification",
+    "method": "GET",
+    "path": "/v1/billing/card-verification",
+    "request": [],
+    "query": [
+      "accountId"
+    ],
+    "response": [
+      "BillingCardVerificationStatus"
     ]
   },
   {
@@ -3677,6 +4085,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:read"
   },
   {
+    "id": "getEditableArtifactPreview",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/editable-artifacts/:artifactId/preview",
+    "request": [],
+    "query": [
+      "replicaId"
+    ],
+    "response": [],
+    "permission": "artifacts:read"
+  },
+  {
     "id": "getEventSource",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/event-sources/:sourceId",
@@ -3919,7 +4338,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "id": "getOrganizationAdministrationOverview",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/overview",
-    "request": [],
+    "request": [
+      "OrganizationAdministrationOverviewQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "memberLimit",
+      "organizationMembershipId",
+      "query"
+    ],
     "response": [
       "OrganizationAdministrationOverview"
     ]
@@ -4141,6 +4569,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getOrganizationWorkspace",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/workspaces/:workspaceId",
+    "request": [
+      "OrganizationWorkspaceAccessQuery"
+    ],
+    "query": [
+      "memberCursor",
+      "memberLimit",
+      "organizationMembershipId"
+    ],
+    "response": [
+      "OrganizationWorkspaceAccess"
+    ]
+  },
+  {
     "id": "getOwnResourceReach",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/own-resources/reach",
@@ -4359,6 +4803,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getSessionPullRequest",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/links/:linkId/pull-request",
+    "request": [],
+    "query": [
+      "fresh"
+    ],
+    "response": [],
+    "permission": "sessions:read"
+  },
+  {
     "id": "getSessionRetainedArtifact",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/artifacts/:artifactId",
@@ -4402,6 +4857,27 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "SessionUsageLimit"
     ]
+  },
+  {
+    "id": "getSidebarLayout",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sidebar-layout",
+    "request": [],
+    "response": [
+      "SidebarLayoutResponse"
+    ],
+    "permission": "workspace:read"
+  },
+  {
+    "id": "getSidebarLinkIcon",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sidebar-layout/link-icon",
+    "request": [],
+    "query": [
+      "url"
+    ],
+    "response": [],
+    "permission": "workspace:read"
   },
   {
     "id": "getSiteAuthConnection",
@@ -5042,6 +5518,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "connections:write"
   },
   {
+    "id": "installAppPackage",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/app-packages/install",
+    "request": [
+      "AppPackageInstallRequest"
+    ],
+    "response": [],
+    "permission": "artifacts:publish"
+  },
+  {
     "id": "installFikenConnection",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/connections/fiken/install",
@@ -5134,6 +5620,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "query": [
       "cursor",
+      "direct",
       "filter",
       "limit"
     ],
@@ -5163,6 +5650,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "AgentLearningOverrideRecord"
+    ]
+  },
+  {
+    "id": "listAgentReadiness",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agents/readiness",
+    "request": [],
+    "response": [
+      "AgentReadinessListResponse"
     ]
   },
   {
@@ -5215,6 +5711,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listAgentTemplates",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agent-templates",
+    "request": [],
+    "response": [
+      "AgentTemplate",
+      "ListAgentTemplatesResponse"
+    ]
+  },
+  {
     "id": "listAgentTopology",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/agent-topology",
@@ -5247,6 +5753,55 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listAppPackageStatus",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/app-packages/status",
+    "request": [],
+    "response": [],
+    "permission": "artifacts:read"
+  },
+  {
+    "id": "listAppServerRuns",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/server/runs",
+    "request": [],
+    "query": [
+      "before",
+      "limit",
+      "status"
+    ],
+    "response": []
+  },
+  {
+    "id": "listAppSyncs",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs",
+    "request": [],
+    "response": [
+      "AppSyncListResponse"
+    ]
+  },
+  {
+    "id": "listAppTemplates",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/app-templates",
+    "request": [],
+    "response": [
+      "AppTemplate",
+      "ListAppTemplatesResponse"
+    ],
+    "permission": "artifacts:read"
+  },
+  {
+    "id": "listAppWebhooks",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/webhooks",
+    "request": [],
+    "response": [
+      "AppWebhookListResponse"
+    ]
+  },
+  {
     "id": "listArtifactCatalog",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/artifact-catalog",
@@ -5255,6 +5810,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "query": [
       "cursor",
+      "excludeKind",
       "includeSubSessions",
       "kind",
       "limit",
@@ -5890,6 +6446,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listLibrarySkills",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/skills/library",
+    "request": [],
+    "response": [
+      "CapabilityCatalogItem",
+      "ListLibrarySkillsResponse"
+    ],
+    "permission": "workspace:read"
+  },
+  {
     "id": "listMachines",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/machines",
@@ -6400,6 +6967,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "path": "/v1/workspaces/:workspaceId/scheduled-tasks",
     "request": [],
     "query": [
+      "agentId",
       "limit",
       "offset",
       "sessionId"
@@ -6452,6 +7020,19 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "artifacts:read"
+  },
+  {
+    "id": "listSessionLinks",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/links",
+    "request": [],
+    "query": [
+      "fresh"
+    ],
+    "response": [
+      "SessionLinksResponse"
+    ],
+    "permission": "sessions:read"
   },
   {
     "id": "listSessionPage",
@@ -6734,6 +7315,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "query": [
       "cursor",
       "limit",
+      "scope",
       "sessionId"
     ],
     "response": [],
@@ -6909,6 +7491,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "notifyFromApp",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/notify",
+    "request": [
+      "AppNotifyRequest"
+    ],
+    "response": [
+      "AppNotifyResponse"
+    ]
+  },
+  {
     "id": "observeBrowserTarget",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/targets/:targetId/observation",
@@ -7042,6 +7635,28 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "secretFields": [
       "response.userCode"
+    ]
+  },
+  {
+    "id": "PATCH /v1/organizations/:organizationId/agents/:agentId",
+    "method": "PATCH",
+    "path": "/v1/organizations/:organizationId/agents/:agentId",
+    "request": [
+      "UpdateOrgAgentRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "PATCH /v1/organizations/:organizationId/agents/tool-servers/:key",
+    "method": "PATCH",
+    "path": "/v1/organizations/:organizationId/agents/tool-servers/:key",
+    "request": [
+      "UpdateOrgToolServerRequest"
+    ],
+    "response": [],
+    "secretFields": [
+      "request.oauthRefresh.clientSecret",
+      "request.sharedHeaders"
     ]
   },
   {
@@ -7193,6 +7808,108 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "POST /v1/console-sign-in/authorize",
+    "method": "POST",
+    "path": "/v1/console-sign-in/authorize",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents",
+    "request": [
+      "CreateOrgAgentRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/:agentId/archive",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/archive",
+    "request": [
+      "ArchiveOrgAgentRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/:agentId/management",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/management",
+    "request": [
+      "SetOrgAgentManagementRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/:agentId/publish",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/publish",
+    "request": [
+      "PublishOrgAgentRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/:agentId/test-chats",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/test-chats",
+    "request": [
+      "CreateOrgAgentTestChatRequest"
+    ],
+    "response": [],
+    "secretFields": [
+      "request.toolLogins"
+    ]
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId/approvals/:approvalId",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId/approvals/:approvalId",
+    "request": [
+      "DecideOrgAgentTestChatApprovalRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId/control",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId/control",
+    "request": [
+      "ControlOrgAgentTestChatRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId/messages",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/test-chats/:sessionId/messages",
+    "request": [
+      "SendOrgAgentTestChatMessageRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/test-workspace",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/test-workspace",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/agents/tool-servers",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/agents/tool-servers",
+    "request": [
+      "CreateOrgToolServerRequest"
+    ],
+    "response": [],
+    "secretFields": [
+      "request.oauthRefresh.clientSecret",
+      "request.sharedHeaders"
+    ]
+  },
+  {
     "id": "POST /v1/organizations/:organizationId/codex/accounts/:accountId/activate",
     "method": "POST",
     "path": "/v1/organizations/:organizationId/codex/accounts/:accountId/activate",
@@ -7204,7 +7921,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "POST",
     "path": "/v1/organizations/:organizationId/codex/accounts/:accountId/reset-credits/prepare",
     "request": [],
-    "response": []
+    "response": [],
+    "browserOnly": "it is the web app's confirmation step for redeeming a usage-limit reset",
+    "agentAlternative": "Redeem the reset with its reset-credits/redeem action, in one call: the person's approval of that call is the confirmation."
   },
   {
     "id": "POST /v1/organizations/:organizationId/codex/accounts/:accountId/reset-credits/redeem",
@@ -7256,7 +7975,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/codex/accounts/:accountId/reset-credits/prepare",
     "request": [],
-    "response": []
+    "response": [],
+    "browserOnly": "it is the web app's confirmation step for redeeming a usage-limit reset",
+    "agentAlternative": "Redeem the reset with its reset-credits/redeem action, in one call: the person's approval of that call is the confirmation."
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/codex/accounts/:accountId/reset-credits/redeem",
@@ -7449,6 +8170,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "POST /v1/workspaces/:workspaceId/published-artifacts/:artifactId/server",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/server",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "POST /v1/workspaces/:workspaceId/published-artifacts/uploads",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/uploads",
@@ -7537,6 +8265,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ToolGatewayCatalog",
       "ToolGatewayDeclarationsResponse",
       "ToolGatewaySiteConsentResponse",
+      "ToolGatewaySiteReadinessResponse",
+      "ToolGatewaySiteSetupResponse",
       "ToolGatewayTargetApprovalResponse"
     ],
     "permission": "workspace:read",
@@ -7554,6 +8284,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ToolGatewayManifestResponse",
       "ToolGatewayResolvedTool",
       "ToolGatewaySiteConsentResponse",
+      "ToolGatewaySiteReadinessResponse",
+      "ToolGatewaySiteSetupResponse",
       "ToolGatewayTargetApprovalResponse"
     ],
     "permission": "workspace:read",
@@ -7572,6 +8304,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "POST /v1/workspaces/:workspaceId/tools/readiness",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/tools/readiness",
+    "request": [],
+    "response": [
+      "ToolGatewaySiteConsentResponse",
+      "ToolGatewaySiteReadinessResponse",
+      "ToolGatewaySiteSetupResponse",
+      "ToolGatewayTargetApprovalResponse"
+    ],
+    "permission": "workspace:read",
+    "secretFields": [
+      "response.approvalToken"
+    ]
+  },
+  {
     "id": "POST /v1/workspaces/:workspaceId/tools/resolve",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/tools/resolve",
@@ -7579,6 +8327,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ToolGatewayResolvedTool"
     ],
+    "permission": "workspace:read"
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/tools/site-allowances/reset",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/tools/site-allowances/reset",
+    "request": [
+      "ToolGatewaySiteAllowancesResetRequest"
+    ],
+    "response": [],
     "permission": "workspace:read"
   },
   {
@@ -7594,6 +8352,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "POST /v1/workspaces/:workspaceId/tools/site-setup",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/tools/site-setup",
+    "request": [],
+    "response": [
+      "ToolGatewaySiteConsentResponse",
+      "ToolGatewaySiteReadinessResponse",
+      "ToolGatewaySiteSetupResponse",
+      "ToolGatewayTargetApprovalResponse"
+    ],
+    "permission": "workspace:read",
+    "secretFields": [
+      "response.approvalToken"
+    ]
+  },
+  {
     "id": "POST /v1/workspaces/:workspaceId/tools/target-approvals",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/tools/target-approvals",
@@ -7603,6 +8377,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "ToolGatewayManifestResponse",
       "ToolGatewayResolvedTool",
       "ToolGatewaySiteConsentResponse",
+      "ToolGatewaySiteReadinessResponse",
+      "ToolGatewaySiteSetupResponse",
       "ToolGatewayTargetApprovalResponse"
     ],
     "permission": "workspace:read",
@@ -8022,6 +8798,33 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "PUT /v1/organizations/:organizationId/agents/:agentId/draft",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/agents/:agentId/draft",
+    "request": [
+      "SaveOrgAgentDraftRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "PUT /v1/organizations/:organizationId/agents/by-key/:key/apply",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/agents/by-key/:key/apply",
+    "request": [
+      "ApplyOrgAgentRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "PUT /v1/organizations/:organizationId/console/member-roles",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/console/member-roles",
+    "request": [
+      "SetConsoleMemberRoleRequest"
+    ],
+    "response": []
+  },
+  {
     "id": "PUT /v1/organizations/:scopeId/model-connections/:kind/:connectionId/access",
     "method": "PUT",
     "path": "/v1/organizations/:scopeId/model-connections/:kind/:connectionId/access",
@@ -8078,6 +8881,20 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "PUT /v1/workspaces/:workspaceId/end-users/:externalUserId/tool-credentials/:toolServerKey",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/end-users/:externalUserId/tool-credentials/:toolServerKey",
+    "request": [
+      "PutEndUserToolCredentialRequest"
+    ],
+    "response": [],
+    "secretFields": [
+      "request.accessToken",
+      "request.headers",
+      "request.refreshToken"
+    ]
+  },
+  {
     "id": "PUT /v1/workspaces/:workspaceId/integrations/teams/bot",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/integrations/teams/bot",
@@ -8112,6 +8929,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "UpsertSitePublicationRequest"
     ],
     "response": []
+  },
+  {
+    "id": "PUT /v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId/subscription",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId/subscription",
+    "request": [],
+    "response": [
+      "AppSyncSubscriptionResponse"
+    ]
   },
   {
     "id": "PUT /v1/workspaces/:workspaceId/published-artifacts/:siteId/session-access/:sessionId",
@@ -8569,6 +9395,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "removeSessionLink",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/links/:linkId",
+    "request": [],
+    "response": [],
+    "permission": "sessions:control"
+  },
+  {
     "id": "removeSessionResources",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/resources/remove",
@@ -8703,6 +9537,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "AuthRunMutationResponse"
+    ]
+  },
+  {
+    "id": "requestSetupConnection",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/setup-connection-requests",
+    "request": [
+      "SetupConnectionRequest"
+    ],
+    "response": [
+      "SetupConnectionRequestResponse"
     ]
   },
   {
@@ -9064,6 +9909,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "secretFields": [
       "response.secret"
+    ]
+  },
+  {
+    "id": "runAppSync",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId/run",
+    "request": [],
+    "response": [
+      "AppSyncRunResponse"
     ]
   },
   {
@@ -10046,6 +10900,31 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "updateAppSync",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/syncs/:syncId",
+    "request": [
+      "AppSyncUpdateRequest"
+    ],
+    "response": [
+      "AppSync"
+    ]
+  },
+  {
+    "id": "updateAppWebhook",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/webhooks/:webhookId",
+    "request": [
+      "AppWebhookUpdateRequest"
+    ],
+    "response": [
+      "AppWebhookSaveResponse"
+    ],
+    "secretFields": [
+      "response.secret"
+    ]
+  },
+  {
     "id": "updateArtifactPin",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/artifact-catalog/:kind/:artifactId/pin",
@@ -10824,6 +11703,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "updateSidebarLayout",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/sidebar-layout",
+    "request": [
+      "UpdateSidebarLayoutRequest"
+    ],
+    "response": [
+      "SidebarLayoutResponse"
+    ],
+    "permission": "workspace:read"
+  },
+  {
     "id": "updateSiteAuthConnection",
     "method": "PATCH",
     "path": "/v1/workspaces/:workspaceId/site-auth-connections/:siteAuthConnectionId",
@@ -10996,6 +11887,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "WorkspaceWebhook"
     ]
+  },
+  {
+    "id": "upgradeAppPackage",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/package/upgrade",
+    "request": [
+      "AppPackageUpgradeRequest"
+    ],
+    "response": [],
+    "permission": "artifacts:publish"
   },
   {
     "id": "upgradeBillingSubscription",

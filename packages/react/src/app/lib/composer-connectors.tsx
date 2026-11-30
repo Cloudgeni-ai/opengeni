@@ -1,9 +1,27 @@
 import type { ChatSession as Session, UpdateSessionToolPolicyRequest } from "@opengeni/sdk";
 import type { CapabilityCatalogItem, ConnectionMetadata } from "../types";
 import type { McpServerOption } from "./session-tools";
-import { connectionHealth } from "./capabilities";
+import { connectionHealth, connectionRepair } from "./capabilities";
 import { capabilityLogoSource } from "../components/capabilities/capability-logo-source";
 import { connectorLogo, connectorLogoIndex } from "../../timeline/connector-logo-index";
+
+/**
+ * A connection's logo, the one the Connectors picker shows: its catalog
+ * entry's own logo, else any entry filed under its provider's domain. Null
+ * when there is none, so callers fall back to a monogram.
+ */
+export function connectionLogoResolver(
+  items: readonly CapabilityCatalogItem[],
+  assetUrl: (path: string | null) => string | null,
+): (item: CapabilityCatalogItem | undefined, domain?: string | null) => string | null {
+  let domains: ReadonlyMap<string, string> | null = null;
+  return (item, domain) => {
+    const own = item ? capabilityLogoSource(item, assetUrl) : null;
+    if (own || !domain) return own;
+    domains ??= connectorLogoIndex(items, (path) => assetUrl(path ?? null));
+    return connectorLogo(domains, domain);
+  };
+}
 
 /**
  * Each server's real logo from the workspace catalog: its own logo, else the
@@ -22,17 +40,13 @@ export function connectorLogoSources(
     const id = item.runtime?.mcpServerId;
     if (id && !byServerId.has(id)) byServerId.set(id, item);
   }
-  let domains: ReadonlyMap<string, string> | null = null;
+  const resolve = connectionLogoResolver(items, assetUrl);
   const logos = new Map<string, string>();
   for (const server of servers) {
     const item =
       (server.capabilityId ? byId.get(server.capabilityId) : undefined) ??
       byServerId.get(server.id);
-    let logo = server.logoSrc || (item ? capabilityLogoSource(item, assetUrl) : null);
-    if (!logo && server.providerDomain) {
-      domains ??= connectorLogoIndex(items, (path) => assetUrl(path ?? null));
-      logo = connectorLogo(domains, server.providerDomain);
-    }
+    const logo = server.logoSrc || resolve(item, server.providerDomain);
     if (logo) logos.set(server.id, logo);
   }
   return logos;
@@ -50,12 +64,15 @@ export function composerConnectorOptions(
     const id = item.runtime.mcpServerId;
     if (item.kind !== "mcp" || !item.enabled || !id) continue;
     const health = connectionHealth(item, connections ?? [], connections !== null);
+    const repair = connectionRepair(health);
     const state =
       health.state === "attention"
-        ? !health.connection && item.connectionRef?.subjectScope === "subject"
-          ? "connect"
-          : health.connection?.status === "needs_reauth"
-            ? "reconnect"
+        ? repair === "reconnect" && health.reason === "signed_out"
+          ? "reconnect"
+          : repair === "connect" || repair === "turn_on_here"
+            ? item.connectionRef?.subjectScope === "subject"
+              ? "connect"
+              : "unavailable"
             : "unavailable"
         : health.state === "unverified"
           ? "unknown"

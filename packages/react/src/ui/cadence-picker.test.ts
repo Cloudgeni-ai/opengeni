@@ -56,23 +56,23 @@ describe("describeCadence", () => {
       ],
       [
         { frequency: "monthly", dayOfMonth: 1, time: "09:00" },
-        "Runs every month on day 1 at 09:00 Oslo time",
-        "Every month on day 1 at 09:00 · Oslo",
+        "Runs every month on day 1\u00a0at 09:00 Oslo time",
+        "Every month on day 1\u00a0at 09:00 · Oslo",
       ],
       [
         { frequency: "interval", every: 30, unit: "minutes" },
-        "Runs every 30 minutes",
-        "Every 30 minutes",
+        "Runs every 30\u00a0minutes",
+        "Every 30\u00a0minutes",
       ],
       [
         { frequency: "interval", every: 2, unit: "days", time: "08:00" },
-        "Runs every 2 days at 08:00 Oslo time",
-        "Every 2 days at 08:00 · Oslo",
+        "Runs every 2\u00a0days at 08:00 Oslo time",
+        "Every 2\u00a0days at 08:00 · Oslo",
       ],
       [
         { frequency: "once", date: "2026-10-02", time: "15:00" },
-        "Runs once on Fri 2 Oct at 15:00 Oslo time",
-        "Once on Fri 2 Oct, 15:00 · Oslo",
+        "Runs once on Fri 2\u00a0Oct at 15:00 Oslo time",
+        "Once on Fri 2\u00a0Oct, 15:00 · Oslo",
       ],
     ];
     for (const [rule, sentence, short] of cases) {
@@ -136,9 +136,9 @@ describe("describeCadence", () => {
 describe("nextRuns", () => {
   test("every weekday skips the weekend", () => {
     expect(runLabels({ frequency: "weekdays", time: "08:00" })).toEqual([
-      "Mon 28 Sep, 08:00",
-      "Tue 29 Sep, 08:00",
-      "Wed 30 Sep, 08:00",
+      "Mon 28\u00a0Sep, 08:00",
+      "Tue 29\u00a0Sep, 08:00",
+      "Wed 30\u00a0Sep, 08:00",
     ]);
   });
 
@@ -160,26 +160,26 @@ describe("nextRuns", () => {
 
   test("weekly on chosen days", () => {
     expect(runLabels({ frequency: "weekly", days: ["thu", "mon"], time: "09:30" }, 4)).toEqual([
-      "Mon 28 Sep, 09:30",
-      "Thu 1 Oct, 09:30",
-      "Mon 5 Oct, 09:30",
-      "Thu 8 Oct, 09:30",
+      "Mon 28\u00a0Sep, 09:30",
+      "Thu 1\u00a0Oct, 09:30",
+      "Mon 5\u00a0Oct, 09:30",
+      "Thu 8\u00a0Oct, 09:30",
     ]);
   });
 
   test("monthly is a true calendar day, not 30 days", () => {
     expect(runLabels({ frequency: "monthly", dayOfMonth: 1, time: "09:00" })).toEqual([
-      "Thu 1 Oct, 09:00",
-      "Sun 1 Nov, 09:00",
-      "Tue 1 Dec, 09:00",
+      "Thu 1\u00a0Oct, 09:00",
+      "Sun 1\u00a0Nov, 09:00",
+      "Tue 1\u00a0Dec, 09:00",
     ]);
   });
 
   test("monthly on day 31 skips shorter months and crosses the year", () => {
     expect(runLabels({ frequency: "monthly", dayOfMonth: 31, time: "09:00" })).toEqual([
-      "Sat 31 Oct, 09:00",
-      "Thu 31 Dec, 09:00",
-      "Sun 31 Jan 2027, 09:00",
+      "Sat 31\u00a0Oct, 09:00",
+      "Thu 31\u00a0Dec, 09:00",
+      "Sun 31\u00a0Jan 2027, 09:00",
     ]);
   });
 
@@ -206,8 +206,8 @@ describe("nextRuns", () => {
   test("day intervals start at the chosen time and honour a stored anchor", () => {
     expect(runLabels({ frequency: "interval", every: 2, unit: "days", time: "08:00" })).toEqual([
       "Tomorrow, 08:00",
-      "Tue 29 Sep, 08:00",
-      "Thu 1 Oct, 08:00",
+      "Tue 29\u00a0Sep, 08:00",
+      "Thu 1\u00a0Oct, 08:00",
     ]);
     expect(
       runLabels({
@@ -216,12 +216,12 @@ describe("nextRuns", () => {
         unit: "days",
         startAt: "2026-09-20T06:00:00Z",
       }),
-    ).toEqual(["Tue 29 Sep, 08:00", "Fri 2 Oct, 08:00", "Mon 5 Oct, 08:00"]);
+    ).toEqual(["Tue 29\u00a0Sep, 08:00", "Fri 2\u00a0Oct, 08:00", "Mon 5\u00a0Oct, 08:00"]);
   });
 
   test("one time runs once, and not at all once it has passed", () => {
     expect(runLabels({ frequency: "once", date: "2026-10-02", time: "15:00" })).toEqual([
-      "Fri 2 Oct, 15:00",
+      "Fri 2\u00a0Oct, 15:00",
     ]);
     expect(runLabels({ frequency: "once", date: "2026-09-25", time: "08:00" })).toEqual([]);
   });
@@ -230,7 +230,7 @@ describe("nextRuns", () => {
     const tokyo = { timeZone: "Asia/Tokyo", now: NOW };
     // 13:48 in Oslo is 20:48 in Tokyo, so 08:00 Tokyo is Monday morning there.
     expect(runLabels({ frequency: "weekdays", time: "08:00" }, 1, tokyo)).toEqual([
-      "Mon 28 Sep, 08:00",
+      "Mon 28\u00a0Sep, 08:00",
     ]);
     expect(
       nextRuns({ frequency: "weekdays", time: "08:00" }, { ...tokyo, count: 1 })[0]?.toISOString(),
@@ -245,7 +245,9 @@ describe("nextRuns", () => {
 describe("describeNextRuns", () => {
   test("drops the repeated time and joins with then", () => {
     const runs = nextRuns({ frequency: "weekdays", time: "08:00" }, OSLO);
-    expect(describeNextRuns(runs, OSLO)).toBe("Mon 28 Sep, 08:00, then Tue 29 Sep and Wed 30 Sep");
+    expect(describeNextRuns(runs, OSLO)).toBe(
+      "Mon 28\u00a0Sep, 08:00, then Tue 29\u00a0Sep and Wed 30\u00a0Sep",
+    );
   });
 
   test("runs on the same day show only their time", () => {
@@ -255,7 +257,7 @@ describe("describeNextRuns", () => {
 
   test("a single run is just its time", () => {
     const runs = nextRuns({ frequency: "once", date: "2026-10-02", time: "15:00" }, OSLO);
-    expect(describeNextRuns(runs, OSLO)).toBe("Fri 2 Oct, 15:00");
+    expect(describeNextRuns(runs, OSLO)).toBe("Fri 2\u00a0Oct, 15:00");
   });
 
   test("dates and joins in the host's words", () => {
@@ -299,7 +301,7 @@ describe("validateCadence", () => {
   test("a one-time run in the past names the time that passed", () => {
     expect(
       validateCadence({ frequency: "once", date: "2026-09-25", time: "08:00" }, OSLO)?.message,
-    ).toBe("Fri 25 Sep, 08:00 has already passed. Pick a later time.");
+    ).toBe("Fri 25\u00a0Sep, 08:00 has already passed. Pick a later time.");
     expect(
       validateCadence({ frequency: "once", date: "2026-09-26", time: "09:00" }, OSLO)?.message,
     ).toBe("Today, 09:00 has already passed. Pick a later time.");

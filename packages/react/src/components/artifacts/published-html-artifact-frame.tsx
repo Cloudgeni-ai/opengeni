@@ -11,6 +11,7 @@ import {
 import type { OpenGeniSiteSignInResult, OpenGeniSiteViewer } from "@opengeni/sdk/site";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { resolveSiteClientScript } from "@opengeni/sdk/site-document";
+import { resolveSiteUiStylesheet } from "@opengeni/sdk/site-ui";
 import { HTML_FRAME_HOST_SANDBOX } from "@opengeni/contracts/html-frame-host";
 import { useContentHosting } from "../../lib/content-hosting";
 import { htmlFrameHostSrc, useHtmlFrameHost } from "./html-frame-host";
@@ -26,6 +27,13 @@ export {
 
 export const PUBLISHED_HTML_ARTIFACT_IFRAME_SANDBOX = HTML_FRAME_HOST_SANDBOX;
 
+/**
+ * After the frame host's page loads, how long its `ready` may take before the
+ * frame counts as failed (the host unreachable, blocked or not framable).
+ * `ready` is posted while that page parses, so this is only message latency.
+ */
+export const HTML_FRAME_HOST_READY_GRACE_MS = 2000;
+
 export type PublishedHtmlArtifactFrameProps = {
   html: string;
   /**
@@ -36,6 +44,17 @@ export type PublishedHtmlArtifactFrameProps = {
   autoHeight?: boolean;
   /** Upper bound for `autoHeight`, in CSS pixels. */
   maxAutoHeight?: number;
+  /**
+   * The document can show its content: its first height report (inline
+   * previews post one once their stylesheets have loaded) or, failing that,
+   * its load. Called at most once per frame.
+   */
+  onPainted?: () => void;
+  /**
+   * The HTML could not be delivered: the frame host's page loaded but never
+   * announced itself. Reloading the frame tries again.
+   */
+  onFailed?: () => void;
   theme?: "light" | "dark";
   title: string;
   className?: string;
@@ -69,8 +88,11 @@ export type PublishedHtmlArtifactFrameProps = {
 export type PublishedHtmlArtifactToolBridge = SiteBridgeToolHandlers;
 
 export function publishedHtmlArtifactDocument(html: string, toolBridgeEnabled: boolean): string {
-  if (!toolBridgeEnabled) return html;
-  return injectSiteBridgeBootstrap(resolveSiteClientScript(html));
+  // The opt-in Opengeni look (`/__opengeni/ui.css`) is inlined, so it is there
+  // on the first paint.
+  const styled = resolveSiteUiStylesheet(html);
+  if (!toolBridgeEnabled) return styled;
+  return injectSiteBridgeBootstrap(resolveSiteClientScript(styled));
 }
 
 const SITE_ROOT: OpenGeniSiteLocationValue = { path: "/", search: "", hash: "" };
@@ -95,12 +117,29 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   const themeRef = useRef(props.theme);
   themeRef.current = props.theme;
   const [reportedHeight, setHeight] = useState<number>();
+  const onPaintedRef = useRef(props.onPainted);
+  onPaintedRef.current = props.onPainted;
+  const onFailedRef = useRef(props.onFailed);
+  onFailedRef.current = props.onFailed;
+  const paintedRef = useRef(false);
+  // Once per document: new HTML is a new page that has not painted yet.
+  const paintedHtmlRef = useRef(props.html);
+  if (paintedHtmlRef.current !== props.html) {
+    paintedHtmlRef.current = props.html;
+    paintedRef.current = false;
+  }
+  const painted = useRef(() => {
+    if (paintedRef.current) return;
+    paintedRef.current = true;
+    onPaintedRef.current?.();
+  }).current;
+  const listensForHeight = props.autoHeight === true || props.onPainted !== undefined;
   const height =
     reportedHeight === undefined
       ? undefined
       : Math.min(props.maxAutoHeight ?? 1200, Math.max(80, Math.ceil(reportedHeight)));
   useEffect(() => {
-    if (!props.autoHeight) return;
+    if (!listensForHeight) return;
     const receive = (event: MessageEvent) => {
       if (
         event.source !== frameRef.current?.contentWindow ||
@@ -108,11 +147,13 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
       )
         return;
       const value = event.data.height;
-      if (typeof value === "number" && Number.isFinite(value)) setHeight(value);
+      if (typeof value !== "number" || !Number.isFinite(value)) return;
+      setHeight(value);
+      painted();
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [props.autoHeight]);
+  }, [listensForHeight, painted]);
   useEffect(() => {
     frameRef.current?.contentWindow?.postMessage(
       { type: "opengeni.preview.theme", theme: props.theme },
@@ -136,6 +177,7 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
       { type: "opengeni.preview.theme", theme: themeRef.current },
       "*",
     );
+    painted();
     frameLoadPendingRef.current = true;
     onFrameLoadRef.current();
   };
@@ -146,6 +188,16 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
     mode: "interactive",
     onLoaded: documentLoaded,
   });
+  // The frame host's page loaded without announcing itself: it is an error
+  // page (unreachable, blocked, refused framing), and the HTML never arrives.
+  const readyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      clearTimeout(readyTimerRef.current);
+      readyTimerRef.current = undefined;
+    },
+    [documentHtml],
+  );
   useEffect(() => {
     bridgeRef.current = props.toolBridge;
   }, [props.toolBridge]);
@@ -196,7 +248,13 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
       host.close();
     };
   }, [props.html, toolBridgeEnabled, locationHandlers]);
-  const style = { ...props.style, ...(props.autoHeight && height ? { height } : {}) };
+  // The frame's color-scheme is the app's `prefers-color-scheme`, so an app
+  // follows Opengeni's light or dark theme, and switches without reloading.
+  const style: CSSProperties = {
+    ...(props.theme ? { colorScheme: props.theme } : {}),
+    ...props.style,
+    ...(props.autoHeight && height ? { height } : {}),
+  };
   if (frameHostSrc) {
     return (
       <iframe
@@ -210,7 +268,15 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
         onLoad={() => {
           // Loads before the HTML's own document are the frame host's; a
           // later one is the HTML navigating, as with srcdoc.
-          if (frameHost.onFrameLoad()) documentLoaded();
+          if (frameHost.onFrameLoad()) {
+            documentLoaded();
+          } else if (frameHost.phaseRef.current === "loader" && onFailedRef.current) {
+            clearTimeout(readyTimerRef.current);
+            readyTimerRef.current = setTimeout(() => {
+              readyTimerRef.current = undefined;
+              if (frameHost.phaseRef.current === "loader") onFailedRef.current?.();
+            }, HTML_FRAME_HOST_READY_GRACE_MS);
+          }
         }}
         className={props.className}
         style={style}

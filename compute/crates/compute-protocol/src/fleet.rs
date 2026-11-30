@@ -117,6 +117,13 @@ pub struct HostInfo {
     /// before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<Boot>,
+    /// Whether it keeps an idle sandbox's memory in a hand-off that asks it
+    /// to ([`crate::host::Request::HandOff`]'s `keep_memory`), so that the
+    /// sandbox wakes elsewhere with its programs. The leader shrinks a host
+    /// group by itself only while every live host of it says so. Missing
+    /// from what a host of an earlier release sends: false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_memory: bool,
 }
 
 impl HostInfo {
@@ -196,6 +203,13 @@ pub struct Capacity {
     pub cpu_millis: u64,
     /// Processor time a wake can still reserve, in millicores.
     pub cpu_free_millis: u64,
+    /// Processors the VMs of its sandboxes awake or waking have in all:
+    /// what could keep its processors busy, however little of their time
+    /// each is guaranteed. Placement steers new sandboxes away from hosts
+    /// whose processors many of them share. Missing from what a host of an
+    /// earlier release wrote, which then counts none.
+    #[serde(default)]
+    pub vcpus_awake: u64,
     /// Unbooked disk headroom after worst-case writes and reserve, in MiB.
     /// This is not filesystem free space. The wire name is retained for
     /// hosts and services of earlier releases.
@@ -622,6 +636,8 @@ mod tests {
             "disk_free_mib":1,"awake":0,"sandboxes":0}"#;
         let capacity: Capacity = serde_json::from_str(older).unwrap();
         assert_eq!(capacity.disk_available_mib, None);
+        // Nor how many processors its awake VMs have: none, for placement.
+        assert_eq!(capacity.vcpus_awake, 0);
         assert!(
             serde_json::to_value(&capacity)
                 .unwrap()

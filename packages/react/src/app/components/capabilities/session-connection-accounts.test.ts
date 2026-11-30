@@ -153,11 +153,14 @@ test("native refs expose matching accounts across scopes; host refs are not nati
     { ...account, id: "disconnected", status: "revoked" },
     { ...account, id: "no-authority", authorityId: undefined },
   ] as ConnectionMetadata[];
-  expect(
-    connectedAccountGroups(selectedNativeConnectorRefs([item]), accounts)[0]?.accounts.map(
-      (value) => value.id,
-    ),
-  ).toEqual(["connection", "other"]);
+  // An account that stopped working stays listed (to show it needs
+  // reconnecting) but is never one of the connector's default accounts.
+  const [group] = connectedAccountGroups(selectedNativeConnectorRefs([item]), accounts);
+  expect(group?.accounts.map((value) => value.id)).toEqual(["connection", "other", "disconnected"]);
+  expect(selectedConnectionAccounts([group!], {}).selections).toEqual([
+    { serverId: "example", connectionId: "connection" },
+    { serverId: "example", connectionId: "other" },
+  ]);
   const fixed = { ...item, connectionRef: { ...item.connectionRef!, connectionId: "other" } };
   expect(
     connectedAccountGroups(selectedNativeConnectorRefs([fixed]), accounts)[0]?.accounts.map(
@@ -176,6 +179,26 @@ test("native refs expose matching accounts across scopes; host refs are not nati
   expect(connectedAccountGroups(selectedNativeConnectorRefs([item, item]), accounts)).toHaveLength(
     1,
   );
+});
+
+test("a Nango account matches its native connector's ref", () => {
+  const gmail = {
+    ...item,
+    connectionRef: {
+      subjectScope: "subject",
+      providerDomain: "gmailmcp.googleapis.com",
+      kind: "oauth2",
+    },
+  } as CapabilityCatalogItem;
+  const accounts = [
+    { ...account, id: "nango", providerDomain: "nango:gmail", kind: "oauth2" },
+    { ...account, id: "calendar", providerDomain: "nango:google-calendar", kind: "oauth2" },
+  ] as ConnectionMetadata[];
+  expect(
+    connectedAccountGroups(selectedNativeConnectorRefs([gmail]), accounts)[0]?.accounts.map(
+      (value) => value.id,
+    ),
+  ).toEqual(["nango"]);
 });
 
 test("account-specific resource restrictions do not transfer to sibling accounts", () => {

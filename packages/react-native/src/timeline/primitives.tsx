@@ -1,4 +1,4 @@
-import { redactPayload, stringifyPayload } from "@opengeni/react/timeline-model";
+import { isStaticToolRow, redactPayload, stringifyPayload } from "@opengeni/react/timeline-model";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View, type TextStyle } from "react-native";
 import Animated, {
@@ -10,10 +10,20 @@ import Animated, {
   withRepeat,
   withTiming,
 } from "react-native-reanimated";
-import { Icon, type NativeIconName } from "./icon";
-import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
+import { Icon, useTextScale, type NativeIconName } from "./icon";
+import { withAlpha } from "./colors";
+import {
+  fontStyle,
+  useLabelLines,
+  useNativeTimelineTheme,
+  useTextLayoutKey,
+  type NativeTimelineTheme,
+} from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { ToolOutputPreview } from "@opengeni/react/session";
+import { useNativeToolRowsHere } from "./tool-rows";
+import { LabelText } from "./label-text";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /**
  * A reader opening or closing a disclosure owns the scroll position: the
@@ -49,26 +59,44 @@ export function iconToneColor(theme: NativeTimelineTheme, tone: IconTone): strin
 
 /** Web `pointer-coarse:min-h-11`: every disclosure row is a 44pt touch target. */
 export const ROW_MIN_HEIGHT = 44;
+/** A work row title's line height at the default text size (it grows with the text). */
+const TITLE_LINE_HEIGHT = 20;
 
 export function Chip({ chip }: { chip: DisclosureChip }) {
   const theme = useNativeTimelineTheme();
+  const scaled = useTextScale();
   const text: TextStyle = {
     ...fontStyle(theme, 400, "mono"),
     fontSize: theme.size.xs,
     lineHeight: theme.size.xs + 2,
     color: chip.tone === "bad" ? theme.colors["status-failed"] : theme.colors["fg-subtle"],
+    // Wraps within the row instead of running past its edge at large sizes.
+    flexShrink: 1,
   };
   if (chip.tone === "bad") {
+    // The dot grows with the text and sits on its first line, so at large
+    // sizes it neither shrinks to a stray point nor centres on a wrapped block.
     return (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: chip.text ? 6 : 0 }}>
-        <View
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: 3,
-            backgroundColor: theme.colors["status-failed"],
-          }}
-        />
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "flex-start",
+          gap: chip.text ? scaled(6) : 0,
+          flexShrink: 1,
+          minWidth: 0,
+        }}
+      >
+        <View style={{ height: scaled(theme.size.xs + 2), justifyContent: "center" }}>
+          <View
+            testID="chip-dot"
+            style={{
+              width: scaled(6),
+              height: scaled(6),
+              borderRadius: scaled(3),
+              backgroundColor: theme.colors["status-failed"],
+            }}
+          />
+        </View>
         {chip.text ? <Text style={text}>{chip.text}</Text> : null}
       </View>
     );
@@ -104,14 +132,26 @@ export function ShimmerText({
   style,
   active = true,
   numberOfLines,
+  wrap = true,
 }: {
   children: ReactNode;
   style?: TextStyle | TextStyle[];
   active?: boolean;
   numberOfLines?: number;
+  /**
+   * Wrap whole at accessibility text sizes (the default). Off for a line that
+   * lives in a one-line frame, such as the rolling activity ticker, which
+   * keeps its line count and truncates instead of being clipped.
+   */
+  wrap?: boolean;
 }) {
   const theme = useNativeTimelineTheme();
   const value = useSharedValue(0);
+  // A shimmering line is a title (Thinking, a work row): it wraps whole at
+  // accessibility text sizes like any label.
+  const labelLines = useLabelLines(numberOfLines);
+  const lines = wrap ? labelLines : numberOfLines;
+  const layoutKey = useTextLayoutKey();
   useEffect(() => {
     if (!active) return;
     value.value = withRepeat(
@@ -128,13 +168,21 @@ export function ShimmerText({
   }));
   if (!active) {
     return (
-      <Text style={style} numberOfLines={numberOfLines}>
+      <Text
+        key={layoutKey}
+        style={style}
+        numberOfLines={numberOfLines === undefined ? undefined : lines}
+      >
         {children}
       </Text>
     );
   }
   return (
-    <Animated.Text style={[style, animated]} numberOfLines={numberOfLines}>
+    <Animated.Text
+      key={layoutKey}
+      style={[style, animated]}
+      numberOfLines={numberOfLines === undefined ? undefined : lines}
+    >
       {children}
     </Animated.Text>
   );
@@ -190,15 +238,6 @@ export function ActivityDisclosure({
 }: ActivityDisclosureProps) {
   const theme = useNativeTimelineTheme();
   const t = useOpenGeniText();
-  const [open, setOpen] = useState(defaultOpen ?? false);
-  // A previewed output reads its exact output when the row opens (once: a
-  // failed read waits for Retry).
-  const loadOutput = outputPreview?.load;
-  const outputPending = outputPreview?.state === "preview";
-  useEffect(() => {
-    if (open && outputPending && !compact) loadOutput?.();
-  }, [open, outputPending, loadOutput, compact]);
-  const releaseFollow = useReleaseFollow();
   const iconTone = failed && iconToneProp === "muted" ? "failed" : iconToneProp;
   const chip =
     chipProp ??
@@ -207,20 +246,46 @@ export function ActivityDisclosure({
       : cancelled
         ? ({ tone: "interrupted", text: "interrupted" } as const)
         : undefined);
+  // The host may keep tool-call rows static (`toolRows="static"`); the shared
+  // rule still opens a row that can open and shows a failure, or opens on its
+  // result. A static row stays closed whatever seeded it open.
+  const staticRow = isStaticToolRow(useNativeToolRowsHere(), {
+    expandable,
+    failed,
+    iconTone,
+    chipTone: chip?.tone,
+    defaultOpen,
+  });
+  const [openState, setOpen] = useState(defaultOpen ?? false);
+  const open = openState && !staticRow;
+  // A previewed output reads its exact output when the row opens (once: a
+  // failed read waits for Retry).
+  const loadOutput = outputPreview?.load;
+  const outputPending = outputPreview?.state === "preview";
+  useEffect(() => {
+    if (open && outputPending && !compact) loadOutput?.();
+  }, [open, outputPending, loadOutput, compact]);
+  const releaseFollow = useReleaseFollow();
   const tint = iconToneColor(theme, iconTone);
+  const scaled = useTextScale();
+  const wrapping = useTextLayoutKey() === "accessibility";
   const iconNode =
-    typeof icon === "string" ? <Icon name={icon as NativeIconName} size={14} color={tint} /> : icon;
+    typeof icon === "string" ? (
+      <Icon name={icon as NativeIconName} size={14} scaleWithText color={tint} />
+    ) : (
+      icon
+    );
   const titleStyle: TextStyle = titleMono
     ? {
         ...fontStyle(theme, 400, "mono"),
         fontSize: theme.size.sm,
-        lineHeight: 20,
+        lineHeight: TITLE_LINE_HEIGHT,
         color: theme.colors["fg-muted"],
       }
     : {
         ...fontStyle(theme, 500),
         fontSize: theme.size.base,
-        lineHeight: 20,
+        lineHeight: TITLE_LINE_HEIGHT,
         color: theme.colors["fg-muted"],
       };
   const previewStyle: TextStyle = {
@@ -265,7 +330,7 @@ export function ActivityDisclosure({
         {iconNode}
         <View style={{ flexShrink: 0, maxWidth: preview == null ? "100%" : "75%" }}>
           {typeof title === "string" ? (
-            <ShimmerText style={reelTitle} active={Boolean(running)} numberOfLines={1}>
+            <ShimmerText style={reelTitle} active={Boolean(running)} numberOfLines={1} wrap={false}>
               {title}
             </ShimmerText>
           ) : (
@@ -287,12 +352,27 @@ export function ActivityDisclosure({
     );
   }
 
-  const hasBody = expandable && children != null;
+  const hasBody = expandable && !staticRow && children != null;
+  // At accessibility sizes the title wraps; the chevron and icon then sit on
+  // its first line (each in a box one title line tall) instead of centring on
+  // the whole block, which put them beside the second line.
+  const align = wrapping ? "flex-start" : "center";
+  const firstLine = { height: scaled(TITLE_LINE_HEIGHT), justifyContent: "center" } as const;
+  const trailing =
+    media != null && !open ? (
+      <View testID="activity-row-media" style={wrapping ? null : { paddingLeft: 8, flexShrink: 0 }}>
+        {media}
+      </View>
+    ) : chip && !open ? (
+      <View testID="activity-row-chip" style={wrapping ? null : { paddingLeft: 8 }}>
+        <Chip chip={chip} />
+      </View>
+    ) : null;
   const row = (
     <View
       style={{
         flexDirection: "row",
-        alignItems: "center",
+        alignItems: align,
         gap: 8,
         minHeight: ROW_MIN_HEIGHT,
         paddingHorizontal: 6,
@@ -301,26 +381,40 @@ export function ActivityDisclosure({
       }}
     >
       {hasBody ? (
-        <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-          <Icon name="chevron-right" size={14} color={theme.colors["fg-subtle"]} />
+        <View
+          testID="activity-row-chevron"
+          style={[firstLine, { transform: [{ rotate: open ? "90deg" : "0deg" }] }]}
+        >
+          <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
         </View>
       ) : (
-        <View style={{ width: 14 }} />
+        <View style={[firstLine, { width: scaled(14) }]} />
       )}
-      {iconNode}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-        <View style={{ flexShrink: 1, minWidth: 0 }}>{titleNode}</View>
-        {previewNode && !open && media == null ? (
-          <View style={{ flex: 1, minWidth: 0 }}>{previewNode}</View>
-        ) : null}
+      <View testID="activity-row-icon" style={firstLine}>
+        {iconNode}
       </View>
-      {media != null && !open ? (
-        <View style={{ paddingLeft: 8, flexShrink: 0 }}>{media}</View>
-      ) : chip && !open ? (
-        <View style={{ paddingLeft: 8 }}>
-          <Chip chip={chip} />
+      {/* At accessibility sizes the title takes the whole column: the preview
+          and the chip or media stack under it instead of taking width beside
+          it, which left the title one letter per line next to a wide chip. */}
+      <View
+        testID="activity-row-title-column"
+        style={
+          wrapping
+            ? { flexDirection: "column", alignItems: "flex-start", gap: 4, flex: 1, minWidth: 0 }
+            : { flexDirection: "row", alignItems: align, gap: 8, flex: 1, minWidth: 0 }
+        }
+      >
+        <View style={wrapping ? { maxWidth: "100%" } : { flexShrink: 1, minWidth: 0 }}>
+          {titleNode}
         </View>
-      ) : null}
+        {previewNode && !open && media == null ? (
+          <View style={wrapping ? { maxWidth: "100%" } : { flex: 1, minWidth: 0 }}>
+            {previewNode}
+          </View>
+        ) : null}
+        {wrapping ? trailing : null}
+      </View>
+      {wrapping ? null : trailing}
     </View>
   );
   if (!hasBody) return row;
@@ -357,7 +451,11 @@ export function ActivityDisclosure({
                     : t("timeline.shared.outputPreviewOnly")}
                 </BodyNote>
                 {loadOutput ? (
-                  <Pressable accessibilityRole="button" onPress={loadOutput} hitSlop={8}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={loadOutput}
+                    hitSlop={TEXT_CONTROL_SLOP}
+                  >
                     <Text
                       style={{
                         ...fontStyle(theme, 500),
@@ -388,8 +486,7 @@ export function RunningPreview({ text, compact }: { text: string; compact?: bool
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
       {compact ? null : <PulseDot color={theme.colors["status-running"]} />}
-      <Text
-        numberOfLines={1}
+      <LabelText
         style={{
           ...fontStyle(theme),
           fontSize: compact ? 13 : theme.size.sm,
@@ -399,7 +496,7 @@ export function RunningPreview({ text, compact }: { text: string; compact?: bool
         }}
       >
         {text}
-      </Text>
+      </LabelText>
     </View>
   );
 }
@@ -490,7 +587,11 @@ export function TermBlock({
         </ScrollView>
       )}
       {big && !full ? (
-        <Pressable onPress={() => setFull(true)} accessibilityRole="button">
+        <Pressable
+          hitSlop={TEXT_CONTROL_SLOP}
+          onPress={() => setFull(true)}
+          accessibilityRole="button"
+        >
           <Text
             style={{
               ...fontStyle(theme),
@@ -607,14 +708,7 @@ export function blendOver(base: string, color: string, alpha: number): string {
   return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
 }
 
-export function withAlpha(color: string, alpha: number): string {
-  const rgb = color.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
-  if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`;
-  const hex = color.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i);
-  if (hex)
-    return `rgba(${parseInt(hex[1]!, 16)}, ${parseInt(hex[2]!, 16)}, ${parseInt(hex[3]!, 16)}, ${alpha})`;
-  return color;
-}
+export { withAlpha };
 
 /** The current time, refreshed once a second while `active`. */
 export function useLiveNow(active: boolean): number {
