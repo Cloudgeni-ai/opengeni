@@ -61758,7 +61758,14 @@ export type LeaseHolderHeartbeatStatus =
       leaseExtended: false;
       fence: "unsupported_kind" | "lease_missing" | "holder_gone";
     }
-  | { holderAlive: true; leaseExtended: true; fence: null }
+  | {
+      holderAlive: true;
+      leaseExtended: true;
+      fence: null;
+      /** The renewed lease as the extending write left it, so a caller that
+       * renews provider time needs no second read. */
+      renewed?: LeaseHolderHeartbeatRenewal;
+    }
   | {
       holderAlive: true;
       leaseExtended: false;
@@ -61773,21 +61780,31 @@ export type LeaseHolderHeartbeatStatus =
         | "viewer_allowance_exhausted";
     };
 
+/** The lease fields a renewed heartbeat reports back (see `renewed`). */
+export type LeaseHolderHeartbeatRenewal = {
+  liveness: SandboxLeaseLiveness;
+  leaseEpoch: number;
+  instanceId: string | null;
+  backend: string;
+};
+
+type LeaseHolderHeartbeatInput = {
+  accountId: string;
+  workspaceId: string;
+  sandboxGroupId: string;
+  kind: LeaseHolderKind;
+  holderId: string;
+  leaseTtlMs: number;
+  expectedEpoch: number;
+  billingMode?: "usage_only" | "shadow" | "credits";
+  /** Viewer holders only: how long ago the viewer last saw real user
+   * interaction (see normalizeViewerInteractionAgeMs). */
+  interactionAgeMs?: number | null | undefined;
+};
+
 export async function heartbeatLeaseHolderStatus(
   db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sandboxGroupId: string;
-    kind: LeaseHolderKind;
-    holderId: string;
-    leaseTtlMs: number;
-    expectedEpoch: number;
-    billingMode?: "usage_only" | "shadow" | "credits";
-    /** Viewer holders only: how long ago the viewer last saw real user
-     * interaction (see normalizeViewerInteractionAgeMs). */
-    interactionAgeMs?: number | null | undefined;
-  },
+  input: LeaseHolderHeartbeatInput,
 ): Promise<LeaseHolderHeartbeatStatus> {
   if (input.kind === "process") {
     return {
@@ -61796,25 +61813,65 @@ export async function heartbeatLeaseHolderStatus(
       fence: "unsupported_kind",
     };
   }
+  // The RLS scope is already one transaction; the heartbeat runs in it directly.
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      await scopedDb.transaction(async (txRaw): Promise<LeaseHolderHeartbeatStatus> => {
-        const tx = txRaw as unknown as Database;
-        // Canonical lock order is lease -> holder. The global reaper uses the
-        // same order, so a heartbeat reviving a stale holder can never deadlock
-        // against stale-holder deletion.
-        const leases = await tx.execute<{
-          id: string;
-          account_id: string;
-          workspace_id: string;
-          resume_state: Record<string, unknown> | null;
-          lease_epoch: number | string;
-          liveness: SandboxLeaseLiveness;
-          rotation_requested_at: Date | string | null;
-          turn_holders: number | string;
-        }>(sql`
+    async (scopedDb) => await heartbeatLeaseHolderInScope(scopedDb, input),
+  );
+}
+
+/**
+ * The viewer heartbeat for a session's viewer holder in ONE transaction: it
+ * resolves the session's sandbox group under the same workspace RLS scope and
+ * runs exactly the {@link heartbeatLeaseHolderStatus} heartbeat on it. Null
+ * when the session is not visible in the workspace (the caller's 404).
+ */
+export async function heartbeatSessionViewerHolderStatus(
+  db: Database,
+  input: Omit<LeaseHolderHeartbeatInput, "sandboxGroupId" | "kind"> & { sessionId: string },
+): Promise<{ sandboxGroupId: string; status: LeaseHolderHeartbeatStatus } | null> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const sessions = await scopedDb.execute<{ sandbox_group_id: string }>(sql`
+        select sandbox_group_id from sessions
+        where workspace_id = ${input.workspaceId} and id = ${input.sessionId}
+        limit 1
+      `);
+      const sandboxGroupId = sessions[0]?.sandbox_group_id;
+      if (!sandboxGroupId) return null;
+      const { sessionId: _sessionId, ...heartbeat } = input;
+      return {
+        sandboxGroupId,
+        status: await heartbeatLeaseHolderInScope(scopedDb, {
+          ...heartbeat,
+          sandboxGroupId,
+          kind: "viewer",
+        }),
+      };
+    },
+  );
+}
+
+async function heartbeatLeaseHolderInScope(
+  tx: Database,
+  input: LeaseHolderHeartbeatInput,
+): Promise<LeaseHolderHeartbeatStatus> {
+  // Canonical lock order is lease -> holder. The global reaper uses the
+  // same order, so a heartbeat reviving a stale holder can never deadlock
+  // against stale-holder deletion.
+  const leases = await tx.execute<{
+    id: string;
+    account_id: string;
+    workspace_id: string;
+    resume_state: Record<string, unknown> | null;
+    lease_epoch: number | string;
+    liveness: SandboxLeaseLiveness;
+    rotation_requested_at: Date | string | null;
+    turn_holders: number | string;
+  }>(sql`
           select id, account_id, workspace_id, resume_state, lease_epoch, liveness, rotation_requested_at,
             turn_holders
           from sandbox_leases
@@ -61822,92 +61879,98 @@ export async function heartbeatLeaseHolderStatus(
             and sandbox_group_id = ${input.sandboxGroupId}
           for update
         `);
-        const lease = leases[0];
-        if (!lease)
-          return {
-            holderAlive: false,
-            leaseExtended: false,
-            fence: "lease_missing",
-          };
+  const lease = leases[0];
+  if (!lease)
+    return {
+      holderAlive: false,
+      leaseExtended: false,
+      fence: "lease_missing",
+    };
 
-        // Holder liveness and lease authority are separate signals. Even after
-        // rotation fences lease extension, the still-running owner can spend
-        // minutes checkpointing before it aborts. Keep its holder alive so the
-        // dead-worker reaper cannot race that checkpoint and terminate the box.
-        // The guarded lease UPDATE below still returns no row, which tells the
-        // owner to complete orderly rotation and release its holder.
-        const holderAlive = await touchLiveLeaseHolder(tx, {
-          workspaceId: input.workspaceId,
-          sandboxGroupId: input.sandboxGroupId,
-          kind: input.kind,
-          holderId: input.holderId,
-          interactionAgeMs: input.interactionAgeMs,
-        });
-        if (!holderAlive) {
-          // reaped or no longer the exact active attempt
-          return {
-            holderAlive: false,
-            leaseExtended: false,
-            fence: "holder_gone",
-          };
-        }
-        const snapshot = warmBillingSnapshot(lease);
-        if (lease.resume_state?.opengeniWarmBilling && !snapshot) {
-          throw new Error("sandbox warm billing snapshot is invalid");
-        }
-        // An exhausted balance must not mask an older epoch or a drain/rotation
-        // that requires the client to detach and negotiate a new viewer.
-        if (Number(lease.lease_epoch) !== input.expectedEpoch)
-          return { holderAlive: true, leaseExtended: false, fence: "epoch" };
-        if (lease.liveness !== "warm" && lease.liveness !== "warming")
-          return { holderAlive: true, leaseExtended: false, fence: "liveness" };
-        if (lease.rotation_requested_at !== null)
-          return { holderAlive: true, leaseExtended: false, fence: "rotation_requested" };
-        // The warm-cap gate refuses new viewers, but a viewer that attached
-        // before the cap closed would otherwise keep a task-less box warm for
-        // as long as it heartbeats. End that viewer-only hold here. A box a
-        // turn holds keeps running, exactly like the reaper's force drain.
-        if (input.kind === "viewer" && Number(lease.turn_holders) === 0) {
-          const gates = await tx.execute<{
-            sandbox_viewer_force_drain_reason: SandboxViewerForceDrainReason | null;
-          }>(sql`
+  // Holder liveness and lease authority are separate signals. Even after
+  // rotation fences lease extension, the still-running owner can spend
+  // minutes checkpointing before it aborts. Keep its holder alive so the
+  // dead-worker reaper cannot race that checkpoint and terminate the box.
+  // The guarded lease UPDATE below still returns no row, which tells the
+  // owner to complete orderly rotation and release its holder.
+  const holderAlive = await touchLiveLeaseHolder(tx, {
+    workspaceId: input.workspaceId,
+    sandboxGroupId: input.sandboxGroupId,
+    kind: input.kind,
+    holderId: input.holderId,
+    interactionAgeMs: input.interactionAgeMs,
+  });
+  if (!holderAlive) {
+    // reaped or no longer the exact active attempt
+    return {
+      holderAlive: false,
+      leaseExtended: false,
+      fence: "holder_gone",
+    };
+  }
+  const snapshot = warmBillingSnapshot(lease);
+  if (lease.resume_state?.opengeniWarmBilling && !snapshot) {
+    throw new Error("sandbox warm billing snapshot is invalid");
+  }
+  // An exhausted balance must not mask an older epoch or a drain/rotation
+  // that requires the client to detach and negotiate a new viewer.
+  if (Number(lease.lease_epoch) !== input.expectedEpoch)
+    return { holderAlive: true, leaseExtended: false, fence: "epoch" };
+  if (lease.liveness !== "warm" && lease.liveness !== "warming")
+    return { holderAlive: true, leaseExtended: false, fence: "liveness" };
+  if (lease.rotation_requested_at !== null)
+    return { holderAlive: true, leaseExtended: false, fence: "rotation_requested" };
+  // The warm-cap gate refuses new viewers, but a viewer that attached
+  // before the cap closed would otherwise keep a task-less box warm for
+  // as long as it heartbeats. End that viewer-only hold here. A box a
+  // turn holds keeps running, exactly like the reaper's force drain.
+  if (input.kind === "viewer" && Number(lease.turn_holders) === 0) {
+    const gates = await tx.execute<{
+      sandbox_viewer_force_drain_reason: SandboxViewerForceDrainReason | null;
+    }>(sql`
             select sandbox_viewer_force_drain_reason from workspaces
             where id = ${input.workspaceId}
           `);
-          if (gates[0]?.sandbox_viewer_force_drain_reason === "warm_cap") {
-            return {
-              holderAlive: true,
-              leaseExtended: false,
-              fence: "viewer_allowance_exhausted",
-            };
-          }
-        }
-        if (
-          (input.billingMode ?? snapshot?.mode) === "credits" &&
-          snapshot?.mode === "credits" &&
-          snapshot.rateMicrosPerSecond > 0 &&
-          (
-            await getSpendableCreditBalance(
-              tx,
-              input.accountId,
-              undefined,
-              undefined,
-              undefined,
-              await attributionBillingOrigin(tx, {
-                accountId: input.accountId,
-                workspaceId: input.workspaceId,
-                attribution: snapshot.attribution,
-              }),
-            )
-          ).balanceMicros <= 0
-        ) {
-          // Touching the holder above is essential: the running writer remains
-          // protected while it winds down. The provider/lease TTL is not renewed.
-          return { holderAlive: true, leaseExtended: false, fence: "funding" };
-        }
-        // Recheck the same fence in the write even though its row lock is held,
-        // keeping the mutation independently auditable and future-proof.
-        const leaseRows = await tx.execute<{ id: string }>(sql`
+    if (gates[0]?.sandbox_viewer_force_drain_reason === "warm_cap") {
+      return {
+        holderAlive: true,
+        leaseExtended: false,
+        fence: "viewer_allowance_exhausted",
+      };
+    }
+  }
+  if (
+    (input.billingMode ?? snapshot?.mode) === "credits" &&
+    snapshot?.mode === "credits" &&
+    snapshot.rateMicrosPerSecond > 0 &&
+    (
+      await getSpendableCreditBalance(
+        tx,
+        input.accountId,
+        undefined,
+        undefined,
+        undefined,
+        await attributionBillingOrigin(tx, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          attribution: snapshot.attribution,
+        }),
+      )
+    ).balanceMicros <= 0
+  ) {
+    // Touching the holder above is essential: the running writer remains
+    // protected while it winds down. The provider/lease TTL is not renewed.
+    return { holderAlive: true, leaseExtended: false, fence: "funding" };
+  }
+  // Recheck the same fence in the write even though its row lock is held,
+  // keeping the mutation independently auditable and future-proof.
+  const leaseRows = await tx.execute<{
+    id: string;
+    liveness: SandboxLeaseLiveness;
+    lease_epoch: number | string;
+    instance_id: string | null;
+    backend: string;
+  }>(sql`
         update sandbox_leases set
           expires_at = now() + (${String(input.leaseTtlMs)} || ' milliseconds')::interval,
           updated_at = now()
@@ -61915,26 +61978,36 @@ export async function heartbeatLeaseHolderStatus(
           and lease_epoch = ${input.expectedEpoch}
           and liveness in ('warm','warming')
           and rotation_requested_at is null
-        returning id
+        returning id, liveness, lease_epoch, instance_id, backend
       `);
-        if (leaseRows.length > 0) return { holderAlive: true, leaseExtended: true, fence: null };
-        if (Number(lease.lease_epoch) !== input.expectedEpoch) {
-          return { holderAlive: true, leaseExtended: false, fence: "epoch" };
-        }
-        if (lease.liveness !== "warm" && lease.liveness !== "warming") {
-          return {
-            holderAlive: true,
-            leaseExtended: false,
-            fence: "liveness",
-          };
-        }
-        return {
-          holderAlive: true,
-          leaseExtended: false,
-          fence: "rotation_requested",
-        };
-      }),
-  );
+  const renewed = leaseRows[0];
+  if (renewed)
+    return {
+      holderAlive: true,
+      leaseExtended: true,
+      fence: null,
+      renewed: {
+        liveness: renewed.liveness,
+        leaseEpoch: Number(renewed.lease_epoch),
+        instanceId: renewed.instance_id,
+        backend: renewed.backend,
+      },
+    };
+  if (Number(lease.lease_epoch) !== input.expectedEpoch) {
+    return { holderAlive: true, leaseExtended: false, fence: "epoch" };
+  }
+  if (lease.liveness !== "warm" && lease.liveness !== "warming") {
+    return {
+      holderAlive: true,
+      leaseExtended: false,
+      fence: "liveness",
+    };
+  }
+  return {
+    holderAlive: true,
+    leaseExtended: false,
+    fence: "rotation_requested",
+  };
 }
 
 export async function heartbeatLeaseHolder(
@@ -71894,7 +71967,8 @@ export async function readSandboxReducedSave(
 
 /**
  * Waits while a sandbox group's lease is warming, the spawner that won
- * cold->warming still bringing its box up, reading it every `pollMs`. Returns
+ * cold->warming still bringing its box up, reading it first after `pollMs` and
+ * then backing off (see {@link leaseWarmingPollDelayMs}) up to `maxPollMs`. Returns
  * the first read that is no longer warming (warm once the spawner commits,
  * cold or draining if its attempt ended, null if the lease is gone), or the
  * last read, still warming, once `timeoutMs` has passed. An abort of `signal`
@@ -71904,20 +71978,43 @@ export async function waitWhileLeaseWarming(
   db: Database,
   workspaceId: string,
   sandboxGroupId: string,
-  options: { timeoutMs: number; pollMs: number; signal?: AbortSignal | undefined },
+  options: {
+    timeoutMs: number;
+    pollMs: number;
+    /** The longest gap between reads; defaults to `pollMs` (no backoff). */
+    maxPollMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  },
 ): Promise<LeaseSnapshot | null> {
   const deadline = Date.now() + options.timeoutMs;
   let lease: LeaseSnapshot | null = null;
+  let reads = 0;
   do {
     await waitForSandboxTransition(
-      Math.max(0, Math.min(options.pollMs, deadline - Date.now())),
+      Math.max(
+        0,
+        Math.min(
+          leaseWarmingPollDelayMs(reads, options.pollMs, options.maxPollMs ?? options.pollMs),
+          deadline - Date.now(),
+        ),
+      ),
       options.signal,
       "sandbox warming wait cancelled",
     );
+    reads += 1;
     lease = await readLease(db, workspaceId, sandboxGroupId);
     if (lease?.liveness !== "warming") return lease;
   } while (Date.now() < deadline);
   return lease;
+}
+
+/**
+ * The wait before warming-lease read number `reads` (0-based): `pollMs`,
+ * doubling per read up to `maxPollMs`. A box that starts quickly is seen
+ * quickly; a long start does not read the lease several times a second.
+ */
+export function leaseWarmingPollDelayMs(reads: number, pollMs: number, maxPollMs: number): number {
+  return Math.min(Math.max(pollMs, maxPollMs), pollMs * 2 ** Math.min(reads, 20));
 }
 
 // P4.2 — record the (re-)resolved desktop data-plane URL on an ALREADY-WARM

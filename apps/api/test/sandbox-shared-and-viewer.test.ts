@@ -38,9 +38,11 @@ import {
   attachViewer,
   detachViewer,
   ensureSessionGroupReady,
+  heartbeatSessionViewer,
   heartbeatViewer,
 } from "../src/sandbox/viewer";
 import { withChannelA } from "../src/sandbox/channel-a";
+import { apiErrorRetryAfterSeconds } from "../src/http/api-error";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -1297,11 +1299,139 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     expect(blocked).toBeInstanceOf(HTTPException);
     expect((blocked as HTTPException).status).toBe(429);
     expect((blocked as Error).message).toContain("no task");
-    // Clients branch on the machine-readable refusal, not the message.
+    // Clients branch on the machine-readable refusal, not the message. A slot
+    // can free, so the refusal names when to retry (sent as Retry-After).
     expect((blocked as { details?: unknown }).details).toEqual({
       viewerRefusal: "computer_limit",
+      retryAfterSeconds: 60,
     });
+    expect(apiErrorRetryAfterSeconds(blocked)).toBe(60);
     expect((await readLease(db, workspaceId, second.sandboxGroupId))?.viewerHolders).toBe(0);
+  }, 60_000);
+
+  test("a live viewer heartbeat is one transaction with the same answers", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const services = { db, settings: localDeploymentSettings };
+    const attached = await attachViewer(services, { accountId, workspaceId, session: session! });
+    const beat = { accountId, workspaceId, sessionId, viewerId: attached.viewerId };
+    const transactions = spyOn(db, "transaction");
+    try {
+      // The route's heartbeat: session lookup, holder touch and lease renewal
+      // share one transaction (before: session read, heartbeat, lease reread).
+      expect(
+        await heartbeatSessionViewer(services, { ...beat, expectedEpoch: attached.leaseEpoch }),
+      ).toBe(true);
+      expect(transactions).toHaveBeenCalledTimes(1);
+      transactions.mockClear();
+      // The group-addressed heartbeat no longer rereads the lease it renewed.
+      expect(
+        await heartbeatViewer(services, {
+          accountId,
+          workspaceId,
+          sandboxGroupId,
+          viewerId: attached.viewerId,
+          expectedEpoch: attached.leaseEpoch,
+        }),
+      ).toBe(true);
+      expect(transactions).toHaveBeenCalledTimes(1);
+    } finally {
+      transactions.mockRestore();
+    }
+    // The same answers: a stale epoch or an unknown viewer is not alive, and a
+    // session outside the workspace is the route's 404.
+    expect(
+      await heartbeatSessionViewer(services, { ...beat, expectedEpoch: attached.leaseEpoch + 1 }),
+    ).toBe(false);
+    expect(
+      await heartbeatSessionViewer(services, {
+        ...beat,
+        viewerId: crypto.randomUUID(),
+        expectedEpoch: attached.leaseEpoch,
+      }),
+    ).toBe(false);
+    expect(
+      await heartbeatSessionViewer(services, {
+        ...beat,
+        sessionId: crypto.randomUUID(),
+        expectedEpoch: attached.leaseEpoch,
+      }),
+    ).toBeNull();
+    const other = await freshWorkspace();
+    expect(
+      await heartbeatSessionViewer(services, {
+        ...beat,
+        accountId: other.accountId,
+        workspaceId: other.workspaceId,
+        expectedEpoch: attached.leaseEpoch,
+      }),
+    ).toBeNull();
+    expect(await readLease(db, workspaceId, sandboxGroupId)).toMatchObject({
+      liveness: "warm",
+      viewerHolders: 1,
+    });
+    await detachViewer(services, {
+      accountId,
+      workspaceId,
+      sandboxGroupId,
+      viewerId: attached.viewerId,
+    });
+  }, 60_000);
+
+  test("an attach waiting on a box still starting backs off and stops when its request goes", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "warming",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    // Another spawner holds the box at warming and never commits.
+    const spawner = await acquireLease(db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
+      accountId,
+      workspaceId,
+      sandboxGroupId: created.sandboxGroupId,
+      kind: "turn",
+      holderId: "warming-turn",
+      subjectId: created.id,
+      backend: "local",
+      leaseTtlMs: 60_000,
+    });
+    expect(spawner.role).toBe("spawner");
+    const session = await getSession(db, workspaceId, created.id);
+    const request = new AbortController();
+    const reads = spyOn(db, "transaction");
+    const startedAt = Date.now();
+    const attach = attachViewer(
+      { db, settings: localDeploymentSettings },
+      { accountId, workspaceId, session: session!, waitSignal: request.signal },
+    ).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    const readsWhileWaiting = reads.mock.calls.length;
+    request.abort(new Error("client went away"));
+    const outcome = await attach;
+    const settledMs = Date.now() - startedAt;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const readsAfterAbort = reads.mock.calls.length;
+    reads.mockRestore();
+    // Before: a read every 100 ms (about 25 in 2.5 s) that went on for the
+    // whole warming timeout after the request had gone.
+    expect(readsWhileWaiting).toBeLessThan(15);
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toBe("client went away");
+    expect(settledMs).toBeLessThan(4_000);
+    // The abort released the holder (one release transaction), then no reads.
+    expect(readsAfterAbort - readsWhileWaiting).toBeLessThanOrEqual(2);
+    expect((await readLease(db, workspaceId, created.sandboxGroupId))?.viewerHolders).toBe(0);
   }, 60_000);
 
   test("the person-facing attach reports the idle window and the heartbeat records reported interaction", async () => {

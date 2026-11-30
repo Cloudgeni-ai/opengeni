@@ -406,7 +406,7 @@ import { reauthorizeSiteSessionRequest } from "../site-publishing/session-reques
 import {
   attachViewer,
   detachViewer,
-  heartbeatViewer,
+  heartbeatSessionViewer,
   mintDesktopStream,
   mintTerminalStream,
   readGroupLease,
@@ -5799,26 +5799,31 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       requireViewerLifecyclePermission(grant);
       assertOwnershipEnabled();
       const sessionId = c.req.param("sessionId");
-      const session = await getSession(db, workspaceId, sessionId);
-      if (!session) {
-        throw new HTTPException(404, { message: "session not found" });
+      const sessionNotFound = () => new HTTPException(404, { message: "session not found" });
+      let parsed: z.output<typeof ViewerHeartbeatRequest>;
+      try {
+        parsed = parseRequestBody(ViewerHeartbeatRequest, await c.req.json().catch(() => ({})), {
+          status: 400,
+          message: "viewer heartbeat requires { leaseEpoch }",
+        });
+      } catch (error) {
+        // A missing session still answers 404 before a malformed body's 400.
+        if (!(await getSession(db, workspaceId, sessionId))) throw sessionNotFound();
+        throw error;
       }
-      const parsed = parseRequestBody(
-        ViewerHeartbeatRequest,
-        await c.req.json().catch(() => ({})),
-        { status: 400, message: "viewer heartbeat requires { leaseEpoch }" },
-      );
-      const alive = await heartbeatViewer(
+      // The session lookup and the heartbeat share one transaction.
+      const alive = await heartbeatSessionViewer(
         { db, settings },
         {
           accountId: grant.accountId,
           workspaceId,
-          sandboxGroupId: session.sandboxGroupId,
+          sessionId,
           viewerId: c.req.param("viewerId"),
           expectedEpoch: parsed.leaseEpoch,
           ...viewerInteractionAgeFor(c.req.raw, grant, parsed.lastInteractionAgeMs),
         },
       );
+      if (alive === null) throw sessionNotFound();
       return c.json({ alive });
     },
   );
