@@ -66,9 +66,13 @@ describe("artifact spreadsheet retained canvas", () => {
       ],
       {
         cwd: `${repoRoot}/packages/react`,
+        // Probe the page the tests load, not "/": the demo index pulls in the
+        // whole demo app, whose dependencies the fixture scan does not cover,
+        // so Vite re-ran its dependency optimizer while the first test was
+        // importing the fixture ("Failed to fetch dynamically imported module").
         ready: async () =>
           (
-            await fetch(baseUrl, {
+            await fetch(`${baseUrl}/artifact-spreadsheet-test.html`, {
               signal: AbortSignal.timeout(2_000),
             }).catch(() => null)
           )?.ok === true,

@@ -897,9 +897,18 @@ test("the batched backfill completes every pre-existing turn exactly while write
   // A writer waits at most for one turn's recount, never for the backfill.
   expect(maxWriteMs).toBeLessThan(1_500);
 
-  const [left] = await owned.admin<{ n: number }[]>`
-    select count(*)::int as n from session_turn_credit_totals where not ready`;
-  expect(left!.n).toBe(0);
+  // Every turn that exists is ready. A session the load writers deleted before
+  // 1666 installed the cleanup trigger leaves rows whose turn is gone (1666);
+  // the backfill cannot see that turn and leaves its rows inexact, which no
+  // reader uses. Whether the load produced such a session is timing, so the
+  // check covers both kinds of row instead of counting every not-ready row.
+  const left = await owned.admin<{ turnExists: boolean; exact: boolean; n: number }[]>`
+    select exists (select 1 from session_turns turn where turn.id = total.turn_id) as "turnExists",
+      total.exact, count(*)::int as n
+    from session_turn_credit_totals total where not total.ready
+    group by 1, 2 order by 1, 2`;
+  expect(left.filter((row) => row.turnExists)).toEqual([]);
+  expect(left.filter((row) => row.exact)).toEqual([]);
   const turns = preexisting.map((history) => history.turn);
   const checked = await keptAgainstFull(turns);
   expect(checked).toEqual({ kept: turns.length - (await refundTurns(turns)), differ: [] });
