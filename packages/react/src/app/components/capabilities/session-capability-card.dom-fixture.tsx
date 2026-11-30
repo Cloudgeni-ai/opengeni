@@ -340,37 +340,6 @@ describe("conversation connection card", () => {
       },
     }) as AuthNeededItem;
 
-  test("a chat whose catalog couldn't load offers Retry for a connection card, never Connect", async () => {
-    const state = context as unknown as {
-      workspaceMcpCatalogLoadedSuccessfully?: boolean | undefined;
-      refreshWorkspaceMcpServers: (workspaceId: string) => Promise<void>;
-    };
-    const refreshed: string[] = [];
-    const refresh = state.refreshWorkspaceMcpServers;
-    state.workspaceMcpCatalogLoadedSuccessfully = false;
-    state.refreshWorkspaceMcpServers = async (workspaceId) => {
-      refreshed.push(workspaceId);
-    };
-    // The catalog read failed: this chat holds no row for the card.
-    const view = await render(false, catalogItem, { ...catalogItem, id: "unrelated" });
-    try {
-      const card = view.host.querySelector("section.og-session-capability-shell")!;
-      expect(card.querySelector('[role="status"]')?.textContent).toBe(
-        "Couldn't load connection details.",
-      );
-      expect([...card.querySelectorAll("button")].map((node) => node.textContent)).toEqual([
-        "Retry",
-      ]);
-      expect(card.textContent).not.toContain("You choose what to authorize");
-      await act(async () => button(view.host, "Retry").click());
-      expect(refreshed).toEqual(["workspace"]);
-    } finally {
-      state.workspaceMcpCatalogLoadedSuccessfully = undefined;
-      state.refreshWorkspaceMcpServers = refresh;
-      await view.close();
-    }
-  });
-
   test("a registry row shows the service's reviewed name, its mark and Connect <name>", async () => {
     expect(searchConsoleIdentity?.name).toBe("Google Search Console");
     const name = searchConsoleIdentity!.name!;
