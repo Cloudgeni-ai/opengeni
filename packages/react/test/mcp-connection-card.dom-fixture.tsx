@@ -2458,6 +2458,17 @@ test("a card that opens its setup at once never stays checking when its reads fa
         /Retry|Try again/.test(node.textContent ?? ""),
       ),
     ).toBe(true);
+    // Closed, the card still never checked: it offers Retry, never Connect.
+    await actRun(() =>
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Close connection setup"]')!
+        .click(),
+    );
+    await flush();
+    expect(connectCardButtons()).toEqual([]);
+    const card = document.querySelector("section.og-session-capability-shell")!;
+    expect([...card.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Retry"]);
+    expect(card.querySelector('[role="status"]')?.textContent).toContain("Couldn");
   } finally {
     await view.unmount();
   }

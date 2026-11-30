@@ -268,7 +268,7 @@ function ScopedCard({
         pending
           ? t("sessionMcpCapabilityCard.checkingConnection")
           : checkFailed
-            ? (flow.error ?? t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails"))
+            ? t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails")
             : hostDescription || rationale || introduction || item?.description || ""
       }
       clampDescription={!hostDescription && Boolean(rationale)}

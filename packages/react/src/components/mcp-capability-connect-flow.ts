@@ -432,6 +432,10 @@ export function useMcpCapabilityConnect({
   const failedAt = useRef(0);
   // Mirrors `checkFailed` so a successful `load` clears it without a render.
   const checkFailedRef = useRef(false);
+  // Whether a check ever succeeded: until one does, a failed read anywhere
+  // (the mount check, or setup that opened at once) leaves the closed card
+  // on "couldn't check", never on Connect.
+  const checkedOnce = useRef(remembered !== null);
   const startKey = useRef(crypto.randomUUID());
   const advanceKey = useRef(crypto.randomUUID());
   const startInput = useRef<string | null>(null);
@@ -526,6 +530,7 @@ export function useMcpCapabilityConnect({
     setOwnLogin(reading.ownLogin);
     setComplete(reading.complete);
     setSettled(true);
+    checkedOnce.current = true;
     if (checkFailedRef.current) {
       checkFailedRef.current = false;
       setCheckFailed(false);
@@ -550,11 +555,11 @@ export function useMcpCapabilityConnect({
         if (abort.signal.aborted) return;
         // A card that couldn't check says so; it never waits forever.
         setSettled(true);
+        // A definitive answer (not an OAuth server, unknown sign-in) stays
+        // the card's error; a failed read is only "couldn't check".
+        if (!(failure instanceof ConnectCardMessage) && !checkedOnce.current) markCheckFailed();
         // An action that already finished owns the card's error.
         if (actedAt.current === 0) {
-          // A definitive answer (not an OAuth server, unknown sign-in) stays
-          // the card's error; a failed read is only "couldn't check".
-          if (!(failure instanceof ConnectCardMessage)) markCheckFailed();
           setError(
             failure instanceof ConnectCardMessage
               ? failure.message
@@ -874,7 +879,13 @@ export function useMcpCapabilityConnect({
   async function open() {
     setExpanded(true);
     await run(async (active) => {
-      await load(active);
+      try {
+        await load(active);
+      } catch (failure) {
+        if (active() && !(failure instanceof ConnectCardMessage) && !checkedOnce.current)
+          markCheckFailed();
+        throw failure;
+      }
       if (!active()) return;
       await recoverSavedAttempt(active);
     });
