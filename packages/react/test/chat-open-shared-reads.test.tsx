@@ -279,6 +279,73 @@ describe("opening a chat", () => {
     }
   });
 
+  test("a deep link that joined the rail's read in flight reopens with a new read", async () => {
+    const inbox = inboxClient();
+    const context = personContext(inbox.client);
+    setPath(`/workspaces/${WORKSPACE_ID}/sessions/${SESSION_ID}`);
+    try {
+      // The rail's first read is in flight as the chat opens; the chat joins it.
+      inbox.hold();
+      const railRead = inboxStoreFor(context).refresh();
+      const opened = await renderHook(() => useReadSessionInbox(SESSION_ID), undefined, {
+        wrapper: wrapperFor(context),
+      });
+      await flush();
+      expect(inbox.listed()).toBe(1);
+      inbox.release();
+      await railRead;
+      await flush();
+      expect(inbox.listed()).toBe(1);
+      expect(inbox.seen).toEqual(["first"]);
+      inbox.set([inbox.reply("first", false)]);
+      await opened.unmount();
+      await flush();
+      expect(inbox.listed()).toBe(2);
+
+      // A reply arrives; reopening moments later reads it and marks it read.
+      inbox.set([inbox.reply("second", true)]);
+      const reopened = await renderHook(() => useReadSessionInbox(SESSION_ID), undefined, {
+        wrapper: wrapperFor(context),
+      });
+      cleanup = reopened.unmount;
+      await flush();
+      expect(inbox.listed()).toBe(3);
+      expect(inbox.seen).toEqual(["first", "second"]);
+    } finally {
+      setPath("/");
+    }
+  });
+
+  test("a deep link with no rail mounted reopens with a new read", async () => {
+    const inbox = inboxClient();
+    const context = personContext(inbox.client);
+    setPath(`/workspaces/${WORKSPACE_ID}/sessions/${SESSION_ID}`);
+    try {
+      // The chat's opening read is the page load's first read.
+      const opened = await renderHook(() => useReadSessionInbox(SESSION_ID), undefined, {
+        wrapper: wrapperFor(context),
+      });
+      await flush();
+      expect(inbox.listed()).toBe(1);
+      expect(inbox.seen).toEqual(["first"]);
+      inbox.set([inbox.reply("first", false)]);
+      await opened.unmount();
+      await flush();
+      expect(inbox.listed()).toBe(2);
+
+      inbox.set([inbox.reply("second", true)]);
+      const reopened = await renderHook(() => useReadSessionInbox(SESSION_ID), undefined, {
+        wrapper: wrapperFor(context),
+      });
+      cleanup = reopened.unmount;
+      await flush();
+      expect(inbox.listed()).toBe(3);
+      expect(inbox.seen).toEqual(["first", "second"]);
+    } finally {
+      setPath("/");
+    }
+  });
+
   test("a page loaded elsewhere, or a read since, opens the chat with a new read", async () => {
     for (const path of ["/", `/workspaces/${WORKSPACE_ID}/sessions/another-chat`]) {
       const inbox = inboxClient();
@@ -355,10 +422,14 @@ function inboxClient() {
   };
   let listed = 0;
   const seen: string[] = [];
+  // While held, list reads wait until `release()`.
+  let held: Array<() => void> | null = null;
   const client = fakeClient({
     listInbox: async () => {
       listed += 1;
-      return inbox;
+      const listing = inbox;
+      if (held) await new Promise<void>((resolve) => held?.push(resolve));
+      return listing;
     },
     updateInboxItem: async (id: string) => {
       seen.push(id);
@@ -370,6 +441,14 @@ function inboxClient() {
     reply,
     seen,
     listed: () => listed,
+    hold: () => {
+      held = [];
+    },
+    release: () => {
+      const waiting = held ?? [];
+      held = null;
+      for (const resolve of waiting) resolve();
+    },
     set: (items: InboxItem[]) => {
       inbox = { items, needsYouCount: 0, unreadCount: items.length };
     },

@@ -1,8 +1,8 @@
 // Opening a chat reads the session header's last started turn (and its serving
 // model account) once. The shared event feed mounts empty and then receives
 // the chat's historical tail while that first read is in flight; the tail's
-// turn.started for the turn the read already shows must not read again. A
-// turn.started for any other turn still does.
+// turn.started for the turn the read already shows, and the account selection
+// serving it, must not read again. Any other turn or selection still does.
 import type { SessionEvent, SessionTurn } from "@opengeni/sdk";
 import { afterEach, describe, expect, test } from "bun:test";
 
@@ -29,10 +29,35 @@ function turnStarted(sequence: number, turnId: string): SessionEvent {
   } as unknown as SessionEvent;
 }
 
+function accountSelected(
+  sequence: number,
+  turnId: string,
+  modelId: string,
+  reasoningEffort = "medium",
+): SessionEvent {
+  return {
+    sequence,
+    type: "subscription.account.selected",
+    turnId,
+    sessionId: SESSION_ID,
+    workspaceId: WORKSPACE_ID,
+    payload: {
+      provider: "codex",
+      connectionId: null,
+      modelId,
+      preferredModelId: "model-x",
+      reasoningEffort,
+      latencyMode: "standard",
+    },
+  } as unknown as SessionEvent;
+}
+
 function policyClient() {
   let latest = "turn-1";
   let turnReads = 0;
   let accountReads = 0;
+  // The serving model the latest account selection reports, or null.
+  let serving: { turnId: string; modelId: string; reasoningEffort: string } | null = null;
   let held: Array<() => void> | null = null;
   const client = fakeClient({
     listTurns: async () => {
@@ -50,13 +75,24 @@ function policyClient() {
     },
     getSessionModelAccount: async () => {
       accountReads += 1;
-      return { serving: null } as never;
+      return {
+        serving: serving && {
+          ...serving,
+          provider: "codex",
+          connectionId: null,
+          preferredModelId: "model-x",
+          latencyMode: "standard",
+        },
+      } as never;
     },
   } as never);
   return {
     client,
     turnReads: () => turnReads,
     accountReads: () => accountReads,
+    serve: (next: typeof serving) => {
+      serving = next;
+    },
     startTurn: (turnId: string) => {
       latest = turnId;
     },
@@ -138,5 +174,49 @@ describe("the session header's last started turn", () => {
     expect(reads.turnReads()).toBe(2);
     expect(reads.accountReads()).toBe(2);
     expect(hook.result.current.policy?.turnId).toBe("turn-2");
+  });
+
+  test("a subscription chat's tail selection already served does not read again", async () => {
+    const reads = policyClient();
+    reads.serve({ turnId: "turn-1", modelId: "model-served", reasoningEffort: "medium" });
+    reads.hold();
+    const hook = await renderPolicy(reads.client);
+    await flush();
+    await hook.rerender({
+      events: [turnStarted(7, "turn-1"), accountSelected(8, "turn-1", "model-served")],
+    });
+    await flush();
+    reads.release();
+    await flush();
+    await flush();
+    expect(hook.result.current.policy?.model).toBe("model-served");
+    expect(reads.turnReads()).toBe(1);
+    expect(reads.accountReads()).toBe(1);
+  });
+
+  test("a selection serving another model reads again", async () => {
+    const reads = policyClient();
+    reads.serve({ turnId: "turn-1", modelId: "model-served", reasoningEffort: "medium" });
+    const hook = await renderPolicy(reads.client);
+    await flush();
+    await hook.rerender({
+      events: [turnStarted(7, "turn-1"), accountSelected(8, "turn-1", "model-served")],
+    });
+    await flush();
+    expect(reads.accountReads()).toBe(1);
+
+    // The turn switches account and model mid-turn.
+    reads.serve({ turnId: "turn-1", modelId: "model-fallback", reasoningEffort: "medium" });
+    await hook.rerender({
+      events: [
+        turnStarted(7, "turn-1"),
+        accountSelected(8, "turn-1", "model-served"),
+        accountSelected(9, "turn-1", "model-fallback"),
+      ],
+    });
+    await flush();
+    await flush();
+    expect(reads.accountReads()).toBe(2);
+    expect(hook.result.current.policy?.model).toBe("model-fallback");
   });
 });

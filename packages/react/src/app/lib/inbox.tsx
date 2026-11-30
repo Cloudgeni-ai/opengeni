@@ -112,7 +112,7 @@ export class InboxStore {
     if (!this.active) return Promise.resolve(null);
     if (this.inFlight) return this.inFlight;
     const request = ++this.generation;
-    const first = ++this.readsStarted === 1;
+    this.readsStarted += 1;
     // A later read replaces what the page load listed.
     this.loadRead = null;
     const path = currentPath();
@@ -128,8 +128,8 @@ export class InboxStore {
         }
         this.set({ data: this.withBillingReads(inboxView(data)), error: null, loading: false });
         this.loadedAt = Date.now();
-        if (first && this.readsStarted === 1)
-          this.loadRead = { path, items: data.items, at: Date.now() };
+        // Only the page load's first read, while no later read has started.
+        if (this.readsStarted === 1) this.loadRead = { path, items: data.items, at: Date.now() };
         return data.items;
       })
       .catch((error: unknown) => {
@@ -171,20 +171,24 @@ export class InboxStore {
    * The items a chat being opened reads. A deep link loads the page at the
    * chat: the rail's first read of that load is the chat's opening read too,
    * though the chat's code arrives after it settled. Any other opening (a
-   * later click, a reopen, a read since) takes {@link currentItems}.
+   * later click, a reopen, a read since) takes {@link currentItems}. Any
+   * opening spends the page load's read, so a reopen always reads anew.
    */
   openingItems = async (sessionId: string): Promise<readonly InboxEntry[] | "failed" | null> => {
     const load = this.loadRead;
+    this.loadRead = null;
     if (
       this.active &&
       load &&
       isChatPath(load.path, sessionId) &&
       Date.now() - load.at < MOUNT_READ_REUSE_MS
     ) {
-      this.loadRead = null;
       return load.items;
     }
-    return await this.currentItems();
+    const items = await this.currentItems();
+    // The read this opening joined or started may be the page load's first.
+    this.loadRead = null;
+    return items;
   };
 
   /** Retire the old viewer's cache and pending responses before exposing a new viewer. */

@@ -720,16 +720,17 @@ export default defineConfig({
               // The session workbench is the primary interactive route. Keep
               // its static graph route-aware, but coalesce tiny shared groups
               // so a cold navigation does not fan out into dozens of requests.
-              // Merging subgroups pulls a small one an eager page needs into
-              // a large chat-only chunk, so that page downloads the chat: at
-              // 512 KiB the new-chat page loaded about 1.1 MB raw it never
-              // ran. 8 KiB still coalesces the smallest subgroups; the eager
-              // graph check below gates the first-load pages.
+              // Merging subgroups pulls the chat's code into chunks the
+              // new-chat page needs, so that page downloads the chat early.
+              // An 8 KiB threshold avoided that but split a direct chat into
+              // ~40 requests and made it slower on slow links; at 512 KiB the
+              // early chat code also makes opening a chat from the list
+              // faster. The eager graph check below gates the first loads.
               name: "session",
               test: /packages[\\/]react[\\/]src[\\/]app[\\/]routes[\\/]session\.tsx$/,
               includeDependenciesRecursively: true,
               entriesAware: true,
-              entriesAwareMergeThreshold: 8 * 1024,
+              entriesAwareMergeThreshold: 512 * 1024,
               priority: 2,
             },
             {
@@ -878,15 +879,20 @@ export default defineConfig({
     // The first loads people land on: a chat, the new-chat page in a
     // workspace, and the sign-in page. Measured on 30 Nov 2026 (rendered
     // bytes loaded but never imported): sign-in 35,579 (3.37 MB before the
-    // icon leaf and the 8 KiB session merge); new chat 120,951 (446,175
-    // before), 94,682 of it in management-ui-primitives.
+    // icon leaf); new chat 446,175, mostly the chat's own code, which it
+    // loads early on purpose (see the session group); a chat opened directly
+    // 106,296, mostly management-ui-primitives the workspace shell loads.
     eagerGraphPlugin({
       directRoutes: [
-        "src/routes/session-route.tsx",
+        {
+          name: "chat opened directly",
+          routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
+          allowanceBytes: 128 * 1024,
+        },
         {
           name: "new chat in a workspace",
           routes: ["src/routes/workspace.tsx", "packages/react/src/app/routes/sessions-index.tsx"],
-          allowanceBytes: 160 * 1024,
+          allowanceBytes: 448 * 1024,
         },
         {
           name: "sign-in page",

@@ -222,13 +222,16 @@ describe("eager graph build check", () => {
 describe("web build configuration", () => {
   test("checks the initial load, direct chat, new chat and sign-in loads", async () => {
     const source = await Bun.file(path.join(import.meta.dir, "vite.config.ts")).text();
-    expect(source).toContain('"src/routes/session-route.tsx",');
+    expect(source).toContain(
+      'routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"]',
+    );
     expect(source).toContain(
       'routes: ["src/routes/workspace.tsx", "packages/react/src/app/routes/sessions-index.tsx"]',
     );
     expect(source).toContain('routes: ["src/components/signed-out-page.tsx"]');
     // Icons stay in one leaf so the entry-aware groups cannot merge them into chat-only code.
     expect(source).toContain('name: "lucide-icons"');
-    expect(source).toContain("entriesAwareMergeThreshold: 8 * 1024");
+    // Sign-in stays small: its allowance is far below the chat's code.
+    expect(source).toContain("allowanceBytes: 48 * 1024");
   });
 });

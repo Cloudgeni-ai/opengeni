@@ -67,6 +67,28 @@ export function withServingModel(
 }
 
 /**
+ * True when re-reading after `event` would return `shown` unchanged: a
+ * turn.started for the turn already shown as newest, or (with the serving
+ * model) the account selection that serves it, whose model, effort and latency
+ * are what the read projected. Any other event reads again.
+ */
+export function eventAlreadyShown(
+  event: Pick<SessionEvent, "type" | "turnId" | "payload">,
+  shown: LastStartedTurnPolicy | null | undefined,
+  includeServingModel: boolean,
+): boolean {
+  if (!shown || !event.turnId || event.turnId !== shown.turnId) return false;
+  if (isLastStartedTurnPolicyEvent(event)) return true;
+  if (!includeServingModel || event.type !== "subscription.account.selected") return false;
+  const payload = event.payload as Record<string, unknown> | null | undefined;
+  return (
+    payload?.modelId === shown.model &&
+    payload.reasoningEffort === shown.reasoningEffort &&
+    payload.latencyMode === shown.latencyMode
+  );
+}
+
+/**
  * Model·effort·latency of the newest admitted turn (`turn.started`). This is
  * historical runtime truth for the session header — not the composer next-turn
  * picker and not the frozen session creation defaults.
@@ -113,8 +135,9 @@ export function useLastStartedTurnPolicy(
   // optional poll / reconciler. Pause/resume controls do not change the last
   // admitted turn; its own turn.started event supplies that invalidation.
   // The feed's historical tail arrives while the first read is in flight: it
-  // waits for that read, and a turn.started for the turn the read already
-  // shows as newest changes nothing, so it does not read again.
+  // waits for that read, and an event the read already shows (the newest
+  // turn's turn.started, or the account selection serving it) changes
+  // nothing, so it does not read again.
   useSessionEventTrigger(
     client,
     workspaceId,
@@ -125,14 +148,7 @@ export function useLastStartedTurnPolicy(
         (event.type === "subscription.account.selected" ||
           event.type === "subscription.account.switched")),
     (event) => {
-      if (
-        isLastStartedTurnPolicyEvent(event) &&
-        event.turnId &&
-        event.turnId === policyRef.current?.turnId
-      ) {
-        return;
-      }
-      void refresh();
+      if (!eventAlreadyShown(event, policyRef.current, includeServingModel)) void refresh();
     },
     {
       events: options.events,
