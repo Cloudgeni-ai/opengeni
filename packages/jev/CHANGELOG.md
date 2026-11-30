@@ -1,5 +1,12 @@
 # @opengeni/jev
 
+## 6.43.0
+
+### Patch Changes
+
+- Updated dependencies [2d054b6]
+  - @opengeni/decisions@6.43.0
+
 ## 6.42.1
 
 ### Patch Changes

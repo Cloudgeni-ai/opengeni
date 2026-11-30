@@ -1,5 +1,57 @@
 # @opengeni/db
 
+## 6.43.0
+
+### Minor Changes
+
+- 1450728: Embeddings. `POST /v1/workspaces/:workspaceId/embeddings` and `client.embed` take the OpenAI embeddings request (`model`, `input` as a string or up to 2,048 strings, optional `dimensions` and `encoding_format`, and a reporting-only `tenantLabel`) on an organization OpenAI model or Azure OpenAI embeddings deployment, and answer with the provider's response byte for byte, so vectors are never rounded or re-encoded. Organization custom models take `kind: "embedding"` (OpenAI and Azure OpenAI only), checked with an embeddings request and kept out of chat catalogs. Calls are admitted and settled like chat completions on the same model, with `tenantLabel` recorded on the usage; a chat model answers 400 `model_not_embedding`, provider rate limits answer 429 with the provider's `retry-after-ms` and `retry-after` passed on, provider refusals 400 and other failures 502. `text-embedding-3-large` and `text-embedding-3-small` get reviewed list rates.
+
+### Patch Changes
+
+- 73be2cb: A background command in a chat that was archived while it ran now settles, and its sandbox drains cold. The command's result was delivered to the archived chat as agent input and a wake, which the database refuses for read-only chats (`SESSION_ARCHIVED_READ_ONLY`), so every reaper settlement and drain of that box failed and it stayed draining. Archived and imported chats now get only the `session.command.finished` audit event, like a cancelled chat, and their closed turns get no wake.
+- 70c6343: Browser state cleanup, Memory Slack delivery, Slack App Home refresh, Slack inbox processing and legacy Modal checkpoint migration now find their work when the database owner does not bypass row security, the posture in docs/deployment.md. Before, their claimers found nothing there. Each call opens its own maintenance claim, which only the routine's owner can use and which ends with the call.
+
+  A routine opens that claim only when row security applies to its owner, and the two wake repair inventories now do the same. Under an owner that bypasses row security (production's), these calls write no claim row and assign no transaction id, so an empty poll stays read-only, and their results are unchanged.
+
+- f4898c1: Admitting a scheduled agent run reads only the target chat's recent turns. Since the effective-settings check (1567) it walked every turn start after the settings boundary and probed each one through all of the chat's turns: 10M buffers and 3.5 s per admission on a chat that runs every 10 minutes. It now walks the latest starts first, as the app's own check does, with the same answer.
+
+  Settling a lost or ended sandbox finds the sessions to lock through the request's attempt or its process owner as two exact lookups, instead of one join on either that read every attempt of the workspace through its row policies (184k buffers per call). A partial index serves a lease's open requests.
+
+  Opening a chat reads its lineage and the inbox once. `useSessionLineage` takes a `viewer` key: readers of one viewer's session that are mounted together take the latest read another of them started (joining it in flight) for their first read, and nothing is kept once the last of them unmounts. The chat page, the session rail and the mobile header pass the app's viewer. Marking the chat's replies read on opening reads through the rail's inbox store, so a deep link's two inbox reads are one request. Refreshes, polls, reopening and leaving the chat still read anew.
+
+- 8ba958c: Grant the session storage maintenance pass the session content collector that migration 1359 added, so content blobs no snapshot or tool catalog refers to are deleted automatically instead of staying until the session is archived.
+- 6111731: A connector whose address could not be found or was not allowed no longer stops working until someone reconnects it. Its account stays connected, every later turn tries the address again, and the saved note clears by itself once the address answers. Accounts an earlier release had marked failed for this reason are connected again.
+- 5a33515: Activate the shared OAuth grant checks: migration 1680 grants the runtime EXECUTE on migration 1611's two definers, so a disconnect revokes at Google only when no other live connection anywhere may hold the grant, and a refused refresh checks the same account's other connections. The definers now accept only the Google family pinned in SQL (token endpoints, provider domain and account metadata keys); a caller can no longer match connections by keys it chooses. Rows without a stored account identity still block a revoke and are never marked.
+- 8765f03: A person whose "Only me" connection was made in a workspace that was later deleted can open their Personal workspace again. Deleting the workspace removes the connection but leaves its account record with no workspace, and the connector, integration, chat list and connection pages read that record and failed with an internal error. The owner's accounts now leave out records whose workspace is gone.
+- 3499020: A turn no longer fails when, during a rolling deploy, an older worker picks up work whose saved data names something only the newer release knows (a new tool, kind or field). The worker leaves the work for one that can read it, and the session retries for up to 30 minutes before recording a failure. Admission failures that are not retried now record the underlying error's class, and every pre-claim failure is logged with its classification.
+- 9224269: Creating or editing a scheduled task no longer fails and undoes the saved task when Temporal is briefly unreachable (for example while its frontend restarts). The saved task stands, a durable reconciliation is queued, and the lifecycle pump installs the Temporal schedule as soon as Temporal answers again. Temporal errors that are not about reachability still undo the write as before, and every sync failure now carries a reason (`scheduler_unavailable`, `scheduler_error` or `storage_error`).
+- 62bc6f0: Ask an admin on the Enable page now asks the workspace's admins in their inbox. Migration 1679 grants the runtime the request routine that 1599 created withheld, so the server no longer answers `{ status: "unavailable" }` while there are admins it may ask; the page copies a link only when there's nobody to ask.
+- 8382613: During a voice call, the voice now hears when a tool call waits for the person's approval in the chat, with the approval card's own title, and says so plainly instead of going quiet or talking as if the action were under way. A call that starts while an approval is already waiting hears it too, and the voice also hears when the approval is granted or declined.
+- Updated dependencies [3e4f98b]
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [e4b5533]
+- Updated dependencies [2d054b6]
+- Updated dependencies [982f99b]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [31d82e7]
+- Updated dependencies [5932b7c]
+- Updated dependencies [bbb0e01]
+- Updated dependencies [047fd2a]
+- Updated dependencies [6d8357d]
+  - @opengeni/observability@6.43.0
+  - @opengeni/contracts@6.43.0
+  - @opengeni/codex@6.43.0
+  - @opengeni/network@6.43.0
+  - @opengeni/config@6.43.0
+  - @opengeni/xai-subscription@6.43.0
+  - @opengeni/codemode@6.43.0
+  - @opengeni/subscriptions@6.43.0
+
 ## 6.42.1
 
 ### Patch Changes
