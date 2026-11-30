@@ -186,16 +186,18 @@ function rememberedFinishedReading(
   // A reconnect card exists because the account was seen lapsing: it never
   // draws "Connected" from reads taken before that.
   if (!sessionId || reconnectConnectionId) return null;
-  const catalog = peekRetainedSharedQuery<CapabilityCatalogResponse>(
-    client,
-    workspaceCapabilitiesQueryKey(workspaceId),
-  )?.data;
-  const item = catalog?.items.find((entry) => entry.id === capabilityId);
-  if (!item || item.kind !== "mcp" || item.authKind !== "oauth2") return null;
   const recent = <T>(snapshot: { data: T | null; updatedAt: number | null } | null) =>
     snapshot?.updatedAt != null && Date.now() - snapshot.updatedAt < REMEMBERED_READ_MAX_AGE_MS
       ? snapshot.data
       : null;
+  const catalog = recent(
+    peekRetainedSharedQuery<CapabilityCatalogResponse>(
+      client,
+      workspaceCapabilitiesQueryKey(workspaceId),
+    ),
+  );
+  const item = catalog?.items.find((entry) => entry.id === capabilityId);
+  if (!item || item.kind !== "mcp" || item.authKind !== "oauth2") return null;
   const accounts = recent(
     peekRetainedSharedQuery<ConnectionMetadata[]>(
       client,
@@ -224,6 +226,14 @@ export type McpCapabilityConnect = {
    * (never a Connect or Reconnect for an account that may be connected).
    */
   settled: boolean;
+  /**
+   * The first check couldn't read this person's state (a network or server
+   * failure): the closed card says so and offers `recheck`, never an action
+   * that may not be needed. Cleared once the reads succeed.
+   */
+  checkFailed: boolean;
+  /** Read the card's state again without opening setup. */
+  recheck: () => Promise<void>;
   personalOnly: boolean;
   expanded: boolean;
   complete: boolean;
@@ -344,8 +354,9 @@ export function useMcpCapabilityConnect({
     () => readConnectionHealthAccounts(client, workspaceId),
     [client, workspaceId],
   );
+  // Fresh: never joins an SDK request that started before this card's action.
   const loadSession = useCallback(
-    async () => await client.getSession(workspaceId, sessionId!),
+    async () => await client.getSession(workspaceId, sessionId!, { fresh: true }),
     [client, workspaceId, sessionId],
   );
   const catalogRead = useSharedQuery(
@@ -377,6 +388,7 @@ export function useMcpCapabilityConnect({
   );
   const [item, setItem] = useState<CapabilityCatalogItem | null>(remembered?.item ?? null);
   const [settled, setSettled] = useState(remembered !== null);
+  const [checkFailed, setCheckFailed] = useState(false);
   // Nobody else is in this workspace: there is no one to share with, so the
   // card connects the person's own account without asking.
   const [alone, setAlone] = useState(false);
@@ -528,6 +540,9 @@ export function useMcpCapabilityConnect({
         if (!abort.signal.aborted) {
           // A card that couldn't check says so; it never waits forever.
           setSettled(true);
+          // A definitive answer (not an OAuth server, unknown sign-in) stays
+          // the card's error; a failed read is only "couldn't check".
+          if (!(failure instanceof ConnectCardMessage)) setCheckFailed(true);
           setError(
             failure instanceof ConnectCardMessage
               ? failure.message
@@ -552,7 +567,10 @@ export function useMcpCapabilityConnect({
   // Never during setup, and never from a read older than this card's own
   // last action.
   useEffect(() => {
-    if (!sessionId || !settled || !item || error) return;
+    if (!sessionId || !settled) return;
+    // A card whose first check failed recovers from the shared reads; any
+    // other error is the card's answer until the person acts.
+    if (error && !checkFailed) return;
     // Live setup is open, running or waiting; a finished sign-in is not.
     if (dialogOnly || expanded || busy || waiting || reconciling) return;
     if (operation.current) return;
@@ -560,8 +578,10 @@ export function useMcpCapabilityConnect({
     if (stamps.some((stamp) => stamp === null || stamp < actedAt.current)) return;
     const latest = catalogRead.data?.items.find((entry) => entry.id === capabilityId);
     // Keep an authentication kind this card discovered from the server.
-    const resolved = latest ? { ...latest, authKind: latest.authKind ?? item.authKind } : item;
-    if (resolved.kind !== "mcp" || resolved.authKind !== "oauth2") return;
+    const resolved = latest
+      ? { ...latest, authKind: latest.authKind ?? item?.authKind ?? null }
+      : item;
+    if (!resolved || resolved.kind !== "mcp" || resolved.authKind !== "oauth2") return;
     const reading = mcpCardReading(
       resolved,
       Array.isArray(accountsRead.data) ? accountsRead.data : null,
@@ -569,6 +589,10 @@ export function useMcpCapabilityConnect({
       reconnectConnectionId,
     );
     if (!reading) return;
+    if (checkFailed) {
+      setCheckFailed(false);
+      setError(null);
+    }
     setItem(resolved);
     setConnected(reading.connected);
     setOwnLogin(reading.ownLogin);
@@ -584,6 +608,7 @@ export function useMcpCapabilityConnect({
     sessionRead.data,
     settled,
     error,
+    checkFailed,
     expanded,
     busy,
     waiting,
@@ -792,6 +817,13 @@ export function useMcpCapabilityConnect({
     if (!current()) return;
     if (confirmed) retryTurnOn();
     else setStepUp({ ...asked, opened: true });
+  }
+
+  async function recheck() {
+    await run(async (active) => {
+      await load(active);
+      if (active()) setCheckFailed(false);
+    });
   }
 
   async function open() {
@@ -1115,6 +1147,8 @@ export function useMcpCapabilityConnect({
     view,
     item,
     settled,
+    checkFailed,
+    recheck,
     personalOnly,
     expanded,
     complete,

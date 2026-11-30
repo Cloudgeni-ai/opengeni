@@ -2132,7 +2132,8 @@ for (const [name, options] of [
   });
 
 /** A chat with connected personal-account connectors whose reads answer only when let go. */
-function slowChatClient(ids: readonly string[]) {
+function slowChatClient(ids: readonly string[], options: { failAccounts?: number } = {}) {
+  let failAccounts = options.failAccounts ?? 0;
   const counts = { listCapabilities: 0, listOwnConnectionAccounts: 0, getSession: 0, other: 0 };
   const gates: (() => void)[] = [];
   const later = <T,>(value: T) =>
@@ -2163,6 +2164,11 @@ function slowChatClient(ids: readonly string[]) {
     },
     listOwnConnectionAccounts: async () => {
       counts.listOwnConnectionAccounts++;
+      if (failAccounts > 0) {
+        failAccounts--;
+        await later(null);
+        throw new Error("Network request failed");
+      }
       return await later(accounts);
     },
     getSession: async () => {
@@ -2347,6 +2353,34 @@ test("a finished card follows the shared reads when its account stops working el
     await flush();
     expect(document.querySelector('[data-state="complete"]')).toBeNull();
   } finally {
+    await view.unmount();
+  }
+});
+
+test("a card whose first check fails never offers Connect, and recovers from the shared reads", async () => {
+  const h = slowChatClient(["eleven"], { failAccounts: 1 });
+  const offered: string[] = [];
+  const observer = new MutationObserver(() => offered.push(...connectCardButtons()));
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      returnUrl="https://host.example/"
+    />,
+  );
+  try {
+    // The first accounts read fails; the card says it couldn't check (with a
+    // Retry), and the chat's next read of the same accounts settles it.
+    for (let round = 0; round < 4; round++) await h.release();
+    expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
+    observer.takeRecords();
+    expect(offered).toEqual([]);
+  } finally {
+    observer.disconnect();
     await view.unmount();
   }
 });

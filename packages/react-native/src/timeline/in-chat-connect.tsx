@@ -1247,7 +1247,7 @@ export function NativeMcpCapabilityCard({
       clampDescription={Boolean(rationale)}
       complete={flow.complete}
       note={
-        !flow.settled
+        !flow.settled || (flow.checkFailed && !flow.expanded)
           ? undefined
           : (ownLoginQuestion ??
             t("sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn"))
@@ -1257,6 +1257,19 @@ export function NativeMcpCapabilityCard({
         // Until this person's state is known, no Connect or Reconnect.
         // Not announced: a chat opening with several cards would say it once each.
         <Line>{t("sessionMcpCapabilityCard.checkingConnection")}</Line>
+      ) : !flow.expanded && flow.checkFailed ? (
+        // The first check failed: say so and retry it, never Connect or Reconnect.
+        <View style={{ gap: 12 }}>
+          <Line role="status" icon="circle-alert">
+            {flow.error ?? t("sessionMcpCapabilityCard.couldnTLoadConnectionDetails")}
+          </Line>
+          <PrimaryAction
+            label={t("sessionMcpCapabilityCard.retry")}
+            busy={busy}
+            onPress={() => void flow.recheck()}
+            lead={null}
+          />
+        </View>
       ) : !flow.expanded && useOwnLoginHere ? (
         <PrimaryAction
           label={t("sessionMcpCapabilityCard.useMyNameHere", { name: item.name })}

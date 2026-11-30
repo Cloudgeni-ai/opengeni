@@ -4836,6 +4836,7 @@ export const englishMessages = {
     "Reconnect this connected tool to use its tools in this conversation.",
   "sessionAuthRecommendation.reviewPermissionToUseYour":
     "Review permission to use your personal account in this conversation.",
+  "sessionCapabilityFrame.checking": "Checking…",
   "sessionCapabilityFrame.closeConnectionSetup": "Close connection setup",
   "sessionCapabilityFrame.connected": "Connected",
   "sessionCapabilityFrame.guidanceOnlyNoAccountAccess": "Guidance only · no account access",
@@ -5122,6 +5123,7 @@ export const englishMessages = {
   "sessionListModel.previous7Days": "Previous 7 days",
   "sessionListModel.today": "Today",
   "sessionListModel.yesterday": "Yesterday",
+  "sessionMcpCapabilityCard.checkingConnection": "Checking connection…",
   "sessionMcpCapabilityCard.connectADifferentAccount": "Connect a different account",
   "sessionMcpCapabilityCard.connectAnAccountForEveryone": "Connect an account for everyone instead",
   "sessionMcpCapabilityCard.connected": "Connected",
@@ -5164,8 +5166,6 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.finishSigningInWithName":
     "Finish signing in with {name} in the opened window. This will close automatically when you’re connected.",
   "sessionMcpCapabilityCard.loadingConnectionDetails": "Loading connection details…",
-  "sessionMcpCapabilityCard.checkingConnection": "Checking connection…",
-  "sessionCapabilityFrame.checking": "Checking…",
   "sessionMcpCapabilityCard.mcpServer": "MCP server",
   "sessionMcpCapabilityCard.moreThanOnePersonalAccount":
     "More than one personal account matches. Choose the account in connection settings before reconnecting.",
