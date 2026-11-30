@@ -108,7 +108,7 @@ one fails that test until it is on the list with its reason.
 | `text-selection` (selected text, not rows) | `#3884ff52` | `#488ceb70` |
 | `border` / `border-strong` | `#e4e4e4` / `#c9c9c9` | `#363636` / `#4a4a4a` |
 | `fg` / `fg-label` / `fg-muted` / `fg-subtle` | `#171717` / `#2e2e2e` / `#525252` / `#6b6b6b` | `#f5f5f5` / `#e3e3e3` / `#a6a6a6` / `#8c8c8c` |
-| `brand` (accent) / accent-deep / accent-fg | `#515151` / `#383838` / `#ffffff` | `#c4c4c4` / `#d5d5d5` / `#171717` |
+| `brand` (accent) / accent-deep / accent-fg | `#545454` / `#383838` / `#ffffff` | `#c4c4c4` / `#d5d5d5` / `#171717` |
 | `primary` fill / ink / edge | `#171717` / `#ffffff` / `#171717` | `#f2f2f2` / `#171717` / `#f2f2f2` |
 | `status-waiting` / `running` / `idle` | `#8c5524` / `#716122` / `#237058` | `#e9ab77` / `#d5bd72` / `#83cbb0` |
 | Hued tile glyph (oklch L / C) | `0.52` / `0.15` | `0.8` / `0.13` |

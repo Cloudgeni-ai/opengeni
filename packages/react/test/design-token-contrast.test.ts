@@ -97,17 +97,6 @@ for (const [name, values] of Object.entries(themes)) {
       expect(contrast(read("primary-fg"), read("primary"))).toBeGreaterThanOrEqual(7);
     });
 
-    // The workspace switcher's initial (ScopeSwitcherTrigger): `text-brand` on
-    // `bg-brand-strong/25`, inside the `bg-surface-2/50` trigger on the rail
-    // (`hover:bg-surface-2` when pointed at). Axe cannot judge one-letter text,
-    // so live acceptance measures it by hand and fails it below 4.5:1.
-    test("the workspace mark's initial meets WCAG AA, resting and hovered", () => {
-      for (const trigger of [over(read("surface-2"), 0.5, read("bg")), read("surface-2")]) {
-        const ground = over(read("accent-deep"), 0.25, trigger);
-        expect([trigger, contrast(read("accent"), ground) >= 4.5]).toEqual([trigger, true]);
-      }
-    });
-
     test("titles, body and subtle text are distinct steps", () => {
       const surface = read("surface-1");
       const title = contrast(read("fg"), surface);
@@ -135,3 +124,73 @@ for (const [name, values] of Object.entries(themes)) {
     });
   });
 }
+
+// The workspace switcher's initial (ScopeSwitcherTrigger's AvatarFallback) sits
+// on a 25% `bg-brand-strong` tile inside a tinted trigger. Axe cannot judge
+// one-letter text, so live acceptance measures it by hand and fails it below
+// 4.5:1. Check the ink the component actually uses, in every theme and on
+// every trigger it can sit in: the rail (`bg-surface-2/50`, hovered
+// `bg-surface-2`) and SETTINGS_SWITCHER_CLASS (`bg-brand-strong/10`, hovered
+// `/15`) on the bg or canvas.
+describe("workspace switcher initial", async () => {
+  const source = await Bun.file(`${import.meta.dir}/../src/ui/scope-switcher-trigger.tsx`).text();
+  const index = await Bun.file(`${import.meta.dir}/../styles/index.css`).text();
+  const app = await Bun.file(`${import.meta.dir}/../../../apps/web/src/styles.css`).text();
+
+  const utilityToken = (utility: string) =>
+    index.match(new RegExp(`--color-${utility}:\\s*var\\(--og-color-([a-z0-9-]+)\\)`))?.[1];
+  const fallbackClasses =
+    source.match(/<AvatarFallback className="([^"]+)"/)?.[1]?.split(/\s+/) ?? [];
+  const ink = fallbackClasses
+    .filter((name) => name.startsWith("text-"))
+    .map((name) => utilityToken(name.slice("text-".length)))
+    .find((token) => token !== undefined);
+  const tile = fallbackClasses
+    .map((name) => name.match(/^bg-([a-z-]+)\/(\d+)$/))
+    .find((match) => match !== null && match !== undefined);
+
+  const simplified = (theme: string) => {
+    const start = app.indexOf(`[data-og-simplified-interface][data-og-theme="${theme}"]`);
+    const values = new Map<string, string>();
+    for (const match of app
+      .slice(start, app.indexOf("\n}", start))
+      .matchAll(/--og-color-([a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)) {
+      values.set(match[1]!, match[2]!.toLowerCase());
+    }
+    return values;
+  };
+  const variants = {
+    dark: themes.dark,
+    light: themes.light,
+    "simplified dark": new Map([...themes.dark, ...simplified("dark")]),
+    "simplified light": new Map([...themes.light, ...simplified("light")]),
+  };
+
+  test("uses a theme ink on a brand tile", () => {
+    expect(ink).toBeDefined();
+    expect(tile?.[1]).toBe("brand-strong");
+  });
+
+  for (const [name, values] of Object.entries(variants)) {
+    test(`${name}: meets WCAG AA, resting and hovered, in the rail and in settings`, () => {
+      const read = (token: string) => values.get(token)!;
+      const tileToken = utilityToken(tile![1]!)!;
+      const tileAlpha = Number(tile![2]) / 100;
+      const triggers = {
+        rail: over(read("surface-2"), 0.5, read("bg")),
+        "rail hovered": read("surface-2"),
+        ...Object.fromEntries(
+          ["bg", "canvas"].flatMap((page) => [
+            [`settings on ${page}`, over(read(tileToken), 0.1, read(page))],
+            [`settings on ${page} hovered`, over(read(tileToken), 0.15, read(page))],
+          ]),
+        ),
+      };
+      for (const [where, trigger] of Object.entries(triggers)) {
+        const ground = over(read(tileToken), tileAlpha, trigger);
+        const ratio = contrast(read(ink!), ground);
+        expect([where, ink, ratio >= 4.5]).toEqual([where, ink, true]);
+      }
+    });
+  }
+});
