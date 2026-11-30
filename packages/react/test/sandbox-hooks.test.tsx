@@ -244,7 +244,8 @@ describe("useSessionCapabilities", () => {
     expect(attachSignal!.aborted).toBe(false);
     await hook.unmount();
     expect(attachSignal!.aborted).toBe(true);
-    // No holder was minted, so there is nothing to detach.
+    // The client never learned a viewer id, so it detaches nothing itself; the
+    // server releases the holder of an attach whose caller went away (499).
     expect(detachCalls).toBe(0);
     expect(hook.result.current.error).toBeNull();
   });

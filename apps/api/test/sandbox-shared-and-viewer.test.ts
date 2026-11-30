@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import postgres from "postgres";
+import { Hono } from "hono";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -27,7 +28,7 @@ import {
   type Database,
   type DbClient,
 } from "@opengeni/db";
-import type { AccessGrant } from "@opengeni/contracts";
+import { signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
 import { createSessionForRequest } from "@opengeni/core";
 import { UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE } from "@opengeni/config";
 import {
@@ -50,6 +51,7 @@ import {
   withChannelA,
 } from "../src/sandbox/channel-a";
 import { ApiHttpError, apiErrorRetryAfterSeconds } from "../src/http/api-error";
+import { registerSessionRoutes } from "../src/routes/sessions";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -1613,6 +1615,68 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     // The abort released the holder (one release transaction), then no reads.
     expect(readsAfterAbort - readsWhileWaiting).toBeLessThanOrEqual(2);
     expect((await readLease(db, workspaceId, created.sandboxGroupId))?.viewerHolders).toBe(0);
+  }, 60_000);
+
+  test("a caller that goes away while its attach cold-starts the box holds no viewer", async () => {
+    if (!available) return;
+    const delegationSecret = "abandoned-attach-delegation-secret";
+    const routeSettings = testSettings({
+      ...localDeploymentSettings,
+      productAccessMode: "managed",
+      delegationSecret,
+    });
+    const app = new Hono();
+    registerSessionRoutes(app, {
+      settings: routeSettings,
+      db,
+      bus: new MemoryEventBus(),
+      workflowClient: stubWorkflowClient(),
+      githubStateSecret: "x",
+      objectStorage: null,
+      documentIndexer: { indexDocument: async () => {} },
+      getDocumentServices: () => ({}) as never,
+    } as unknown as ApiRouteDeps);
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "cold attach",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    const token = await signDelegatedAccessToken(delegationSecret, {
+      accountId,
+      workspaceId,
+      subjectId: "file-writer",
+      permissions: ["files:write"],
+      principalKind: "human_session",
+      exp: Math.floor(Date.now() / 1000) + 3_600,
+    });
+    // The box is cold, so this attach is the one that starts it, and an abort
+    // does not stop that start. The client aborts 20 ms in (switching chats),
+    // so it never learns the viewer id and cannot detach it itself.
+    const request = new AbortController();
+    const pending = app.request(
+      new Request(`http://x/v1/workspaces/${workspaceId}/sessions/${created.id}/viewers`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ desktop: false, terminal: false, files: true }),
+        signal: request.signal,
+      }),
+    );
+    setTimeout(() => request.abort(new Error("client went away")), 20);
+    const response = await pending;
+    // The client-gone convention, and the holder it can never detach is released.
+    expect(response.status).toBe(499);
+    const lease = await readLease(db, workspaceId, created.sandboxGroupId);
+    // With no holder left the box is stopping, not kept warm for the 90 s
+    // viewer timeout (before: warm, one viewer held).
+    expect(lease).toMatchObject({ viewerHolders: 0, refcount: 0 });
+    expect(["draining", "cold"]).toContain(lease!.liveness);
   }, 60_000);
 
   test("the person-facing attach reports the idle window and the heartbeat records reported interaction", async () => {
