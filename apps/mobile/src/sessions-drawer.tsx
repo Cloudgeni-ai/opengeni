@@ -53,8 +53,12 @@ const panelWidth: SharedValue<number> = makeMutable(
 
 const store = createDrawerStore();
 
-/** Sheets that open over the drawer and come back to it. */
-const OPENS_OVER_DRAWER = new Set(["/workspaces", "/add-account"]);
+/**
+ * Sheets that open over the drawer and come back to it. iOS presents them
+ * natively above the app; on Android they render in the navigator, under the
+ * drawer, so there the drawer closes for them like for any other page.
+ */
+const OPENS_OVER_DRAWER = new Set(Platform.OS === "ios" ? ["/workspaces", "/add-account"] : []);
 
 const SETTLE = {
   damping: 32,
