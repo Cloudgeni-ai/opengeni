@@ -19,6 +19,14 @@ describe("a service's site icon", () => {
         mcpUrl: "https://mcp.notion.com/mcp",
       }),
     ).toBe("https://notion.so/favicon.ico");
+    // An operator-configured row is reviewed too.
+    expect(
+      capabilityDomainIcon({
+        source: "configured",
+        providerDomain: "vendor.io",
+        mcpUrl: "https://tenant.workers.dev/mcp",
+      }),
+    ).toBe("https://vendor.io/favicon.ico");
     // Country registries the shared list doesn't name: the service, not the registry.
     expect(serviceIconSite("api.vendor.co.il")).toBe("vendor.co.il");
     expect(serviceIconSite("mcp.vendor.com.ar")).toBe("vendor.com.ar");
@@ -40,7 +48,6 @@ describe("a service's site icon", () => {
       "vm1.westeurope.cloudapp.azure.com",
       "acme-mcp.hf.space",
       "x1y2.ngrok-free.dev",
-      "raw.githubusercontent.com",
       "acme.cloudfunctions.net",
     ])
       expect(serviceIconSite(host)).toBe(host);
@@ -108,6 +115,19 @@ describe("a hand-added server's site icon", () => {
     expect(capabilityDomainIcon({ source: "manual", providerDomain: "vendor.io" })).toBeNull();
     expect(capabilityDomainIcon({ source: "library", providerDomain: "github.com" })).toBeNull();
     expect(capabilityDomainIcon({ providerDomain: "github.com" })).toBeNull();
+  });
+
+  test("on a platform that tells tenants apart by path, never shows the platform's icon", () => {
+    for (const endpointUrl of [
+      "https://script.google.com/macros/s/abc/exec",
+      "https://script.googleusercontent.com/macros/echo",
+      "https://storage.googleapis.com/bucket/mcp",
+      "https://s3.amazonaws.com/bucket/mcp",
+      "https://s3.eu-west-1.amazonaws.com/bucket/mcp",
+      "https://raw.githubusercontent.com/user/repo/main/mcp",
+      "https://gist.githubusercontent.com/user/id/raw",
+    ])
+      expect(capabilityDomainIcon({ source: "manual", endpointUrl })).toBeNull();
   });
 });
 

@@ -9,6 +9,7 @@
  * monogram. Framework-neutral so every surface derives it the same way.
  */
 
+import { isReviewedCatalogSource } from "@opengeni/contracts/personal-integration-setup";
 import { registrableHostDomain, sharedHostingDomain } from "@opengeni/contracts/service-domains";
 
 /** Names that never belong to a public service (RFC 2606, RFC 6761, private use). */
@@ -51,6 +52,24 @@ const COUNTRY_SECOND_LEVELS = new Set([
  */
 const MCP_GATEWAY_DOMAINS = new Set(["composio.dev", "pipedream.net", "smithery.ai"]);
 
+/**
+ * Platform hosts that serve many people's content or scripts under one name,
+ * told apart only by path (Apps Script, object storage, raw files): their
+ * icon is the platform's, never the tenant's.
+ */
+const PATH_TENANT_HOSTS = new Set([
+  "gist.githubusercontent.com",
+  "raw.githubusercontent.com",
+  "s3.amazonaws.com",
+  "script.google.com",
+  "script.googleusercontent.com",
+  "storage.googleapis.com",
+]);
+
+function pathTenantHost(name: string): boolean {
+  return PATH_TENANT_HOSTS.has(name) || /^s3[.-][a-z0-9-]+\.amazonaws\.com$/u.test(name);
+}
+
 const HOST_NAME =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
 
@@ -75,6 +94,7 @@ export function serviceIconSite(host: string): string | null {
   const labels = name.split(".");
   const top = labels.at(-1)!;
   if (/^\d+$/u.test(top) || NON_PUBLIC_TOP_LEVELS.has(top)) return null;
+  if (pathTenantHost(name)) return null;
   const shared = sharedHostingDomain(name);
   if (shared) return name === shared ? null : name;
   let site = registrableHostDomain(name);
@@ -89,13 +109,11 @@ export function serviceIconSite(host: string): string | null {
 }
 
 /**
- * Whether a catalog row's provider domain was reviewed (an imported registry
- * row or a built-in one). Any other row's domain is only what its author
- * claims, so it never picks a brand's mark.
+ * Whether a catalog row's provider domain was reviewed (built in, configured
+ * by the operator, or an imported registry row). Any other row's domain is
+ * only what its author claims, so it never picks a brand's mark.
  */
-export function reviewedCatalogSource(source: string | null | undefined): boolean {
-  return source === "registry" || source === "built_in";
-}
+export const reviewedCatalogSource = isReviewedCatalogSource;
 
 /**
  * The service's site icon for a catalog row: the first of its addresses that
