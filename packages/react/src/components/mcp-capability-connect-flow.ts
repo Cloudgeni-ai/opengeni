@@ -547,10 +547,11 @@ export function useMcpCapabilityConnect({
       await recoverSavedAttempt();
     })()
       .catch((failure) => {
-        // An action that already finished owns the card's state.
-        if (!abort.signal.aborted && actedAt.current === 0) {
-          // A card that couldn't check says so; it never waits forever.
-          setSettled(true);
+        if (abort.signal.aborted) return;
+        // A card that couldn't check says so; it never waits forever.
+        setSettled(true);
+        // An action that already finished owns the card's error.
+        if (actedAt.current === 0) {
           // A definitive answer (not an OAuth server, unknown sign-in) stays
           // the card's error; a failed read is only "couldn't check".
           if (!(failure instanceof ConnectCardMessage)) markCheckFailed();
@@ -583,11 +584,11 @@ export function useMcpCapabilityConnect({
     if (dialogOnly || expanded || busy || waiting || reconciling) return;
     if (operation.current) return;
     const stamps = [accountsRead.updatedAt, sessionRead.updatedAt];
-    // A card whose check failed rechecks once newer shared reads succeed;
-    // `load` applies the same first-read defaults as on mount.
+    // A card whose check failed rechecks once a shared read succeeds after
+    // the failure; `load` applies the same first-read defaults as on mount.
     if (checkFailed) {
-      if (stamps.some((stamp) => stamp === null)) return;
-      if (!stamps.some((stamp) => stamp! > failedAt.current)) return;
+      const since = [catalogRead.updatedAt, ...stamps];
+      if (!since.some((stamp) => stamp !== null && stamp > failedAt.current)) return;
       void recheck({ fresh: false });
       return;
     }

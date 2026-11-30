@@ -2431,3 +2431,34 @@ test("a card whose first check fails recovers on Retry, and a failed Retry still
     await view.unmount();
   }
 });
+
+test("a card that opens its setup at once never stays checking when its reads fail", async () => {
+  const h = slowChatClient(["eleven"], { failAccounts: 6 });
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      returnUrl="https://host.example/"
+      openOnMount
+    />,
+  );
+  try {
+    for (let round = 0; round < 8; round++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await h.release();
+    }
+    // The setup opened and says it couldn't load, with a way to try again.
+    expect(document.querySelector('[data-state="pending"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(
+      [...document.querySelectorAll("button")].some((node) =>
+        /Retry|Try again/.test(node.textContent ?? ""),
+      ),
+    ).toBe(true);
+  } finally {
+    await view.unmount();
+  }
+});

@@ -122,7 +122,8 @@ function ScopedCard({
   // Connect or Reconnect for an account that may already be connected.
   // A first check that failed says so and offers Retry, not Connect.
   const checkFailed = flow.checkFailed && !dialogOnly && !flow.expanded;
-  const pending = (!flow.settled || (checkFailed && busy)) && !dialogOnly;
+  // Retry keeps its (busy) button, so focus stays on it while it rechecks.
+  const pending = !flow.settled && !dialogOnly;
   // Your own login, off here or for a connector not set up here yet: one
   // click uses it here instead of signing in again. It comes first even where
   // others could use a shared connection; connecting one for everyone stays
