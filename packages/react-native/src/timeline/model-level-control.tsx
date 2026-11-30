@@ -464,29 +464,34 @@ function LevelStrip(props: {
           opacity: charge.interpolate({ inputRange: [0, 0.15, 1], outputRange: [0, 0.5, 1] }),
         }}
       />
-      <View style={{ flexDirection: "row", alignItems: "center", gap: scaled(3) }}>
-        {view.levels.map((state, i) => {
-          const active = !custom && i === index;
-          return (
-            <Animated.View
-              key={state.level.id}
-              testID={`model-level-mark-${i}`}
-              style={{
-                height: scaled(4),
-                borderRadius: scaled(2),
-                width: active
-                  ? charge.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [scaled(11), scaled(18)],
-                    })
-                  : scaled(4),
-                backgroundColor: active ? (charged ? c.charge : c.fg) : c["fg-subtle"],
-                opacity: active ? 1 : 0.5,
-              }}
-            />
-          );
-        })}
-      </View>
+      {/* The marks place the chat among its levels. Off the levels, or with
+          one level, there is nothing to place: a lone grey mark read as a
+          stray dot. */}
+      {custom || view.levels.length < 2 ? null : (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: scaled(3) }}>
+          {view.levels.map((state, i) => {
+            const active = !custom && i === index;
+            return (
+              <Animated.View
+                key={state.level.id}
+                testID={`model-level-mark-${i}`}
+                style={{
+                  height: scaled(4),
+                  borderRadius: scaled(2),
+                  width: active
+                    ? charge.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [scaled(11), scaled(18)],
+                      })
+                    : scaled(4),
+                  backgroundColor: active ? (charged ? c.charge : c.fg) : c["fg-subtle"],
+                  opacity: active ? 1 : 0.5,
+                }}
+              />
+            );
+          })}
+        </View>
+      )}
       {custom && wrapping ? (
         // Each part whole on a line when they don't fit side by side, with no
         // separator to strand at a line's start.

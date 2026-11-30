@@ -42,6 +42,10 @@ export function MessageFooter({
         flexDirection: "row",
         flexWrap: "wrap",
         alignItems: "center",
+        // A wrapping row stacks its lines from the top; centre them, so one
+        // line sits where it did in the fixed 44 pt row (a time alone was
+        // 15 pt higher).
+        alignContent: "center",
         justifyContent: align === "end" ? "flex-end" : "flex-start",
         alignSelf: align === "end" ? "flex-end" : "flex-start",
         maxWidth: "100%",
