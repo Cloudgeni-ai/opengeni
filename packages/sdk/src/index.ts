@@ -12,15 +12,19 @@ export type {
   AppPackageInstallRequest,
   AppPackageInstallResponse,
   AppPackageProblem,
+  AppPackageStatus,
   AppPackageUpgradePlan,
   AppPackageUpgradeRequest,
   AppPackageUpgradeResponse,
   AppTemplate,
+  ListAppPackageStatusResponse,
   ListAppTemplatesResponse,
 } from "@opengeni/contracts";
 export type {
   ModelDecisionRequest,
   ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
   DecisionQuestion,
   DecisionResult,
   DecisionUsage,
@@ -30,6 +34,8 @@ export type {
   DecisionPredicateQuestion,
   DecisionChoiceQuestion,
   DecisionScoreQuestion,
+  DecisionAssets,
+  DecisionImageAsset,
 } from "@opengeni/contracts";
 export type {
   BillingAlertSettings,
@@ -708,6 +714,7 @@ export {
   openGeniLinkScheme,
   parseRetainedFileReference,
   parseSessionReference,
+  parseMeetingReference,
   parseSandboxLink,
   SESSION_SCOPE_HEADER,
 } from "./message-links";
@@ -1262,6 +1269,7 @@ export type {
   OrganizationProviderCustomModel,
   OrganizationProviderCustomModelsResponse,
   CreateOrganizationProviderCustomModelRequest,
+  OrganizationCustomModelKind,
   DeleteOrganizationProviderCustomModelRequest,
   OrganizationCompatibleEndpoint,
   OrganizationCompatibleEndpointsResponse,

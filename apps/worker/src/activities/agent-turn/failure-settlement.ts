@@ -49,6 +49,7 @@ import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { deliverFailedChildTurnToParent } from "../parent-wake";
 import type {
   TurnActivityServices as ActivityServices,
+  PreClaimFailureDetail,
   RunAgentTurnInput,
   RunAgentTurnResult,
 } from "../types";
@@ -1686,7 +1687,24 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   control.activityStatus = "failed";
   control.activityError = error;
   if (!attempt.turnId) {
-    throw preClaimAdmissionFailure(error);
+    const admissionFailure = preClaimAdmissionFailure(error);
+    // The wire detail carries only safe classified facts; log the same facts
+    // so the cause survives even where activity spans are not exported.
+    const detail = admissionFailure.details?.[0] as PreClaimFailureDetail | undefined;
+    const attributes = {
+      "opengeni.session_id": input.sessionId,
+      "opengeni.attempt_id": input.attemptId,
+      "opengeni.admission.disposition": detail?.disposition ?? "unknown",
+      "opengeni.admission.code": detail?.code ?? "unknown",
+      ...(detail?.errorClass ? { "opengeni.admission.error_class": detail.errorClass } : {}),
+      ...(detail?.sqlState ? { "opengeni.admission.sql_state": detail.sqlState } : {}),
+    };
+    if (detail?.disposition === "permanent") {
+      observability.error("turn admission failed before attempt claim", attributes);
+    } else {
+      observability.warn("turn admission failed before attempt claim", attributes);
+    }
+    throw admissionFailure;
   }
   if (!eventing.publish || !eventing.turnStartedPublished) {
     throw error;

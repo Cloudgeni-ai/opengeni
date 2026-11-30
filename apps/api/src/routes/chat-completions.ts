@@ -1,3 +1,4 @@
+import { ModelEmbeddingRequest } from "@opengeni/contracts";
 import {
   type ApiRouteDeps,
   ModelCallError,
@@ -70,6 +71,11 @@ export function registerChatCompletionRoutes(
           created: 0,
           owned_by: model.providerLabel,
           name: model.label,
+          // Opengeni extension: what POST /chat/completions accepts for this model.
+          capabilities: {
+            input_modalities: model.inputModalities,
+            structured_output: model.structuredOutput,
+          },
         })),
       });
     } catch (error) {
@@ -236,6 +242,53 @@ export function registerChatCompletionRoutes(
       },
     });
   });
+
+  /**
+   * OpenAI-compatible embeddings on an organization OpenAI or Azure OpenAI
+   * embedding model. The answer is the provider's body, byte for byte, so the
+   * vectors are exactly what the deployment returned.
+   */
+  app.post("/v1/workspaces/:workspaceId/embeddings", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:create");
+    await requireAiProcessingConsent(c, deps);
+    const service = deps.modelCalls;
+    if (!service) return errorResponse(c, unavailable());
+    const parsed = ModelEmbeddingRequest.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]!;
+      return errorResponse(
+        c,
+        new ModelCallError({
+          status: 400,
+          type: "invalid_request_error",
+          code: "invalid_value",
+          param: issue.path.join(".") || null,
+          message: issue.message,
+        }),
+      );
+    }
+    try {
+      const output = await asDirectModelApiUse(grant, () =>
+        service.embed({
+          grant,
+          accountId: grant.accountId,
+          workspaceId,
+          subjectId: grant.subjectId,
+          // Server-generated, like chat completions: the settlement key derives from it.
+          requestId: crypto.randomUUID(),
+          signal: c.req.raw.signal,
+          request: parsed.data as ModelEmbeddingRequest,
+        }),
+      );
+      return new Response(output.body, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    } catch (error) {
+      return errorResponse(c, publicError(error, workspaceId));
+    }
+  });
 }
 
 function unavailable(): ModelCallError {
@@ -249,5 +302,6 @@ function unavailable(): ModelCallError {
 
 function errorResponse(c: Context, error: ModelCallError | null): Response {
   if (!error) return c.body(null, 499 as never);
+  for (const [name, value] of Object.entries(error.headers)) c.header(name, value);
   return c.json(chatCompletionError(error), error.status as never);
 }

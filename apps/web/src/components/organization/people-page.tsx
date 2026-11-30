@@ -10,7 +10,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
-import { createContext, useContext, useId, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
@@ -54,6 +54,7 @@ import {
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
 import { cn } from "@opengeni/react/app/lib/utils";
+import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import {
   isSeatLimitError,
@@ -63,12 +64,12 @@ import {
   type SeatUpgrade,
 } from "@opengeni/react/app/lib/subscription-plans";
 import { PlanSeats, SeatLimitNotice } from "./plan-seats";
+import { useWorkspacePages } from "./workspace-pages";
 import type {
   OrganizationInvitation,
   OrganizationMember,
   OrganizationMemberName,
   OrganizationMembershipRole,
-  OrganizationWorkspaceAccess,
 } from "@opengeni/react/app/types";
 
 import {
@@ -76,11 +77,10 @@ import {
   type OrganizationDirectory,
   type WorkspaceRoleId,
 } from "./organization-directory";
-import { useOrganizationNavigation, type OrganizationNavigation } from "./organization-nav";
+import { useListReturnNavigation, type OrganizationNavigation } from "./organization-nav";
 import {
   canResendInvitation,
   expiresLabel,
-  filterWorkspacesByName,
   firstName,
   initialsOf,
   invitationDeliveryOutcome,
@@ -244,7 +244,13 @@ export function OrganizationPeoplePage({
   consoleRoles?: ConsoleRolesView | undefined;
 }) {
   const directory = useOrganizationDirectory();
-  const nav = useOrganizationNavigation(workspaceId);
+  // Every way back to the list (a page's "← People", after removing someone)
+  // finds the search it was opened from.
+  const nav = useListReturnNavigation(
+    workspaceId,
+    "people",
+    peopleListKey(directory.identity.organizationId),
+  );
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const billing = canManageBilling ?? directory.actorRole === "owner";
   const actions = usePeopleActions(directory, setConfirm, billing);
@@ -491,34 +497,40 @@ function PersonAvatar({
 function WorkspaceChips({
   name,
   grants,
+  total = grants.length,
 }: {
   name: string;
+  /** The grants to name; may be the first of them only. */
   grants: readonly { workspaceId: string; workspaceName: string; role: string }[];
+  /** Every grant, when `grants` is a preview. */
+  total?: number;
 }) {
   const directory = useOrganizationDirectory();
   const roles = workspaceRoleOptions(directory.overview.value);
   const rank: Record<string, number> = { admin: 0, member: 1, custom: 2, viewer: 3 };
   const sorted = [...grants].sort((a, b) => (rank[a.role] ?? 4) - (rank[b.role] ?? 4));
-  const [first, ...rest] = sorted;
+  const [first] = sorted;
   const label = (role: string) => workspaceRoleLabel(roles, role as WorkspaceRoleId | "custom");
   if (!first) return <span className="text-fg-subtle">No workspaces</span>;
+  const count = Math.max(total, sorted.length);
+  const unnamed = count - sorted.length;
   return (
     <span className="relative z-10 flex min-w-0 items-center gap-1.5">
       <span className="min-w-0 truncate">
         <span className="text-fg">{first.workspaceName}</span>
         <span className="text-fg-subtle"> · {label(first.role)}</span>
       </span>
-      {rest.length > 0 ? (
+      {count > 1 ? (
         <PopoverPrimitive.Root>
           <PopoverPrimitive.Trigger asChild>
             <button
               type="button"
-              aria-label={`Show all ${sorted.length} workspaces for ${name}`}
+              aria-label={`Show all ${count} workspaces for ${name}`}
               // 22px on the row's 18px line without making it taller; touch
               // gets a larger invisible target instead of a taller chip.
               className="relative -my-0.5 inline-flex h-5.5 shrink-0 items-center rounded-full border border-border bg-surface px-1.5 text-2xs font-medium text-fg-muted tabular-nums transition-colors duration-[120ms] after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-[''] hover:border-border-strong hover:text-fg data-[state=open]:border-border-strong data-[state=open]:text-fg"
             >
-              +{rest.length}
+              +{count - 1}
             </button>
           </PopoverPrimitive.Trigger>
           <PopoverPrimitive.Portal>
@@ -545,6 +557,11 @@ function WorkspaceChips({
                   </li>
                 ))}
               </ul>
+              {unnamed > 0 ? (
+                <p className="px-2.5 pt-1 pb-1.5 text-xs leading-4.5 text-fg-subtle">
+                  And {unnamed} more. Open their page to see every workspace.
+                </p>
+              ) : null}
             </PopoverPrimitive.Content>
           </PopoverPrimitive.Portal>
         </PopoverPrimitive.Root>
@@ -585,19 +602,45 @@ function RoleCell({
 
 function invitationWorkspaces(
   invitation: OrganizationInvitation,
-  workspaces: readonly OrganizationWorkspaceAccess[],
+  directory: OrganizationDirectory,
 ) {
-  return invitation.initialWorkspaceIds.map((workspaceId) => ({
-    workspaceId,
-    workspaceName:
-      workspaces.find((workspace) => workspace.id === workspaceId)?.name ?? "A deleted workspace",
-    role: "member",
-  }));
+  return invitation.initialWorkspaceIds.map((workspaceId) => {
+    const known = directory.workspaceName(workspaceId);
+    return {
+      workspaceId,
+      workspaceName: known === null ? "A deleted workspace" : (known ?? "A workspace"),
+      role: "member",
+    };
+  });
+}
+
+/**
+ * Looks up the names of invited workspaces the loaded pages don't hold (an
+ * organization with more workspaces than one page).
+ */
+function useInvitationWorkspaceNames(
+  directory: OrganizationDirectory,
+  invitations: readonly OrganizationInvitation[],
+) {
+  const ids = invitations.flatMap((invitation) => invitation.initialWorkspaceIds);
+  const idsKey = [...new Set(ids)].sort().join(",");
+  const ready = directory.overview.value !== null && !directory.workspacesComplete;
+  const { resolveWorkspaceNames } = directory;
+  useEffect(() => {
+    if (ready && idsKey) void resolveWorkspaceNames(idsKey.split(","));
+  }, [idsKey, ready, resolveWorkspaceNames]);
 }
 
 /* -------------------------------------------------------------------- list */
 
 type PeopleFilter = "all" | "invited" | "suspended";
+
+/** The people list's search and filter, kept in the address. */
+const PEOPLE_LIST_PARAMS = ["q", "show"] as const;
+
+function peopleListKey(organizationId: string): string {
+  return listSearchKey("people", organizationId);
+}
 
 const COLUMNS: RowListColumn[] = [
   { id: "role", label: "Role", width: 136, hideLabel: true },
@@ -625,8 +668,12 @@ function PeopleList({
   const columns = inConsole ? CONSOLE_COLUMNS : COLUMNS;
   const appConsoleRole = (member: OrganizationMember) =>
     consoleRoles?.mode === "app" ? memberConsoleRole(consoleRoles.roles, member) : undefined;
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<PeopleFilter>("all");
+  const list = useListSearch(peopleListKey(directory.identity.organizationId), PEOPLE_LIST_PARAMS);
+  const query = list.values.q;
+  const setQuery = (q: string) => list.set({ q });
+  const filter: PeopleFilter =
+    list.values.show === "invited" || list.values.show === "suspended" ? list.values.show : "all";
+  const setFilter = (show: PeopleFilter) => list.set({ show: show === "all" ? "" : show });
   const members = directory.members.value.filter(
     (member) =>
       member.status !== "revoked" &&
@@ -635,7 +682,7 @@ function PeopleList({
   const invitations = directory.invitations.value.invitations.filter(
     (invitation) => invitation.status === "pending",
   );
-  const workspaces = directory.overview.value?.workspaces ?? [];
+  useInvitationWorkspaceNames(directory, invitations);
   const loading =
     directory.members.loading && directory.members.value.length === 0 && !directory.members.error;
 
@@ -787,7 +834,11 @@ function PeopleList({
                           }
                         : {}),
                       workspaces: (
-                        <WorkspaceChips name={name} grants={member.sharedWorkspaceAccess} />
+                        <WorkspaceChips
+                          name={name}
+                          grants={member.sharedWorkspaceAccess}
+                          total={member.sharedWorkspaceCount}
+                        />
                       ),
                     }}
                     onOpen={() => nav.openPerson(member.id)}
@@ -833,7 +884,7 @@ function PeopleList({
                   workspaces: (
                     <WorkspaceChips
                       name={name}
-                      grants={invitationWorkspaces(invitation, workspaces)}
+                      grants={invitationWorkspaces(invitation, directory)}
                     />
                   ),
                 }}
@@ -977,17 +1028,48 @@ function WorkspaceAccessRows({
   const directory = useOrganizationDirectory();
   const [saving, setSaving] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const overview = directory.overview.value;
-  const roles = workspaceRoleOptions(overview);
+  // Every shared workspace in pages, each roster narrowed to this person, so
+  // their access shows in any workspace however large the organization.
+  const pages = useWorkspacePages(directory, query, { organizationMembershipId: member.id });
+  const roles = workspaceRoleOptions(directory.overview.value);
   const name = memberName(member);
-  if (!overview) return <ListRowSkeleton count={2} />;
-  if (overview.workspaces.length === 0) {
+  if (pages.error && pages.workspaces.length === 0) {
+    return (
+      <ErrorMessage
+        variant="inline"
+        title="Couldn't load the workspaces."
+        {...apiErrorDetails(pages.error)}
+      >
+        {userErrorTextWithoutReference(pages.error)}
+      </ErrorMessage>
+    );
+  }
+  if (pages.loading && pages.workspaces.length === 0 && !query.trim()) {
+    return <ListRowSkeleton count={2} />;
+  }
+  const total = pages.workspaceCount ?? pages.workspaces.length;
+  if (total === 0) {
     return <p className="text-sm text-fg-muted">There are no shared workspaces yet.</p>;
   }
-  const searchable = overview.workspaces.length > WORKSPACE_SEARCH_THRESHOLD;
-  const shown = searchable
-    ? filterWorkspacesByName(overview.workspaces, query)
-    : overview.workspaces;
+  const searchable = total > WORKSPACE_SEARCH_THRESHOLD || !pages.complete || query.trim() !== "";
+  const shown = pages.workspaces;
+  const more =
+    !pages.loading && !pages.complete ? (
+      <div className="pt-1">
+        <RowButton
+          disabled={pages.loadingMore}
+          onClick={() =>
+            void pages
+              .loadMore()
+              .catch((error: unknown) =>
+                toast.error("Couldn't show more workspaces", { description: userErrorText(error) }),
+              )
+          }
+        >
+          {pages.loadingMore ? "Loading…" : "Show more workspaces"}
+        </RowButton>
+      </div>
+    ) : null;
   const rows = (
     <ul
       aria-label={`Workspace access for ${name}`}
@@ -1065,12 +1147,23 @@ function WorkspaceAccessRows({
           aria-label={`Search workspaces for ${name}`}
         />
       </Toolbar>
-      {query.trim() ? (
+      {query.trim() && !pages.loading ? (
         <ToolbarSummary>
-          {shown.length} of {overview.workspaces.length} workspaces
+          {pages.complete ? shown.length : `${shown.length}+`} of {total} workspaces
+        </ToolbarSummary>
+      ) : !query.trim() && !pages.complete ? (
+        <ToolbarSummary>
+          {shown.length} of {total} workspaces
         </ToolbarSummary>
       ) : null}
-      {shown.length === 0 ? <p className="text-sm text-fg-muted">No workspaces match.</p> : rows}
+      {pages.loading && shown.length === 0 ? (
+        <ListRowSkeleton count={2} />
+      ) : shown.length === 0 ? (
+        <p className="text-sm text-fg-muted">No workspaces match.</p>
+      ) : (
+        rows
+      )}
+      {more}
     </div>
   );
 }
@@ -1280,6 +1373,7 @@ function InvitationPage({
   const back = { label: "People", onClick: () => nav.openSection("people") };
   const invitation =
     directory.invitations.value.invitations.find((candidate) => candidate.id === id) ?? null;
+  useInvitationWorkspaceNames(directory, invitation ? [invitation] : []);
   if (!invitation || invitation.status !== "pending") {
     return (
       <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
@@ -1307,7 +1401,7 @@ function InvitationPage({
   }
   const name = invitation.targetName || invitation.targetEmail;
   const state = invitationState(invitation);
-  const workspaces = invitationWorkspaces(invitation, directory.overview.value?.workspaces ?? []);
+  const workspaces = invitationWorkspaces(invitation, directory);
   const canResend = canResendInvitation(invitation);
   const canRevoke = canRevokeOrganizationInvitation(directory.actorRole, invitation.role);
   return (
@@ -1433,7 +1527,20 @@ function InvitePage({
     upgrade: SeatUpgrade | null;
   } | null>(null);
   const organizationName = directory.overview.value?.organization.name ?? "the organization";
-  const workspaces = directory.overview.value?.workspaces ?? [];
+  const complete = directory.workspacesComplete;
+  const [workspaceQuery, setWorkspaceQuery] = useState("");
+  // Pages not all read: pick from a server search, keeping what's checked.
+  const pickable = useWorkspacePages(directory, workspaceQuery, { memberLimit: 0 }, !complete);
+  const loaded = directory.overview.value?.workspaces ?? [];
+  const workspaceTotal = Math.max(directory.overview.value?.workspaceCount ?? 0, loaded.length);
+  const listedWorkspaces = complete ? loaded : pickable.workspaces;
+  const listedIds = new Set(listedWorkspaces.map((workspace) => workspace.id));
+  const workspaces = [
+    ...workspaceIds
+      .filter((id) => !listedIds.has(id))
+      .map((id) => ({ id, name: directory.workspaceName(id) ?? "A workspace" })),
+    ...listedWorkspaces,
+  ];
 
   const members = new Map(
     directory.members.value
@@ -1592,13 +1699,29 @@ function InvitePage({
             </ChoiceCards>
           </Field>
         ) : null}
-        {workspaces.length > 0 ? (
+        {workspaceTotal > 0 ? (
           <Field
             label="Give access as Member to:"
             group
             hint="Everyone also gets a private Personal workspace."
           >
             <div className="flex min-w-0 flex-col gap-3">
+              {!complete ? (
+                <Toolbar>
+                  <ToolbarSearch
+                    value={workspaceQuery}
+                    onValueChange={setWorkspaceQuery}
+                    placeholder="Search workspaces"
+                    aria-label="Search workspaces to give access to"
+                  />
+                </Toolbar>
+              ) : null}
+              {!complete && pickable.loading && workspaces.length === 0 ? (
+                <ListRowSkeleton count={2} />
+              ) : null}
+              {!complete && !pickable.loading && workspaces.length === 0 ? (
+                <p className="text-sm text-fg-muted">No workspaces match.</p>
+              ) : null}
               {workspaces.map((workspace) => (
                 <CheckboxField
                   key={workspace.id}
@@ -1613,6 +1736,16 @@ function InvitePage({
                   }
                 />
               ))}
+              {!complete && !pickable.loading && !pickable.complete ? (
+                <div>
+                  <RowButton
+                    disabled={pickable.loadingMore}
+                    onClick={() => void pickable.loadMore().catch(() => undefined)}
+                  >
+                    {pickable.loadingMore ? "Loading…" : "Show more workspaces"}
+                  </RowButton>
+                </div>
+              ) : null}
             </div>
           </Field>
         ) : null}
@@ -1641,7 +1774,9 @@ function PeopleConfirm({
     const member = confirm.member;
     const name = memberName(member);
     const first = firstName(name);
-    const names = member.sharedWorkspaceAccess.map((access) => access.workspaceName);
+    const previewed = member.sharedWorkspaceAccess.map((access) => access.workspaceName);
+    const unnamed = Math.max(member.sharedWorkspaceCount ?? 0, previewed.length) - previewed.length;
+    const names = unnamed > 0 ? [...previewed, `${unnamed} more`] : previewed;
     return (
       <DestructiveConfirm
         open
@@ -1670,7 +1805,7 @@ function PeopleConfirm({
     const member = confirm.member;
     const name = memberName(member);
     const first = firstName(name);
-    const count = member.sharedWorkspaceAccess.length;
+    const count = Math.max(member.sharedWorkspaceCount ?? 0, member.sharedWorkspaceAccess.length);
     return (
       <DestructiveConfirm
         open

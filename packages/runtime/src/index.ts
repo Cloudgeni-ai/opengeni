@@ -253,6 +253,7 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   rarelyUsedRuntimeToolsSearchable,
+  toolResultReaderInEveryRequest,
   type ResolvedAgentConfig,
   AttemptToolResult,
   type AttemptToolCatalog,
@@ -1330,8 +1331,13 @@ export type ResolveConnectionCredentialResult =
       connectionId: string;
       authoritySource?: "host";
       authorizeProviderRequest?: () => Promise<boolean>;
-      /** Record a destination refusal against the exact native credential used for setup. */
+      /**
+       * Record a destination refusal against the exact native credential used
+       * for setup. A diagnostic only: the connection stays usable and retried.
+       */
       reportMcpDestinationRefusal?: (reason: "blocked" | "unresolvable") => Promise<boolean>;
+      /** Clear that saved diagnostic once setup reached the address. */
+      clearMcpDestinationRefusal?: () => Promise<boolean>;
       /** Metadata-only immutable authority binding supplied by the trusted worker resolver. */
       operationAuthorityDigest?: string;
       expiresAt?: Date | null;
@@ -2765,8 +2771,10 @@ export type BuildAgentOptions = {
    * The session's frozen first-request tools revision
    * (`sessions.first_request_tools_revision`). From revision 1, `list_models`
    * and `privacy_facts` are found through tool search on a turn that expects
-   * the search router anyway. Omitted is revision 0: they stay in every
-   * request, byte-identical to earlier requests.
+   * the search router anyway. From revision 2, `tool_result_read` is in every
+   * request instead of behind search. Omitted is revision 0: they stay in
+   * every request and the reader stays searchable, byte-identical to earlier
+   * requests.
    */
   firstRequestToolsRevision?: number;
   /** Live authority fence for intrinsic sandbox tools outside the MCP gateway. */
@@ -4794,6 +4802,7 @@ function maybeInstallLazyToolTransport(
     options.toolRouterExpected !== false,
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
     rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
+    toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
   );
   const attemptTools = mcpServers.find(
     (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,
@@ -8806,18 +8815,19 @@ function connectionBrokerFetch(
     if (!(await authorizeResolvedProviderRequest(first))) {
       return await authNeeded(request, providerRequestAuthorizationDenied(connectionRef, first));
     }
+    const setupRequest =
+      request.method === "server/discover" ||
+      request.method === "initialize" ||
+      request.method === "tools/list";
     const send = async (credential: typeof first) => {
+      let response: Response;
       try {
-        return await baseFetch(
+        response = await baseFetch(
           fetchInputForAttempt(input),
           withConnectionHeaders(input, init, credential.headers),
         );
       } catch (error) {
-        if (
-          request.method === "server/discover" ||
-          request.method === "initialize" ||
-          request.method === "tools/list"
-        ) {
+        if (setupRequest) {
           const refusal = mcpDestinationRefusal(
             mcpTransportRequestFailureDiagnostic(error)?.destinationPolicyReason,
           );
@@ -8828,6 +8838,18 @@ function connectionBrokerFetch(
         }
         throw error;
       }
+      // Any answer, even 401, proves this deployment found and allowed the
+      // address, so a saved destination diagnostic no longer holds.
+      const clear = setupRequest ? credential.clearMcpDestinationRefusal : undefined;
+      if (clear) {
+        try {
+          // The broker guards this write by the exact version it resolved.
+          await clear();
+        } catch {
+          // A diagnostic write failure must not replace the provider answer.
+        }
+      }
+      return response;
     };
     if (request.method === "tools/call") {
       assertMcpOperationObservationAuthority({

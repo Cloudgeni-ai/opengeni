@@ -8,6 +8,8 @@ import type {
   DecisionQuestion,
   ModelDecisionRequest,
   ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
 } from "@opengeni/contracts";
 import type { AppServerRun, AppServerStatus } from "@opengeni/contracts";
 import type {
@@ -17,8 +19,10 @@ import type {
   AppPackageInstallResponse,
   AppPackageUpgradeRequest,
   AppPackageUpgradeResponse,
+  AppPackageStatus,
   AppTemplate,
   ListAppTemplatesResponse,
+  ListAppPackageStatusResponse,
 } from "@opengeni/contracts";
 import type {
   BillingAlertSettings,
@@ -732,6 +736,8 @@ import type {
   CreateOrganizationWorkspaceRequest,
   OrganizationInvitation,
   OrganizationAdministrationOverview,
+  OrganizationAdministrationOverviewQuery,
+  OrganizationWorkspaceAccessQuery,
   OrganizationMember,
   OrganizationRecoveryMutationResponse,
   OrganizationRecoveryOperationCommandRequest,
@@ -1731,6 +1737,26 @@ export class OpenGeniClient {
     return this.requestJson(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/decisions`,
+      request,
+      {},
+      options,
+    );
+  }
+
+  /**
+   * OpenAI-compatible embeddings on an organization OpenAI or Azure OpenAI
+   * embedding model (for example `organization-azure-openai/<deployment>`).
+   * The answer is the provider's, unchanged: `data[i].embedding` is a float
+   * array, or a base64 string with `encoding_format: "base64"`.
+   */
+  async embed(
+    workspaceId: string,
+    request: ModelEmbeddingRequest,
+    options?: OpenGeniRequestOptions,
+  ): Promise<ModelEmbeddingResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/embeddings`,
       request,
       {},
       options,
@@ -7515,13 +7541,50 @@ export class OpenGeniClient {
     );
   }
 
-  /** Canonical organization identity and every non-personal workspace access roster. */
+  /**
+   * Canonical organization identity, the role catalog, the number of shared
+   * (non-personal) workspaces, and one page of them in name order with one
+   * page of each access roster. Pass `nextCursor` back as `cursor` (with the
+   * same `query`) for the next page; `limit: 0` reads only the summary.
+   */
   async getOrganizationAdministrationOverview(
     organizationId: string,
+    options: OrganizationAdministrationOverviewQuery = {},
   ): Promise<OrganizationAdministrationOverview> {
+    const query = new URLSearchParams();
+    if (options.cursor) query.set("cursor", options.cursor);
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.query) query.set("query", options.query);
+    if (options.memberLimit !== undefined) query.set("memberLimit", String(options.memberLimit));
+    if (options.organizationMembershipId) {
+      query.set("organizationMembershipId", options.organizationMembershipId);
+    }
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
     return await this.requestJson<OrganizationAdministrationOverview>(
       "GET",
-      `/v1/organizations/${organizationId}/overview`,
+      `/v1/organizations/${organizationId}/overview${suffix}`,
+    );
+  }
+
+  /**
+   * One shared workspace with one page of its access roster. Pass
+   * `membersNextCursor` back as `memberCursor` for the roster's next page.
+   */
+  async getOrganizationWorkspace(
+    organizationId: string,
+    workspaceId: string,
+    options: OrganizationWorkspaceAccessQuery = {},
+  ): Promise<OrganizationWorkspaceAccess> {
+    const query = new URLSearchParams();
+    if (options.memberCursor) query.set("memberCursor", options.memberCursor);
+    if (options.memberLimit !== undefined) query.set("memberLimit", String(options.memberLimit));
+    if (options.organizationMembershipId) {
+      query.set("organizationMembershipId", options.organizationMembershipId);
+    }
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
+    return await this.requestJson<OrganizationWorkspaceAccess>(
+      "GET",
+      `/v1/organizations/${organizationId}/workspaces/${workspaceId}${suffix}`,
     );
   }
 
@@ -10347,6 +10410,7 @@ export class OpenGeniClient {
       "includeSubSessions",
       "q",
       "kind",
+      "excludeKind",
       "sort",
       "status",
       "limit",
@@ -10595,7 +10659,9 @@ export class OpenGeniClient {
   /**
    * Upgrades an app from a newer package (docs/app-packages.md#upgrade):
    * `dryRun` returns the plan; otherwise the package's version becomes the
-   * app's new version and only its new data definitions run.
+   * app's new version and only its new data definitions run. `previous` (a
+   * saved state's id from `listAppPackageStatus`, or `true` for the latest)
+   * instead goes back to the app's state before an upgrade.
    */
   async upgradeAppPackage(
     workspaceId: string,
@@ -10627,6 +10693,24 @@ export class OpenGeniClient {
     return response.templates;
   }
 
+  /**
+   * Installed apps with their package version, local changes, Skills,
+   * automations, restorable previous version and any ready-made update.
+   */
+  async listAppPackageStatus(
+    workspaceId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AppPackageStatus[]> {
+    const response = await this.requestJson<ListAppPackageStatusResponse>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/app-packages/status`,
+      undefined,
+      undefined,
+      options,
+    );
+    return response.apps;
+  }
+
   async setWorkspaceArtifactStatus(
     workspaceId: string,
     artifactId: string,
@@ -10656,6 +10740,23 @@ export class OpenGeniClient {
       undefined,
       options,
     );
+  }
+
+  /** A static SVG picture of the artifact's current head (first page, slide or
+   * sheet), for library thumbnails. Shapes and text only; no scripts. The URL
+   * is stable, so a browser revalidates it by ETag (a 304 is a cheap read). */
+  async getEditableArtifactPreview(
+    workspaceId: string,
+    artifactId: string,
+    options: OpenGeniRequestOptions = {},
+  ): Promise<string> {
+    const response = await this.requestResponse(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/editable-artifacts/${encodeURIComponent(artifactId)}/preview`,
+      undefined,
+      { ...options, accept: "image/svg+xml" },
+    );
+    return await response.text();
   }
 
   /**

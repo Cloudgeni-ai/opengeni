@@ -176,6 +176,7 @@ import type {
 } from "./types";
 import { errorMessage } from "@opengeni/contracts/values";
 import { rememberRouteRecoveryNotice } from "./lib/route-recovery-notice";
+import { useForgetListSearchesOnSubjectChange } from "./lib/list-search";
 
 /**
  * The least time between two "who is signed in?" checks caused by a refused
@@ -452,6 +453,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const [authSession, setAuthSession] = useState<AuthSession | null | undefined>(undefined);
   const [managedAuthBootstrapComplete, setManagedAuthBootstrapComplete] = useState(false);
   const [accessContext, setAccessContext] = useState<AccessContext | null>(null);
+  useForgetListSearchesOnSubjectChange(accessContext?.subjectId ?? null);
   const accessContextRef = useRef(accessContext);
   useInsertionEffect(() => {
     accessContextRef.current = accessContext;

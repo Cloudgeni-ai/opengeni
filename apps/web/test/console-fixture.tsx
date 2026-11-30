@@ -1,6 +1,7 @@
 // Opengeni Console in a browser: the production Console pages and frame with
 // an in-memory client and sample data. `?path=` picks the page (default
 // `/console`); nothing reaches a server.
+import "../src/navigation-host";
 import type { SessionEvent } from "@opengeni/sdk";
 import {
   createMemoryHistory,
@@ -406,6 +407,7 @@ const client = {
         status: "active",
         authorizationRevision: 1,
         sharedWorkspaceAccess: [],
+        sharedWorkspaceCount: 0,
         revokedAt: null,
         createdAt: "2026-08-01T08:00:00.000Z",
         updatedAt: "2026-08-01T08:00:00.000Z",
@@ -422,7 +424,9 @@ const client = {
         updatedAt: "2026-08-01T08:00:00.000Z",
       },
       roles: [],
+      workspaceCount: 0,
       workspaces: [],
+      nextCursor: null,
     };
   },
   async listOrganizationInvitationsForOrganization() {

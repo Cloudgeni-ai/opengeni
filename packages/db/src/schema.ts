@@ -11394,6 +11394,12 @@ export const sandboxWorkspaceMutationAdmissions = pgTable(
     unsettledSession: index("sandbox_workspace_mutation_admissions_unsettled_session_idx")
       .on(table.workspaceId, table.sessionId)
       .where(sql`${table.settledAt} is null`),
+    // A lease's open requests for the lost-provider session lookup (1696).
+    // Without it a generic plan read every settled request of the lease
+    // through the scoped id index (39k rows on the busiest production lease).
+    unsettledLease: index("sandbox_workspace_mutation_admissions_unsettled_lease_idx")
+      .on(table.accountId, table.workspaceId, table.leaseId)
+      .where(sql`${table.settledAt} is null`),
     attempt: index("sandbox_workspace_mutation_admissions_attempt_idx").on(
       table.workspaceId,
       table.attemptId,
@@ -15888,6 +15894,11 @@ export const organizationModelProviderCustomModels = pgTable(
     priceBasisModelId: text("price_basis_model_id"),
     /** The administrator's own list rate for the model, in USD micros per 1M tokens. */
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
+    /**
+     * `chat` for a model agents and chat completions use; `embedding`
+     * (OpenAI and Azure OpenAI only) for a model that only serves embeddings.
+     */
+    kind: text("kind").$type<"chat" | "embedding">().notNull().default("chat"),
     version: integer("version").notNull().default(1),
     createOperationId: uuid("create_operation_id").notNull(),
     createRequestHash: text("create_request_hash").notNull(),
@@ -15963,6 +15974,10 @@ export const organizationModelProviderCustomModels = pgTable(
     listPriceCheck: check(
       "organization_model_provider_custom_models_list_price_chk",
       sql`(${table.priceBasisModelId} is null or ${table.listPricing} is null) and ((${table.priceBasisModelId} is null and ${table.listPricing} is null) or ${table.providerKind} in ('openai', 'azure_openai', 'openai_compatible')) and (${table.priceBasisModelId} is null or (octet_length(${table.priceBasisModelId}) between 1 and 256 and ${table.priceBasisModelId} ~ '^[!-~]+$')) and (${table.listPricing} is null or jsonb_typeof(${table.listPricing}) = 'object')`,
+    ),
+    kindCheck: check(
+      "organization_model_provider_custom_models_kind_chk",
+      sql`${table.kind} in ('chat', 'embedding') and (${table.kind} = 'chat' or ${table.providerKind} in ('openai', 'azure_openai'))`,
     ),
   }),
 );

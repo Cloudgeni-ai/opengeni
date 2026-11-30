@@ -34,6 +34,7 @@ import {
 import { turnRatingsFromFeedback } from "../../session-feedback-model";
 import { PersonalResourceAttachmentSurface } from "../components/personal-resource-attachment-surface";
 import { useReadSessionInbox } from "../lib/inbox";
+import { appViewerKey } from "../lib/viewer-key";
 import { useWorkspaceMachines } from "../lib/use-workspace-machines";
 import {
   useSessionComposerDelivery,
@@ -1603,6 +1604,7 @@ export function SessionRoute({
   const lineage = useSessionLineage(sessionId, {
     events,
     pollIntervalMs: lineagePoll.pollIntervalMs,
+    viewer: appViewerKey(context),
   });
   const agentNodes = useMemo(() => lineage.lineage?.children ?? [], [lineage.lineage]);
   const observeLineageTree = lineagePoll.observeTree;
@@ -2694,7 +2696,20 @@ function SessionChatPane(props: {
       }),
     [navigate],
   );
-  const resolveLink = useWorkspaceAppLinkResolver(props.session.workspaceId, openSession);
+  // `meeting:` links open the meeting page in this workspace the same way.
+  const openMeeting = useCallback(
+    (workspaceId: string, recordingId: string) =>
+      void navigate({
+        to: "/workspaces/$workspaceId/meetings/$recordingId",
+        params: { workspaceId, recordingId },
+      }),
+    [navigate],
+  );
+  const resolveLink = useWorkspaceAppLinkResolver(
+    props.session.workspaceId,
+    openSession,
+    openMeeting,
+  );
   const hostMessageContext = useHostMessageContext();
   const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";
   // Live voice starts only from the current build: a tab opened before a

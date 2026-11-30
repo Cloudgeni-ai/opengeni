@@ -75,11 +75,11 @@ describe("workspace rail destinations", () => {
 });
 
 describe("simplified interface navigation", () => {
-  test("without it every destination is listed: Agents and Apps up front, the rest under Setup", () => {
+  test("without it every destination is listed: Agents and Apps up front, the rest under More", () => {
     expect(primaryWorkspaceItems(false).map((item) => item.label)).toEqual(["Agents", "Apps"]);
-    const setup = groupedWorkspaceItems(false);
-    expect(setup.label).toBe("Setup");
-    expect(setup.items.map((item) => item.label)).toEqual([
+    const more = groupedWorkspaceItems(false);
+    expect(more.label).toBe("More");
+    expect(more.items.map((item) => item.label)).toEqual([
       "Get started",
       "Capabilities",
       "Automations",
@@ -87,8 +87,8 @@ describe("simplified interface navigation", () => {
       "Artifacts",
       "Meetings",
     ]);
-    // Nothing is left out: every destination is up front or under Setup.
-    const listed = new Set([...primaryWorkspaceItems(false), ...setup.items].map(navItemKey));
+    // Nothing is left out: every destination is up front or under More.
+    const listed = new Set([...primaryWorkspaceItems(false), ...more.items].map(navItemKey));
     for (const item of PRIMARY_WORKSPACE_ITEMS) expect(listed.has(navItemKey(item))).toBe(true);
     for (const item of WORKSPACE_CONFIG_GROUPS.flatMap((group) => group.items)) {
       expect(interfaceListsDestination(false, item.to)).toBe(true);
@@ -99,10 +99,14 @@ describe("simplified interface navigation", () => {
     expect(interfaceListsOrganizationSection(false, "insights")).toBe(true);
   });
 
-  test("Apps is the Artifacts page's Apps tab and an app's own view; Artifacts is the rest", () => {
+  test("Apps is its own page and an app's view; Artifacts is the rest", () => {
     const apps = primaryWorkspaceItems(false).find((item) => item.label === "Apps")!;
     const artifacts = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Artifacts")!;
     const at = (pathname: string, kind?: string) => ({ pathname, kind });
+    expect(isNavItemActive(at("/workspaces/w/apps"), "w", apps)).toBe(true);
+    expect(isNavItemActive(at("/workspaces/w/apps"), "w", artifacts)).toBe(false);
+    // An app opened from the sidebar has its own rail link.
+    expect(isNavItemActive(at("/workspaces/w/apps/a1/"), "w", apps)).toBe(false);
     expect(isNavItemActive(at("/workspaces/w/artifacts", "site"), "w", apps)).toBe(true);
     expect(isNavItemActive(at("/workspaces/w/artifacts", "site"), "w", artifacts)).toBe(false);
     expect(isNavItemActive(at("/workspaces/w/sites/s1"), "w", apps)).toBe(true);
@@ -115,11 +119,9 @@ describe("simplified interface navigation", () => {
   test("a destination's tooltip names the product the way the interface does", () => {
     const artifacts = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Artifacts")!;
     expect(itemDescription(artifacts, "Opengeni")).toBe(
-      "Apps, images, documents, and files built with Opengeni",
+      "Images, documents, and files built with Opengeni",
     );
-    expect(itemDescription(artifacts, "Geni")).toBe(
-      "Apps, images, documents, and files built with Geni",
-    );
+    expect(itemDescription(artifacts, "Geni")).toBe("Images, documents, and files built with Geni");
     for (const item of WORKSPACE_CONFIG_GROUPS.flatMap((group) => group.items)) {
       expect(itemDescription(item, "Geni")).not.toContain("Opengeni");
     }
@@ -132,6 +134,7 @@ describe("simplified interface navigation", () => {
     expect(primaryWorkspaceItems(true).map((item) => item.label)).toEqual([
       "Capabilities",
       "Agents",
+      "Apps",
       "Artifacts",
     ]);
     expect(groupedWorkspaceItems(true).items.map((item) => item.label)).toEqual([

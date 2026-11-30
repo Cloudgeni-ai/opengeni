@@ -20,7 +20,10 @@ import {
   rememberConsoleSignInStarted,
 } from "@/lib/console-sign-in";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
-import { leaveOnboardingPathWithoutPage } from "@/lib/onboarding-return";
+import {
+  leaveOnboardingPathWithoutPage,
+  useLeaveSignInPathWithoutPage,
+} from "@/lib/onboarding-return";
 import type { OnboardingDestination } from "@/components/onboarding/developer-setup-step";
 import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
@@ -306,6 +309,13 @@ export function RootRouteComponent() {
     handleBrowserActorTransition,
   );
   const router = useRouter();
+  // Sign-in shows on whatever path a signed-out visitor opened. Once signed
+  // in, leave a path that has no page (a `/sign-in` link would otherwise end
+  // on Page not found); deep links and sign-in handoffs have pages and stay.
+  useLeaveSignInPathWithoutPage(router, {
+    signedOut: managedAuthRequired && !isPublicAuthRoute && authSession === null,
+    signedIn: managedAuthRequired && !isPublicAuthRoute && Boolean(authSession),
+  });
   // Onboarding shows on whatever path a signed-out visitor opened. Without a
   // destination of its own it finishes in place, so leave a path that has no
   // page first (a `/sign-in` link would otherwise end on Page not found).

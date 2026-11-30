@@ -751,7 +751,7 @@ name no internal Skills. Each names the `team` it is for ("Engineering"); Capabi
 ### Guided setups
 
 The workspace's **Get started** page (`/workspaces/<id>/get-started`, under
-the rail's Setup group) is the front door into [Enable](#enable): an example
+the rail's More group) is the front door into [Enable](#enable): an example
 of what the selected setup produces (labelled **Example**), the three setups
 beside it, and one button that opens the selected setup on Enable, with what
 it needs underneath ("Needs GitHub"). Hovering or selecting a setup swaps the
@@ -884,11 +884,14 @@ of suggestions (never the workspace default), from one preset file per
 answer (`apps/web/src/components/onboarding/presets/`): **Software
 engineer** gets Engineering (PR reviewer, Bug fixer, Dependency updater,
 Connect GitHub, Slack and Linear), **Not an engineer** gets Your work
-(Feedback board, Connect Slack, Google Drive and more, which opens
+(Work summary, Connect Slack, Google Drive and more, which opens
 Connections for Slack, Google Drive, Gmail and Google Calendar).
 Presets list only ready-mades that exist. The links open Get started, an
 agent's ready-made preview (Add leads to Enable), an app's Enable or
-Connections, so nothing is added until the person turns it on. It
+Connections, so nothing is added until the person turns it on. A saved link
+to a retired ready-made app (an older Not an engineer sidebar linked Feedback
+board) opens the copy added here, or says it is no longer offered
+(`apps/web/src/components/enable/retired-ready-made-apps.ts`). It
 is written only while their sidebar is unchanged, at the revision just read;
 they edit or reset it as usual
 (`apps/web/src/components/onboarding/persona-sidebar.ts`).
@@ -958,9 +961,11 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   are offered only when the workspace's GitHub isn't disconnected and the
   agent's Can use doesn't block GitHub. They cover every repository the GitHub
   connection reaches; the full automation form narrows them. On the agent page
-  **Starts when** lists the agent's own ready-made suggestions first, then the
-  common triggers they don't already cover and no automation of the agent
-  already listens to (by name or by event types), at most three, as off switches
+  **Starts when** lists a ready-made agent's own suggestions only (each fits
+  its job, so Bug fixer isn't offered PR triggers); an agent made from scratch
+  gets the common triggers (so does a ready-made one whose template can't be
+  read). Each is offered until an automation of the agent listens to it (by
+  name or by event types), at most three, as off switches
   (`agentTriggerOffers`); turning one on adds the automation at once, or opens
   the trigger dialog when its source needs setup. That dialog's Open full form
   passes `?agentCommonTrigger=<key>`, so the automation form starts from the

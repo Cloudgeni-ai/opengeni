@@ -4085,6 +4085,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:read"
   },
   {
+    "id": "getEditableArtifactPreview",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/editable-artifacts/:artifactId/preview",
+    "request": [],
+    "query": [
+      "replicaId"
+    ],
+    "response": [],
+    "permission": "artifacts:read"
+  },
+  {
     "id": "getEventSource",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/event-sources/:sourceId",
@@ -4327,7 +4338,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "id": "getOrganizationAdministrationOverview",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/overview",
-    "request": [],
+    "request": [
+      "OrganizationAdministrationOverviewQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "memberLimit",
+      "organizationMembershipId",
+      "query"
+    ],
     "response": [
       "OrganizationAdministrationOverview"
     ]
@@ -4546,6 +4566,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "OrganizationWebhook"
+    ]
+  },
+  {
+    "id": "getOrganizationWorkspace",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/workspaces/:workspaceId",
+    "request": [
+      "OrganizationWorkspaceAccessQuery"
+    ],
+    "query": [
+      "memberCursor",
+      "memberLimit",
+      "organizationMembershipId"
+    ],
+    "response": [
+      "OrganizationWorkspaceAccess"
     ]
   },
   {
@@ -5488,7 +5524,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "AppPackageInstallRequest"
     ],
-    "response": []
+    "response": [],
+    "permission": "artifacts:publish"
   },
   {
     "id": "installFikenConnection",
@@ -5716,6 +5753,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listAppPackageStatus",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/app-packages/status",
+    "request": [],
+    "response": [],
+    "permission": "artifacts:read"
+  },
+  {
     "id": "listAppServerRuns",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/server/runs",
@@ -5765,6 +5810,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "query": [
       "cursor",
+      "excludeKind",
       "includeSubSessions",
       "kind",
       "limit",
@@ -11849,7 +11895,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "AppPackageUpgradeRequest"
     ],
-    "response": []
+    "response": [],
+    "permission": "artifacts:publish"
   },
   {
     "id": "upgradeBillingSubscription",

@@ -78,7 +78,7 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * the inbox notice sync for a blocked automation with no chat (1562), and
  * the admins' inbox notice when a member asks for a connection (1599), and
  * the deployment-wide checks for connections sharing one provider OAuth
- * grant (1611).
+ * grant (1611, granted with the Google family pinned by 1694).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -164,8 +164,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * granted it, 1283 withheld it again and 1361 grants it.
  * 1344 withholds the end of a call's ring on the other phones; until it is
  * granted, settling a call sends no ended push and those phones ring out.
- * 1359 withholds the session content collector and its inventory; until they
- * are granted, unreferenced content blobs stay until the session is archived.
+ * 1359 withheld the session content collector and its inventory and 1697
+ * granted them.
  * 1404 withheld the inventory of cold sandboxes whose chats are all archived
  * and 1502 grants it.
  * 1475 withheld the organization-wide sandbox counts and 1479 granted them.
@@ -184,9 +184,6 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * is granted, a Slack callback keeps 1538's per-workspace probe.
  * 1599 withheld the admins' notice for a member's connection request and 1679
  * granted it.
- * 1611 withholds the shared OAuth grant checks; until they are granted, a
- * disconnect never revokes at the provider and a refused refresh checks no
- * other connection.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -195,14 +192,10 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_organization_member_names_v1(uuid)",
   "list_due_slack_agent_update_installations_v1(integer)",
   "end_agent_call_rings_v1(uuid)",
-  "session_content_garbage_candidates_v1(integer)",
-  "collect_session_content_garbage_v1(uuid, uuid, integer)",
   "discard_refused_session_create_v1(uuid, uuid)",
   "sync_subscription_relogin_notice_v1(uuid)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
-  "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
-  "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -2121,6 +2114,8 @@ export const FORCE_RLS_TABLES = [
   "api_keys",
   "app_notifications",
   "app_package_exports",
+  "app_package_installs",
+  "app_package_snapshots",
   "app_server_runs",
   "app_sync_keys",
   "app_sync_queue",
@@ -2743,6 +2738,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "api_keys",
   // 1542_app_package_exports: stored app package files and their sweep.
   "app_package_exports",
+  // 1669_app_package_installs: installed app packages and their saved earlier states.
+  "app_package_installs",
+  "app_package_snapshots",
   // 1554_app_server_code: runs of an app's server code (inserts, prune deletes).
   "app_server_runs",
   // 1541_app_sync_paging_and_leases: the keys each sync wrote (removeMissing).

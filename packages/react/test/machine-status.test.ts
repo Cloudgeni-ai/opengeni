@@ -208,7 +208,7 @@ describe("runnerConflict and describeAgentConnection", () => {
   test("the connection reads in plain words", () => {
     expect(describeAgentConnection(englishText, authority)).toEqual({
       label: "Agent connected",
-      detail: "Reconnected 3 times since setup",
+      detail: "Reconnected 3\u00a0times since setup",
     });
     expect(
       describeAgentConnection(englishText, { ...authority, state: "expired", supersededCount: 0 }),

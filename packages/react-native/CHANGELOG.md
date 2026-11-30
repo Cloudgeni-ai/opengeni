@@ -1,5 +1,122 @@
 # @opengeni/react-native
 
+## 6.43.0
+
+### Minor Changes
+
+- a72b937: A call's elapsed time no longer restarts when a minimized call is expanded again. The call screen counted from when it mounted, and minimizing unmounts it (on iOS and Android), so every expand started again at 0:00; a reconnect restarted it too. `useNativeRealtimeCall` now returns `connectedAt`, the moment voice first went live (when the system call is reported connected), and the time counts from there. The on-call pill from `NativeAgentCallProvider` shows the same running time, and `useNativeCallDuration(call)` with `formatNativeCallDuration` gives a host's own call indicator the same time.
+- 0411761: Minimizing a call from `NativeAgentCallProvider` on iOS always shows the screen underneath again. The full-screen call surface was a React Native `Modal`, a native presentation that competes with the app navigator's own modal screens: started while a native modal screen was up (such as a chat opened as a `fullScreenModal`), it could not present until that screen closed, and a minimize while that late presentation was still pending dismissed nothing, so the presentation then landed with no content and left a blank screen over the whole app. On iOS the surface is now a layer in the window instead (react-native-screens' `FullWindowOverlay`), mounted above every presented screen when it opens, so it also shows over modal screens right away, and minimizing slides it away and unmounts it. Android keeps the `Modal`, a dialog window of its own that never had this problem. `react-native-screens` (4 or later) is now a peer dependency.
+- 41949e8: `OpenGeniReactNativeProvider` takes `toolRows="static"`, the same option as `OpenGeniProvider` on the web: every tool-call row in the native timeline (and in `OpenGeniNativeSessionView`) stays a single line that never opens, except a row that shows a failure or one that opens on its result. The default, `"expandable"`, is unchanged. `@opengeni/react/timeline-model` now exports the shared rule, `isStaticToolRow`, and the `ToolRows` type.
+
+### Patch Changes
+
+- d0c547d: Android in-app calls start voice about 0.7 seconds sooner. The call no longer waits for the system to move its audio to the loudspeaker before voice setup begins; the route settles while the connection is set up, before any voice audio plays.
+- a5caeaa: Relative time labels are exact and follow one rule everywhere.
+
+  - Under a minute reads "Just now"; then whole minutes, whole hours, and
+    calendar days in the viewer's time zone ("Yesterday", "3 days ago",
+    "Tomorrow", "In 5 days") up to 6 days. From a week away the label is the
+    date ("14 Aug", or "3 Jan 2027" in another year). Labels never round to
+    weeks, months or years, so 13 days no longer reads "1 week ago" and 59 days
+    no longer reads "1 month ago". The tooltip still shows the exact time.
+  - The compact labels in chat rows, the timeline and machine cards ("now",
+    "7m", "3h", "2d", then the date) share the same rule, and no longer show
+    seconds. The native timeline age, the native inbox, the machine chip,
+    machine "updated" times, secret expiry and the web app's sign-in age and
+    invitation expiry do too.
+  - New `relativeTimeSpan` (and `RelativeTimeSpan`, `RELATIVE_DAYS_LIMIT`) gives
+    the unit and count a relative label shows, and `@opengeni/react/time-format`
+    exports the pure time formatters without React. `formatNativeRelativeTime`
+    takes an optional `text` for the date's month names; `relativeSeconds` is no
+    longer shown.
+  - Removed the unused `time.weeksAgo`, `time.inWeeks`, `time.monthsAgo`,
+    `time.inMonths`, `time.yearsAgo`, `time.inYears` and `lib.format.seconds`
+    messages, and the inbox and machine "ago" messages the shared formatter
+    replaces. `machineCard.updatedSampledagoAgo` is now `machineCard.updatedWhen`.
+
+- 91833aa: An approval card on the native session screen is now as tall as its review. Its rows scroll only when the card would not fit between the chat header and the composer (keyboard included), and its title and buttons stay in view. Before, the rows were capped by a share of the window height, so a five-row card scrolled even when the chat above it was empty. A floating `SessionComposer` is now never taller than its container, and content passed as `above` gives up height first.
+- 36c63f0: A turn read back from history keeps its collapsed work row ("Worked for …") in the native timeline. Its steps are read only when the row is opened, so until then the turn holds just its startup phases, and the rule that hides startup once the reply has output hid the whole row. Steps not read yet now count as work the reader can open, as on web; opening the row reads them and fills in the summary.
+
+  The chevrons, icons and icon spacers of work rows, tool rows, notes, agent rows and landmark pills now grow with the system text size, through one shared helper, so at the largest text sizes a row's chevron keeps its proportion to the label. `NativeToolRenderer`'s note now says that a renderer decides during the row's render: returning an element whose component draws nothing leaves an empty row instead of the shared one.
+
+- 27f1ee2: With `toolRows="static"`, `OpenGeniNativeSessionView` now opens a completed command that exited non-zero, so its error stays readable, and applies the setting to rows its `renderTool` callback draws. On the web and native alike, a failed custom row passed `expandable={false}` has no error body to show, so it now stays a static line too, even when its line is cut off.
+- 214dec3: Meetings can be imported from a text transcript: `POST /v1/workspaces/:workspaceId/recordings/import-transcript` (`ImportRecordingTranscriptRequest`, and `importRecordingTranscript` on `OpenGeniRecordingsClient`) makes a ready meeting with no audio, its speakers named as given, and the same built-in notes a recorded meeting gets. Its transcript version has `providerId: "import"` and `model: "text"` (`recordingTranscriptImported`); transcribing it again answers 409 `no_audio`. The web and phone meeting pages show "Imported transcript" where the model's name would be, and no player, audio notice or Transcribe again for it.
+- 0442824: Make the native UI hold up at the largest accessibility text sizes. Small glyphs next to text (session rows, work groups, landmarks, cards, inbox, model picker, meetings and composer chips) now scale with the system font scale through a new `scaleWithText` prop on `Icon` and `AgentIcon`. Meaningful one-line labels use the new `LabelText`, which wraps instead of truncating once the font scale reaches `ACCESSIBILITY_FONT_SCALE`. At those sizes the composer's model pill moves to its own line above the toolbar and shows its whole name. Controls with fixed heights now use minimum heights, and small controls get at least a 44 pt touch target through `touchTargetSlop`. The default text size looks the same as before.
+- 53967dd: Fix the remaining layout problems at the largest accessibility text sizes in the native chat.
+
+  - Model level control: the level marks scale with the text, the current level's name is
+    drawn on the first frame instead of appearing once every name has been measured, and the
+    "hold for" hint floats above the strip so it no longer widens the toolbar into the send
+    button on a narrow phone.
+  - Work group header: at accessibility sizes the status, facets and failure summary wrap as
+    one sentence instead of shrinking the failure to dots, and the open group's header scrolls
+    away instead of staying pinned over the conversation. The live-mark and rolling-activity
+    boxes grow with the text, so their glyphs are no longer clipped.
+  - Work rows: when a row's title wraps at accessibility sizes, its chevron and icon sit on the
+    title's first line instead of centring beside the second, and the rolling activity ticker
+    keeps its one line (truncated) instead of wrapping into its one-line frame.
+  - A number keeps the unit or word after it on its line: message interpolation turns the space
+    right after a numeric value into a no-break space, so "40 s" or "3 files" never wraps between
+    the number and its unit, in English and in host translations. Tests that match such text
+    exactly should expect the no-break space (U+00A0) or normalise whitespace.
+  - Text whose layout flips between a row and wrapped lines remounts when the text size crosses
+    into or out of the accessibility sizes, so a live text-size change no longer leaves a stale
+    layout until reload.
+  - Reply prose sets its line-break strategy explicitly on both platforms: words break between
+    words, never hyphenated, and are split only when one word alone is wider than the line.
+  - A failed or cancelled work row puts its chip (and media) under the title at accessibility
+    sizes, so the title keeps the row's width instead of wrapping one letter per line.
+  - Dragging on the pinned work header copy or on the jump-button lane scrolls the conversation,
+    as dragging the content beneath would, instead of being taken as a tap on the header.
+  - The composer field never takes more than a third of the window, so at accessibility sizes it
+    scrolls sooner instead of filling most of a small phone. Ordinary text sizes are unchanged.
+  - A model off the levels wraps between its whole name and effort at accessibility sizes, with no
+    stray separator, and a screen reader reads it as "name, effort". `ModelLevelsView` gains
+    `customParts`; the unused `modelLevelPicker.outsideLevels` message is removed.
+  - A message's footer (copy, host actions, time) wraps inside its column instead of pushing the
+    time past the screen's edge.
+  - On iOS a composer that mounts while the keyboard is already up lifts above it at once, instead
+    of leaving Send under the keyboard until the keyboard's next event.
+
+- efef8f1: The composer works at the largest accessibility text sizes. Its toolbar buttons (attach, dictate and any host `ToolbarButton`) have a whole 44 pt touch target around the same 36 pt circle, instead of a 36 pt button whose slop overlapped its neighbour's. On iOS an empty field now takes the lines its placeholder wraps to, so the whole prompt shows at large text sizes instead of its first line; at the default size a one-line placeholder keeps the field one line tall.
+- 2e7f085: A message spoken in a realtime voice call now shows "Voice request" (or "Voice handoff" when a call ends) with the audio icon in the shared web and React Native timelines, with the context the call sent behind a closed "Context sent to agent" disclosure. Before, only the Opengeni web app drew it, so products embedding `MessageTimeline` showed spoken messages as if they were typed. The marker sits outside the message text, so a custom `renderMessageText` keeps it. The new `messageTimeline.voiceContextSent` key translates the disclosure label.
+- 43e27d6: A skill row shows the skill's title whenever the timeline already holds it. A reference read (`paths` without `SKILL.md`) and a running read used to show the skill's folder name instead, so one skill could read as two. They now take the title from that skill's `SKILL.md` read elsewhere in the timeline, and a reference read also names the file it opened ("Working safely · site-plan.md"). `@opengeni/react/timeline-model` exports the shared `knownSkillTitles`.
+- Updated dependencies [a014445]
+- Updated dependencies [bc56bf0]
+- Updated dependencies [c115159]
+- Updated dependencies [a014445]
+- Updated dependencies [240a57e]
+- Updated dependencies [c6b17d6]
+- Updated dependencies [661c6c0]
+- Updated dependencies [78525b5]
+- Updated dependencies [2d054b6]
+- Updated dependencies [a5caeaa]
+- Updated dependencies [f4898c1]
+- Updated dependencies [8f3f365]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [27f1ee2]
+- Updated dependencies [41949e8]
+- Updated dependencies [279c829]
+- Updated dependencies [6f063e3]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [b72bfbe]
+- Updated dependencies [214dec3]
+- Updated dependencies [53967dd]
+- Updated dependencies [2e7f085]
+- Updated dependencies [3b59865]
+- Updated dependencies [a85a7d4]
+- Updated dependencies [a85a7d4]
+- Updated dependencies [991baf0]
+- Updated dependencies [d00f60c]
+- Updated dependencies [43e27d6]
+- Updated dependencies [047fd2a]
+- Updated dependencies [510af3b]
+  - @opengeni/react@6.43.0
+  - @opengeni/contracts@6.43.0
+  - @opengeni/sdk@6.43.0
+
 ## 6.42.1
 
 ### Patch Changes

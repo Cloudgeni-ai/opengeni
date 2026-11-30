@@ -85,7 +85,7 @@ function CardShell(props: {
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <AgentIcon color={theme.colors.attention} name={props.icon} size={16} />
+        <AgentIcon scaleWithText color={theme.colors.attention} name={props.icon} size={16} />
         <Text
           style={{
             color: theme.colors.attention,

@@ -8,7 +8,6 @@ import {
   ListOrganizationMembersResponse,
   ListSelfOrganizationMembershipsResponse,
   OrganizationInvitation,
-  OrganizationAdministrationOverview,
   OrganizationWorkspaceAccess,
   OrganizationPrivateSessionSettings,
   OrganizationMember,
@@ -24,7 +23,6 @@ import {
   type CreateAdditionalOrganizationResponse as CreateAdditionalOrganizationResponseType,
   type CreateOrganizationResponse as CreateOrganizationResponseType,
   type OrganizationAdministrationMember as OrganizationAdministrationMemberType,
-  type OrganizationAdministrationOverview as OrganizationAdministrationOverviewType,
   type OrganizationInvitation as OrganizationInvitationType,
   type OrganizationMember as OrganizationMemberType,
   type OrganizationMemberName as OrganizationMemberNameType,
@@ -58,6 +56,9 @@ import {
   withRlsContext,
 } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { getOrganizationAdministrationWorkspace } from "./organization-administration-directory";
+
+export * from "./organization-administration-directory";
 import {
   readSignupNetworkEvaluateAccounts,
   setSignupMailSignalForSetup,
@@ -619,8 +620,11 @@ export async function createOrganizationWorkspace(
     action: "create",
     ...input,
   });
-  const overview = await getOrganizationAdministrationOverview(db, input);
-  const workspace = overview.workspaces.find((candidate) => candidate.id === command.workspaceId);
+  const workspace = await getOrganizationAdministrationWorkspace(db, {
+    organizationId: input.organizationId,
+    actorSubjectId: input.actorSubjectId,
+    workspaceId: command.workspaceId,
+  });
   if (!workspace) throw new Error("Created organization workspace is missing from its overview");
   return OrganizationWorkspaceAccess.parse(workspace);
 }
@@ -637,8 +641,11 @@ export async function updateOrganizationWorkspace(
   },
 ): Promise<OrganizationWorkspaceAccessType> {
   await runOrganizationWorkspaceCommand(db, { action: "rename", ...input });
-  const overview = await getOrganizationAdministrationOverview(db, input);
-  const workspace = overview.workspaces.find((candidate) => candidate.id === input.workspaceId);
+  const workspace = await getOrganizationAdministrationWorkspace(db, {
+    organizationId: input.organizationId,
+    actorSubjectId: input.actorSubjectId,
+    workspaceId: input.workspaceId,
+  });
   if (!workspace) throw new Error("Renamed organization workspace is missing from its overview");
   return OrganizationWorkspaceAccess.parse(workspace);
 }
@@ -661,10 +668,15 @@ export async function putOrganizationWorkspaceMember(
     targetOrganizationMembershipId: input.targetOrganizationMembershipId,
     ...input.access,
   });
-  const overview = await getOrganizationAdministrationOverview(db, input);
-  const member = overview.workspaces
-    .find((candidate) => candidate.id === input.workspaceId)
-    ?.members.find((candidate) => candidate.membershipId === result.workspaceMembershipId);
+  const workspace = await getOrganizationAdministrationWorkspace(db, {
+    organizationId: input.organizationId,
+    actorSubjectId: input.actorSubjectId,
+    workspaceId: input.workspaceId,
+    organizationMembershipId: input.targetOrganizationMembershipId,
+  });
+  const member = workspace?.members.find(
+    (candidate) => candidate.membershipId === result.workspaceMembershipId,
+  );
   if (!member) throw new Error("Organization workspace member is missing from its overview");
   return member;
 }
@@ -958,27 +970,6 @@ export async function listOrganizationMemberNames(
         available: true,
         members: row?.result ?? [],
       }).members;
-    },
-  );
-}
-
-export async function getOrganizationAdministrationOverview(
-  db: Database,
-  input: { organizationId: string; actorSubjectId: string },
-): Promise<OrganizationAdministrationOverviewType> {
-  return await withRlsContext(
-    db,
-    { accountId: input.organizationId, workspaceId: null },
-    async (scopedDb) => {
-      await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      const [row] = await rawRows<{ result: unknown }>(
-        scopedDb,
-        sql`select get_organization_administration_overview(
-          ${input.organizationId}::uuid,
-          ${input.actorSubjectId}
-        ) as result`,
-      );
-      return OrganizationAdministrationOverview.parse(row?.result);
     },
   );
 }

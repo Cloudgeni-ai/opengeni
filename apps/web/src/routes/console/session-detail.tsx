@@ -16,6 +16,7 @@ import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Notice } from "@opengeni/react/ui/notice";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
+import { returnToList } from "@opengeni/react/app/lib/list-search";
 
 import {
   ConsoleLoadError,
@@ -29,7 +30,7 @@ import {
   type ConsoleClient,
 } from "./console-shared";
 import { answerCosts } from "./answer-costs";
-import { sessionStatus, sessionTitle } from "./sessions";
+import { consoleSessionsListKey, sessionStatus, sessionTitle } from "./sessions";
 
 const EVENTS_PAGE = 500;
 
@@ -136,7 +137,10 @@ export function ConsoleSessionRoute() {
 
   const back = {
     label: "Sessions",
-    onClick: () => void navigate({ to: "/console/sessions", search }),
+    onClick: () => {
+      returnToList(consoleSessionsListKey(organizationId));
+      void navigate({ to: "/console/sessions", search });
+    },
   };
 
   if (failure) {

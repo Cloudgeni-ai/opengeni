@@ -76,8 +76,10 @@ export type SessionWorkflowClient = {
      * Compensate under the same per-schedule writer lock. Return the error to
      * throw only after this transaction commits; lock/commit failures bypass
      * that receipt. A failing compensation must roll back its own savepoint.
+     * Return null when the failure was settled durably and the saved write
+     * stands (for example, reconciliation queued while Temporal is unreachable).
      */
-    onFailure?: (tx: Database, error: unknown) => Promise<Error>;
+    onFailure?: (tx: Database, error: unknown) => Promise<Error | null>;
   }) => Promise<void>;
   deleteScheduledTaskSchedule: (input: { temporalScheduleId: string }) => Promise<void>;
   triggerScheduledTask: (input: {
@@ -160,6 +162,19 @@ export type SessionWorkflowClient = {
     accountId: string;
     workspaceId: string;
     recordingId: string;
+    ownerSubjectId: string;
+  }) => Promise<void>;
+  /**
+   * Start the built-in summary of an imported meeting's transcript version,
+   * as a recorded meeting's transcript starts it when it is ready. One
+   * workflow per version: starting it again does nothing. Optional: without
+   * it an imported meeting gets no automatic notes.
+   */
+  startImportedRecordingSummary?: (input: {
+    accountId: string;
+    workspaceId: string;
+    recordingId: string;
+    versionId: string;
     ownerSubjectId: string;
   }) => Promise<void>;
   /**

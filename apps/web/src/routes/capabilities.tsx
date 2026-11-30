@@ -87,6 +87,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
+import { useListScrollPosition, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { AddCustomDialog } from "@/components/capabilities/add-custom-dialog";
 import { BundlesSection } from "@/components/capabilities/bundles-section";
 import type {
@@ -94,7 +95,11 @@ import type {
   ReadyMadeKind,
 } from "@/components/capabilities/capabilities-section";
 import { ReadyMadeSection } from "@/components/capabilities/ready-made-section";
-import { SetupTabs, setupTabLabel } from "@/components/capabilities/setup-tabs";
+import {
+  capabilitiesListKey,
+  SetupTabs,
+  setupTabLabel,
+} from "@/components/capabilities/setup-tabs";
 import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SKILL_OWNER_FILTER_OPTIONS, SkillsPanel, type SkillOwnerFilter } from "./skills-panel";
@@ -240,6 +245,13 @@ export { IntegrationsReturnRoute } from "@/routes/capabilities-legacy-redirect";
 /** About 30 popular providers before search; the registry long tail needs a search. */
 const POPULAR_LIMIT = 30;
 
+/** The catalog's search and the Skills owner filter, kept in the address. */
+const CAPABILITIES_LIST_PARAMS = ["q", "owner"] as const;
+
+function skillOwnerFilterOf(value: string): SkillOwnerFilter {
+  return value === "mine" || value === "workspace" || value === "organization" ? value : "all";
+}
+
 /** Row copy for integrations whose adapter description is written for the page, not the row. */
 const INTEGRATION_ROW_COPY: Record<string, string> = {
   github: "Work on repositories, issues, and pull requests.",
@@ -367,9 +379,22 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const activeTab = chosenTab;
   // Its own apps come first; the rest of the catalog waits behind one button.
   const [moreAppsShown, setMoreAppsShown] = useState(false);
-  const [query, setQuery] = useState("");
-  const [skillOwner, setSkillOwner] = useState<SkillOwnerFilter>("all");
+  // The search and the Skills owner filter are the address's (`?q=`,
+  // `?owner=`), with the tab, so Back from anything opened here finds them.
+  const listSearch = useListSearch(capabilitiesListKey(workspaceId), CAPABILITIES_LIST_PARAMS);
+  const query = listSearch.values.q;
+  const setListSearch = listSearch.set;
+  const setQuery = useCallback((q: string) => setListSearch({ q }), [setListSearch]);
+  const skillOwner: SkillOwnerFilter = skillOwnerFilterOf(listSearch.values.owner);
+  const setSkillOwner = (owner: SkillOwnerFilter) =>
+    setListSearch({ owner: owner === "all" ? "" : owner });
   const hasQuery = query.trim().length > 0;
+  const catalogScrollRef = useListScrollPosition(
+    capabilitiesListKey(workspaceId),
+    // Per tab, and only for a filtered list: an unfiltered list opens at the top.
+    query || listSearch.values.owner ? { ...listSearch.values, section: activeTab } : {},
+    !loading,
+  );
 
   // Detail/connect sheet. We store the id (+ registry flag + a snapshot for
   // registry items not yet in the catalog), NOT the item object: the rendered
@@ -401,17 +426,29 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     [navigate],
   );
   // Strip one-shot return parameters (OAuth outcomes) but keep the tab and the open page.
-  const clearReturnParams = useCallback(() => {
-    const current = new URLSearchParams(window.location.search);
-    const kept = new URLSearchParams();
-    for (const key of ["section", "kind", "open", "from", "fromLabel"]) {
-      const value = current.get(key);
-      if (value) kept.set(key, value);
-    }
-    const next = kept.size > 0 ? `?${kept.toString()}` : "";
-    window.history.replaceState(window.history.state, "", `${window.location.pathname}${next}`);
-    void navigate({ href: `${window.location.pathname}${next}`, replace: true });
-  }, [navigate]);
+  // `search` puts that in the search box instead (a deep link that found nothing).
+  const clearReturnParams = useCallback(
+    (search?: string) => {
+      const current = new URLSearchParams(window.location.search);
+      const kept = new URLSearchParams();
+      for (const key of [
+        "section",
+        "kind",
+        "open",
+        "from",
+        "fromLabel",
+        ...CAPABILITIES_LIST_PARAMS,
+      ]) {
+        const value = current.get(key);
+        if (value) kept.set(key, value);
+      }
+      if (search) kept.set("q", search);
+      const next = kept.size > 0 ? `?${kept.toString()}` : "";
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${next}`);
+      void navigate({ href: `${window.location.pathname}${next}`, replace: true });
+    },
+    [navigate],
+  );
   const [selectionSnapshot, setSelectionSnapshot] = useState<SheetSelection | null>(null);
   const itemKey = openKey?.startsWith("item:") ? openKey.slice("item:".length) : null;
   const selected: SheetSelection | null = useMemo(() => {
@@ -1589,7 +1626,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         true,
       );
     } else {
-      setQuery(capabilityId.replace(/^[^:]+:/, ""));
+      clearReturnParams(capabilityId.replace(/^[^:]+:/, ""));
       toast.error("That recommended capability is no longer available");
     }
   }, [loading, items, setQuery, setSelected, clearReturnParams]);
@@ -1624,7 +1661,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         true,
       );
     } else {
-      setQuery(domain);
+      clearReturnParams(domain);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, items, setQuery]);
@@ -2174,7 +2211,13 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                   />
                 }
                 tabs={
-                  focused ? undefined : <SetupTabs workspaceId={workspaceId} active={activeTab} />
+                  focused ? undefined : (
+                    <SetupTabs
+                      workspaceId={workspaceId}
+                      active={activeTab}
+                      search={{ q: query, owner: listSearch.values.owner }}
+                    />
+                  )
                 }
               />
             </WindowBarTitleBoundary>
@@ -2200,7 +2243,6 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                     variant="outline"
                     onClick={() => {
                       setCallbackNotice(null);
-                      setQuery("");
                       void navigate({
                         to: "/workspaces/$workspaceId/plugins",
                         params: { workspaceId },
@@ -2237,7 +2279,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
               ) : null}
             </Toolbar>
             <CatalogActionContext.Provider value={catalogToolbar}>
-              <div className="min-w-0">
+              <div ref={catalogScrollRef} className="min-w-0">
                 <div>
                   <div hidden={activeTab !== "connections"}>
                     <CatalogHeader

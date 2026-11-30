@@ -837,7 +837,7 @@ test("a chat's unread reply shows over its working sub-sessions, which still say
       await page.goto(`${url}?scenario=unread-reply&theme=${theme}&desktop=${desktop}`);
       await row(4001).waitFor();
       // The disclosure is remembered across the reloads below.
-      const more = page.getByRole("button", { name: /^Show 3 more sessions/ });
+      const more = page.getByRole("button", { name: /^Show 3\smore sessions/ });
       if (await more.count()) await more.click();
       await row(4009).waitFor();
 

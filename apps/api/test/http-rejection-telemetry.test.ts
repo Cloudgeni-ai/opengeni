@@ -104,6 +104,25 @@ describe("rejected caller identity", () => {
 });
 
 describe("HTTP rejection telemetry", () => {
+  test("a crashed or unanswering tab is named by its own code, not unclassified", () => {
+    for (const code of ["tab_crashed", "tab_not_responding", "action_timeout"]) {
+      const facts = httpRejectionFactsFromEnvelope(
+        { error: { status: 409, code, message: `This browser tab ${sentinel} failed.` } },
+        "conflict",
+      );
+      expect(facts.code).toBe(code);
+      expect(facts.reason).toBe(code);
+      expect(JSON.stringify(facts)).not.toContain(sentinel);
+    }
+    // A generic code still needs a typed detail to be classified.
+    expect(
+      httpRejectionFactsFromEnvelope(
+        { error: { status: 409, code: "conflict", message: "busy" } },
+        "conflict",
+      ).reason,
+    ).toBe("unclassified");
+  });
+
   test("names the missing catalog permission without copying the message", () => {
     const facts = httpRejectionFactsFromEnvelope(
       { error: { status: 403, code: "forbidden", message: "missing permission: stream:view" } },

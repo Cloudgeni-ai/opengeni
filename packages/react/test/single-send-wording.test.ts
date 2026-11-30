@@ -49,7 +49,7 @@ describe("single-Send wording", () => {
     const t = createOpenGeniText();
     const once = singleSendText(t);
     const twice = singleSendText(once);
-    expect(twice("sessionChrome.queuedPromptCount", { count: 2 })).toBe("2 waiting messages");
+    expect(twice("sessionChrome.queuedPromptCount", { count: 2 })).toBe("2\u00a0waiting messages");
     expect(once("composerMessages.addMessageToQueue")).toBe("Send message");
     expect(once("composerMessages.sendMessage")).toBe(t("composerMessages.sendMessage"));
   });

@@ -35,6 +35,8 @@ export default defineConfig({
     "src/site-bridge-host.ts",
     "src/site-document.ts",
     "src/site-ui.ts",
+    "src/site-ui-qa.ts",
+    "src/site-preview.ts",
     "src/github-repositories.ts",
     "src/document-authority.ts",
     "src/knowledge.ts",

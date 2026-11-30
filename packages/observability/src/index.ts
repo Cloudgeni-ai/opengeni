@@ -628,6 +628,16 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "finishWallSeconds",
 ]);
 
+/** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
+ * process resident set at an activity's start and peak, their difference, and
+ * how many activities ran beside it. Non-negative numbers only. */
+const PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS = new Set([
+  "startRssBytes",
+  "peakRssBytes",
+  "peakRssGrowthBytes",
+  "concurrentActivities",
+]);
+
 /**
  * A failed provider request's own error message, the one other free-text
  * field, reviewed as a deliberate exception so a failed speech-to-text call
@@ -740,6 +750,7 @@ const PUBLIC_TELEMETRY_ERROR_CLASSES = new Set([
   "IndependentSessionTitleError",
   "InteractionControllerOperationError",
   "KnowledgeIndexOperationError",
+  "ManagedEmailDeliveryError",
   "McpLifecycleError",
   "McpOperationError",
   "MemoryEmbeddingOperationError",
@@ -2059,6 +2070,7 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
       ...projectIndependentSessionTitleDiagnosticAttributes(attributes),
       ...projectTemporalSdkDiagnosticAttributes(attributes),
       ...projectContextCompactionAttributes(attributes),
+      ...projectManagedEmailDeliveryDiagnosticAttributes(attributes),
       ...projectPublicDiagnosticAttributes(attributes),
     };
   }
@@ -2068,7 +2080,10 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
       Object.entries(attributes).filter(([key, value]) => {
         if (value === undefined) return false;
         if (PUBLIC_TELEMETRY_ATTRIBUTE_KEYS.has(key)) return true;
-        if (PUBLIC_RECORDING_NUMBER_FIELDS.has(key)) {
+        if (
+          PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
+          PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key)
+        ) {
           return typeof value === "number" && Number.isFinite(value) && value >= 0;
         }
         const clientErrorField = PUBLIC_TELEMETRY_CLIENT_ERROR_TEXT_ATTRIBUTES.get(key);
@@ -2426,6 +2441,55 @@ function projectIndependentSessionTitleDiagnosticAttributes(attributes: Attribut
     REALTIME_PROVIDER_ERROR_TOKEN_PATTERN.test(providerErrorType)
       ? { providerErrorType }
       : {}),
+  };
+}
+
+const MANAGED_EMAIL_KINDS = new Set([
+  "email_verification",
+  "password_reset",
+  "organization_user_setup",
+  "sign_in_method_changed",
+  "account_deletion_completed",
+  "billing_credit_notification",
+  "site_abuse_notice",
+]);
+const MANAGED_EMAIL_ERROR_CLASS_PATTERN = /^[a-z0-9_-]{1,64}$/;
+const MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const MANAGED_EMAIL_SENDER_DOMAIN_PATTERN =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes): Attributes {
+  if (attributes.errorClass !== "ManagedEmailDeliveryError") return {};
+  // The delivery's bounded outcome, the provider's identifier-shaped error name
+  // (its HTTP status travels as `status`) and the deployment's own sender
+  // domain. Recipients, bodies, links and provider message text never cross.
+  const {
+    deliveryOutcome,
+    deliveryErrorClass,
+    emailKind,
+    emailProvider,
+    providerErrorName,
+    senderDomain,
+    builtInSender,
+  } = attributes;
+  return {
+    ...(deliveryOutcome === "failed" || deliveryOutcome === "outcome_unknown"
+      ? { deliveryOutcome }
+      : {}),
+    ...(typeof deliveryErrorClass === "string" &&
+    MANAGED_EMAIL_ERROR_CLASS_PATTERN.test(deliveryErrorClass)
+      ? { deliveryErrorClass }
+      : {}),
+    ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
+    ...(emailProvider === "resend" || emailProvider === "none" ? { emailProvider } : {}),
+    ...(typeof providerErrorName === "string" &&
+    MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN.test(providerErrorName)
+      ? { providerErrorName }
+      : {}),
+    ...(typeof senderDomain === "string" && MANAGED_EMAIL_SENDER_DOMAIN_PATTERN.test(senderDomain)
+      ? { senderDomain }
+      : {}),
+    ...(typeof builtInSender === "boolean" ? { builtInSender } : {}),
   };
 }
 

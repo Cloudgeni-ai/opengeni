@@ -45,6 +45,7 @@ import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AudioLinesIcon,
   BotIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
@@ -213,6 +214,8 @@ import {
   noticeTone,
 } from "../timeline/notice-presentation";
 import { TimelineComputeLabelProvider } from "../timeline/compute-label";
+import { TimelineSkillTitlesProvider } from "../timeline/skill-titles";
+import { knownSkillTitles } from "../timeline/tool-presentation";
 import { ProviderLogoProvider } from "../timeline/provider-logo";
 import { EntranceAnimationProvider, useEntranceAnimation } from "../timeline/entrance";
 import {
@@ -1255,6 +1258,7 @@ export function MessageTimeline({
     liveNoteIdsByWorkRef.current = liveNoteIdsByWork;
   }, [liveNoteIdsByWork]);
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(resolvedItems), [resolvedItems]);
+  const skillTitles = useMemo(() => knownSkillTitles(resolvedItems), [resolvedItems]);
   // By value, so a new timeline with the same unloaded turns re-renders no rows.
   const unloadedStepTurnsKey = useMemo(
     () => [...timelineTurnsWithUnloadedSteps(resolvedItems)].join("\n"),
@@ -3219,7 +3223,9 @@ export function MessageTimeline({
           <ProviderLogoProvider value={resolveProviderLogo}>
             <AgentSignalsContext.Provider value={agentSignals}>
               <UnloadedStepTurnsContext.Provider value={unloadedStepTurns}>
-                {timeline}
+                <TimelineSkillTitlesProvider value={skillTitles}>
+                  {timeline}
+                </TimelineSkillTitlesProvider>
               </UnloadedStepTurnsContext.Provider>
             </AgentSignalsContext.Provider>
           </ProviderLogoProvider>
@@ -4523,6 +4529,48 @@ function MessageFooterTime({ occurredAt }: { occurredAt: string }) {
   );
 }
 
+/**
+ * Marks a message the person spoke in a realtime voice call (or the call's
+ * closing handoff), so a reader can tell it apart from a typed one. It sits
+ * outside the message text, so a host's own text renderer keeps it.
+ */
+function UserMessageVoiceMarker({
+  kind,
+}: {
+  kind: NonNullable<UserMessageItem["presentation"]>["kind"];
+}) {
+  const t = useOpenGeniText();
+  return (
+    <div
+      data-og-user-message-voice={kind}
+      className="mb-1.5 inline-flex items-center gap-1 text-og-xs font-medium text-og-fg-muted"
+    >
+      <AudioLinesIcon aria-hidden="true" className="size-3.5" />
+      {kind === "realtime_voice_handoff"
+        ? t("messageTimeline.voiceHandoff")
+        : t("messageTimeline.voiceRequest")}
+    </div>
+  );
+}
+
+/** The full context a voice call sent with the message, closed until asked for. */
+function UserMessageVoiceContext({ context }: { context: string }) {
+  const t = useOpenGeniText();
+  return (
+    <details
+      data-og-user-message-voice-context=""
+      className="group mt-2 border-t border-og-border/60 pt-1.5 text-og-xs text-og-fg-muted"
+    >
+      <summary className="cursor-pointer select-none list-none hover:text-og-fg [&::-webkit-details-marker]:hidden">
+        {t("messageTimeline.voiceContextSent")}
+      </summary>
+      <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-og-sm bg-og-fg/5 p-2 font-mono text-og-xs leading-relaxed text-og-fg-muted">
+        {context}
+      </pre>
+    </details>
+  );
+}
+
 function UserMessageRow({
   item,
   renderMessageActions,
@@ -4564,6 +4612,7 @@ function UserMessageRow({
           }
         >
           <div className={MESSAGE_BUBBLE_CLASS}>
+            {item.presentation ? <UserMessageVoiceMarker kind={item.presentation.kind} /> : null}
             {item.text ? (
               <div
                 data-og-search-item={item.id}
@@ -4583,6 +4632,9 @@ function UserMessageRow({
                 annotations={item.annotations ?? []}
                 className={item.text ? "mt-2" : undefined}
               />
+            ) : null}
+            {item.presentation ? (
+              <UserMessageVoiceContext context={item.presentation.context} />
             ) : null}
           </div>
         </CopyHoverFrame>

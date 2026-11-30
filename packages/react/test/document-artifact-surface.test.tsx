@@ -501,7 +501,7 @@ describe("artifact document surface", () => {
     ).toBe("true");
 
     const comment = rendered.container.querySelector(
-      'button[aria-label="1 unresolved comment"]',
+      'button[aria-label="1\u00a0unresolved comment"]',
     ) as HTMLButtonElement;
     await actRun(() => comment.click());
     await flush();

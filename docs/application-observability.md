@@ -18,6 +18,18 @@ Where each finished turn's wall time went (queue, startup, model inference,
 provider and network time, tools, sandbox, waits and gaps) is stored per turn
 in SQL and exported as metrics; see [turn timing profiles](turn-timing-profiles.md).
 
+### Managed email delivery failures
+
+Every managed email that fails or has an unknown outcome logs one
+`ManagedEmailDeliveryError` (`apps/api/src/auth/managed-email.ts`). It keeps
+only `deliveryOutcome`, the bounded `deliveryErrorClass`, `emailKind`,
+`emailProvider`, the provider's HTTP `status` and identifier-shaped
+`providerErrorName`, the deployment's own `senderDomain` and whether the
+sender is the built-in default (`builtInSender`). Recipients, bodies, links,
+tokens, provider message text and the API key never cross the boundary.
+Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
+not logged.
+
 ### Temporal SDK logs
 
 The worker process installs the Temporal Runtime with

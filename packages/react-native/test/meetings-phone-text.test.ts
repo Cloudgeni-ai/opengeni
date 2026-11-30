@@ -88,7 +88,7 @@ describe("phone recorder wording", () => {
     expect(phoneLiveStatus(msg, [{ state: "reconnecting" }], false)).toBe("Reconnecting…");
     expect(phoneLiveStatus(msg, [{ state: "connecting" }], false)).toBe("Connecting…");
     expect(phoneLiveStatus(msg, [{ state: "streaming" }], false)).toBe(null);
-    expect(liveCostHint(msg, 0.36)).toBe("It adds about $0.36 per hour of audio.");
+    expect(liveCostHint(msg, 0.36)).toBe("It adds about $0.36\u00a0per hour of audio.");
     expect(liveCostHint(msg, null)).toBe("");
   });
 

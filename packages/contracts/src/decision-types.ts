@@ -19,6 +19,18 @@ export type DecisionQuestion =
   | DecisionPredicateQuestion
   | DecisionChoiceQuestion
   | DecisionScoreQuestion;
+/**
+ * An image sent once with a decision request. `dataBase64` is the whole PNG or
+ * JPEG file in standard base64, without a `data:` prefix. The request refers
+ * to it by writing the asset's name in its input or a question.
+ */
+export type DecisionImageAsset = {
+  type: "image";
+  format: "jpeg" | "png";
+  dataBase64: string;
+};
+/** Named assets; each name is written where its image belongs. */
+export type DecisionAssets = Record<string, DecisionImageAsset>;
 export type DecisionRefusal = { type: "refusal"; reason?: string };
 export type DecisionPredicateAnswer = { type: "predicate"; probability: number };
 export type DecisionChoiceAnswer = {

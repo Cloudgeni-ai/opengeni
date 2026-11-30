@@ -4697,6 +4697,7 @@ export type FirstPartyMcpToolName =
   | "meetings_search"
   | "meeting_read"
   | "meeting_notes_save"
+  | "meeting_update"
   | "knowledge_retain_message"
   | "knowledge_archive"
   | "instruction_policy_save"
@@ -5410,6 +5411,8 @@ export type ConnectedModelListPrice =
   | { basis: "model"; modelId: string }
   | { basis: "custom"; pricing: ConnectedModelListPricing };
 export type OrganizationProviderCustomModel = WorkspaceGatewayCustomModel & {
+  /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
+  kind?: OrganizationCustomModelKind | undefined;
   /**
    * OpenAI, Azure OpenAI and OpenAI-compatible models only (their providers
    * report no cost): the price the model was given, or null.
@@ -5443,7 +5446,17 @@ export type SetWorkspaceModelKeyListPriceRequest = {
 export type ModelPriceBasisModelsResponse = {
   priceBasisModelIds: string[];
 };
-export type CreateOrganizationProviderCustomModelRequest = CreateWorkspaceGatewayCustomModelRequest;
+/** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
+export type OrganizationCustomModelKind = "chat" | "embedding";
+export type CreateOrganizationProviderCustomModelRequest =
+  CreateWorkspaceGatewayCustomModelRequest & {
+    /**
+     * Defaults to `chat`. `embedding` (OpenAI and Azure OpenAI only) adds an
+     * embeddings model or deployment that serves the embeddings endpoint and
+     * is never offered to agents or chat completions.
+     */
+    kind?: OrganizationCustomModelKind | undefined;
+  };
 export type DeleteOrganizationProviderCustomModelRequest = DeleteWorkspaceGatewayCustomModelRequest;
 
 /**
@@ -7032,7 +7045,10 @@ export type OrganizationAdministrationMember = {
   role: OrganizationMembershipRole;
   status: "provisioning" | "active" | "suspended" | "revoked";
   authorizationRevision: number;
+  /** The member's first shared-workspace grants in name order (at most 50). */
   sharedWorkspaceAccess: OrganizationAdministrationMemberWorkspaceAccess[];
+  /** How many shared workspaces the member can use; may exceed the preview. */
+  sharedWorkspaceCount: number;
   revokedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -7063,12 +7079,38 @@ export type OrganizationWorkspaceAccess = {
   slug: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Every access row of the workspace; `members` is one page of them. */
+  memberCount: number;
+  /** One page of the roster in name order. */
   members: OrganizationWorkspaceAccessMember[];
+  /** Pass as `memberCursor` for the roster's next page; null when this page ends it. */
+  membersNextCursor: string | null;
 };
 export type OrganizationAdministrationOverview = {
   organization: OrganizationSummary;
   roles: OrganizationWorkspaceRoleDefinition[];
+  /** Every shared workspace in the organization, whatever the page or query. */
+  workspaceCount: number;
+  /** One page of shared workspaces in name order. */
   workspaces: OrganizationWorkspaceAccess[];
+  /** Pass as `cursor` (with the same query) for the next page; null at the end. */
+  nextCursor: string | null;
+};
+export type OrganizationAdministrationOverviewQuery = {
+  cursor?: string;
+  /** Workspaces per page, 0-200 (default 200); 0 reads only the summary. */
+  limit?: number;
+  /** Case-insensitive part of a workspace name. */
+  query?: string;
+  /** Access rows per workspace, 0-200 (default 100). */
+  memberLimit?: number;
+  /** Only this organization member's access in each roster. */
+  organizationMembershipId?: string;
+};
+export type OrganizationWorkspaceAccessQuery = {
+  memberCursor?: string;
+  memberLimit?: number;
+  organizationMembershipId?: string;
 };
 export type OrganizationWorkspaceRoleDefinition = {
   role: AssignableWorkspaceMemberRole;

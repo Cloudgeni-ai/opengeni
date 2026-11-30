@@ -2,6 +2,7 @@
 // draws its own detail frame, like Get started.
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
+import { listSearchKey, returnToList } from "@opengeni/react/app/lib/list-search";
 import { useNavigate } from "@opengeni/react/app/lib/navigation";
 
 import { EnablePage } from "@/components/enable/enable-page";
@@ -19,11 +20,21 @@ export function EnableRoute({
 }) {
   const navigate = useNavigate();
   const subject = enableSubjectOf(search);
-  const backTo = subject?.kind === "app" ? "plugins" : "agents";
+  const backTo = subject?.kind === "app" ? "apps" : "agents";
+  // Apps opened from a chat keeps that chat's way back.
+  const backSearch =
+    subject?.kind === "app" && search.fromSession
+      ? `?${new URLSearchParams({ fromSession: search.fromSession }).toString()}`
+      : "";
   const back = {
-    label: subject?.kind === "app" ? "Capabilities" : "Agents",
-    onClick: () =>
-      void navigate({ href: `/workspaces/${encodeURIComponent(workspaceId)}/${backTo}` }),
+    label: subject?.kind === "app" ? "Apps" : "Agents",
+    onClick: () => {
+      // Apps shows the search you set up this app from.
+      if (subject?.kind === "app") returnToList(listSearchKey("apps", workspaceId));
+      void navigate({
+        href: `/workspaces/${encodeURIComponent(workspaceId)}/${backTo}${backSearch}`,
+      });
+    },
   };
   return (
     <ContentPage width="standard" className={PAGE_FRAME}>

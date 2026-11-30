@@ -951,7 +951,7 @@ describe("readable timeline browser regression", () => {
           await page.waitForSelector("[data-og-conversation]");
           await page.waitForSelector("[data-og-wide-table-message]");
           if (mode === "pending") {
-            const queue = page.getByRole("button", { name: /1 queued/ });
+            const queue = page.getByRole("button", { name: /1\squeued/ });
             if ((await queue.getAttribute("aria-expanded")) === "true") await queue.click();
           }
           await nextPaint(page);
@@ -1367,7 +1367,7 @@ describe("readable timeline browser regression", () => {
           expect(await header.textContent()).toContain("Worked for");
           expect(
             await page.locator('[data-og-recorded-outcome="wait"] summary').textContent(),
-          ).toContain("Waiting for 2 agents");
+          ).toContain("Waiting for 2\u00a0agents");
           const output = process.env.OPENGENI_TIMELINE_PREVIEW_DIR;
           if (output) {
             mkdirSync(output, { recursive: true });

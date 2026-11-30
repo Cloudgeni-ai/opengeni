@@ -41,6 +41,7 @@ mock.module("react-native", () => ({
     disabled?: boolean;
   }) => createElement("button", { onClick: onPress, disabled }, children),
   Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
 }));
 mock.module("react-native-svg", () => ({

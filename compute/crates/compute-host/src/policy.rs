@@ -279,6 +279,11 @@ pub(super) fn memory_policy(
 /// pages until it has drained, so compression stops dead.
 const LEAST_ZSWAP_POOL_PERCENT: u64 = 20;
 
+/// The page `mkswap` keeps at the start of a swap device for its header:
+/// the kernel's `SwapTotal` leaves it out, so a swap file made exactly the
+/// sandboxes' share (as host-setup makes it) reads one page short of it.
+const SWAP_HEADER_BYTES: u64 = 4096;
+
 /// What caps compressing the sandboxes' running VMs, measured against
 /// `share`, the host memory they may use (all of it, or a shared machine's
 /// share, ADR 26): a swap device smaller than it, since each compressed
@@ -300,7 +305,7 @@ fn compression_caps(
     pool_percent: Option<u64>,
 ) -> CompressionCaps {
     CompressionCaps {
-        swap: swap < share,
+        swap: swap.saturating_add(SWAP_HEADER_BYTES) < share,
         pool: pool_percent.is_some_and(|percent| {
             u128::from(percent) * u128::from(host)
                 < u128::from(LEAST_ZSWAP_POOL_PERCENT) * u128::from(share)
@@ -527,6 +532,9 @@ mod tests {
                 pool: false
             }
         );
+        // A file made exactly the share: SwapTotal leaves out its header page.
+        assert!(!compression_caps(16 * GIB - SWAP_HEADER_BYTES, host, 16 * GIB, Some(11)).swap);
+        assert!(compression_caps(16 * GIB - 2 * SWAP_HEADER_BYTES, host, 16 * GIB, Some(11)).swap);
         assert_eq!(
             compression_caps(8 * GIB, host, 16 * GIB, Some(4)),
             CompressionCaps {

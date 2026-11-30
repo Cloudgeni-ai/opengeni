@@ -56,8 +56,10 @@ const { AgentsPage, BOT_TEMPLATES_MOVED, SLACK_AGENTS_MOVED, duplicateNamesText 
 const { AgentPage, AgentSettingsPage } = await import("../src/app/components/agents/agent-page");
 const { ReadyMadeAgentPreview } =
   await import("../src/app/components/agents/ready-made-agent-preview");
-const { ReadyMadeApps } = await import("../src/app/components/artifacts/ready-made-apps");
+const { AvailableApps, addedReadyMadeApp, availableTemplates } =
+  await import("../src/app/components/artifacts/available-apps");
 const { installReadyMadeApp } = await import("../src/app/lib/ready-made-apps");
+const { logoTileHue } = await import("../src/ui/logo-tile");
 const {
   NewAgentPage,
   EditAgentPage,
@@ -116,6 +118,14 @@ async function render(node: ReactNode) {
   await act(async () => root.render(node));
   await flush();
   return container;
+}
+
+async function unmountCurrent() {
+  const current = mounted;
+  if (!current) return;
+  await act(async () => current.unmount());
+  current.container.remove();
+  mounted = null;
 }
 
 function button(container: HTMLElement, name: string): HTMLButtonElement {
@@ -1410,9 +1420,8 @@ test("the agent page's triggers and suggestions; Settings' Can use, Memory entri
   expect(container.querySelectorAll("[data-agent-trigger]").length).toBe(1);
   const suggested = [...container.querySelectorAll("[data-agent-suggested-trigger]")];
   expect(suggested.map((row) => row.textContent)).toEqual([
+    // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
     expect.stringContaining("When a Linear issue is created"),
-    expect.stringContaining("When a pull request opens"),
-    expect.stringContaining("When mentioned on a PR"),
   ]);
   // Set up opens the light dialog at the suggestion; the full form stays one link away.
   await act(async () => button(container, "Set up").click());
@@ -1589,9 +1598,8 @@ test("a suggested trigger is set up in place: its source is filled in and no mes
       (row) => row.textContent,
     ),
   ).toEqual([
+    // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
     expect.stringContaining("When a Linear issue is created"),
-    expect.stringContaining("When a pull request opens"),
-    expect.stringContaining("When mentioned on a PR"),
   ]);
 });
 
@@ -2327,12 +2335,32 @@ test("Ready-made agents aren't offered to someone who can't add agents", async (
   expect(container.querySelector("[data-ready-made-agent]")).toBeNull();
 });
 
+const APP_PACKAGE_ID = "6f1d4c2a-8b3e-8d71-9a05-3c2e7b4f1a90";
 const APP_TEMPLATE = {
   key: "issue-tracker",
   name: "Issue tracker",
   description: "Track bugs and tasks.",
   team: "Engineering",
-  package: { tools: [] },
+  package: {
+    format: "opengeni.app-package",
+    version: 1,
+    packageId: APP_PACKAGE_ID,
+    packageVersion: "1.0.0",
+    app: { title: "Issue tracker", html: "<h1>Issues</h1>" },
+    skills: [
+      {
+        files: [
+          {
+            path: "SKILL.md",
+            content:
+              "---\nname: issue-tracker\ndescription: File and update issues in the tracker\n---\n\nUse it.\n",
+          },
+        ],
+      },
+    ],
+    automations: [{ name: "Triage new issues", prompt: "Triage {{appId}}", schedule: {} }],
+  },
+  preview: { records: { issues: [{ title: "Sample issue" }] } },
 };
 
 function appInstaller(responses: { id: string; status: string; replayed: boolean }[]) {
@@ -2364,7 +2392,41 @@ test("a ready-made app is added once; an archived copy is added fresh after it",
   ]);
 });
 
-test("Ready-made apps add in one click and open the app, which asks for its tools", async () => {
+test("Available lists ready-made apps not added here, archived ones count as not added", () => {
+  const status = (archived: boolean) =>
+    ({ appId: "a", packageId: APP_PACKAGE_ID, archived }) as never;
+  expect(availableTemplates([APP_TEMPLATE as never], []).length).toBe(1);
+  expect(availableTemplates([APP_TEMPLATE as never], [status(false)])).toEqual([]);
+  expect(availableTemplates([APP_TEMPLATE as never], [status(true)]).length).toBe(1);
+});
+
+test("a newer ready-made version is offered again beside a customized copy, which gets no updates", () => {
+  const version = (APP_TEMPLATE.package as { packageVersion: string }).packageVersion;
+  const app = (customized: boolean, packageVersion: string) =>
+    ({
+      appId: "a",
+      packageId: APP_PACKAGE_ID,
+      archived: false,
+      customized,
+      packageVersion,
+    }) as never;
+  const template = [APP_TEMPLATE as never];
+  expect(availableTemplates(template, [app(true, "0.0.1")]).length).toBe(1);
+  expect(availableTemplates(template, [app(true, version)])).toEqual([]);
+  expect(availableTemplates(template, [app(false, "0.0.1")])).toEqual([]);
+  expect(availableTemplates(template, [app(true, "0.0.1"), app(false, "0.0.1")])).toEqual([]);
+  // Enable follows the same rule: a customized older copy doesn't count as
+  // added, so the newer version can still be turned on; any other copy does.
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [app(true, "0.0.1")])).toBeNull();
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [app(true, version)])).not.toBeNull();
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [app(false, "0.0.1")])).not.toBeNull();
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [])).toBeNull();
+  // Open app opens the copy that counts, not a customized older one listed first.
+  const current = { ...(app(false, version) as object), appId: "current" } as never;
+  expect(addedReadyMadeApp(APP_TEMPLATE as never, [app(true, "0.0.1"), current])).toBe(current);
+});
+
+test("Installing a ready-made app names its Skills and automations, then opens it", async () => {
   const installer = appInstaller([{ id: "app-9", status: "active", replayed: false }]);
   const client = Object.assign(fakeAgentsClient([]), installer, {
     async listAppTemplates() {
@@ -2374,17 +2436,138 @@ test("Ready-made apps add in one click and open the app, which asks for its tool
   let path = "";
   const container = await render(
     <AgentsTestHost context={canCreate(client)} onLocation={(location) => (path = location.href)}>
-      <ReadyMadeApps workspaceId={WORKSPACE_ID} />
+      <AvailableApps workspaceId={WORKSPACE_ID} installed={[]} />
     </AgentsTestHost>,
   );
   const row = container.querySelector<HTMLButtonElement>("[data-ready-made-app='issue-tracker']")!;
   expect(row.textContent).toContain("Issue tracker");
   await act(async () => row.click());
   await flush();
+  // Nothing installs until the dialog's one Install button.
+  expect(installer.requests).toEqual([]);
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+  // What it is and how it looks come first: its description and a preview.
+  expect(dialog.textContent).toContain("Track bugs and tasks.");
+  expect(dialog.querySelector("[data-app-template-preview] iframe")).not.toBeNull();
+  expect(dialog.textContent).toContain("Adds the app and its Skills");
+  expect(dialog.textContent).toContain("issue-tracker");
+  expect(dialog.textContent).toContain("File and update issues in the tracker");
+  expect(dialog.textContent).toContain("Triage new issues");
+  const install = button(dialog, "Install");
+  await act(async () => install.click());
+  await flush();
   expect(installer.requests.map((request) => request.idempotencyKey)).toEqual([
     "ready-made:issue-tracker",
   ]);
-  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/artifacts/app-9`);
+  // The app opens on its own page.
+  expect(path.startsWith(`/workspaces/${WORKSPACE_ID}/apps/app-9`)).toBe(true);
+});
+
+test("in the Opengeni app, choosing a ready-made app opens its Enable page, the one place to add it", async () => {
+  const installer = appInstaller([{ id: "app-9", status: "active", replayed: false }]);
+  const client = Object.assign(fakeAgentsClient([]), installer, {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  const chosen: string[] = [];
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <AvailableApps
+        workspaceId={WORKSPACE_ID}
+        installed={[]}
+        onChoose={(templateKey) => chosen.push(templateKey)}
+      />
+    </AgentsTestHost>,
+  );
+  const row = container.querySelector<HTMLButtonElement>("[data-ready-made-app='issue-tracker']")!;
+  // Each ready-made app has its own hue, from its package (the same once added).
+  expect(
+    row.querySelector<HTMLElement>("[data-hued]")?.style.getPropertyValue("--og-tile-hue"),
+  ).toBe(String(logoTileHue(APP_PACKAGE_ID)));
+  await act(async () => row.click());
+  await flush();
+  expect(chosen).toEqual(["issue-tracker"]);
+  expect(document.querySelector("[role='dialog']")).toBeNull();
+  expect(installer.requests).toEqual([]);
+});
+
+test("Ready-made keeps its place while loading, follows the page's search, and hides when nothing matches", async () => {
+  const client = Object.assign(fakeAgentsClient([]), {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  const host = (installed: never[] | null, query: string) => (
+    <AgentsTestHost context={canCreate(client)}>
+      <AvailableApps workspaceId={WORKSPACE_ID} installed={installed} query={query} />
+    </AgentsTestHost>
+  );
+  // The apps here are still loading: a placeholder holds the section's place.
+  let container = await render(host(null, ""));
+  expect(container.textContent).toContain("Ready-made");
+  expect(container.textContent).not.toContain("Available");
+  expect(container.querySelector("[aria-label='Loading ready-made apps']")).not.toBeNull();
+  await unmountCurrent();
+  container = await render(host([], "issue"));
+  expect(container.querySelector("[data-ready-made-app='issue-tracker']")).not.toBeNull();
+  await unmountCurrent();
+  container = await render(host([], "payroll"));
+  expect(container.textContent).toBe("");
+});
+
+test("Ready-made is one sideways row; See all shows every one when the row can't hold them", async () => {
+  const client = Object.assign(fakeAgentsClient([]), {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  // happy-dom has no layout: the row reports more content than it shows.
+  const proto = HTMLElement.prototype;
+  const scroll = Object.getOwnPropertyDescriptor(proto, "scrollWidth");
+  const client_ = Object.getOwnPropertyDescriptor(proto, "clientWidth");
+  Object.defineProperty(proto, "scrollWidth", { configurable: true, get: () => 1200 });
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 360 });
+  try {
+    const container = await render(
+      <AgentsTestHost context={canCreate(client)}>
+        <AvailableApps workspaceId={WORKSPACE_ID} installed={[]} />
+      </AgentsTestHost>,
+    );
+    const list = () => container.querySelector<HTMLElement>("[data-ready-made-apps]")!;
+    expect(list().dataset.layout).toBe("row");
+    await act(async () => button(container, "See all").click());
+    await flush();
+    expect(list().dataset.layout).toBeUndefined();
+    expect(button(container, "Show less").getAttribute("aria-expanded")).toBe("true");
+    await act(async () => button(container, "Show less").click());
+    await flush();
+    expect(list().dataset.layout).toBe("row");
+  } finally {
+    if (scroll) Object.defineProperty(proto, "scrollWidth", scroll);
+    else delete (proto as { scrollWidth?: number }).scrollWidth;
+    if (client_) Object.defineProperty(proto, "clientWidth", client_);
+    else delete (proto as { clientWidth?: number }).clientWidth;
+  }
+});
+
+test("one ready-made app fills the row, with no See all", async () => {
+  const client = Object.assign(fakeAgentsClient([]), {
+    async listAppTemplates() {
+      return [APP_TEMPLATE];
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <AvailableApps workspaceId={WORKSPACE_ID} installed={[]} />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelectorAll("[data-ready-made-app]").length).toBe(1);
+  expect(container.textContent).not.toContain("See all");
+  // Tiles grow into spare room, so a lone tile isn't left small at the start.
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../styles/connect.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\.og-connection-catalog\[data-layout="row"\] > \* \{ flex:1 0 85%;/);
 });
 
 async function chooseOutcome(dialog: HTMLElement, title: string) {

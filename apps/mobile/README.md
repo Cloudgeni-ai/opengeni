@@ -64,8 +64,17 @@ A rounded bar at the bottom (the content ends above it) moves between **Chats** 
 **Meetings** and **Inbox** (with a count of the questions and approvals
 waiting on you). Home stays at the bottom of the stack and
 the other places swap in place above it, so switching never grows the stack.
-The chats menu opens from the header's menu button or, on iOS, with a swipe
-right from the left edge of any of these places.
+The chats menu is a side drawer over the whole app. It opens from the header's
+menu button or, on iOS, with a swipe right from the left edge of any of these
+places, and the drawer follows the finger. A swipe left on the drawer or on the
+dimmed page beside it closes it the same way. Release settles it open or closed
+by position and speed.
+
+On iOS the keyboard's live frame comes from react-native-keyboard-controller,
+so the chat's composer and conversation follow the keyboard frame by frame,
+including while a swipe down the conversation drags it away. A waiting approval
+above the composer folds into a one-line bar when you scroll the conversation
+or tap its chevron, and unfolds with a tap.
 
 The chats menu also shows the workspace's sidebar links, as the web rail does
 above the chats: groups as headings, app links (opened in the app viewer at
@@ -77,8 +86,11 @@ see [Sidebar layout](../../docs/sidebar-layout.md#clients).
 
 **Artifacts** lists the workspace's Sites, documents, presentations,
 spreadsheets, images and files, newest change first, as large cards with a
-still (a Site's page drawn without scripts, an image's own pixels, the type
-glyph otherwise). Search and type chips filter it; pull down to refresh.
+preview: a Site's page drawn once per version at a desktop width with its own
+scripts (in an incognito web view with no bridge that can't call for data),
+captured and cached on the device; a picture of a document's, spreadsheet's or presentation's first
+page, sheet or slide; an image's own pixels; the type glyph otherwise, and for a
+page that draws nothing. Search and type chips filter it; pull down to refresh.
 
 Tapping a card opens the viewer. Sites and editors show in the web app's
 chromeless pages (`/native-view/…`), signed in from the device session through

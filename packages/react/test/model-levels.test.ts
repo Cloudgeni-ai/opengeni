@@ -24,6 +24,7 @@ describe("modelLevelsView", () => {
     const other = modelLevelsView(t, { ...base, model: "codex/small", effort: "medium" })!;
     expect(other.index).toBe(-1);
     expect(other.customLabel).toBe("Small · Medium");
+    expect(other.customParts).toEqual(["Small", "Medium"]);
     const effort = modelLevelsView(t, { ...base, model: "codex/everyday", effort: "low" })!;
     expect(effort.index).toBe(-1);
     expect(effort.customLabel).toBe("Everyday · Low");

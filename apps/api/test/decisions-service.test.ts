@@ -302,3 +302,90 @@ describe("public platform-funded decisions", () => {
     expect(h.calls).toHaveLength(1);
   });
 });
+
+describe("public decisions with image assets", () => {
+  const frame = {
+    type: "image" as const,
+    format: "jpeg" as const,
+    dataBase64: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5]).toString("base64"),
+  };
+  const imageQuestions = {
+    ladder: {
+      type: "predicate" as const,
+      instructions: "Is a ladder visible in image:frame?",
+      criteria: { true: "A ladder is visible", false: "No ladder is visible" },
+    },
+  };
+  const foundry = () => ({
+    ...settings(),
+    publicDecisionModelProvider: "openrouter" as const,
+    publicDecisionModelId: "decision-deployment",
+    publicDecisionModelApiKey: "product-key",
+    publicDecisionModelEndpoint:
+      "https://resource.services.ai.azure.com/providers/microsoft/v1/systemone",
+  });
+
+  test("an image-capable endpoint receives the assets, and image input tokens settle with the tenant label", async () => {
+    const h = harness({
+      settings: foundry(),
+      respond: () =>
+        Response.json({
+          model: "decision-deployment",
+          answers: { ladder: { type: "noul", noul: 0.12 } },
+          usage: { prompt_tokens: 2670 },
+        }),
+    });
+    const result = await h.service.decide({
+      ...caller,
+      request: {
+        input: "Site photo: image:frame",
+        questions: imageQuestions,
+        assets: { frame },
+        tenantLabel: "customer",
+      },
+    });
+    expect(h.calls[0]).toMatchObject({
+      url: "https://resource.services.ai.azure.com/providers/microsoft/v1/systemone",
+      body: {
+        model: "decision-deployment",
+        state: "Site photo: image:frame",
+        assets: { frame: { type: "image", format: "jpeg", data_base64: frame.dataBase64 } },
+        questions: { ladder: { type: "noul" } },
+      },
+    });
+    expect(result.answers.ladder).toEqual({ type: "predicate", probability: 0.12 });
+    expect(result.usage.inputTokens).toBe(2670);
+    await h.service.flushUsage();
+    expect(h.settle.mock.calls[0]![2]).toMatchObject({
+      sourceId: "model_call:server-request",
+      model: "openrouter/decision-deployment",
+      initiatorContext: { tenantLabel: "customer", usage: { inputTokens: 2670 } },
+      normalizedUsage: { telemetry: { inputTokens: 2670 } },
+    });
+  });
+
+  test("a decision model that cannot take images refuses with a typed 400 before any provider call", async () => {
+    const h = harness({
+      settings: testSettings({
+        decisionModelProvider: "jev",
+        decisionModelId: "jev-test",
+        decisionModelApiKey: "test-key",
+        decisionModelBaseUrl: "https://jev.example.test",
+      }),
+    });
+    await expect(
+      h.service.decide({
+        ...caller,
+        request: { input: "image:frame", questions: imageQuestions, assets: { frame } },
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      type: "invalid_request_error",
+      code: "unsupported_parameter",
+      param: "assets",
+    });
+    expect(h.calls).toHaveLength(0);
+    await h.service.flushUsage();
+    expect(h.settle).not.toHaveBeenCalled();
+  });
+});

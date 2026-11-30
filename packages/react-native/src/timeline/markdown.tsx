@@ -43,6 +43,7 @@ import {
   type MarkdownSegment,
 } from "./markdown-limit";
 import { PlainTextMessage } from "./plain-text-message";
+import { PROSE_LINE_BREAK } from "./prose-text";
 import { Icon } from "./icon";
 import { isStandaloneLinkGroup, soleTextGroupOf } from "./markdown-standalone-links";
 import { DisplayMath, InlineMath } from "./markdown-math";
@@ -522,7 +523,7 @@ function webRules(
           {children}
         </View>
       ) : (
-        <Text key={node.key} selectable style={styles.textgroup}>
+        <Text key={node.key} selectable {...PROSE_LINE_BREAK} style={styles.textgroup}>
           {children}
         </Text>
       ),
@@ -749,7 +750,7 @@ export interface MarkdownLinkOptions {
    * Draw a host-owned link (web `renderLink`). Return `undefined` to keep the
    * default link. Inline links sit inside text, so draw them with `Text`; a
    * standalone link may be any block. Opengeni object links (`artifact:`,
-   * `sandbox:`) never reach it; they go to `onOpenGeniLink`.
+   * `sandbox:`, `session:`, `meeting:`) never reach it; they go to `onOpenGeniLink`.
    */
   renderLink?: ((link: NativeHostLink) => ReactNode | undefined) | undefined;
   /**

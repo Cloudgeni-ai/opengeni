@@ -1664,7 +1664,14 @@ this setting does not remove production email-provider configuration requirement
 Migration 0351 is rolling and additive. Before inviting users, configure
 `OPENGENI_RESEND_API_KEY` and `OPENGENI_EMAIL_FROM`; production managed-mode
 configuration validation requires the provider key unless
-`OPENGENI_MANAGED_EMAIL_DELIVERY=disabled`. That explicit setting is for
+`OPENGENI_MANAGED_EMAIL_DELIVERY=disabled`. The default sender,
+`Opengeni <auth@mail.opengeni.ai>`, works only on a Resend account that has
+verified that domain, so a deployment with its own key must set
+`OPENGENI_EMAIL_FROM` to a sender on a domain verified in its account; the API
+warns at startup when a key is paired with the default sender, and every
+failed or outcome-unknown managed email logs a `ManagedEmailDeliveryError`
+with its errorClass, the provider's status and error name, and the sender
+domain. `OPENGENI_MANAGED_EMAIL_DELIVERY=disabled` is for
 deployments that provision accounts another way: the provider key must then be
 unset, nothing is ever sent, and sign-up verification, organization user setup
 and sign-in method notices settle as failed with `delivery_disabled`. Embedded hosts may bind an

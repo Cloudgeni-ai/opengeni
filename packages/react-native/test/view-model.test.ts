@@ -261,14 +261,15 @@ describe("native session view-models", () => {
     ).toBe(true);
   });
 
-  test("matches the official compact relative-time thresholds", () => {
+  test("matches the shared compact relative-time rule", () => {
     const now = new Date("2026-08-12T12:00:00.000Z");
     expect(
       formatNativeRelativeTime("2026-08-12T11:59:55.000Z", DEFAULT_OPENGENI_NATIVE_LABELS, now),
     ).toBe("now");
+    // Under a minute is "now", never seconds.
     expect(
       formatNativeRelativeTime("2026-08-12T11:59:18.000Z", DEFAULT_OPENGENI_NATIVE_LABELS, now),
-    ).toBe("42s");
+    ).toBe("now");
     expect(
       formatNativeRelativeTime("2026-08-12T11:53:00.000Z", DEFAULT_OPENGENI_NATIVE_LABELS, now),
     ).toBe("7m");
@@ -278,6 +279,27 @@ describe("native session view-models", () => {
     expect(
       formatNativeRelativeTime("2026-08-10T12:00:00.000Z", DEFAULT_OPENGENI_NATIVE_LABELS, now),
     ).toBe("2d");
+    // From seven calendar days the date, in the host's words; never weeks or months.
+    const localNoon = new Date(2026, 7, 12, 12, 0);
+    const sixDaysBack = new Date(2026, 7, 6, 9, 0).toISOString();
+    const sevenDaysBack = new Date(2026, 7, 5, 20, 0).toISOString();
+    expect(formatNativeRelativeTime(sixDaysBack, DEFAULT_OPENGENI_NATIVE_LABELS, localNoon)).toBe(
+      "6d",
+    );
+    expect(formatNativeRelativeTime(sevenDaysBack, DEFAULT_OPENGENI_NATIVE_LABELS, localNoon)).toBe(
+      "5\u00a0Aug",
+    );
+    const norwegian = createOpenGeniText({ locale: "nb", messages: { "time.month.aug": "aug." } });
+    expect(
+      formatNativeRelativeTime(sevenDaysBack, DEFAULT_OPENGENI_NATIVE_LABELS, localNoon, norwegian),
+    ).toBe("5\u00a0aug.");
+    expect(
+      formatNativeRelativeTime(
+        new Date(2026, 5, 12, 12).toISOString(),
+        DEFAULT_OPENGENI_NATIVE_LABELS,
+        now,
+      ),
+    ).toBe("12\u00a0Jun");
   });
 
   test("uses host labels for timeline accessibility instead of English enum names", () => {

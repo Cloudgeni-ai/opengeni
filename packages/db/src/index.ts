@@ -21,6 +21,7 @@ export * from "./setup-connection-requests";
 export * from "./app-server";
 export * from "./site-tool-data";
 export * from "./app-package-exports";
+export * from "./app-package-installs";
 export * from "./organization-connectors";
 import {
   organizationConnectorLogin,
@@ -44,6 +45,7 @@ export {
   listExhaustedScheduledTasks,
   retireExhaustedScheduledTask,
   listScheduledTaskScheduleReconciliations,
+  enqueueScheduledTaskScheduleReconciliation,
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
@@ -1347,8 +1349,11 @@ import {
 } from "./session-realtime-ledger";
 import {
   mirrorSessionRealtimeContextInTransaction,
+  mirrorRealtimeToolApprovalRequestsInTransaction,
+  realtimeToolApprovalsFromRequiresAction,
   renderRealtimeHumanInputRequestContext,
   renderRealtimeHumanInputResponseContext,
+  renderRealtimeToolApprovalResponseContext,
 } from "./session-realtime-mirror";
 import {
   listSessionRealtimeContinuityEntriesInTransaction,
@@ -1557,7 +1562,8 @@ import { VIEWER_ONLY_OPEN_SESSION_STATUSES } from "./sandbox-viewer-only-drain";
 export * from "./organization-membership-lifecycle";
 import {
   assertActiveManagedHumanOrganizationMembership,
-  getOrganizationAdministrationOverview,
+  assertOrganizationAdministrationAuthority,
+  listAllOrganizationAdministrationWorkspaces,
 } from "./organization-membership-lifecycle";
 // Deliberately NOT `export *`: `accountIdInRlsScope` is an internal convenience
 // for seams already inside an RLS scope, and publishing it would put a helper
@@ -18991,6 +18997,7 @@ export async function loadConnectionCredentialForBroker(
         version: row.version,
         authorityGeneration: row.authorityGeneration,
         metadata: row.metadata,
+        lastError: row.lastError,
       };
     },
   );
@@ -27342,12 +27349,11 @@ async function withOrganizationCodexAdministrator<T>(
         subjectId: input.actorSubjectId,
       });
       if (!accountAdministrator) {
-        await scopedDb.execute(sql`
-          select get_organization_administration_overview(
-            ${input.organizationId}::uuid,
-            ${input.actorSubjectId}
-          )
-        `);
+        await assertOrganizationAdministrationAuthority(
+          scopedDb,
+          input.organizationId,
+          input.actorSubjectId,
+        );
       }
       return await use(scopedDb);
     },
@@ -27420,14 +27426,17 @@ export async function resolveOrganizationCodexRedemptionWorkspace(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
 ): Promise<string | null> {
-  const { workspaces } = await getOrganizationAdministrationOverview(db, input);
+  // Each workspace's roster holds only the actor's own access.
+  const workspaces = await listAllOrganizationAdministrationWorkspaces(db, {
+    ...input,
+    memberLimit: 1,
+    subjectId: input.actorSubjectId,
+  });
   const ordered = [...workspaces].sort(
     (left, right) =>
       left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
   );
-  const own = ordered.find((workspace) =>
-    workspace.members.some((member) => member.subjectId === input.actorSubjectId),
-  );
+  const own = ordered.find((workspace) => workspace.members.length > 0);
   return (own ?? ordered[0])?.id ?? null;
 }
 
@@ -48011,6 +48020,34 @@ export async function getSessionRealtimeContinuityEntries(
 }
 
 /**
+ * The session's own agent text a realtime voice speaks for: the agent
+ * identity frozen in its agent configuration and the session instructions.
+ * Null when the session does not exist.
+ */
+export async function getSessionRealtimeAgentText(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<{ identity: string | null; instructions: string | null } | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [session] = await scopedDb
+      .select({
+        instructions: schema.sessions.instructions,
+        agentConfig: schema.sessions.agentConfig,
+      })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+      .limit(1);
+    if (!session) return null;
+    const identity = (session.agentConfig as { identity?: unknown } | null)?.identity;
+    return {
+      identity: typeof identity === "string" ? identity : null,
+      instructions: session.instructions ?? null,
+    };
+  });
+}
+
+/**
  * Count of ACTIVE (live, model-facing) history rows for a session. This is the
  * length of the history the next turn is seeded from — the dual-write slice
  * index — which after a compaction is far smaller than the total persisted-row
@@ -59887,17 +59924,36 @@ async function linkedLostProviderCommandSessionIdsTx(
       -- A closed, unquiesced owner of an open request on the lost box is woken
       -- by the settlement; lock its session in the canonical prefix first. A
       -- process actor's request (e.g. supervised stdin) pins the attempt that
-      -- owns its process.
+      -- owns its process. The request's own attempt and its process's owner
+      -- are separate arms: under row security a coalesce of the two is not a
+      -- leakproof join key, so it could not probe attempts by id and read
+      -- every attempt of the workspace for each open request.
       select attempt.session_id
       from sandbox_workspace_mutation_admissions admission
-      left join sandbox_retained_processes actor_process
+      join session_turn_attempts attempt
+        on attempt.id = admission.attempt_id
+        and attempt.workspace_id = admission.workspace_id
+      where admission.account_id = ${input.accountId}
+        and admission.workspace_id = ${input.workspaceId}
+        and admission.lease_id = ${input.leaseId}
+        and admission.sandbox_group_id = ${input.sandboxGroupId}
+        and admission.lease_epoch = ${input.lostEpoch}
+        and admission.provider_backend = ${input.lostBackend}
+        and admission.provider_instance_id = ${input.lostInstanceId}
+        and admission.settled_at is null
+        and attempt.state = 'closed' and attempt.quiesced_at is null
+      union
+      select attempt.session_id
+      from sandbox_workspace_mutation_admissions admission
+      join sandbox_retained_processes actor_process
         on admission.actor_kind = 'process'
         and actor_process.id = admission.actor_id
         and actor_process.workspace_id = admission.workspace_id
       join session_turn_attempts attempt
-        on attempt.id = coalesce(admission.attempt_id, actor_process.owner_attempt_id)
+        on attempt.id = actor_process.owner_attempt_id
         and attempt.workspace_id = admission.workspace_id
-      where admission.account_id = ${input.accountId}
+      where admission.attempt_id is null
+        and admission.account_id = ${input.accountId}
         and admission.workspace_id = ${input.workspaceId}
         and admission.lease_id = ${input.leaseId}
         and admission.sandbox_group_id = ${input.sandboxGroupId}
@@ -60139,6 +60195,7 @@ async function settleExactLostProviderWorkspaceBlockersTx(
     // The session prefix was locked before blockers and revalidated afterward.
     // Unadopted writers have no background-command delivery to wake their owner;
     // persist that obligation atomically with physical provider settlement.
+    // A read-only (archived or imported) owner chat refuses wakes; skip it.
     const owners = await rawRows<{ session_id: string; temporal_workflow_id: string }>(
       tx,
       sql`
@@ -60147,6 +60204,10 @@ async function settleExactLostProviderWorkspaceBlockersTx(
         join sandbox_retained_processes process on process.owner_attempt_id = attempt.id
           and process.workspace_id = attempt.workspace_id
           and process.session_id = attempt.session_id
+        join sessions owner_session on owner_session.workspace_id = attempt.workspace_id
+          and owner_session.id = attempt.session_id
+          and owner_session.content_archive_state is null
+          and owner_session.imported_archive_import_id is null
         where attempt.workspace_id = ${input.workspaceId}
           and attempt.account_id = ${input.accountId}
           and attempt.state = 'closed' and attempt.quiesced_at is null
@@ -60183,6 +60244,10 @@ async function settleExactLostProviderWorkspaceBlockersTx(
         join session_turn_attempts attempt
           on attempt.id = coalesce(admission.attempt_id, actor_process.owner_attempt_id)
           and attempt.workspace_id = admission.workspace_id
+        join sessions owner_session on owner_session.workspace_id = attempt.workspace_id
+          and owner_session.id = attempt.session_id
+          and owner_session.content_archive_state is null
+          and owner_session.imported_archive_import_id is null
         where attempt.workspace_id = ${input.workspaceId}
           and attempt.account_id = ${input.accountId}
           and attempt.state = 'closed' and attempt.quiesced_at is null
@@ -66500,7 +66565,11 @@ async function verifyWorkspaceMutationSettlementForAuthority(
                 )))
             ) {
               const [wakeTarget] = await tx
-                .select({ workflowId: schema.sessions.temporalWorkflowId })
+                .select({
+                  workflowId: schema.sessions.temporalWorkflowId,
+                  contentArchiveState: schema.sessions.contentArchiveState,
+                  importedArchiveImportId: schema.sessions.importedArchiveImportId,
+                })
                 .from(schema.sessions)
                 .where(
                   and(
@@ -66509,13 +66578,21 @@ async function verifyWorkspaceMutationSettlementForAuthority(
                   ),
                 )
                 .limit(1);
-              await enqueueSessionWorkflowWakeInTransaction(tx, {
-                accountId: authorityInput.accountId,
-                workspaceId: authorityInput.workspaceId,
-                sessionId: authorityInput.sessionId,
-                temporalWorkflowId: wakeTarget?.workflowId ?? `session-${authorityInput.sessionId}`,
-                reason: "workspace_mutation_settled_quiescence",
-              });
+              // A read-only (archived or imported) chat refuses wakes; the
+              // settlement itself must still commit.
+              if (
+                wakeTarget?.contentArchiveState == null &&
+                wakeTarget?.importedArchiveImportId == null
+              ) {
+                await enqueueSessionWorkflowWakeInTransaction(tx, {
+                  accountId: authorityInput.accountId,
+                  workspaceId: authorityInput.workspaceId,
+                  sessionId: authorityInput.sessionId,
+                  temporalWorkflowId:
+                    wakeTarget?.workflowId ?? `session-${authorityInput.sessionId}`,
+                  reason: "workspace_mutation_settled_quiescence",
+                });
+              }
             }
           }
           if (outcome === "rejected") return { failure: null };
@@ -67913,8 +67990,12 @@ async function settleRetainedProcessWithAuthority(
           "turn",
           process.ownerAttemptId,
         ));
+      // A read-only (archived or imported) chat refuses wakes and has no turn
+      // to resume; its restore wakes it afresh.
       if (
         process.ownerAttemptId &&
+        session.contentArchiveState === null &&
+        session.importedArchiveImportId === null &&
         (setupAwaitingCompletion ||
           wasAwaitingQuiescence ||
           (await hasPendingSessionAttemptQuiescenceTx(tx, {
@@ -89679,7 +89760,14 @@ export type FailSessionWorkBeforeAttemptClaimInput = {
   /** Already-classified admission facts from the failed worker activity. */
   admissionFailure?: {
     disposition: "retryable" | "permanent";
-    code: "db_deadlock" | "db_serialization_failure" | "db_failure" | "claim_invariant";
+    code:
+      | "db_deadlock"
+      | "db_serialization_failure"
+      | "db_failure"
+      | "claim_invariant"
+      | "contract_skew";
+    /** Class name of the underlying error, never its message. */
+    errorClass?: string;
   };
 };
 
@@ -91620,6 +91708,9 @@ async function wakeSandboxLifecycleWaitersTx(
         eq(schema.sessions.sandboxGroupId, input.sandboxGroupId),
         eq(schema.sessions.status, "recovering"),
         eq(schema.sessionTurns.status, "recovering"),
+        // A read-only (archived or imported) chat refuses wakes.
+        isNull(schema.sessions.contentArchiveState),
+        isNull(schema.sessions.importedArchiveImportId),
         sql`${schema.sessionTurns.metadata} @> ${lifecycleWaitJson}::jsonb`,
       ),
     )
@@ -93495,6 +93586,22 @@ export async function applySessionTurnSettlement(
             requestIds: requests.map((request) => request.id),
             sourceEventIds: requestedEvents.map((event) => event.id),
           },
+          now,
+        });
+      }
+      // A tool call waiting for the person's approval reaches the voice the
+      // same way: the card's own title, once per approval.
+      for (const event of inserted) {
+        if (event.type !== "session.requiresAction") continue;
+        await mirrorRealtimeToolApprovalRequestsInTransaction(tx as unknown as Database, {
+          accountId: session.accountId,
+          workspaceId,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          approvals: realtimeToolApprovalsFromRequiresAction(
+            sessionEventPayloadRecord(event.payload, event.payloadCodecVersion),
+          ),
+          sourceEventId: event.id,
           now,
         });
       }
@@ -98481,9 +98588,14 @@ function backgroundCommandTerminalMutation(input: {
       // input, so reopening one here would violate cancellation authority. The
       // exact command event remains durable audit/read truth; live sessions get
       // the typed model input below unless a terminal read already observed it.
+      // An archived (or archiving) or imported chat is read-only: the database
+      // refuses its model input and wakes, so its command settles the same way.
+      // Otherwise the reaper could never settle the process or drain its box.
       if (
         session.status === "cancelled" ||
         session.status === "failed" ||
+        session.contentArchiveState !== null ||
+        session.importedArchiveImportId !== null ||
         command.completionObservedAt ||
         abandonedOnUnreachableMachine
       ) {
@@ -99840,6 +99952,18 @@ export async function acceptSessionApprovalDecision(
         if (!event) throw new Error("Failed to append approval decision");
         const approvalDecision = payload.decision;
         if (approvalDecision === "approve" || approvalDecision === "reject") {
+          const outcome = approvalDecision === "approve" ? "approved" : "declined";
+          await mirrorSessionRealtimeContextInTransaction(tx as unknown as Database, {
+            accountId: session.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            sourceKind: "tool_approval_response",
+            sourceId: event.id,
+            turnId: liveTurn.id,
+            channel: "speakable",
+            text: renderRealtimeToolApprovalResponseContext({ approvalId, outcome }),
+            payload: { approvalId, outcome, sourceEventId: event.id },
+          });
           await enqueueChildRequiresActionResolvedOutboxTx(
             tx as unknown as Database,
             input.workspaceId,

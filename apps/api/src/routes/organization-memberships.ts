@@ -26,6 +26,7 @@ import {
   ListOrganizationAdministrationMembersResponse,
   ListOrganizationMemberNamesResponse,
   OrganizationAdministrationOverview,
+  OrganizationAdministrationOverviewQuery,
   OrganizationInferenceResidency,
   OrganizationInvitation,
   OrganizationUserSetupDelivery,
@@ -36,6 +37,7 @@ import {
   OrganizationSummary,
   OrganizationWorkspaceAccess,
   OrganizationWorkspaceAccessMember,
+  OrganizationWorkspaceAccessQuery,
   PutOrganizationWorkspaceMemberRequest,
   RevokeOrganizationInvitationRequest,
   RetryOrganizationUserSetupDeliveryRequest,
@@ -76,6 +78,8 @@ import {
   createOrganizationInvitation,
   ensureManagedAccessForUserWithOrganizationMemberships,
   getOrganizationAdministrationOverview,
+  getOrganizationAdministrationWorkspace,
+  InvalidOrganizationDirectoryCursorError,
   getOrganizationInferenceResidency,
   InferenceResidencyChangeRefusedError,
   type InferenceResidencyActorKind,
@@ -444,14 +448,34 @@ async function rethrowMembershipErrorWithPlans(
   rethrowMembershipError(error, resourceLimitMessage);
 }
 
-function rethrowMembershipError(error: unknown, resourceLimitMessage?: string): never {
+/**
+ * Maps an organization membership database error to its HTTP refusal. Every
+ * designed refusal is a classified 4xx; exported for its tests.
+ */
+export function rethrowMembershipError(error: unknown, resourceLimitMessage?: string): never {
+  if (error instanceof InvalidOrganizationDirectoryCursorError) {
+    throw new ApiHttpError(422, {
+      code: "validation_failed",
+      message: "This page link is no longer valid. Start from the first page.",
+      retryable: false,
+      details: { code: "invalid_organization_directory_cursor" },
+    });
+  }
   const sqlState = nestedPostgresSqlState(error);
   if (sqlState === "P0S01") {
     throw seatLimitHttpError(seatLimitFacts(nestedPostgresDetail(error, "P0S01")), null);
   }
+  // The database's designed size refusals (for example more than 1000
+  // members in one people list) are a classified limit, never a 500.
   if (sqlState === "54000" && resourceLimitMessage) {
-    throw new HTTPException(409, {
-      message: resourceLimitMessage,
+    throw new HTTPException(409, { message: resourceLimitMessage });
+  }
+  if (sqlState === "54000") {
+    throw new ApiHttpError(422, {
+      code: "limit_exceeded",
+      message: "This organization is too large to list here.",
+      retryable: false,
+      details: { code: "organization_directory_too_large" },
     });
   }
   const status = organizationMembershipHttpStatus(sqlState);
@@ -662,18 +686,62 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       "organization id",
     );
     const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
+    const query = parseRequestQuery(OrganizationAdministrationOverviewQuery, context.req.query(), {
+      status: 422,
+      message: "invalid organization overview query",
+    });
     try {
       return context.json(
         OrganizationAdministrationOverview.parse(
           await getOrganizationAdministrationOverview(deps.db, {
             organizationId,
             actorSubjectId: subjectId,
+            page: {
+              ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+              ...(query.limit === undefined ? {} : { limit: query.limit }),
+              ...(query.query ? { query: query.query } : {}),
+              ...(query.memberLimit === undefined ? {} : { memberLimit: query.memberLimit }),
+              ...(query.organizationMembershipId === undefined
+                ? {}
+                : { organizationMembershipId: query.organizationMembershipId }),
+            },
           }),
         ),
       );
     } catch (error) {
       return await rethrowMembershipErrorWithPlans(context, deps, error);
     }
+  });
+
+  app.get("/v1/organizations/:organizationId/workspaces/:workspaceId", async (context) => {
+    const organizationId = parseId(
+      OrganizationId,
+      context.req.param("organizationId"),
+      "organization id",
+    );
+    const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
+    const workspaceId = parseId(WorkspaceId, context.req.param("workspaceId"), "workspace id");
+    const query = parseRequestQuery(OrganizationWorkspaceAccessQuery, context.req.query(), {
+      status: 422,
+      message: "invalid organization workspace query",
+    });
+    let workspace: OrganizationWorkspaceAccess | null;
+    try {
+      workspace = await getOrganizationAdministrationWorkspace(deps.db, {
+        organizationId,
+        actorSubjectId: subjectId,
+        workspaceId,
+        ...(query.memberCursor === undefined ? {} : { memberCursor: query.memberCursor }),
+        ...(query.memberLimit === undefined ? {} : { memberLimit: query.memberLimit }),
+        ...(query.organizationMembershipId === undefined
+          ? {}
+          : { organizationMembershipId: query.organizationMembershipId }),
+      });
+    } catch (error) {
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
+    }
+    if (!workspace) throw new HTTPException(404, { message: "organization resource not found" });
+    return context.json(OrganizationWorkspaceAccess.parse(workspace));
   });
 
   app.patch("/v1/organizations/:organizationId", async (context) => {

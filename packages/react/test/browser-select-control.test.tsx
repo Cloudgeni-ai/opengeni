@@ -99,8 +99,9 @@ test("uncertain selection is not replayed and requires another explicit read", a
     await actRun(() => button(rendered.container, "High").click());
     await flush();
     expect(attempts).toBe(1);
+    // Thrown text is diagnostic; only localized copy reaches the person.
     expect(rendered.container.querySelector('[role="alert"]')?.textContent).toBe(
-      "The browser page changed",
+      "Selection failed. Read the options again.",
     );
     expect(button(rendered.container, "High")).toBeUndefined();
   } finally {

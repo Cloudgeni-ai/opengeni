@@ -60,6 +60,7 @@ import { AccountMenuButton, WorkspaceSwitcherTitle } from "@/workspace-switcher"
 import { openOnWeb, webPaths } from "@/web-links";
 import { rememberPendingPrompt } from "@/pending-prompt";
 import { TabScreen } from "@/app-tab-bar";
+import { openSessionsDrawer } from "@/sessions-drawer";
 
 export default function HomeScreen() {
   return (
@@ -377,7 +378,7 @@ function Home() {
                     label: "Sessions",
                     accessibilityLabel: "Open sessions",
                     icon: { type: "sfSymbol" as const, name: "line.3.horizontal" },
-                    onPress: () => router.push("/sessions"),
+                    onPress: () => openSessionsDrawer(),
                   },
                 ],
                 unstable_headerRightItems: () => [
@@ -637,7 +638,7 @@ function HeaderRightButtons() {
 
 /** Chat search across workspaces opens ready to type, as ⌘K does on the web. */
 function openSearch() {
-  router.push("/sessions?search=1");
+  openSessionsDrawer({ search: true });
 }
 
 function SearchButton() {
@@ -666,7 +667,7 @@ function AllSessionsRow() {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="All sessions"
-      onPress={() => router.push("/sessions")}
+      onPress={() => openSessionsDrawer()}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
@@ -701,7 +702,7 @@ function MenuButton() {
       accessibilityRole="button"
       accessibilityLabel="Open sessions"
       hitSlop={8}
-      onPress={() => router.push("/sessions")}
+      onPress={() => openSessionsDrawer()}
       style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
     >
       <Icon name="menu" size={20} color={theme.colors.fg} />

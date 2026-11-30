@@ -234,20 +234,67 @@ export const SITE_CHARTS_JS = String.raw`(function () {
   }
 
   // ---- KPI cards ----------------------------------------------------------
-  // items: [{label, value, format, delta, deltaUnit, better, deltaLabel, note}]
+  // items: [{label, value, format, delta, deltaUnit, better, deltaLabel, note, trend}]
+  // A big money figure reads compact ("$69.3K"), so a row of KPIs never mixes
+  // "$69,303" with "$494.5K".
+  function kpiValue(it) {
+    if (it.value == null) return DASH;
+    if (typeof it.value === "string") return it.value;
+    var f = it.format, name = typeof f === "string" ? f : f && typeof f === "object" ? f.type : null;
+    if (name === "money" && Math.abs(it.value) >= 10000 && !(f && f.compact === false))
+      return fmt.money(it.value, Object.assign({}, typeof f === "object" ? f : {}, { compact: true }));
+    return format(f)(it.value);
+  }
+  // The exact figure behind a compact one, for its tooltip.
+  function kpiExact(it) {
+    var f = it.format, name = typeof f === "string" ? f : f && typeof f === "object" ? f.type : null;
+    if (name !== "money" || !isNum(it.value) || Math.abs(it.value) < 10000) return null;
+    return NF({ style: "currency", currency: (f && f.currency) || "USD", maximumFractionDigits: 0 }).format(it.value);
+  }
+  // trend: numbers, oldest first. A small line right under the value, in the
+  // same place on every card, shows the history behind the number.
+  function spark(trend) {
+    if (!Array.isArray(trend)) return null;
+    var vs = trend.map(function (v) { return isNum(v) ? v : null; });
+    var nums = vs.filter(function (v) { return v != null; });
+    if (nums.length < 2) return null;
+    var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums), span = hi - lo || 1;
+    var d = "", up = false;
+    vs.forEach(function (v, i) {
+      if (v == null) { up = false; return; }
+      d += (up ? "L" : "M") + ((i / (vs.length - 1)) * 100).toFixed(2) + "," + (26 - ((v - lo) / span) * 24).toFixed(2);
+      up = true;
+    });
+    var svg = s("svg", { class: "og-kpi-spark", viewBox: "0 0 100 28", preserveAspectRatio: "none", "aria-hidden": "true", focusable: "false" });
+    s("path", { d: d }, svg);
+    return svg;
+  }
   function kpis(el, items) {
     var node = host(el);
     node.classList.add("og-kpis");
     node.replaceChildren();
-    items.forEach(function (it) {
+    // When any card has a sparkline, the others keep its space, so the
+    // changes below line up across the row.
+    var sparks = items.map(function (it) { return spark(it.trend); });
+    var anySpark = sparks.some(Boolean);
+    items.forEach(function (it, i) {
       var card = h("div", "og-kpi" + (it.highlight ? " og-kpi-highlight" : ""));
       card.appendChild(h("div", "og-kpi-label", it.label));
-      var value = it.value == null ? DASH : typeof it.value === "string" ? it.value : format(it.format)(it.value);
-      card.appendChild(h("div", "og-kpi-value", value));
+      var value = h("div", "og-kpi-value", kpiValue(it));
+      var exact = kpiExact(it);
+      if (exact && exact !== value.textContent) value.title = exact;
+      card.appendChild(value);
+      if (sparks[i]) card.appendChild(sparks[i]);
+      else if (anySpark) card.appendChild(h("div", "og-kpi-spark og-kpi-spark-none"));
       if (it.delta != null) {
         var d = typeof it.delta === "object" ? it.delta : fmt.delta(it.delta, { unit: it.deltaUnit, better: it.better, digits: it.deltaDigits });
-        var line = h("div", "og-kpi-delta og-" + d.tone, d.text);
-        if (it.deltaLabel) line.appendChild(h("span", "og-kpi-delta-label", " " + it.deltaLabel));
+        // The change ("▲ +0.1 pp") never splits; the label wraps after it as a whole.
+        var line = h("div", "og-kpi-delta og-" + d.tone);
+        line.appendChild(h("span", "og-kpi-delta-value", d.text));
+        if (it.deltaLabel) {
+          line.appendChild(document.createTextNode(" "));
+          line.appendChild(h("span", "og-kpi-delta-label", it.deltaLabel));
+        }
         card.appendChild(line);
       }
       if (it.note) card.appendChild(h("div", "og-kpi-note", it.note));
@@ -388,6 +435,9 @@ export const SITE_CHARTS_JS = String.raw`(function () {
     });
     var placed = [];
     cand.slice().sort(function (m, n) { return m.p - n.p || m.i - n.i; }).forEach(function (c) {
+      // Points that share a label with the point before them (hours of one
+      // day) are labelled once, at the first.
+      if (c.i > 0 && cand[c.i - 1].txt === c.txt) return;
       if (placed.some(function (q) { return c.a < q.b + 8 && c.b > q.a - 8; })) return;
       placed.push(c);
       var el = s("text", { x: c.x, y: fr.H - fr.pad.b + 16, "text-anchor": c.anchor }, fr.svg);
@@ -430,8 +480,6 @@ export const SITE_CHARTS_JS = String.raw`(function () {
       xTicks(fr, idx, function (t) { return xfmt(xv[t.i]); });
       refs.forEach(function (rf) {
         s("line", { x1: fr.pad.l, x2: w - fr.pad.r, y1: fr.Y(rf.value), y2: fr.Y(rf.value), class: "og-ref" }, fr.svg);
-        var t = s("text", { x: w - fr.pad.r, y: fr.Y(rf.value) - 4, "text-anchor": "end", class: "og-ref-label" }, fr.svg);
-        t.textContent = rf.label || yf(rf.value);
       });
       var order = series.map(function (x, i) { return i; }).sort(function (a, b) { return series[a].hl - series[b].hl; });
       order.forEach(function (si) {
@@ -451,6 +499,11 @@ export const SITE_CHARTS_JS = String.raw`(function () {
         }
         s("path", { d: d, class: "og-line" + (x.hl ? " og-line-hl" : "") + (x.dash ? " og-line-dash" : ""), style: "stroke:" + x.color }, fr.svg);
         lone.forEach(function (p) { s("circle", { cx: p[0], cy: p[1], r: 3.5, class: "og-dot", style: "fill:" + x.color }, fr.svg); });
+      });
+      // Reference labels go over the lines, on a halo, so a line never crosses their text.
+      refs.forEach(function (rf) {
+        var t = s("text", { x: w - fr.pad.r, y: fr.Y(rf.value) - 4, "text-anchor": "end", class: "og-ref-label" }, fr.svg);
+        t.textContent = rf.label || yf(rf.value);
       });
       var guide = s("line", { y1: fr.pad.t, y2: fr.H - fr.pad.b, class: "og-guide", visibility: "hidden" }, fr.svg);
       var hit = s("rect", { x: fr.pad.l, y: 0, width: Math.max(0, w - fr.pad.l - fr.pad.r), height: fr.H, fill: "transparent" }, fr.svg);
@@ -594,7 +647,10 @@ export const SITE_CHARTS_JS = String.raw`(function () {
           return state.dir === "asc" ? r : -r;
         });
       }
-      var limit = o.limit && !state.all ? o.limit : list.length;
+      // A long table opens at its first 15 rows behind Show all, unless the
+      // app sets limit (false shows every row).
+      var lim = o.limit === undefined && rows.length > 25 ? 15 : o.limit;
+      var limit = lim && !state.all ? lim : list.length;
       var wrap = h("div", "og-table-wrap");
       var t = h("table", "og-table");
       if (o.title) t.setAttribute("aria-label", o.title);

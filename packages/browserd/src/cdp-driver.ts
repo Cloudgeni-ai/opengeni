@@ -7524,15 +7524,30 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       let consecutiveFailures = 0;
       // Since when the page has not answered a frame's commands in time.
       let unresponsiveSince: number | null = null;
+      // The period runs from when the last round started, so a capture's own
+      // time is part of it: about ten frames a second, not one capture plus
+      // a full wait. A round that fails waits a whole period again.
+      let roundStartedAt = Date.now();
+      // The stream's sequence after this poller's own last capture: a newer
+      // frame came from elsewhere, such as the refresh after an action.
+      let ownSequence: number | null = null;
       while (!expected.fallbackAbort.signal.aborted) {
-        await delay(FRAME_FALLBACK_INTERVAL_MS * expected.options.everyNthFrame);
+        const period = FRAME_FALLBACK_INTERVAL_MS * expected.options.everyNthFrame;
+        await delay(Math.max(0, period - (Date.now() - roundStartedAt)));
+        roundStartedAt = Date.now();
         if (expected.fallbackAbort.signal.aborted) return ended("aborted");
         const state = this.states.get(targetId);
         if (!state || state.screencasts.get(expected.key) !== expected) return ended("replaced");
-        if (Date.now() - expected.lastFrameAt < FRAME_FALLBACK_INTERVAL_MS) continue;
+        if (
+          expected.sequence !== ownSequence &&
+          Date.now() - expected.lastFrameAt < FRAME_FALLBACK_INTERVAL_MS
+        ) {
+          continue;
+        }
         const sequence = expected.sequence;
         try {
           await this.captureFallbackFrame(targetId, expected);
+          ownSequence = expected.sequence;
           if (expected.sequence === sequence) health.emptyCaptures += 1;
           consecutiveFailures = 0;
           health.consecutiveFailures = 0;
@@ -7553,6 +7568,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           // keeps sampling and shows the page again once it answers; the tab
           // closing or its browser going away still ends it (removeState).
           if (error instanceof CdpCommandTimeoutError) {
+            roundStartedAt = Date.now();
             health.unresponsiveSince ??= Date.now();
             health.unresponsiveMethod = error.method;
             if (unresponsiveSince === null) {
@@ -7566,6 +7582,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             continue;
           }
           consecutiveFailures += 1;
+          roundStartedAt = Date.now();
           health.consecutiveFailures = consecutiveFailures;
           health.lastFailure = frameFailureKind(error);
           health.lastFailureAt = Date.now();

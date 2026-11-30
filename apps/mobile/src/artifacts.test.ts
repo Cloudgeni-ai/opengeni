@@ -11,7 +11,8 @@ import {
   emptyListWords,
   fileOpensInline,
   nativeViewPath,
-  siteStillDocument,
+  sitePreviewFileName,
+  sitePreviewFilePrefix,
   viewerKeepsNavigation,
   viewerMode,
   viewerParamsForLink,
@@ -136,7 +137,7 @@ test("each card says when it was last edited", () => {
   const now = new Date("2026-11-17T08:00:00.000Z");
   expect(editedLabel(t, "2026-11-17T07:59:50.000Z", now)).toBe("Edited just now");
   expect(editedLabel(t, "2026-11-17T06:00:00.000Z", now)).toBe("Edited 2h ago");
-  expect(editedLabel(t, "2026-11-03T06:00:00.000Z", now)).toMatch(/^Edited Nov 3/u);
+  expect(editedLabel(t, "2026-11-03T06:00:00.000Z", now)).toBe("Edited 3\u00a0Nov");
 });
 
 test("the empty list speaks to the filter and search", () => {
@@ -209,8 +210,18 @@ test("Share and Copy link use the web address", () => {
   );
 });
 
-test("a Site's still runs no scripts", () => {
-  const still = siteStillDocument("<h1>Metronor demo overview</h1>");
-  expect(still).toContain("Content-Security-Policy");
-  expect(still).toContain("<h1>Metronor demo overview</h1>");
+test("a Site's cached preview is keyed by version and scheme, with a safe file name", () => {
+  expect(sitePreviewFileName("work-1", "site", "ver_2", "dark")).toBe(
+    "v2~work-1~site~ver_2~dark.jpg",
+  );
+  expect(sitePreviewFileName("../etc", "s/..", "a/b\\c.d", "light")).toBe(
+    "v2~etc~s~abcd~light.jpg",
+  );
+  expect(sitePreviewFileName("w", "s", "v1", "light")).not.toBe(
+    sitePreviewFileName("w", "s", "v2", "light"),
+  );
+  // Every version of one Site shares a start, so a new one replaces the old;
+  // ids that contain the old separator can't make two Sites share one.
+  expect(sitePreviewFilePrefix("a-b", "c")).not.toBe(sitePreviewFilePrefix("a", "b-c"));
+  expect(sitePreviewFileName("w", "s", "v2", "dark")).toStartWith(sitePreviewFilePrefix("w", "s"));
 });

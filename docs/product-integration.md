@@ -1466,7 +1466,12 @@ rendered link text, and `standalone: true` when the link is the only content of
 its paragraph or list item, which lets you draw a card. That paragraph then
 renders as a block. Return `undefined` to keep the default: web links open in
 a new tab and unknown schemes show as unavailable. The `href` is not sanitized,
-so check it before navigating. Opengeni object links never reach `renderLink`.
+so check it before navigating. Opengeni object links (`artifact:`, `sandbox:`,
+`session:`, `meeting:`) reach `renderLink` too, after `resolveLink`, with
+`target` (what the link names, such as `{ kind: "meeting", recordingId }`) and
+`resolution` (how the resolvers would open it, or `null`). Draw them your own
+way, such as a chip for a meeting, or return `undefined` for any link with a
+`target` to keep Opengeni's drawing.
 
 A non-React frontend applies the same rule with `parseOpenGeniLink(href)` from
 `@opengeni/sdk`, which classifies an agent href into `file`, `sandbox-file`,

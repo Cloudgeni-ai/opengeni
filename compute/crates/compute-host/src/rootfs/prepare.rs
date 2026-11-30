@@ -192,7 +192,13 @@ pub(crate) trait Builds: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<(ImageId, String), String>>;
 
     /// Stores the image `image` this host keeps, or tells what failed.
-    fn store(&self, image: ImageId) -> BoxFuture<'_, Result<Stored, String>>;
+    /// `before` is the image its build started from, whose stored chunks
+    /// it may name where they match.
+    fn store(
+        &self,
+        image: ImageId,
+        before: Option<ImageId>,
+    ) -> BoxFuture<'_, Result<Stored, String>>;
 }
 
 /// Where an ask's build stands.
@@ -339,7 +345,7 @@ impl Preparer {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(image.clone(), standing);
             if let Some(prepared) = unstored {
-                this.store_later(&image, prepared).await;
+                this.store_later(&image, prepared, before).await;
             }
         });
         Ok(Progress::Preparing)
@@ -362,7 +368,7 @@ impl Preparer {
             digest,
             guest: self.guest.clone(),
         };
-        match self.builder.store(id).await {
+        match self.builder.store(id, before).await {
             Ok(Stored::Done) => {
                 tracing::info!(
                     %image,
@@ -396,7 +402,7 @@ impl Preparer {
     /// Tries the store of the built image `prepared` of the OCI image
     /// `image` again, with pauses that double, until it is stored, the host
     /// no longer keeps it, or no one asks for it any more.
-    async fn store_later(&self, image: &str, prepared: Prepared) {
+    async fn store_later(&self, image: &str, prepared: Prepared, before: Option<ImageId>) {
         let id = prepared.image;
         let mut pause = STORE_AGAIN_AFTER;
         let mut tries: u32 = 1;
@@ -406,7 +412,7 @@ impl Preparer {
                 return;
             }
             tries += 1;
-            match self.builder.store(id).await {
+            match self.builder.store(id, before).await {
                 Ok(Stored::Done) => {
                     tracing::info!(%image, %id, tries, "stored a sandbox image built earlier");
                     self.settle(image, Standing::done(prepared));
@@ -469,12 +475,20 @@ fn not_kept(id: ImageId) -> String {
 
 /// Where built and captured images go: the host's store.
 pub(crate) trait Keeps: Send + Sync + 'static {
-    fn keep<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<Option<ImageId>, EngineError>>;
+    fn keep<'a>(
+        &'a self,
+        path: &'a Path,
+        over: Option<ImageId>,
+    ) -> BoxFuture<'a, Result<Option<ImageId>, EngineError>>;
 }
 
 impl<S: Store> Keeps for S {
-    fn keep<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, Result<Option<ImageId>, EngineError>> {
-        Box::pin(self.put_image(path))
+    fn keep<'a>(
+        &'a self,
+        path: &'a Path,
+        over: Option<ImageId>,
+    ) -> BoxFuture<'a, Result<Option<ImageId>, EngineError>> {
+        Box::pin(self.put_image(path, over))
     }
 }
 
@@ -502,13 +516,17 @@ impl<K: Keeps> Builds for Builder<K> {
         })
     }
 
-    fn store(&self, image: ImageId) -> BoxFuture<'_, Result<Stored, String>> {
+    fn store(
+        &self,
+        image: ImageId,
+        before: Option<ImageId>,
+    ) -> BoxFuture<'_, Result<Stored, String>> {
         Box::pin(async move {
             // Held through the store, so disk relief leaves it meanwhile.
             let Some(held) = self.rootfs.hold(image).await else {
                 return Ok(Stored::NotKept);
             };
-            match self.store.keep(&held.path).await {
+            match self.store.keep(&held.path, before).await {
                 Ok(Some(stored)) if stored == image => Ok(Stored::Done),
                 Ok(Some(stored)) => {
                     Err(format!("the image kept as {image} was stored as {stored}"))
@@ -667,7 +685,11 @@ mod tests {
             })
         }
 
-        fn store(&self, _image: ImageId) -> BoxFuture<'_, Result<Stored, String>> {
+        fn store(
+            &self,
+            _image: ImageId,
+            _before: Option<ImageId>,
+        ) -> BoxFuture<'_, Result<Stored, String>> {
             Box::pin(async move {
                 self.stores.lock().unwrap().push(Instant::now());
                 if !self.kept.load(Ordering::SeqCst) {
@@ -842,7 +864,7 @@ mod tests {
             store: Arc::new(Directory::new(root.clone())),
             rootfs: Arc::clone(&rootfs),
         };
-        assert!(builder.store(id).await.is_err());
+        assert!(builder.store(id, None).await.is_err());
         assert!(rootfs.has(id), "kept for the next try");
         let held = rootfs.hold(id).await.expect("served by this host");
         assert_eq!(std::fs::read(&held.path).unwrap(), b"a built image");
@@ -850,7 +872,7 @@ mod tests {
 
         std::fs::remove_file(&root).unwrap();
         std::fs::create_dir(&root).unwrap();
-        assert_eq!(builder.store(id).await, Ok(Stored::Done));
+        assert_eq!(builder.store(id, None).await, Ok(Stored::Done));
         let elsewhere = Cache::open(
             dir.path().join("elsewhere"),
             Duration::from_secs(7 * 86_400),
@@ -861,7 +883,7 @@ mod tests {
 
         // Disk relief may remove the host's copy, which is built again.
         assert!(rootfs.remove(id).await);
-        assert_eq!(builder.store(id).await, Ok(Stored::NotKept));
+        assert_eq!(builder.store(id, None).await, Ok(Stored::NotKept));
     }
 
     #[tokio::test]

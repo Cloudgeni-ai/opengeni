@@ -155,11 +155,10 @@ export function BrowserSelectControl(props: {
           ?.control.options.filter((option) => option.selected)
           .map((option) => option.value) ?? [],
       );
-    } catch (cause) {
+    } catch {
       if (current === request.current)
-        setError(
-          cause instanceof Error ? cause.message : t("browserSelectControl.couldNotReadOptions"),
-        );
+        // Server and transport text is diagnostic English; show only localized copy.
+        setError(t("browserSelectControl.couldNotReadOptions"));
     } finally {
       if (current === request.current) setBusy(false);
     }
@@ -174,22 +173,21 @@ export function BrowserSelectControl(props: {
         { type: "select", locator: { kind: "ref", ref: selected.node.ref }, values: next },
         snapshot,
       );
-      if (receipt.state !== "completed")
-        throw new Error(
-          receipt.error?.message ?? t("browserSelectControl.selectionDidNotComplete"),
-        );
+      if (receipt.state !== "completed") {
+        if (current === request.current) {
+          setError(t("browserSelectControl.selectionDidNotComplete"));
+          setSnapshot(null); // Never replay an uncertain action.
+        }
+        return;
+      }
       if (current === request.current) {
         setOpen(false);
         setSnapshot(null);
         props.onDismiss?.();
       }
-    } catch (cause) {
+    } catch {
       if (current === request.current) {
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : t("browserSelectControl.selectionFailedReadTheOptions"),
-        );
+        setError(t("browserSelectControl.selectionFailedReadTheOptions"));
         setSnapshot(null); // Never replay an uncertain action.
       }
     } finally {

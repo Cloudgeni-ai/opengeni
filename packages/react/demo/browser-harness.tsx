@@ -1,6 +1,7 @@
 import { OpenGeniApiError, OpenGeniClient } from "@opengeni/sdk";
 import { OpenGeniProvider } from "@opengeni/react";
 import { BrowserViewer } from "@opengeni/react/interaction";
+import { Maximize2, X } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { createDemoBrowserWebSocketFactory } from "./fake-browser";
 import { DEMO_BROWSER_SESSION_ID, MANAGER_SESSION_ID, MockOpenGeniClient } from "./mock";
@@ -45,6 +46,37 @@ async function renderHarness() {
       throw new OpenGeniApiError(503, "Browser control temporarily unavailable");
     };
   }
+  // Reproduce a struggling connected machine: the live view's attach fails with
+  // control-channel timeouts (`attachFailures=8`, or `forever`) before it recovers.
+  const attachFailures = params.get("attachFailures");
+  if (client instanceof MockOpenGeniClient && attachFailures) {
+    let remaining = attachFailures === "forever" ? Infinity : Number(attachFailures);
+    let request = 0;
+    const attach = client.attachBrowserSession.bind(client);
+    client.attachBrowserSession = async (...args) => {
+      if (remaining <= 0) return attach(...args);
+      remaining -= 1;
+      request += 1;
+      throw new OpenGeniApiError(
+        504,
+        JSON.stringify({
+          error: {
+            status: 504,
+            code: "upstream_unavailable",
+            message: "The connected machine did not answer in time.",
+            retryable: true,
+            requestId: `demo-request-${request}`,
+            details: {
+              interactionLayer: "connected_machine",
+              interactionSurface: "browser",
+              controlFailureCode: "timeout",
+            },
+          },
+        }),
+        { mutation: true },
+      );
+    };
+  }
   // Reproduce narrow docks and human handoff banners without a live sandbox.
   if (client instanceof MockOpenGeniClient && params.get("handoff") === "1") {
     const session = await client.getBrowserSession(workspaceId, DEMO_BROWSER_SESSION_ID);
@@ -84,6 +116,30 @@ async function renderHarness() {
         <BrowserViewer
           sessionId={sessionId}
           fitViewport={params.get("fitViewport") === "1"}
+          showAdvancedControls={params.get("basic") !== "1"}
+          {...(params.get("host") === "1"
+            ? {
+                pageHint: "Click and type in the page to take over.",
+                toolbarEnd: (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Expand the browser"
+                      className="inline-flex size-7 items-center justify-center rounded-og-sm text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg"
+                    >
+                      <Maximize2 className="size-4" aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Hide the browser"
+                      className="inline-flex size-7 items-center justify-center rounded-og-sm text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg"
+                    >
+                      <X className="size-4" aria-hidden />
+                    </button>
+                  </>
+                ),
+              }
+            : {})}
           {...(webSocketFactory ? { webSocketFactory } : {})}
           className="min-h-0 flex-1"
         />

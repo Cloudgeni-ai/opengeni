@@ -771,6 +771,32 @@ export const englishMessages = {
   "browserSelectControl.selectionDidNotComplete": "Selection did not complete.",
   "browserSelectControl.selectionFailedReadTheOptions": "Selection failed. Read the options again.",
   "browserSelectControl.thisControlIsDisabled": "This control is disabled.",
+  "browserViewer.tabs": "Tabs",
+  "browserViewer.closeTab": "Close tab",
+  /** Retries at once instead of waiting for the next automatic attempt. */
+  "browserViewer.tryNow": "Try now",
+  "browserViewer.cantReachTheBrowser": "Can't reach the browser",
+  /** Follows the reason the live view can't connect, while it keeps retrying by itself. */
+  "browserViewer.retryingAutomatically": "Trying again automatically.",
+  /** Small support reference under a live-view failure; {reference} is an opaque ID. */
+  "browserViewer.referenceValue": "Reference {reference}",
+  "browserViewer.failureOffline": "The computer running the browser is offline.",
+  "browserViewer.failureBusy": "The computer running the browser is busy.",
+  "browserViewer.failureTimeout": "The computer running the browser didn't answer in time.",
+  "browserViewer.failureMachine": "The computer running the browser couldn't open the live view.",
+  "browserViewer.failureConsent":
+    "Screen access isn't turned on for the computer running the browser.",
+  "browserViewer.failureUnsupported": "The computer running the browser can't show a live view.",
+  "browserViewer.failureNotFound": "This browser is no longer available.",
+  "browserViewer.failureChanged": "The browser changed while its live view was opening.",
+  "browserViewer.failureStalled": "The browser stopped sending its picture.",
+  "browserViewer.failureEnded": "The browser closed its live view.",
+  "browserViewer.failureForbidden": "You don't have access to this browser's live view.",
+  "browserViewer.failureRefused": "The live view of this browser was refused.",
+  "browserViewer.failureUnreachable": "The connection to the browser dropped.",
+  "browserViewer.couldNotLoadBrowsers": "Couldn't load browsers.",
+  "browserViewer.browserCouldNotReopenDetail":
+    "Try opening it again. Sign-ins and cookies are kept.",
   "browserViewer.aBrowserAppearsHereWhen":
     "A browser appears here when this agent—or another agent in the workspace—opens one.",
   "browserViewer.acting": "Acting",
@@ -834,10 +860,8 @@ export const englishMessages = {
   "browserViewer.currentAgent": "Current agent",
   "browserViewer.currentTab": "Current tab",
   "browserViewer.customRoute": "Custom route",
-  "browserViewer.debug": "Debug",
   "browserViewer.default": "Default",
   "browserViewer.defaultVersion": "Default version",
-  "browserViewer.desktop": "Desktop",
   "browserViewer.disconnected": "Disconnected",
   "browserViewer.download": "Download",
   "browserViewer.downloadFailed": "Download failed",
@@ -857,7 +881,6 @@ export const englishMessages = {
   "browserViewer.hiddenProfilesLength": "Hidden profiles · {length}",
   "browserViewer.hideFromNewBrowsers": "Hide from new browsers",
   "browserViewer.includesEarlierPagesInThis": "Includes earlier pages in this tab.",
-  "browserViewer.inputFailed": "Input failed",
   "browserViewer.inputResultUnknown": "Input result unknown",
   "browserViewer.inspectThePageBeforeContinuing": "Inspect the page before continuing.",
   "browserViewer.installTheOpengeniBrowserExtension":
@@ -867,7 +890,6 @@ export const englishMessages = {
     "Sign-ins and cookies are kept. The open page reloads, and unsaved form entries are lost.",
   "browserViewer.itStoppedAfterItWent": "It stopped after it went unused.",
   "browserViewer.itStoppedUnexpectedly": "It stopped unexpectedly.",
-  "browserViewer.live": "Live",
   "browserViewer.liveViewDisconnected": "Live view disconnected",
   "browserViewer.loadingDiagnostics": "Loading diagnostics…",
   "browserViewer.loadingDownloads": "Loading downloads…",
@@ -1924,9 +1946,6 @@ export const englishMessages = {
   "hooks.latestQuestion.theLatestQuestionIsChanging":
     "The latest question is changing queue state. Try again.",
   "hooks.latestQuestion.theLatestQuestionIsIn": "The latest question is in the prompt queue.",
-  "hooks.useBrowserFrameStream.browserViewLostConnection": "Browser view lost connection.",
-  "hooks.useBrowserFrameStream.browserPictureStopped":
-    "The browser stopped sending its picture. Reconnect to see the page as it is now.",
   "hooks.useBrowserSession.noBrowserTabIsSelected": "No browser tab is selected.",
   "hooks.useBrowserSession.theBrowserPageChangedOpen":
     "The browser page changed. Open the options again.",
@@ -1957,7 +1976,6 @@ export const englishMessages = {
     "The displayed desktop frame is no longer selected.",
   "hooks.useComputerSession.theSelectedDesktopTargetIs":
     "The selected desktop target is no longer available.",
-  "hooks.useMachineChip.justNow": "just now",
   "hooks.useMachineChip.live": "Live",
   "hooks.useMachineChip.offline": "Offline",
   "hooks.useMachineChip.sleeping": "Sleeping",
@@ -2239,7 +2257,6 @@ export const englishMessages = {
   "lib.format.providerBlockedRequestDetail": "The model provider blocked this request. {detail}",
   "lib.format.reconcileBeforeRetry":
     "This client cannot safely retry this uncertain request after remount; reconcile the session before sending again.",
-  "lib.format.seconds": "{count}s",
   "lib.format.sessionUsageLimitReached": "This task's usage limit is reached.",
   "lib.format.subscriptionUpgradeRequired":
     "Upgrade to Pro to use your own subscription. The conversation is preserved.",
@@ -2332,7 +2349,7 @@ export const englishMessages = {
   "machineCard.switching": "Switching…",
   "machineCard.telemetry": "Telemetry",
   "machineCard.unavailable": "Unavailable",
-  "machineCard.updatedSampledagoAgo": "Updated {sampledAgo} ago",
+  "machineCard.updatedWhen": "Updated {when}",
   "machineDockBar.anotherSessionIs": "another session is",
   "machineDockBar.onThisMachineTheySee":
     "on this machine. They see the same terminal, files, and desktop.",
@@ -2441,7 +2458,6 @@ export const englishMessages = {
     "Members can use it in the workspaces it's available in.",
   "machines.machineDetail.organizationOwnersChooseWhere":
     "Organization owners and admins choose the workspaces it works in.",
-  "machines.machineDetail.justNow": "just now",
   "machines.machineDetail.keptOutExtraCopiesOf_one": "Kept out {count} extra copy of the agent",
   "machines.machineDetail.keptOutExtraCopiesOf_other": "Kept out {count} extra copies of the agent",
   "machines.machineDetail.lastSeen": "Last seen",
@@ -2452,7 +2468,6 @@ export const englishMessages = {
   "machines.machineDetail.removeMachine": "Remove machine",
   "machines.machineDetail.removeMachineName": "Remove machine {name}",
   "machines.machineDetail.sampled": "Sampled",
-  "machines.machineDetail.sampledagoAgo": "{sampledAgo} ago",
   "machines.machineDetail.starting": "Starting…",
   "machines.machineDetail.thisWorkspace": "This workspace",
   "machines.machineDetail.whoCanUseIt": "Who can use it?",
@@ -2616,6 +2631,7 @@ export const englishMessages = {
   "markdown.openArtifact": "Open artifact",
   "markdown.openChat": "Open chat",
   "markdown.openFile": "Open file",
+  "markdown.openMeeting": "Open meeting",
   "markdown.openPath": "Open {path}",
   "markdown.openPathAtLineLine": "Open {path} at line {line}",
   "markdown.openSite": "Open app",
@@ -2627,6 +2643,7 @@ export const englishMessages = {
   "markdown.thisFileNeedsAWorkspace": "This file needs a workspace-aware host to open",
   "markdown.thisLinkIsUnavailable": "This link is unavailable",
   "markdown.thisMatchIsNoLonger": "This match is no longer in the message source.",
+  "markdown.thisMeetingNeedsAWorkspace": "This meeting link needs a workspace-aware host to open",
   "markdown.thisSandboxFileReferenceIs": "This sandbox file reference is invalid",
   "markdown.thisSandboxFileRequiresA": "This sandbox file requires a session-aware handler",
   "markdown.thisSiteNeedsAWorkspace": "This app needs a workspace-aware host to open",
@@ -2681,6 +2698,7 @@ export const englishMessages = {
   "meetings.detailPage.enterAWholeNumberFrom": "Enter a whole number from 1 to 32.",
   "meetings.detailPage.error": "Error",
   "meetings.detailPage.failed": "Failed",
+  "meetings.detailPage.importedTranscript": "Imported transcript",
   "meetings.detailPage.itMayHaveBeenDeleted":
     "It may have been deleted, or only the person who recorded it can open it.",
   "meetings.detailPage.itSStillBeingRecorded":
@@ -2966,6 +2984,10 @@ export const englishMessages = {
     "Microphone only: other people on a call won't be heard.",
   "meetings.recorderPanel.nameIt": "Name it",
   "meetings.recorderPanel.nothingRecordingReasons": "Nothing is being recorded. {reasons}.",
+  "meetings.recorderPanel.noSoundReachesTheMicrophone":
+    "No sound is reaching the microphone. It may be muted, or the wrong one is selected. Check its mute switch, and the microphone chosen in your browser's site settings and your computer's sound settings.",
+  "meetings.recorderPanel.noSoundReachesTheMicrophoneApp":
+    "No sound is reaching the microphone. It may be muted, or the wrong one is selected. Check its mute switch, and the input chosen in your computer's sound settings.",
   "meetings.recorderPanel.notRecording": "Not recording",
   "meetings.recorderPanel.nameThisMeeting": "Name this meeting",
   "meetings.recorderPanel.nameThisMeetingOptional": "Name this meeting, or it's named for you",
@@ -3475,6 +3497,7 @@ export const englishMessages = {
   "messageTimeline.toolCallNotReplayedAfterReconnecting":
     "This tool call wasn't replayed. After reconnecting, send a new message to try again.",
   "messageTimeline.videoGenerationFailed": "Video generation failed",
+  "messageTimeline.voiceContextSent": "Context sent to agent",
   "messageTimeline.voiceHandoff": "Voice handoff",
   "messageTimeline.voiceRequest": "Voice request",
   /** A step-up card's button while the consent page of {consent} ("Google") is open. */
@@ -3494,8 +3517,6 @@ export const englishMessages = {
   /** Screen-reader value while the chat runs Ultrafast on that level. */
   "modelLevelPicker.levelWithUltrafast": "{label}, Ultrafast",
   "modelLevelPicker.loading": "Loading levels",
-  /** Screen-reader value while the chat runs a model that is none of the levels. */
-  "modelLevelPicker.outsideLevels": "{label}, not one of the levels",
   /** Screen-reader action that turns Ultrafast off and keeps the level. */
   "modelLevelPicker.turnOffUltrafast": "Turn off Ultrafast",
   /** Screen-reader action standing in for the hold and push gestures. */
@@ -3873,12 +3894,16 @@ export const englishMessages = {
   "native.timeline.composer.stopAndTranscribe": "Stop and transcribe",
   "native.timeline.decisions.approve": "Approve",
   "native.timeline.decisions.approved": "Approved",
+  "native.timeline.decisions.hideRequest": "Hide request",
   "native.timeline.decisions.otherAnswerForLabel": "Other answer for {label}",
   "native.timeline.decisions.positionOfCurrent": "{position} of {current}",
   "native.timeline.decisions.reject": "Reject",
   "native.timeline.decisions.rejected": "Rejected",
+  "native.timeline.decisions.showRequest": "Shows the whole request",
   /** A summary of a waiting action failed to load; the standard card and a Try again button follow. */
   "native.timeline.decisions.summaryUnavailable": "Couldn't load the summary of this action.",
+  /** The folded approval bar when several requests wait. */
+  "native.timeline.decisions.waitingCount": "{count} waiting",
   "native.timeline.feedback.commentOptional": "Comment (optional)",
   "native.timeline.feedback.couldnTSendFeedbackDetail": "Couldn't send feedback.{detail}",
   "native.timeline.feedback.tryAgain": "Try again.",
@@ -3941,7 +3966,6 @@ export const englishMessages = {
     "Check your connection, or this server may not have the inbox yet.",
   "native.timeline.inbox.closeActions": "Close actions",
   "native.timeline.inbox.couldnTLoadYourInbox": "Couldn't load your inbox",
-  "native.timeline.inbox.daysDaysAgo": "{days} days ago",
   "native.timeline.inbox.denied": "Denied",
   "native.timeline.inbox.deny": "Deny",
   "native.timeline.inbox.denying": "Denying…",
@@ -3950,9 +3974,7 @@ export const englishMessages = {
   "native.timeline.inbox.fromLabel": "From {label}",
   "native.timeline.inbox.fromYourAgents": "From your agents",
   "native.timeline.inbox.goalPaused": "Goal paused",
-  "native.timeline.inbox.justNow": "Just now",
   "native.timeline.inbox.loadingYourInbox": "Loading your inbox",
-  "native.timeline.inbox.minutesMinAgo": "{minutes} min ago",
   "native.timeline.inbox.moreActionsForTitle": "More actions for {title}",
   "native.timeline.inbox.needsYou": "Needs you",
   "native.timeline.inbox.nothingIsWaitingOnYou": "Nothing is waiting on you",
@@ -3983,7 +4005,6 @@ export const englishMessages = {
   "native.timeline.inbox.untitledSession": "Untitled session",
   "native.timeline.inbox.whenAnAgentAsksYou":
     "When an agent asks you something, needs an approval or wants you to know something, it shows up here.",
-  "native.timeline.inbox.yesterday": "Yesterday",
   "native.timeline.messageAttachments.attachment": "Attachment",
   "native.timeline.messageAttachments.openName": "Open {name}",
   "native.timeline.messages.agentAnswered": "Agent answered",
@@ -5403,10 +5424,10 @@ export const englishMessages = {
   "thisComputer.card.getAppAction": "Get {productName} for desktop",
   "thisComputer.card.note":
     "Only you can use this computer. Your agents can work with files and use the screen after you allow system permissions. Turn it off anytime in the app.",
-  "thisComputer.card.openApp": "Open app and connect",
+  "thisComputer.card.openApp": "Open this chat in the app",
   "thisComputer.card.connectAnother": "Connect another computer",
   "thisComputer.card.anotherSteps":
-    "Do this on the computer you want to connect: open this chat there, install the app, then choose Open app and connect.",
+    "Do this on the computer you want to use: open this chat there, install the app, then choose “Open this chat in the app”.",
   "thisComputer.card.anotherGetApp":
     "Do this on the computer you want to connect: open this chat there, install the {productName} app, then turn on “Use this computer”.",
   "thisComputer.card.anotherIsThisOne": "If it's this computer:",
@@ -5415,6 +5436,32 @@ export const englishMessages = {
   "thisComputer.card.shareConversation": "Share link to this chat",
   "thisComputer.card.installThenOpen":
     "Install the app, then return here to open it and connect. The app will confirm your account and ask for any system permissions it needs.",
+  "thisComputer.card.steps.why.computer":
+    "From {productName} in the browser, agents can't reach the files and programs on this computer. That takes the {productName} app for this computer, which you install once.",
+  "thisComputer.card.steps.why.mac":
+    "From {productName} in the browser, agents can't reach the files and programs on this Mac. That takes the {productName} app for Mac, which you install once.",
+  "thisComputer.card.steps.download":
+    "Download the {productName} app. It's a large file, so this can take a few minutes.",
+  "thisComputer.card.steps.install.windows":
+    "Open the file you downloaded. It's in your browser's downloads (top right) or in the Downloads folder. If Windows shows “Windows protected your PC”, choose “More info” and then “Run anyway”. {productName} installs and opens by itself, then asks you to sign in.",
+  "thisComputer.card.steps.install.macos":
+    "Open the file you downloaded, from your browser's downloads or the Downloads folder, and drag {productName} into Applications. Then open {productName} from Applications and sign in.",
+  "thisComputer.card.steps.install.linux":
+    "Open the file you downloaded from the Downloads folder and choose Install. Then open {productName} from your apps and sign in.",
+  "thisComputer.card.steps.install.other":
+    "Open the file you downloaded and install it. Then open {productName} and sign in.",
+  "thisComputer.card.steps.installed": "It's installed",
+  "thisComputer.card.steps.open.computer":
+    "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there. This box moves on by itself once the computer is ready.",
+  "thisComputer.card.steps.open.mac":
+    "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there, and say yes when your Mac asks whether {productName} may see the screen and use the mouse and keyboard. This box moves on by itself once the Mac is ready.",
+  "thisComputer.card.steps.back": "Back",
+  "thisComputer.card.steps.share": "Copy a note for a colleague",
+  "thisComputer.card.steps.shareText":
+    "Could you install the {productName} app on my computer? Download it here: {url} I'll turn it on myself afterwards.",
+  "thisComputer.card.steps.shared":
+    "Copied. Paste it into a message to whoever helps you. Once the app is installed, come back here and choose “{installed}”.",
+  "thisComputer.card.steps.shareFailed": "Couldn't copy. Send them this link instead: {url}",
   "thisComputer.card.connectFailed": "Couldn't open the connection flow. Try again.",
   "thisComputer.card.hostSetupUnavailable":
     "This app hasn't enabled computer setup here. Ask its administrator how to connect your computer.",
@@ -5431,18 +5478,6 @@ export const englishMessages = {
   "time.daysAgo_other": "{count} days ago",
   "time.inDays_one": "In {count} day",
   "time.inDays_other": "In {count} days",
-  "time.weeksAgo_one": "{count} week ago",
-  "time.weeksAgo_other": "{count} weeks ago",
-  "time.inWeeks_one": "In {count} week",
-  "time.inWeeks_other": "In {count} weeks",
-  "time.monthsAgo_one": "{count} month ago",
-  "time.monthsAgo_other": "{count} months ago",
-  "time.inMonths_one": "In {count} month",
-  "time.inMonths_other": "In {count} months",
-  "time.yearsAgo_one": "{count} year ago",
-  "time.yearsAgo_other": "{count} years ago",
-  "time.inYears_one": "In {count} year",
-  "time.inYears_other": "In {count} years",
   "time.todayAt": "Today, {time}",
   "time.tomorrowAt": "Tomorrow, {time}",
   "time.yesterdayAt": "Yesterday, {time}",
@@ -6481,6 +6516,8 @@ export const englishMessages = {
   "timeline.toolStep.updateInstructions.running": "Updating instructions",
   "timeline.toolStep.updateLinks.done": "Updated linked items",
   "timeline.toolStep.updateLinks.running": "Updating linked items",
+  "timeline.toolStep.updateMeeting.done": "Updated a meeting",
+  "timeline.toolStep.updateMeeting.running": "Updating a meeting",
   "timeline.toolStep.updateSchedule.done": "Updated an automation",
   "timeline.toolStep.updateSchedule.running": "Updating an automation",
   "timeline.toolStep.updateSettings.done": "Updated settings",

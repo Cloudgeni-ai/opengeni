@@ -95,11 +95,14 @@ export async function discoverCompatibleModelReasoning(
  * Verify the customer's exact route without persisting their key or test
  * response. Returns only the model id the provider reported serving (Azure
  * OpenAI reports a deployment's base model), never the rest of its answer.
+ * An OpenAI or Azure OpenAI `embedding` model is checked with a one-word
+ * embeddings request instead of a Responses call.
  */
 export async function verifyDirectModelAccess(
   input: DirectModelProviderMetadata,
   credential: DirectModelAccessCredential,
   fetchImpl: typeof fetch = fetch,
+  kind: "chat" | "embedding" = "chat",
 ): Promise<{ reportedModel: string | null }> {
   const config = DirectModelProviderMetadata.parse(input);
   const baseUrl = directModelBaseUrl(config);
@@ -107,34 +110,42 @@ export async function verifyDirectModelAccess(
   if (bearer !== null && config.provider !== "azure_openai")
     throw new Error("only Azure OpenAI is checked with a Microsoft Entra ID token");
   const compatible = config.provider === "openai_compatible";
+  if (kind === "embedding" && compatible)
+    throw new Error("only OpenAI and Azure OpenAI models are checked as embedding models");
+  const embedding = kind === "embedding";
   const chat = compatible && (config.api ?? "chat") === "chat";
   let response: Response;
   try {
-    response = await fetchImpl(`${baseUrl}/${chat ? "chat/completions" : "responses"}`, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-      headers: {
-        "content-type": "application/json",
-        ...(bearer !== null
-          ? { authorization: `Bearer ${bearer}` }
-          : config.provider === "azure_openai"
-            ? { "api-key": credential as string }
-            : { authorization: `Bearer ${credential as string}` }),
+    response = await fetchImpl(
+      `${baseUrl}/${embedding ? "embeddings" : chat ? "chat/completions" : "responses"}`,
+      {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+        headers: {
+          "content-type": "application/json",
+          ...(bearer !== null
+            ? { authorization: `Bearer ${bearer}` }
+            : config.provider === "azure_openai"
+              ? { "api-key": credential as string }
+              : { authorization: `Bearer ${credential as string}` }),
+        },
+        body: JSON.stringify(
+          embedding
+            ? { model: config.model, input: "OK" }
+            : chat
+              ? {
+                  model: config.model,
+                  messages: [{ role: "user", content: "Reply OK." }],
+                  max_tokens: 32,
+                  stream: false,
+                }
+              : compatible
+                ? { model: config.model, input: "Reply OK.", max_output_tokens: 32 }
+                : { model: config.model, input: "Reply OK.", max_output_tokens: 32, store: false },
+        ),
       },
-      body: JSON.stringify(
-        chat
-          ? {
-              model: config.model,
-              messages: [{ role: "user", content: "Reply OK." }],
-              max_tokens: 32,
-              stream: false,
-            }
-          : compatible
-            ? { model: config.model, input: "Reply OK.", max_output_tokens: 32 }
-            : { model: config.model, input: "Reply OK.", max_output_tokens: 32, store: false },
-      ),
-    });
+    );
   } catch {
     // 422, not 502: the API shows every 502 as a generic outage, and this is
     // about the person's own endpoint or key, which they can act on.
@@ -170,10 +181,12 @@ export async function verifyDirectModelAccess(
     });
   }
   const body = response.ok ? await response.json().catch(() => null) : null;
-  const answered = chat
-    ? Array.isArray(body?.choices)
-    : ["completed", "incomplete"].includes(body?.status) ||
-      (compatible && Array.isArray(body?.output));
+  const answered = embedding
+    ? Array.isArray(body?.data) && Array.isArray(body.data[0]?.embedding)
+    : chat
+      ? Array.isArray(body?.choices)
+      : ["completed", "incomplete"].includes(body?.status) ||
+        (compatible && Array.isArray(body?.output));
   if (!answered) {
     throw new HTTPException(422, {
       message: "Your provider couldn’t complete the connection check. Try again shortly.",
@@ -200,6 +213,7 @@ export async function verifyOrganizationDirectModel(
     | { provider: "azure_openai"; model: string; endpoint: string },
   credential: DirectModelAccessCredential,
   fetchImpl: typeof fetch = fetch,
+  kind: "chat" | "embedding" = "chat",
 ): Promise<{ reportedModel: string | null }> {
   const config = DirectModelProviderMetadata.safeParse(input);
   if (!config.success) {
@@ -210,7 +224,7 @@ export async function verifyOrganizationDirectModel(
           : "Enter the exact Azure OpenAI deployment name.",
     });
   }
-  return await verifyDirectModelAccess(config.data, credential, fetchImpl);
+  return await verifyDirectModelAccess(config.data, credential, fetchImpl, kind);
 }
 
 /** The organization Azure OpenAI form of {@link verifyOrganizationDirectModel}. */

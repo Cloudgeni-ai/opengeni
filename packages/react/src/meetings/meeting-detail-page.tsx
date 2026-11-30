@@ -32,13 +32,15 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { userErrorText } from "../ui/api-error";
-import type {
-  Recording,
-  RecordingNote,
-  RecordingPerson,
-  RecordingTranscriptVersion,
-  RecordingTranscriptionModel,
+import {
+  recordingTranscriptImported,
+  type Recording,
+  type RecordingNote,
+  type RecordingPerson,
+  type RecordingTranscriptVersion,
+  type RecordingTranscriptionModel,
 } from "@opengeni/contracts";
+import { meetingSharingDecision, meetingSharingTargets } from "@opengeni/contracts";
 import {
   activeSegmentIndex,
   defaultSpeakerName,
@@ -538,7 +540,8 @@ export type MeetingShareTarget = { id: string; name: string };
 /**
  * Who can open a meeting: Only me, or one workspace. A meeting recorded in
  * the owner's Personal workspace can be shared with any of their team
- * workspaces; one a team workspace stores, only with that workspace.
+ * workspaces; one a team workspace stores, only with that workspace. Agents
+ * decide it the same way (`meetingSharingTargets`).
  */
 export function meetingShareTargets(
   recording: Pick<
@@ -549,34 +552,21 @@ export function meetingShareTargets(
   fallbackName: string,
 ): { targets: MeetingShareTarget[]; current: string | null } {
   const storing = recording.workspaceId;
-  const stored = workspaces?.find((workspace) => workspace.id === storing);
-  const personal = stored?.personal === true;
-  const targets = personal
-    ? (workspaces ?? [])
-        .filter(
-          (workspace) =>
-            workspace.personal !== true &&
-            // Where it is shared stays listed, so the menu says so.
-            (workspace.shareable !== false || workspace.id === recording.sharedWorkspaceId),
-        )
-        .map(({ id, name }) => ({ id, name }))
-    : [
-        {
-          id: storing,
-          name:
-            workspaces === undefined
-              ? fallbackName
-              : (stored?.name ?? recording.sourceWorkspace?.name ?? fallbackName),
-        },
-      ];
-  // Shared in the Personal workspace that stores it, or with a workspace its
-  // owner has left, nobody else sees it.
-  const sharedWith = recording.sharedWorkspaceId ?? (personal ? null : storing);
-  const current =
-    recording.visibility !== "private" && targets.some((target) => target.id === sharedWith)
-      ? sharedWith
-      : null;
-  return { targets, current };
+  const { targets, current } = meetingSharingTargets(recording, workspaces);
+  return {
+    targets: targets.map((id) => ({
+      id,
+      name:
+        id === storing
+          ? workspaces === undefined
+            ? fallbackName
+            : (workspaces.find((workspace) => workspace.id === id)?.name ??
+              recording.sourceWorkspace?.name ??
+              fallbackName)
+          : (workspaces?.find((workspace) => workspace.id === id)?.name ?? fallbackName),
+    })),
+    current,
+  };
 }
 
 function ShareMenu({
@@ -1165,10 +1155,13 @@ function MeetingDetailPageForRecording({
 
   const modelName = useCallback(
     (entry: RecordingTranscriptVersion) =>
-      models.models.find(
-        (candidate) => candidate.providerId === entry.providerId && candidate.model === entry.model,
-      )?.name ?? entry.model,
-    [models.models],
+      recordingTranscriptImported(entry)
+        ? msg("meetings.detailPage.importedTranscript")
+        : (models.models.find(
+            (candidate) =>
+              candidate.providerId === entry.providerId && candidate.model === entry.model,
+          )?.name ?? entry.model),
+    [models.models, msg],
   );
   const modelOf = useCallback(
     (entry: RecordingTranscriptVersion): ModelAbout | null => {
@@ -1466,37 +1459,31 @@ function MeetingDetailPageForRecording({
         (share.targets.length > 0 || recording.visibility !== "private"));
   const changeSharing = async (target: MeetingShareTarget | null) => {
     const failure = msg("meetings.detailPage.couldnTChangeWhoCan");
-    const storing = recording.workspaceId;
     try {
+      // Decided as agents decide it, so both send the same request.
+      const decision = meetingSharingDecision({
+        target: target?.id ?? null,
+        meeting: recording,
+        viewingWorkspaceId: workspaceId,
+        workspaces: reachWorkspaces,
+      });
+      if (!decision.ok) {
+        toast.error(failure);
+        return;
+      }
       if (target === null) {
-        // Only me again: it keeps working where the owner is looking from.
-        const keepHere =
-          workspaceId !== storing &&
-          recording.reachWorkspaceIds !== undefined &&
-          recording.reachWorkspaceIds !== null &&
-          !recording.reachWorkspaceIds.includes(workspaceId) &&
-          reachWorkspaces?.find((workspace) => workspace.id === workspaceId)?.personal !== true;
-        await meeting.update({
-          visibility: "private",
-          ...(keepHere
-            ? { reachWorkspaceIds: [...(recording.reachWorkspaceIds ?? []), workspaceId] }
-            : {}),
-        });
+        await meeting.update(decision.request);
         toast.success(msg("meetings.detailPage.onlyYouCanSeeThis"));
         return;
       }
-      const request =
-        target.id === storing && !recording.sourceWorkspace
-          ? { visibility: "workspace" as const }
-          : { visibility: "workspace" as const, sharedWorkspaceId: target.id };
       // Shared with another workspace, it shows there, and no longer here.
-      if (workspaceId !== storing && target.id !== workspaceId) {
-        await client.updateRecording(workspaceId, recording.id, request);
+      if (decision.leavesHere) {
+        await client.updateRecording(workspaceId, recording.id, decision.request);
         toast.success(msg("meetings.detailPage.sharedWithWorkspace", { workspace: target.name }));
         onBack();
         return;
       }
-      await meeting.update(request);
+      await meeting.update(decision.request);
       toast.success(msg("meetings.detailPage.sharedWithWorkspace", { workspace: target.name }));
     } catch (error) {
       toast.error(failure, { description: errorText(error) });
@@ -1533,14 +1520,19 @@ function MeetingDetailPageForRecording({
       entry.versionNumber > shownVersionNumber &&
       (entry.state === "queued" || entry.state === "processing"),
   );
+  // Imported as text: there never was audio, so nothing plays, nothing says
+  // it is gone, and it can't be transcribed again.
+  const imported = recordingTranscriptImported(recording.transcript);
   // Gone once retention deleted it, or when none was ever uploaded. Uploaded
   // audio without a playable copy yet (while it's transcribed, or after a
   // failure before that step) can still be transcribed again.
   const audioGone =
-    recording.audioDeletedAt !== null ||
-    (recording.state !== "capturing" &&
-      !recording.tracks.some((track) => track.playable || track.chunkCount > 0));
-  const canRerun = !readOnly && recording.state !== "capturing" && !audioGone && !rerunPending;
+    !imported &&
+    (recording.audioDeletedAt !== null ||
+      (recording.state !== "capturing" &&
+        !recording.tracks.some((track) => track.playable || track.chunkCount > 0)));
+  const canRerun =
+    !readOnly && !imported && recording.state !== "capturing" && !audioGone && !rerunPending;
   // Pending before any transcript is done, it is the first one, not "again".
   const firstPending = rerunPending && shownVersionNumber === 0;
   const unnamedCount = speakerLabels.filter(
@@ -1759,7 +1751,7 @@ function MeetingDetailPageForRecording({
                   {msg("meetings.detailPage.availableInMenu")}
                 </DropdownMenuItem>
               ) : null}
-              {recording.state !== "capturing" ? (
+              {recording.state !== "capturing" && !imported ? (
                 <DropdownMenuItem disabled={!canRerun} onSelect={() => setRerunning(true)}>
                   <RefreshCwIcon aria-hidden="true" />
                   {rerunPending && !firstPending
@@ -1840,7 +1832,7 @@ function MeetingDetailPageForRecording({
                   )}
                 </span>
               )}
-              {phase.kind === "failed" || firstPending || readOnly ? null : (
+              {phase.kind === "failed" || firstPending || readOnly || imported ? null : (
                 <Button
                   type="button"
                   size="sm"
@@ -1979,9 +1971,17 @@ function MeetingDetailPageForRecording({
           {msg("meetings.detailPage.checkYourConnectionThenTry")}
         </ErrorMessage>
       ) : segments.length === 0 ? (
-        <p className="text-sm leading-5 text-fg-muted">
-          {msg("meetings.detailPage.noSpeechWasFoundIn")}
-        </p>
+        <div className="grid justify-items-start gap-3">
+          <p className="text-sm leading-5 text-fg-muted">
+            {msg("meetings.detailPage.noSpeechWasFoundIn")}
+          </p>
+          {owner ? (
+            <Button type="button" variant="outline" size="sm" onClick={() => setDeleting(true)}>
+              <Trash2Icon aria-hidden="true" />
+              {msg("meetings.detailPage.deleteMeeting")}
+            </Button>
+          ) : null}
+        </div>
       ) : (
         <MeetingTranscript
           segments={segments}

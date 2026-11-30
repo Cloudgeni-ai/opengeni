@@ -28,6 +28,7 @@ import { lazy, useContext, useMemo, useState, type ReactNode } from "react";
 import { redactDeep, signedValuesDeep } from "./credential-redaction";
 import { formatBytes, tryParseJson } from "../lib/format";
 import { useTimelineComputeLabel } from "./compute-label";
+import { useTimelineSkillTitles } from "./skill-titles";
 import { useToolDetails } from "./tool-details";
 import type { ToolCallItem } from "./types";
 import { ConnectorLogoIcon, useToolConnectorLogo } from "./provider-logo";
@@ -394,15 +395,20 @@ function UnreviewedGenericRenderer({ item, loadRetainedScreenshot }: ToolRendere
   const msg = useOpenGeniText();
   const details = useToolDetails();
   const logo = useToolConnectorLogo(item.display);
+  const skillTitles = useTimelineSkillTitles();
   const { images, output } = retainedToolResultImages(item.output);
   if (images.length === 0 || item.status === "running") {
     return (
-      <PresentedToolRow presentation={toolRowPresentation(msg, item)} item={item} logo={logo} />
+      <PresentedToolRow
+        presentation={toolRowPresentation(msg, item, { skillTitles })}
+        item={item}
+        logo={logo}
+      />
     );
   }
   // A tool that returned images shows them like a viewed image, with its
   // ordinary result text (and any further images) in the expanded body.
-  const presentation = toolRowPresentation(msg, { ...item, output }, { details });
+  const presentation = toolRowPresentation(msg, { ...item, output }, { details, skillTitles });
   const Icon = toolIcon(presentation.icon);
   const [first, ...rest] = images;
   return (

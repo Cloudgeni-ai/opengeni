@@ -212,8 +212,14 @@ describe("expiry", () => {
   test("expiring within two weeks and expired", () => {
     const soon = expiryState("2026-10-15T12:00:00Z", NOW);
     expect(soon).toMatchObject({ kind: "expiring", days: 3 });
-    expect(expiryLabel(soon!)).toBe("Expires in 3 days");
-    expect(expiryLabel(expiryState("2026-10-12T18:00:00Z", NOW)!)).toBe("Expires today");
+    expect(expiryLabel(soon!, NOW)).toBe("Expires in 3\u00a0days");
+    expect(expiryLabel(expiryState("2026-10-12T18:00:00Z", NOW)!, NOW)).toBe(
+      "Expires in 6\u00a0hours",
+    );
+    // Past six days the badge shows the date, never weeks.
+    expect(expiryLabel(expiryState(new Date(2026, 9, 24, 12).toISOString(), NOW)!, NOW)).toBe(
+      "Expires 24\u00a0Oct",
+    );
     const past = expiryState("2026-10-01T00:00:00Z", NOW);
     expect(past?.kind).toBe("expired");
     expect(expiryLabel(past!)).toBe("Expired");

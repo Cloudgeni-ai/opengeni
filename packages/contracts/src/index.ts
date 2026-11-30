@@ -1138,6 +1138,7 @@ export const FIRST_PARTY_MCP_TOOL_NAMES = [
   "meetings_search",
   "meeting_read",
   "meeting_notes_save",
+  "meeting_update",
   "instruction_policy_save",
   "instruction_policy_get",
   "memory_search",
@@ -2967,6 +2968,7 @@ export const VOICE_INPUT_ACCEPTED_MIME_TYPES = [
 ] as const;
 
 export * from "./recordings";
+export * from "./meeting-sharing";
 
 /** Per-session / workspace Codex compaction strategy. */
 export const CodexCompactionMode = /* @__PURE__ */ defineSchema(() =>
@@ -4022,8 +4024,21 @@ export const WorkspaceOpperCustomModelsResponse = /* @__PURE__ */ defineSchema((
 );
 export type WorkspaceOpperCustomModelsResponse = z.infer<typeof WorkspaceOpperCustomModelsResponse>;
 
-export const CreateOrganizationProviderCustomModelRequest =
-  CreateWorkspaceGatewayCustomModelRequest;
+/** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
+export const OrganizationCustomModelKind = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["chat", "embedding"]),
+);
+export type OrganizationCustomModelKind = z.infer<typeof OrganizationCustomModelKind>;
+export const CreateOrganizationProviderCustomModelRequest = /* @__PURE__ */ defineSchema(() =>
+  CreateWorkspaceGatewayCustomModelRequest.extend({
+    /**
+     * Defaults to `chat`. `embedding` (OpenAI and Azure OpenAI only) adds an
+     * embeddings model or deployment that serves the embeddings endpoint and
+     * is never offered to agents or chat completions.
+     */
+    kind: OrganizationCustomModelKind.optional(),
+  }),
+);
 export type CreateOrganizationProviderCustomModelRequest = z.infer<
   typeof CreateOrganizationProviderCustomModelRequest
 >;
@@ -4074,6 +4089,8 @@ export type ConnectedModelListPrice = z.infer<typeof ConnectedModelListPrice>;
 
 export const OrganizationProviderCustomModel = /* @__PURE__ */ defineSchema(() =>
   WorkspaceGatewayCustomModel.extend({
+    /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
+    kind: OrganizationCustomModelKind.optional(),
     /**
      * OpenAI, Azure OpenAI and OpenAI-compatible models only (their providers
      * report no cost): the price the model was given, or null.
@@ -10028,6 +10045,11 @@ export const CodexRealtimeWebrtcRequest = /* @__PURE__ */ defineSchema(() =>
     browserActivation: z.literal("required").optional(),
     sdp: primitives.nonEmptyString.max(1024 * 1024),
     version: CodexRealtimeWebrtcVersion,
+    /**
+     * @deprecated Accepted from clients of earlier releases and ignored: the
+     * voice gets the session agent's own identity and instructions from the
+     * server, on every provider path.
+     */
     instructions: z.string().max(32_768).optional(),
     voice: CodexRealtimeVoice.optional(),
   }).strict(),
@@ -15567,12 +15589,18 @@ export const ConnectionKind = /* @__PURE__ */ defineSchema(() =>
 );
 export type ConnectionKind = z.infer<typeof ConnectionKind>;
 
-/** Safe connection diagnostics written by MCP setup, also shown in connection settings. */
+/**
+ * Safe diagnostics MCP setup records on an active connection when this
+ * deployment refused or could not find the connector's address, shown in
+ * connection settings. They describe the address, never the credential: the
+ * connection stays active, every later setup tries again, and the first setup
+ * that reaches the address clears the diagnostic.
+ */
 export const MCP_DESTINATION_CONNECTION_ERRORS = {
   blocked:
-    "This deployment does not allow the connector’s address. Use an allowed address, then reconnect.",
+    "This deployment does not allow the connector’s address. It is tried again each time the connector is used, so it works once the address is allowed.",
   unresolvable:
-    "This deployment could not find the connector’s address. Check that the address is reachable from this deployment, then reconnect.",
+    "This deployment could not find the connector’s address the last time it tried. It is tried again each time the connector is used, so it works again once the address can be found.",
 } as const;
 
 export const ConnectionStatus = /* @__PURE__ */ defineSchema(() =>

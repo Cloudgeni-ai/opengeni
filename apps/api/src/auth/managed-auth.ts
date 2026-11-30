@@ -1305,7 +1305,11 @@ export async function sendManagedAuthEmail(
   // account created with only a passkey, can never receive mail.
   if (input.to.toLowerCase().endsWith(".invalid")) return;
   const result = await transport.send({ ...input, from: transport.sender });
-  if (result.status !== "sent") throw new Error(`managed email ${result.status}`);
+  // The transport logs the provider's answer; the bounded errorClass here lets
+  // Better Auth's own error line say which failure it was.
+  if (result.status !== "sent") {
+    throw new Error(`managed email ${result.status}: ${result.errorClass}`);
+  }
 }
 
 // Verification can sign the clicker in (autoSignInAfterVerification), so an

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import {
   CLAUDE_DEFAULT_CONNECTION_MODEL_IDS,
   environmentsEncryptionKeyBytes,
@@ -32,6 +33,8 @@ export type OrganizationModelCatalogProviderKind =
   | "azure_openai";
 /** Every organization provider key, including ElevenLabs for realtime voice. */
 export type OrganizationModelProviderKind = OrganizationModelCatalogProviderKind | "elevenlabs";
+/** What a custom model serves: chat (agents, chat completions) or embeddings. */
+export type OrganizationCustomModelKind = "chat" | "embedding";
 export type OrganizationModelProviderConnection = {
   providerKind: OrganizationModelProviderKind;
   status: "active" | "revoked";
@@ -129,6 +132,11 @@ export type OrganizationModelProviderCustomModel = {
   listPricingModelId: string | null;
   /** OpenAI and Azure OpenAI only: the administrator's own list rate. */
   listPricing: ConnectedModelListPricing | null;
+  /**
+   * `chat` for a model agents and chat completions use; `embedding` (OpenAI
+   * and Azure OpenAI only) for a model that only serves the embeddings endpoint.
+   */
+  kind: OrganizationCustomModelKind;
   version: number;
   retiredAt: Date | null;
   createdAt: Date;
@@ -210,11 +218,11 @@ export async function withOrganizationProviderAdministrator<T>(
     { accountId: input.organizationId, workspaceId: null },
     async (scopedDb) => {
       await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      await scopedDb.execute(sql`
-        select get_organization_administration_overview(
-          ${input.organizationId}::uuid, ${input.actorSubjectId}
-        )
-      `);
+      await assertOrganizationAdministrationAuthority(
+        scopedDb,
+        input.organizationId,
+        input.actorSubjectId,
+      );
       return await use(scopedDb);
     },
   );
@@ -284,6 +292,7 @@ export function mapOrganizationModelProviderCustomModel(
     label: row.label,
     listPricingModelId: row.priceBasisModelId,
     listPricing: row.listPricing,
+    kind: row.kind,
     version: row.version,
     retiredAt: row.retiredAt,
     createdAt: row.createdAt,
@@ -1044,6 +1053,8 @@ export async function createOrganizationModelProviderCustomModel(
     providerKind: OrganizationModelCatalogProviderKind;
     upstreamModelId: string;
     label?: string;
+    /** Defaults to `chat`; `embedding` is accepted for OpenAI and Azure OpenAI only. */
+    kind?: OrganizationCustomModelKind;
     operationId: string;
     /**
      * OpenAI and Azure OpenAI only: the price the server detected while
@@ -1060,6 +1071,8 @@ export async function createOrganizationModelProviderCustomModel(
     const requestHash = digest({
       upstreamModelId: input.upstreamModelId,
       label: input.label ?? null,
+      // Present only for embedding models, so every chat model keeps its hash.
+      ...(input.kind === "embedding" ? { kind: "embedding" } : {}),
     });
     const [replay] = await scopedDb
       .select()
@@ -1113,6 +1126,7 @@ export async function createOrganizationModelProviderCustomModel(
         providerKind: input.providerKind,
         upstreamModelId: input.upstreamModelId,
         label: input.label ?? null,
+        kind: input.kind ?? "chat",
         ...(input.listPrice !== undefined &&
         (input.providerKind === "openai" || input.providerKind === "azure_openai")
           ? connectedModelListPriceColumns(input.listPrice)

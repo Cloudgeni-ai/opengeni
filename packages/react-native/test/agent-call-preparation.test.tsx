@@ -18,8 +18,26 @@ mock.module("react-native", () => ({
   Modal: (props: { visible: boolean; children?: ReactNode }) =>
     props.visible ? host(props) : null,
   Alert: { alert() {} },
-  StyleSheet: { create: (value: unknown) => value },
+  StyleSheet: { create: (value: unknown) => value, absoluteFill: {} },
+  Platform: { OS: "ios" },
+  useWindowDimensions: () => ({ width: 400, height: 800 }),
+  Keyboard: { dismiss() {} },
+  Animated: {
+    Value: class {
+      interpolate() {
+        return this;
+      }
+    },
+    View: host,
+    timing: () => ({
+      start(finish: (result: { finished: boolean }) => void) {
+        finish({ finished: true });
+      },
+      stop() {},
+    }),
+  },
 }));
+mock.module("react-native-screens", () => ({ FullWindowOverlay: host }));
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
@@ -27,6 +45,8 @@ mock.module("../src/timeline/theme", () => ({ useNativeTimelineTheme: () => ({ c
 mock.module("../src/realtime/call-view", () => ({
   DEFAULT_OPENGENI_NATIVE_CALL_LABELS: () => ({}),
   OpenGeniNativeCallView: () => createElement("div", null, "Call screen"),
+  formatNativeCallDuration: () => "0:00",
+  useNativeCallDuration: () => null,
 }));
 mock.module("@opengeni/react/session", () => ({
   useSessionEvents: () => ({ events: [], initialLoading: false }),

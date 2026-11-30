@@ -177,6 +177,10 @@ export type OrganizationAdministrationOverview = Awaited<
   ReturnType<ChatClient<OpenGeniBrowserClient>["getOrganizationAdministrationOverview"]>
 >;
 export type OrganizationWorkspaceAccess = OrganizationAdministrationOverview["workspaces"][number];
+/** Paging and filters of the organization administration overview. */
+export type OrganizationAdministrationOverviewQuery = NonNullable<
+  Parameters<ChatClient<OpenGeniBrowserClient>["getOrganizationAdministrationOverview"]>[1]
+>;
 export type OrganizationWorkspaceAccessMember = OrganizationWorkspaceAccess["members"][number];
 export type OrganizationRetentionPolicy = Awaited<
   ReturnType<ChatClient<OpenGeniBrowserClient>["getOrganizationRetentionPolicy"]>

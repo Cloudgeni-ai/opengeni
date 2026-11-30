@@ -28,7 +28,7 @@ import {
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { Icon, type NativeIconName } from "./icon";
+import { Icon, useTextScale, type NativeIconName } from "./icon";
 import {
   ActivityDisclosure,
   BodyNote,
@@ -43,6 +43,7 @@ import {
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { annotationSourceTestId } from "./text-selection";
+import { NativeToolCallRowProvider } from "./tool-rows";
 
 /* ----------------------------------------------------------------------------
    Native activity rows. Tool rows draw from the shared presentation model
@@ -56,7 +57,11 @@ export type NativeToolRendererProps = {
   compact: boolean;
 };
 
-/** Return null to fall back to the shared row. */
+/**
+ * Return null to fall back to the shared row. The renderer is called while
+ * the row renders, so decide there: an element whose component later renders
+ * nothing is still your row, and draws an empty one.
+ */
 export type NativeToolRenderer = (props: NativeToolRendererProps) => ReactNode | null;
 
 export interface NativeActivityOptions {
@@ -71,6 +76,12 @@ export interface NativeActivityOptions {
    * never shows raw arguments, output or JSON. Defaults to `"full"`.
    */
   toolDetails?: ToolDetails | undefined;
+  /**
+   * Titles of the skills the timeline has read (`knownSkillTitles` over its
+   * items), so a skill row whose own result carries no title shows the title,
+   * not the skill's folder name. `MessageTimeline` fills it in.
+   */
+  skillTitles?: ReadonlyMap<string, string> | undefined;
   renderMarkdown?:
     | ((text: string, options: { tone: "body" | "muted"; streaming?: boolean }) => ReactNode)
     | undefined;
@@ -200,6 +211,7 @@ function keyedResults(results: readonly WebSearchResult[]) {
 function ToolBodyView({ body }: { body: ToolBody }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  const scaled = useTextScale();
   switch (body.kind) {
     case "term":
       return (
@@ -245,8 +257,8 @@ function ToolBodyView({ body }: { body: ToolBody }) {
         <View style={{ gap: 8 }}>
           {keyedResults(body.results).map(({ key, result }) => (
             <View key={key} style={{ flexDirection: "row", gap: 10 }}>
-              <View style={{ marginTop: 3 }}>
-                <Icon name="globe" size={14} color={theme.colors["fg-subtle"]} />
+              <View style={{ marginTop: scaled(3) }}>
+                <Icon name="globe" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text
@@ -447,12 +459,22 @@ export function PresentedToolRow({
   );
 }
 
+/** A tool call's row, marked so the host's `toolRows` applies to whatever draws it. */
 function ToolCallRow({ item, compact }: { item: ToolCallItem; compact: boolean }) {
+  return (
+    <NativeToolCallRowProvider value={true}>
+      <ToolCallRowContent item={item} compact={compact} />
+    </NativeToolCallRowProvider>
+  );
+}
+
+function ToolCallRowContent({ item, compact }: { item: ToolCallItem; compact: boolean }) {
   const t = useOpenGeniText();
   const options = useNativeActivityOptions();
   const presentation = toolRowPresentation(t, item, {
     computeLabel: options.computeLabel ?? null,
     details: options.toolDetails ?? "full",
+    skillTitles: options.skillTitles,
   });
   const leaf = item.name.includes("__")
     ? item.name.slice(item.name.lastIndexOf("__") + 2)
@@ -633,6 +655,7 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   const options = useNativeActivityOptions();
+  const scaled = useTextScale();
   const running = item.status === "running";
   const failed = item.status === "failed";
   const cancelled = item.status === "cancelled";
@@ -667,11 +690,12 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
         paddingVertical: 10,
       }}
     >
-      <View style={{ width: 14 }} />
-      <View style={{ marginTop: 3 }}>
+      <View style={{ width: scaled(14) }} />
+      <View style={{ marginTop: scaled(3) }}>
         <Icon
           name="bot"
           size={14}
+          scaleWithText
           color={failed ? theme.colors["status-failed"] : theme.colors.accent}
         />
       </View>
@@ -721,7 +745,7 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
       ) : cancelled ? (
         <Chip chip={{ tone: "interrupted", text: "interrupted" }} />
       ) : deepLink ? (
-        <Icon name="chevron-right" size={14} color={theme.colors["fg-subtle"]} />
+        <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
       ) : null}
     </View>
   );
@@ -740,6 +764,7 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
 function ActivityNoteRow({ item }: { item: AgentMessageItem }) {
   const theme = useNativeTimelineTheme();
   const options = useNativeActivityOptions();
+  const scaled = useTextScale();
   if (!item.text.trim()) return null;
   return (
     <View
@@ -751,9 +776,14 @@ function ActivityNoteRow({ item }: { item: AgentMessageItem }) {
         paddingVertical: 6,
       }}
     >
-      <View style={{ width: 14 }} />
-      <View style={{ marginTop: 4 }}>
-        <Icon name="message-square-text" size={14} color={theme.colors["fg-subtle"]} />
+      <View style={{ width: scaled(14) }} />
+      <View style={{ marginTop: scaled(4) }}>
+        <Icon
+          name="message-square-text"
+          size={14}
+          scaleWithText
+          color={theme.colors["fg-subtle"]}
+        />
       </View>
       <View
         testID={annotationSourceTestId(item.annotationSource?.eventId)}

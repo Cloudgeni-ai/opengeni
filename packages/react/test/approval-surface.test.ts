@@ -1084,7 +1084,7 @@ describe("ApprovalSurface: approve or decline all", () => {
     await act(async () => buttonNamed("Approve all 4")!.click());
     await settle();
     expect(sent).toEqual(["a"]);
-    expect(mounted.container.textContent).toContain("Approving 1 of 4…");
+    expect(mounted.container.textContent).toContain("Approving 1\u00a0of 4…");
     // Every card waits while the run sends.
     expect(buttonNamed("Approve action")?.hasAttribute("disabled")).toBe(true);
     // Meanwhile: b is decided elsewhere, c's facts change, e arrives.
@@ -1163,7 +1163,7 @@ describe("ApprovalSurface: approve or decline all", () => {
     await act(async () => gates.get("a")!.resolve());
     await mounted.rerender(createElement(ApprovalSurface, { ...props, approvals: [item("b")] }));
     await settle();
-    expect(progress()?.textContent).toContain("Approving 2 of 2…");
+    expect(progress()?.textContent).toContain("Approving 2\u00a0of 2…");
     expect(document.activeElement).toBe(progress());
     expect(mounted.container.textContent).not.toContain("1 actions");
     // The person moves on while the last decision is sent.
