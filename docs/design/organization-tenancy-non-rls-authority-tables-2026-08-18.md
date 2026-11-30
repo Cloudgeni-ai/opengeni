@@ -429,8 +429,10 @@ admin routes reach them only by an organization id the caller was already
 authorized for (`requireOrganizationIntegrationScope`); sign-in and the daily
 check reach them by the signed-in person's own user id and email. They hold no
 secrets: a tenant id, domain names, flags, subject ids and timestamps. The
-exemption is pinned in `NON_RLS_RUNTIME_TABLES` and
-`packages/db/test/non-rls-authority-tables.test.ts`.
+tables still enable and force row security with one explicit open policy per
+command (so the previous release's readiness accepts them as additive tables,
+and no grant alone exposes a row); they are listed in `FORCE_RLS_TABLES`, not
+`NON_RLS_RUNTIME_TABLES`, and the boundary is the access layer described here.
 
 ## What would change the verdict
 

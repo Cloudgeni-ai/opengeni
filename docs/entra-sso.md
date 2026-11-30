@@ -23,8 +23,10 @@ Better Auth's built-in `microsoft` provider, through one multi-tenant Entra app
 
 ## Entra SSO
 
-State lives in three authentication-tier tables without RLS (migration
-`1703_microsoft_sign_in_entra_sso`, `packages/db/src/entra-sso.ts`):
+State lives in three authentication-tier tables (migration
+`1703_microsoft_sign_in_entra_sso`, `packages/db/src/entra-sso.ts`). They
+force row security with explicit open policies: sign-in reads them before any
+tenant context exists, so the access layer scopes every read and write.
 
 - `entra_sso_connections`: one per organization; the tenant (unique), its
   Entra-verified domains, `enabled`, `require_sso` and the emergency owner.

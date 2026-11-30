@@ -99,9 +99,31 @@ CREATE INDEX entra_sso_users_due_idx ON entra_sso_users (next_check_at)
   WHERE access_paused_at IS NULL;
 CREATE INDEX entra_sso_users_account_idx ON entra_sso_users (account_id);
 
--- Authentication-tier tables, like auth_identities: the access layer scopes
--- every read and write, so they carry no workspace RLS.
+-- Authentication-tier tables, like auth_identities: sign-in reads them by email
+-- domain and Entra subject before any organization or workspace context
+-- exists, so the access layer scopes every read and write. Row security is
+-- still enabled and forced, with one explicit policy per command, so the
+-- previous release's readiness accepts them as additive tables and nothing
+-- but these policies can ever expose a row.
 REVOKE ALL ON TABLE entra_sso_connections, entra_sso_domains, entra_sso_users FROM PUBLIC;
+ALTER TABLE entra_sso_connections ENABLE ROW LEVEL SECURITY;
+ALTER TABLE entra_sso_connections FORCE ROW LEVEL SECURITY;
+ALTER TABLE entra_sso_domains ENABLE ROW LEVEL SECURITY;
+ALTER TABLE entra_sso_domains FORCE ROW LEVEL SECURITY;
+ALTER TABLE entra_sso_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE entra_sso_users FORCE ROW LEVEL SECURITY;
+CREATE POLICY authentication_tier_read ON entra_sso_connections FOR SELECT USING (true);
+CREATE POLICY authentication_tier_insert ON entra_sso_connections FOR INSERT WITH CHECK (true);
+CREATE POLICY authentication_tier_update ON entra_sso_connections FOR UPDATE USING (true) WITH CHECK (true);
+CREATE POLICY authentication_tier_delete ON entra_sso_connections FOR DELETE USING (true);
+CREATE POLICY authentication_tier_read ON entra_sso_domains FOR SELECT USING (true);
+CREATE POLICY authentication_tier_insert ON entra_sso_domains FOR INSERT WITH CHECK (true);
+CREATE POLICY authentication_tier_update ON entra_sso_domains FOR UPDATE USING (true) WITH CHECK (true);
+CREATE POLICY authentication_tier_delete ON entra_sso_domains FOR DELETE USING (true);
+CREATE POLICY authentication_tier_read ON entra_sso_users FOR SELECT USING (true);
+CREATE POLICY authentication_tier_insert ON entra_sso_users FOR INSERT WITH CHECK (true);
+CREATE POLICY authentication_tier_update ON entra_sso_users FOR UPDATE USING (true) WITH CHECK (true);
+CREATE POLICY authentication_tier_delete ON entra_sso_users FOR DELETE USING (true);
 DO $$
 DECLARE application_role text;
 BEGIN
