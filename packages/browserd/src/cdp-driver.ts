@@ -4430,6 +4430,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       !(
         error instanceof CdpSessionDetachedError ||
         error instanceof CdpProtocolError ||
+        error instanceof AttachmentChangedError ||
         (error instanceof InteractionControllerError &&
           error.code === "resource_unavailable" &&
           error.retryable)
@@ -5616,8 +5617,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
    * lay out again when its emulation is cleared until it is shown; a capture
    * of it has it draw without showing it or taking focus. Reports whether
    * the capture was made. */
-  private async redrawTab(state: TargetState): Promise<boolean> {
-    const metrics = await this.layoutMetrics(state, FRAME_CAPTURE_TIMEOUT_MS).catch(() => null);
+  private async redrawTab(
+    state: TargetState,
+    timeoutMs = FRAME_CAPTURE_TIMEOUT_MS,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    const metrics = await this.layoutMetrics(state, timeoutMs).catch(() => null);
     if (!metrics) return false;
     return await this.sendCapture(
       state,
@@ -5628,7 +5633,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         captureBeyondViewport: false,
         clip: { x: metrics.viewport.x, y: metrics.viewport.y, width: 1, height: 1, scale: 1 },
       },
-      FRAME_CAPTURE_TIMEOUT_MS,
+      Math.max(0, deadline - Date.now()),
     ).then(
       () => true,
       () => false,
@@ -5672,9 +5677,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       if (shown === true) state.inputDrawnDocument = document;
       return;
     }
+    // The attempts share one deadline. A loaded host can take a few seconds
+    // to answer a capture of a tab that has never drawn; a capture given up
+    // on still runs, and the next one waits for it (see sendCapture), so
+    // separate short deadlines would each end before any answer. Retrying
+    // is for a capture Chrome refuses at once.
+    const deadline = Date.now() + HIDDEN_TAB_DRAW_TIMEOUT_MS;
     for (let attempt = 0; attempt < HIDDEN_TAB_DRAW_ATTEMPTS; attempt += 1) {
       if (attempt > 0) await delay(HIDDEN_TAB_DRAW_RETRY_MS);
-      if (await this.redrawTab(state)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (await this.redrawTab(state, remaining)) {
         state.inputDrawnDocument = document;
         return;
       }
@@ -12383,7 +12396,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       this.states.get(state.targetId) !== state ||
       this.targetPhysicalGeneration(state.targetId) !== state.authorityGeneration
     ) {
-      throw new InteractionDefiniteDriverError("target_stale", "Browser tab attachment changed");
+      throw new AttachmentChangedError();
     }
   }
 
@@ -13601,9 +13614,11 @@ const VIEWPORT_PAGE_BUSY_MESSAGE =
   "The browser applied the new size, but the page was still busy laying itself out at it after 10 s, so the size could not be checked. Observe the tab again shortly to see its size; reload it only if its page is still not answering then.";
 
 /** Captures tried, and the pause between them, to have a hidden tab draw
- * before input is sent to it (see drawHiddenTabForInput). */
+ * before input is sent to it, and the time all of them may take together
+ * (see drawHiddenTabForInput). */
 const HIDDEN_TAB_DRAW_ATTEMPTS = 3;
 const HIDDEN_TAB_DRAW_RETRY_MS = 100;
+const HIDDEN_TAB_DRAW_TIMEOUT_MS = 6_000;
 /** Whether the document is shown now or ever was (Chromium records each
  * visibility change of a document in its performance timeline). */
 const DOCUMENT_SHOWN_EXPRESSION =
@@ -16387,6 +16402,17 @@ function isNavigationTimeout(error: unknown): boolean {
     (error instanceof CdpCommandTimeoutError ||
       (error instanceof InteractionDefiniteDriverError && error.code === "timeout"))
   );
+}
+
+/** The tab's attachment ended, or another replaced it, while an operation on
+ * it was queued or under way: Chrome ends it when another extension adds a
+ * frame to the page, and its detach can arrive between two commands of one
+ * read. */
+class AttachmentChangedError extends InteractionDefiniteDriverError {
+  constructor() {
+    super("target_stale", "Browser tab attachment changed");
+    this.name = "AttachmentChangedError";
+  }
 }
 
 /** The page committed a new document after an action found its element and
