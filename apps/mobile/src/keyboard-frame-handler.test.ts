@@ -1,4 +1,5 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { keyboardFrameHandler } from "./keyboard-frame-handler";
 
 /*
  * Bendik (30 Nov 2026): swiping the keyboard away left the composer floating
@@ -6,15 +7,6 @@ import { expect, mock, test } from "bun:test";
  * every frame the keyboard moves, a swipe included, and not at the start of a
  * move (that event already carries where the keyboard ends up).
  */
-mock.module("react-native", () => ({ Platform: { OS: "ios" } }));
-mock.module("react-native-keyboard-controller", () => ({
-  KeyboardProvider: () => null,
-  useKeyboardHandler: () => {},
-}));
-mock.module("react-native-reanimated", () => ({ useSharedValue: (value: number) => ({ value }) }));
-mock.module("@opengeni/react-native/timeline", () => ({ NativeKeyboardFrameProvider: () => null }));
-const { keyboardFrameHandler } = await import("./keyboard-frame");
-
 const event = (height: number) => ({ height, progress: height / 300, duration: 250, target: 1 });
 
 test("the frame follows each step of a show, a swipe down and where it settles", () => {
