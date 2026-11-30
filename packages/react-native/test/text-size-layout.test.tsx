@@ -464,8 +464,8 @@ test("at the largest sizes the title and chip get the whole row width under the 
     expect(column.parentElement!.getAttribute("data-testid")).toBe("activity-row-frame");
     expect(lead.contains(column)).toBe(false);
     expect(styleOf(view.container, "activity-row-chip").maxWidth).toBe("100%");
-    // The chip reads in the regular face, which fits a status word on a line.
-    expect(chipTextStyle(view.container).fontFamily).not.toBe((await failedRowFont(1)).fontFamily);
+    // The chip keeps the mono face of the default size, as the web chip does.
+    expect(chipTextStyle(view.container).fontFamily).toBe((await failedRowFont(1)).fontFamily);
   } finally {
     await view.unmount();
     fontScale = 1;
