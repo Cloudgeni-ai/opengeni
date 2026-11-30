@@ -15,11 +15,12 @@ Better Auth's built-in `microsoft` provider, through one multi-tenant Entra app
   verified against Microsoft's keys, our audience, and an issuer naming the
   token's own `tid`.
 - The account is keyed `tid:oid`, never by email (the nOAuth class of bugs).
-- The email counts as verified only for personal accounts, when Entra says the
-  domain is verified for the tenant (`xms_edov`), or when the tenant's
-  organization turned SSO on for that domain. Never for guests (`acct=1`).
-  Account linking is unchanged: an unverified email never links to an
-  existing account.
+- The email counts as verified when Entra says the domain is verified for the
+  tenant (`xms_edov`), or, for a member without a mail address, from their
+  UPN. For personal accounts Microsoft confirmed the address, except in a
+  domain an organization's SSO lists, which only that tenant vouches for.
+  Never for guests (`acct=1`). Account linking is unchanged: an unverified
+  email never links to an existing account.
 
 ## Entra SSO
 
@@ -34,9 +35,14 @@ tenant context exists, so the access layer scopes every read and write.
 - `entra_sso_users`: people who signed in through an organization's SSO, with
   their next daily check and pause.
 
+SSO is an Enterprise offering: an organization can connect only once an
+operator puts it on the operator-only `enterprise` plan
+(`entraSsoOfferedToOrganization`). A connected organization keeps seeing the
+page so it can turn SSO off or disconnect.
+
 Connecting (`apps/api/src/routes/entra-sso.ts`) is admin consent followed by an
 authorization-code sign-in (PKCE, nonce) in exactly that tenant. The signer
-must hold an Entra admin role (`wids`); their token reads
+must be a Global or Privileged Role Administrator (`wids`); their token reads
 `/v1.0/organization` verifiedDomains from Graph. The HMAC-signed state binds
 step, organization, admin and tenant; each callback step re-checks that the
 browser is still that organization admin.
@@ -46,30 +52,38 @@ session-create hook, which every sign-in method passes through:
 
 - Require SSO refuses (`SSO_REQUIRED`) any session for a covered email that is
   not a Microsoft sign-in from the tenant, except the emergency owner's
-  password or passkey sign-in.
-- A person paused by the daily check can sign in only with Microsoft.
-- After a Microsoft sign-in from the tenant at a covered domain, the person is
-  recorded for the daily check and joins the organization as a member
-  (an invitation from the connecting admin, accepted as the person).
+  password or passkey sign-in while they are still an active owner. A
+  Microsoft identity from another tenant is refused before it is linked.
+- A person paused by the daily check gets back in only through a fresh
+  Microsoft sign-in in the same tenant (the OAuth callback; Console and app
+  handoffs never count).
+- After that fresh sign-in from the tenant at a covered domain, the person is
+  recorded for the daily check and, unless they have a pending invitation,
+  joins the organization as a member (an invitation from the connecting admin,
+  or the emergency owner if that admin left, accepted as the person).
 
 Turning Require SSO on deletes that domain's sessions not created by the
-tenant's Microsoft sign-in (`auth_sessions.microsoft_tenant_id`), except the
-emergency owner's. While it is on, only owners change SSO.
+tenant's Microsoft sign-in (`auth_sessions.microsoft_tenant_id`) and revokes
+the MCP OAuth tokens of covered people who haven't signed in through the
+tenant, except the emergency owner's. Their personal API keys are refused at
+use (`entraSsoApiKeyRefusal`). While it is on, only owners change SSO, and
+connecting a different tenant is refused.
 
 The daily check (`apps/api/src/entra-sso-recheck.ts`) runs in the API every
-five minutes over due people (25 per pass, `SKIP LOCKED` with a one-hour
-lease). It redeems the person's stored refresh token in their tenant.
-`invalid_grant`, `interaction_required` or `consent_required` pauses them:
-their sessions are deleted, MCP OAuth tokens revoked, and personal API keys
-refused with 403 until a Microsoft sign-in clears the pause. Any other error
-retries an hour later.
+five minutes over due people (25 per pass, taking turns across tenants, with a
+one-hour lease). It redeems the person's stored refresh token in their tenant.
+`invalid_grant`, `interaction_required`, `consent_required`, or an AADSTS code
+for a deleted or disabled app or user (700016, 7000112, 50057, 50034) or
+revoked sessions pauses them: their sessions are deleted, MCP OAuth tokens
+revoked, and personal API keys refused with 403 until a Microsoft sign-in
+clears the pause. Any other error retries with backoff (1 to 12 hours); after
+72 hours without a confirmation the person is paused too.
 
 ## Choices to revisit
 
 Kept isolated so they can change without touching the rest:
 
-- Available to every organization: `GetEntraSsoResponse.available` is
-  configuration-only.
+- Enterprise-only: `entraSsoOfferedToOrganization`.
 - Require SSO scope is the whole email domain (`findEntraSsoPolicyForEmail`).
 - Emergency access is the owner who turned Require SSO on, with password or
   passkey (`admitEntraSsoSession`).

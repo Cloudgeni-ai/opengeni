@@ -59,14 +59,22 @@ test("Microsoft accepting the refresh token keeps access and stores the rotated 
 });
 
 test("only Microsoft refusing the person pauses them; outages and odd errors retry", async () => {
-  for (const error of ["invalid_grant", "interaction_required", "consent_required"]) {
-    const { fetchImpl } = respond(400, { error });
+  for (const body of [
+    { error: "invalid_grant" },
+    { error: "interaction_required" },
+    { error: "consent_required" },
+    // The tenant deleted or disabled the app.
+    { error: "unauthorized_client", error_codes: [700016] },
+    { error: "unauthorized_client", error_codes: [7000112] },
+  ]) {
+    const { fetchImpl } = respond(400, body);
     expect(await checkEntraSsoUser(db, fakeAuth(linked).auth, credentials, user, fetchImpl)).toBe(
       "refused",
     );
   }
   for (const [status, body] of [
     [400, { error: "invalid_client" }],
+    [400, { error: "unauthorized_client" }],
     [500, { error: "server_error" }],
     [503, {}],
     [200, {}],

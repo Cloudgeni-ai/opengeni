@@ -6,7 +6,9 @@ import {
 import {
   completeSelfServiceOrganizationSetupWithSignupNetwork,
   createDb,
+  createOrganizationInvitation,
   ensureCanonicalHumanIdentityForAuthUser,
+  entraSsoApiKeyRefusal,
   isEntraSsoAccessPaused,
   listSelfOrganizationMemberships,
   pauseEntraSsoUser,
@@ -17,6 +19,7 @@ import {
 } from "@opengeni/db";
 import {
   admitEntraSsoSession,
+  admitMicrosoftLink,
   completeEntraSsoSignIn,
   EntraSsoRequiredError,
 } from "../src/auth/entra-sso-sign-in";
@@ -59,17 +62,20 @@ async function connectedOrganization(options: { requireSso: boolean }) {
   const domain = `${label()}.example`;
   const tenantId = crypto.randomUUID();
   const ownerId = await user(`owner@${domain}`, [["credential"]]);
-  const { setup: organizationSetup } = await completeSelfServiceOrganizationSetupWithSignupNetwork(client!.db, {
-    authUserId: ownerId,
-    actorSubjectId: `user:${ownerId}`,
-    organizationName: "SSO organization",
-    operationId: crypto.randomUUID(),
-    requestFingerprint: "a".repeat(64),
-    trialCreditsEnabled: true,
-    trialCreditModelIds: ["model-a"],
-    signupNetwork: null,
-    signupMailSignal: null,
-  });
+  const { setup: organizationSetup } = await completeSelfServiceOrganizationSetupWithSignupNetwork(
+    client!.db,
+    {
+      authUserId: ownerId,
+      actorSubjectId: `user:${ownerId}`,
+      organizationName: "SSO organization",
+      operationId: crypto.randomUUID(),
+      requestFingerprint: "a".repeat(64),
+      trialCreditsEnabled: true,
+      trialCreditModelIds: ["model-a"],
+      signupNetwork: null,
+      signupMailSignal: null,
+    },
+  );
   const accountId = organizationSetup.organizationId;
   await saveEntraSsoConnection(client!.db, {
     accountId,
@@ -89,10 +95,12 @@ async function connectedOrganization(options: { requireSso: boolean }) {
   return { domain, tenantId, ownerId, accountId };
 }
 
-async function admitted(authUserId: string, providerId: string) {
+/** A Microsoft sign-in is fresh (the OAuth callback) unless it is a handoff. */
+async function admitted(authUserId: string, providerId: string, handoff = false) {
   return admitEntraSsoSession(client!.db, {
     authUserId,
     providerId: providerId as "credential",
+    freshMicrosoftSignIn: providerId === "microsoft" && !handoff,
   }).then(
     (result) => result,
     (error: unknown) => (error instanceof EntraSsoRequiredError ? "sso_required" : error),
@@ -144,9 +152,13 @@ test("a Microsoft sign-in joins the organization once; a paused person needs Mic
 
   await pauseEntraSsoUser(client!.db, person);
   expect(await admitted(person, "credential")).toBe("sso_required");
+  // A Console or app handoff from an old Microsoft session doesn't restore access.
+  expect(await admitted(person, "microsoft", true)).toBe("sso_required");
+  expect(await entraSsoApiKeyRefusal(client!.db, person)).toBe("paused");
   expect(await admitted(person, "microsoft")).toEqual({ microsoftTenantId: org.tenantId });
   await completeEntraSsoSignIn(client!.db, { authUserId: person, name: "Person" }, warn);
   expect(await isEntraSsoAccessPaused(client!.db, person)).toBe(false);
+  expect(await entraSsoApiKeyRefusal(client!.db, person)).toBeNull();
   expect(await admitted(person, "credential")).toEqual({ microsoftTenantId: null });
 
   // Another tenant's Microsoft account at the same domain never joins.
@@ -156,6 +168,53 @@ test("a Microsoft sign-in joins the organization once; a paused person needs Mic
   await completeEntraSsoSignIn(client!.db, { authUserId: other, name: null }, warn);
   expect(
     (await listSelfOrganizationMemberships(client!.db, `user:${other}`)).some(
+      (membership) => membership.organizationId === org.accountId,
+    ),
+  ).toBe(false);
+});
+
+test("Require SSO refuses linking another tenant, pauses keys of people outside SSO, and drops a demoted emergency owner", async () => {
+  if (!client) return;
+  const org = await connectedOrganization({ requireSso: true });
+  const person = await user(`keys-${label()}@${org.domain}`, [["credential"]]);
+  expect(await entraSsoApiKeyRefusal(client!.db, person)).toBe("sso_required");
+  expect(await entraSsoApiKeyRefusal(client!.db, org.ownerId)).toBeNull();
+  const link = (microsoftAccountId: string) =>
+    admitMicrosoftLink(client!.db, { authUserId: person, microsoftAccountId }).then(
+      () => "linked",
+      (error: unknown) => (error instanceof EntraSsoRequiredError ? "sso_required" : error),
+    );
+  expect(await link(`${crypto.randomUUID()}:${crypto.randomUUID()}`)).toBe("sso_required");
+  expect(await link(`${org.tenantId}:${crypto.randomUUID()}`)).toBe("linked");
+
+  // The emergency owner keeps password sign-in only while an active owner.
+  expect(await admitted(org.ownerId, "credential")).toEqual({ microsoftTenantId: null });
+  await shared!.admin`update entra_sso_connections
+    set emergency_owner_subject_id = ${`user:${person}`} where account_id = ${org.accountId}::uuid`;
+  expect(await admitted(person, "credential")).toBe("sso_required");
+});
+
+test("a person with a pending invitation accepts it instead of auto-joining", async () => {
+  if (!client) return;
+  const org = await connectedOrganization({ requireSso: false });
+  const email = `invited-${label()}@${org.domain}`;
+  const person = await user(email, [["microsoft", `${org.tenantId}:${crypto.randomUUID()}`]]);
+  await createOrganizationInvitation(client!.db, {
+    organizationId: org.accountId,
+    actorSubjectId: `user:${org.ownerId}`,
+    operationId: crypto.randomUUID(),
+    targetSubjectId: `user:${person}`,
+    targetEmail: email,
+    role: "admin",
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+  });
+  const warnings: string[] = [];
+  await completeEntraSsoSignIn(client!.db, { authUserId: person, name: null }, (message) =>
+    warnings.push(message),
+  );
+  expect(warnings).toEqual([]);
+  expect(
+    (await listSelfOrganizationMemberships(client!.db, `user:${person}`)).some(
       (membership) => membership.organizationId === org.accountId,
     ),
   ).toBe(false);

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { rawRows, type Database } from "./database";
+import { rawRows, withAccountRls, type Database } from "./database";
 
 /**
  * An organization's Microsoft Entra ID single sign-on (docs/entra-sso.md).
@@ -31,7 +31,8 @@ export class EntraSsoConflictError extends Error {
       | "domain_not_verified"
       | "revision_conflict"
       | "not_connected"
-      | "emergency_owner_required",
+      | "emergency_owner_required"
+      | "require_sso_on",
     readonly detail?: string,
   ) {
     super(`entra_sso_${code}`);
@@ -98,9 +99,27 @@ export async function getEntraSsoConnection(
 }
 
 /**
+ * Entra SSO is an Enterprise offering: an operator puts the organization on
+ * the operator-only `enterprise` plan, and only then can its admins connect.
+ */
+export async function entraSsoOfferedToOrganization(
+  db: Database,
+  accountId: string,
+): Promise<boolean> {
+  const [row] = await withAccountRls(db, accountId, (scoped) =>
+    rawRows<{ plan_key: string }>(
+      scoped,
+      sql`select plan_key from organization_plans where account_id = ${accountId}::uuid`,
+    ),
+  );
+  return row?.plan_key === "enterprise";
+}
+
+/**
  * Records a tenant an organization admin proved with a Microsoft sign-in.
  * Reconnecting the same tenant refreshes its verified domains and keeps the
- * settings; connecting a different tenant starts over (SSO off).
+ * settings; connecting a different tenant starts over (SSO off), which is
+ * refused while Require SSO is on.
  */
 export async function saveEntraSsoConnection(
   db: Database,
@@ -124,11 +143,12 @@ export async function saveEntraSsoConnection(
     if (owner && owner.account_id !== input.accountId) {
       throw new EntraSsoConflictError("tenant_in_use");
     }
-    const [existing] = await rawRows<{ tenant_id: string }>(
+    const [existing] = await rawRows<{ tenant_id: string; require_sso: boolean }>(
       txDb,
-      sql`select tenant_id from entra_sso_connections where account_id = ${input.accountId}::uuid for update`,
+      sql`select tenant_id, require_sso from entra_sso_connections where account_id = ${input.accountId}::uuid for update`,
     );
     if (existing && existing.tenant_id !== tenantId) {
+      if (existing.require_sso) throw new EntraSsoConflictError("require_sso_on");
       await txDb.execute(
         sql`delete from entra_sso_connections where account_id = ${input.accountId}::uuid`,
       );
@@ -171,8 +191,10 @@ export type EntraSsoSettingsChange = {
 /**
  * Applies an admin's settings change. Turning Require SSO on (or adding
  * domains while it is on) ends the sessions of that domain's people that did
- * not come from the organization's tenant, except the emergency owner's.
- * Returns the number of sessions ended.
+ * not come from the organization's tenant, and revokes the agents they
+ * connected over MCP OAuth, except the emergency owner's. Their personal API
+ * keys stop working at use (`entraSsoApiKeyRefusal`). Returns the number of
+ * sessions ended.
  */
 export async function updateEntraSsoConnection(
   db: Database,
@@ -244,6 +266,24 @@ export async function updateEntraSsoConnection(
             and s.microsoft_tenant_id is distinct from ${current.tenant_id}
           returning s.id`,
     );
+    // MCP OAuth grants of covered people who have not signed in through
+    // this tenant's SSO (or are paused).
+    const uncovered = sql`select 'user:' || u.id from auth_users u
+        where lower(split_part(u.email, '@', 2)) in (
+          select d.domain from entra_sso_domains d where d.account_id = ${accountId}::uuid
+        )
+          and ('user:' || u.id) is distinct from ${emergencyOwner}
+          and not exists (
+            select 1 from entra_sso_users su
+            where su.auth_user_id = u.id and su.tenant_id = ${current.tenant_id}
+              and su.access_paused_at is null
+          )`;
+    await txDb.execute(sql`update mcp_oauth_refresh_tokens
+      set revoked_at = clock_timestamp()
+      where revoked_at is null and subject_id in (${uncovered})`);
+    await txDb.execute(sql`update mcp_oauth_access_tokens
+      set revoked_at = clock_timestamp()
+      where revoked_at is null and subject_id in (${uncovered})`);
     return ended.length;
   });
   return { connection: (await getEntraSsoConnection(db, accountId))!, endedSessions };
@@ -299,6 +339,56 @@ export async function entraSsoCoversDomain(
   return policy !== null && policy.tenantId === tenantId.toLowerCase();
 }
 
+/** Whether any organization's SSO lists this email's domain (turned on or not). */
+export async function isEntraSsoDomain(
+  db: Database,
+  email: string | null | undefined,
+): Promise<boolean> {
+  const domain = normalizeEmailDomain(email);
+  if (!domain) return false;
+  const [row] = await rawRows<{ covered: boolean }>(
+    db,
+    sql`select exists (select 1 from entra_sso_domains where domain = ${domain}) as covered`,
+  );
+  return row?.covered === true;
+}
+
+/**
+ * Why a person's personal API keys don't work, if they don't: Microsoft
+ * refused them at the daily check, or Require SSO covers their email and
+ * they have not signed in through that organization's SSO (the emergency
+ * owner excepted).
+ */
+export async function entraSsoApiKeyRefusal(
+  db: Database,
+  authUserId: string,
+): Promise<"paused" | "sso_required" | null> {
+  const [row] = await rawRows<{ paused: boolean; sso_required: boolean }>(
+    db,
+    sql`select
+        exists (
+          select 1 from entra_sso_users su
+          join entra_sso_connections c on c.account_id = su.account_id and c.enabled
+          where su.auth_user_id = u.id and su.access_paused_at is not null
+        ) as paused,
+        exists (
+          select 1 from entra_sso_domains d
+          join entra_sso_connections c on c.account_id = d.account_id and c.require_sso
+          where d.domain = lower(split_part(u.email, '@', 2))
+            and c.emergency_owner_subject_id is distinct from ('user:' || u.id)
+            and not exists (
+              select 1 from entra_sso_users su
+              where su.auth_user_id = u.id and su.tenant_id = c.tenant_id
+                and su.access_paused_at is null
+            )
+        ) as sso_required
+      from auth_users u where u.id = ${authUserId}`,
+  );
+  if (row?.paused) return "paused";
+  if (row?.sso_required) return "sso_required";
+  return null;
+}
+
 export async function findAuthUserEmail(db: Database, authUserId: string): Promise<string | null> {
   const [row] = await rawRows<{ email: string }>(
     db,
@@ -322,7 +412,11 @@ export async function findMicrosoftIdentity(
   return tenantId && objectId ? { tenantId, objectId } : null;
 }
 
-/** Records a successful SSO sign-in: the daily check restarts and any pause clears. */
+/**
+ * Records a Microsoft sign-in through the organization's SSO (only the real
+ * OAuth callback, never a handoff): the daily check restarts and any pause
+ * clears.
+ */
 export async function recordEntraSsoSignIn(
   db: Database,
   input: { authUserId: string; accountId: string; tenantId: string; objectId: string },
@@ -343,13 +437,21 @@ export async function recordEntraSsoSignIn(
 }
 
 export async function isEntraSsoAccessPaused(db: Database, authUserId: string): Promise<boolean> {
-  const [row] = await rawRows<{ paused: boolean }>(
+  return (await getEntraSsoUserTenant(db, authUserId))?.paused === true;
+}
+
+/** The tenant a person signed in through SSO with, and whether they are paused. */
+export async function getEntraSsoUserTenant(
+  db: Database,
+  authUserId: string,
+): Promise<{ tenantId: string; paused: boolean } | null> {
+  const [row] = await rawRows<{ tenant_id: string; paused: boolean }>(
     db,
-    sql`select u.access_paused_at is not null as paused from entra_sso_users u
+    sql`select u.tenant_id, u.access_paused_at is not null as paused from entra_sso_users u
         join entra_sso_connections c on c.account_id = u.account_id and c.enabled
         where u.auth_user_id = ${authUserId}`,
   );
-  return row?.paused === true;
+  return row ? { tenantId: row.tenant_id, paused: row.paused } : null;
 }
 
 export type DueEntraSsoUser = { authUserId: string; accountId: string; tenantId: string };
@@ -357,7 +459,8 @@ export type DueEntraSsoUser = { authUserId: string; accountId: string; tenantId:
 /**
  * Claims people whose daily check is due. The claim moves their next check
  * an hour out, so a crashed check retries and two API replicas never check
- * the same person at once.
+ * the same person at once. Claims take turns across tenants, so one tenant
+ * with many due (or failing) people can't hold up the others.
  */
 export async function claimDueEntraSsoUsers(
   db: Database,
@@ -367,13 +470,17 @@ export async function claimDueEntraSsoUsers(
     db,
     sql`update entra_sso_users u set next_check_at = clock_timestamp() + interval '1 hour'
         where u.auth_user_id in (
-          select su.auth_user_id from entra_sso_users su
-          join entra_sso_connections c on c.account_id = su.account_id and c.enabled
-          where su.access_paused_at is null and su.next_check_at <= clock_timestamp()
-          order by su.next_check_at
+          select ranked.auth_user_id from (
+            select su.auth_user_id, su.next_check_at,
+              row_number() over (partition by su.tenant_id order by su.next_check_at) as turn
+            from entra_sso_users su
+            join entra_sso_connections c on c.account_id = su.account_id and c.enabled
+            where su.access_paused_at is null and su.next_check_at <= clock_timestamp()
+          ) ranked
+          order by ranked.turn, ranked.next_check_at
           limit ${limit}
-          for update of su skip locked
         )
+        and u.access_paused_at is null and u.next_check_at <= clock_timestamp()
         returning u.auth_user_id, u.account_id, u.tenant_id`,
   );
   return rows.map((row) => ({
@@ -383,19 +490,36 @@ export async function claimDueEntraSsoUsers(
   }));
 }
 
+/** How long a person keeps access while Microsoft can't be asked (an outage, say). */
+export const ENTRA_SSO_UNCONFIRMED_LIMIT_HOURS = 72;
+
+/**
+ * Settles a check. Microsoft confirmed: next check in a day. It couldn't be
+ * asked: retry with backoff (1, 2, 4 … up to 12 hours). Returns "expired"
+ * when Microsoft hasn't confirmed the person for longer than the limit, and
+ * the caller pauses them like a refusal.
+ */
 export async function settleEntraSsoCheck(
   db: Database,
   authUserId: string,
   outcome: "allowed" | "retry",
-): Promise<void> {
-  await db.execute(
-    outcome === "allowed"
-      ? sql`update entra_sso_users set next_check_at = clock_timestamp() + interval '1 day',
-              last_checked_at = clock_timestamp(), failure_count = 0
-            where auth_user_id = ${authUserId}`
-      : sql`update entra_sso_users set failure_count = failure_count + 1
-            where auth_user_id = ${authUserId}`,
+): Promise<"settled" | "expired"> {
+  if (outcome === "allowed") {
+    await db.execute(sql`update entra_sso_users set next_check_at = clock_timestamp() + interval '1 day',
+        last_checked_at = clock_timestamp(), failure_count = 0
+      where auth_user_id = ${authUserId}`);
+    return "settled";
+  }
+  const [row] = await rawRows<{ expired: boolean }>(
+    db,
+    sql`update entra_sso_users set failure_count = failure_count + 1,
+        next_check_at = clock_timestamp()
+          + least(interval '12 hours', interval '1 hour' * power(2, least(failure_count, 4)))
+      where auth_user_id = ${authUserId}
+      returning coalesce(last_checked_at, created_at)
+        < clock_timestamp() - make_interval(hours => ${ENTRA_SSO_UNCONFIRMED_LIMIT_HOURS}) as expired`,
   );
+  return row?.expired ? "expired" : "settled";
 }
 
 /**
@@ -407,8 +531,7 @@ export async function pauseEntraSsoUser(db: Database, authUserId: string): Promi
     const txDb = tx as unknown as Database;
     const subjectId = `user:${authUserId}`;
     await txDb.execute(sql`
-      update entra_sso_users set access_paused_at = clock_timestamp(),
-        last_checked_at = clock_timestamp()
+      update entra_sso_users set access_paused_at = clock_timestamp()
       where auth_user_id = ${authUserId}
     `);
     await txDb.execute(sql`update mcp_oauth_refresh_tokens

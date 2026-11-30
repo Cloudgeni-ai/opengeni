@@ -5,11 +5,13 @@ import {
   findEntraSsoPolicyForEmail,
   findMicrosoftIdentity,
   getEntraSsoConnection,
-  isEntraSsoAccessPaused,
+  getEntraSsoUserTenant,
   findAuthUserEmail,
+  listSelfOrganizationInvitations,
   listSelfOrganizationMemberships,
   recordEntraSsoSignIn,
   type Database,
+  type EntraSsoPolicy,
 } from "@opengeni/db";
 import { APIError } from "better-auth/api";
 import type { ManagedAuthProviderId } from "./managed-auth-attempt-context";
@@ -34,34 +36,72 @@ export class EntraSsoRequiredError extends APIError {
 
 const userEmail = findAuthUserEmail;
 
+/** Whether the person is still an active owner of the organization. */
+async function isActiveOwner(db: Database, subjectId: string, accountId: string) {
+  const memberships = await listSelfOrganizationMemberships(db, subjectId);
+  return memberships.some(
+    (membership) =>
+      membership.organizationId === accountId &&
+      membership.role === "owner" &&
+      membership.status === "active",
+  );
+}
+
 /**
  * Refuses a sign-in that the person's organization does not allow, and
  * returns the Microsoft tenant to record on the session.
  *
  * - Require SSO: a person whose email domain is covered signs in only with
  *   Microsoft from the organization's tenant; the emergency owner may also
- *   use a password or passkey.
- * - Paused by the daily check: only a Microsoft sign-in, which re-checks
- *   them with Microsoft, restores access.
+ *   use a password or passkey while they are still an active owner.
+ * - Paused by the daily check: only a fresh Microsoft sign-in in the same
+ *   tenant, which re-checks them with Microsoft, restores access. Console
+ *   and app handoffs carry the original provider but are not fresh.
  */
 export async function admitEntraSsoSession(
   db: Database,
-  input: { authUserId: string; providerId: ManagedAuthProviderId },
+  input: {
+    authUserId: string;
+    providerId: ManagedAuthProviderId;
+    /** The Microsoft OAuth callback itself, right after Microsoft signed the person in. */
+    freshMicrosoftSignIn: boolean;
+  },
 ): Promise<{ microsoftTenantId: string | null }> {
   const identity =
     input.providerId === "microsoft" ? await findMicrosoftIdentity(db, input.authUserId) : null;
   const subjectId = `user:${input.authUserId}`;
   const policy = await findEntraSsoPolicyForEmail(db, await userEmail(db, input.authUserId));
-  const emergencyOwner =
-    policy?.emergencyOwnerSubjectId === subjectId &&
-    (input.providerId === "credential" || input.providerId === "passkey");
-  if (policy?.requireSso && identity?.tenantId !== policy.tenantId && !emergencyOwner) {
-    throw new EntraSsoRequiredError();
+  if (policy?.requireSso && identity?.tenantId !== policy.tenantId) {
+    const emergencyOwner =
+      policy.emergencyOwnerSubjectId === subjectId &&
+      (input.providerId === "credential" || input.providerId === "passkey") &&
+      (await isActiveOwner(db, subjectId, policy.accountId));
+    if (!emergencyOwner) throw new EntraSsoRequiredError();
   }
-  if (!identity && !emergencyOwner && (await isEntraSsoAccessPaused(db, input.authUserId))) {
-    throw new EntraSsoRequiredError();
+  const sso = await getEntraSsoUserTenant(db, input.authUserId);
+  if (sso?.paused) {
+    const restores =
+      input.freshMicrosoftSignIn && identity !== null && identity.tenantId === sso.tenantId;
+    if (!restores) throw new EntraSsoRequiredError();
   }
   return { microsoftTenantId: identity?.tenantId ?? null };
+}
+
+/**
+ * Before a Microsoft identity is linked to a person: under Require SSO only
+ * the organization's tenant may be linked, so a refused sign-in leaves no
+ * link behind (one Microsoft identity per person).
+ */
+export async function admitMicrosoftLink(
+  db: Database,
+  input: { authUserId: string; microsoftAccountId: string },
+): Promise<void> {
+  const tenantId = input.microsoftAccountId.split(":")[0]?.toLowerCase();
+  const policy: EntraSsoPolicy | null = await findEntraSsoPolicyForEmail(
+    db,
+    await userEmail(db, input.authUserId),
+  );
+  if (policy?.requireSso && tenantId !== policy.tenantId) throw new EntraSsoRequiredError();
 }
 
 /** A stable UUID per organization and person, so a retried join replays. */
@@ -71,11 +111,12 @@ function derivedOperationId(label: string, value: string): string {
 }
 
 /**
- * After a Microsoft sign-in: when the organization turned SSO on for this
- * tenant and email domain, start the person's daily check (clearing a pause)
- * and make them a member of the organization if they are not one. A person
- * an admin suspended or removed is not added back. Joining is best effort:
- * the sign-in itself already succeeded.
+ * After a fresh Microsoft sign-in (the OAuth callback, never a handoff): when
+ * the organization turned SSO on for this tenant and email domain, start the
+ * person's daily check (clearing a pause) and make them a member of the
+ * organization if they are not one and have no pending invitation (which
+ * keeps the role an admin chose). A person an admin suspended or removed is
+ * not added back. Joining is best effort: the sign-in already succeeded.
  */
 export async function completeEntraSsoSignIn(
   db: Database,
@@ -97,23 +138,52 @@ export async function completeEntraSsoSignIn(
   try {
     const memberships = await listSelfOrganizationMemberships(db, subjectId);
     if (memberships.some((membership) => membership.organizationId === policy.accountId)) return;
+    const pending = await listSelfOrganizationInvitations(db, { subjectId, limit: 100 });
+    if (
+      pending.invitations.some(
+        (invitation) =>
+          invitation.organizationId === policy.accountId && invitation.status === "pending",
+      )
+    ) {
+      return;
+    }
     const connection = await getEntraSsoConnection(db, policy.accountId);
     if (!connection) return;
-    const operationId = derivedOperationId(
-      "opengeni:entra-sso:join",
-      `${policy.accountId}:${input.authUserId}`,
-    );
-    const invitation = await createOrganizationInvitation(db, {
-      organizationId: policy.accountId,
-      // The admin who connected Entra adds the people it vouches for.
-      actorSubjectId: connection.connectedBySubjectId,
-      operationId,
-      targetSubjectId: subjectId,
-      targetEmail: email,
-      ...(input.name ? { targetName: input.name.slice(0, 200) } : {}),
-      role: "member",
-      expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
-    });
+    // The same command per organization, person and day, so a retry replays.
+    const day = Math.floor(Date.now() / 86_400_000);
+    const expiresAt = new Date((day + 2) * 86_400_000).toISOString();
+    // The admin who connected Entra adds the people it vouches for; the
+    // emergency owner does if that admin has left.
+    const actors = [
+      ...new Set(
+        [connection.connectedBySubjectId, connection.emergencyOwnerSubjectId].filter(
+          (actor): actor is string => Boolean(actor),
+        ),
+      ),
+    ];
+    let invitation;
+    let lastError: unknown;
+    for (const actorSubjectId of actors) {
+      try {
+        invitation = await createOrganizationInvitation(db, {
+          organizationId: policy.accountId,
+          actorSubjectId,
+          operationId: derivedOperationId(
+            "opengeni:entra-sso:join",
+            `${policy.accountId}:${input.authUserId}:${day}:${actorSubjectId}`,
+          ),
+          targetSubjectId: subjectId,
+          targetEmail: email,
+          ...(input.name ? { targetName: input.name.slice(0, 200) } : {}),
+          role: "member",
+          expiresAt,
+        });
+        break;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (!invitation) throw lastError ?? new Error("no organization admin can add people");
     if (invitation.status !== "pending") return;
     await acceptOrganizationInvitation(db, {
       organizationId: policy.accountId,

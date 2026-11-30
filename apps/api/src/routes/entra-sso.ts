@@ -12,6 +12,7 @@ import type { ApiRouteDeps } from "@opengeni/core";
 import {
   deleteEntraSsoConnection,
   EntraSsoConflictError,
+  entraSsoOfferedToOrganization,
   getEntraSsoConnection,
   saveEntraSsoConnection,
   updateEntraSsoConnection,
@@ -54,14 +55,14 @@ const STATE_TTL_MS = 15 * 60_000;
 const GRAPH_ORGANIZATION_URL =
   "https://graph.microsoft.com/v1.0/organization?$select=id,displayName,verifiedDomains";
 /**
- * Entra roles that may connect a tenant: Global, Privileged Role, Application
- * and Cloud Application Administrator (the roles that can grant consent).
+ * Entra roles that may connect a tenant: Global and Privileged Role
+ * Administrator. Connecting decides how everyone in the tenant's domains
+ * signs in, so the narrower app-administrator roles that can also grant
+ * consent are not enough.
  */
 const TENANT_ADMIN_ROLES = new Set([
   "62e90394-69f5-4237-9190-012177145e10",
   "e8611ab8-c189-46e8-94e1-60213ab1f814",
-  "9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3",
-  "158c047a-c907-4556-b7ef-446551a6b5f7",
 ]);
 
 const uuid = z.string().uuid();
@@ -88,6 +89,7 @@ type ConnectError =
   | "sign_in_failed"
   | "domains_unavailable"
   | "tenant_in_use"
+  | "require_sso_on"
   | "not_organization_admin";
 
 function hmac(secret: string, label: string, value: string): Buffer {
@@ -167,6 +169,7 @@ function conflict(error: unknown): never {
       revision_conflict: "Single sign-on changed in the meantime. Reload and try again.",
       not_connected: "Connect your Microsoft tenant first.",
       emergency_owner_required: "Require SSO needs an owner who keeps their password sign-in.",
+      require_sso_on: "Turn off Require SSO before connecting a different Microsoft tenant.",
     };
     throw new ApiHttpError(error.code === "revision_conflict" ? 409 : 422, {
       code: error.code === "revision_conflict" ? "conflict" : "validation_failed",
@@ -197,6 +200,16 @@ function requireOwner(
   }
 }
 
+function requireOffered(offered: boolean): void {
+  if (!offered) {
+    throw new ApiHttpError(403, {
+      code: "forbidden",
+      message: "Single sign-on is part of the Enterprise plan. Contact us to turn it on.",
+      details: { code: "sso_not_offered" },
+    });
+  }
+}
+
 export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
   const base = "/v1/organizations/:organizationId/sso/microsoft";
   const credentials = (): MicrosoftCredentials => {
@@ -215,9 +228,12 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       c.req.param("organizationId"),
     );
     const row = await getEntraSsoConnection(deps.db, accountId);
+    // Shown to Enterprise organizations, and to any that is still connected.
+    const offered = row !== null || (await entraSsoOfferedToOrganization(deps.db, accountId));
     return c.json(
       GetEntraSsoResponse.parse({
-        available: Boolean(microsoftCredentials(deps.settings) && deps.settings.betterAuthSecret),
+        available:
+          offered && Boolean(microsoftCredentials(deps.settings) && deps.settings.betterAuthSecret),
         connection: row ? projection(row) : null,
       }),
     );
@@ -229,6 +245,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       deps,
       c.req.param("organizationId"),
     );
+    requireOffered(await entraSsoOfferedToOrganization(deps.db, accountId));
     if ((await getEntraSsoConnection(deps.db, accountId))?.requireSso) {
       requireOwner(context, accountId, subjectId);
     }
@@ -269,6 +286,14 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     const turningOn = request.requireSso === true && !current?.requireSso;
     if (turningOn || current?.requireSso) requireOwner(context, accountId, subjectId);
     if (turningOn) emergencyOwnerSubjectId = subjectId;
+    // Turning SSO on needs the Enterprise plan; turning it off never does.
+    if (
+      (request.enabled === true && !current?.enabled) ||
+      turningOn ||
+      (request.domains && current?.enabled)
+    ) {
+      requireOffered(await entraSsoOfferedToOrganization(deps.db, accountId));
+    }
     try {
       const result = await updateEntraSsoConnection(deps.db, accountId, {
         expectedRevision: request.expectedRevision,
@@ -320,6 +345,10 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       // The browser must still be the admin who started connecting.
       const scope = await requireOrganizationIntegrationScope(c, deps, state.organizationId);
       if (scope.subjectId !== state.subjectId) return back(state, "not_organization_admin");
+      // Require SSO may have turned on since connecting started.
+      if ((await getEntraSsoConnection(deps.db, state.organizationId))?.requireSso) {
+        requireOwner(scope.context, state.organizationId, scope.subjectId);
+      }
     } catch {
       return back(state, "not_organization_admin");
     }
@@ -432,6 +461,9 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     } catch (saveError) {
       if (saveError instanceof EntraSsoConflictError && saveError.code === "tenant_in_use") {
         return back(state, "tenant_in_use");
+      }
+      if (saveError instanceof EntraSsoConflictError && saveError.code === "require_sso_on") {
+        return back(state, "require_sso_on");
       }
       throw saveError;
     }

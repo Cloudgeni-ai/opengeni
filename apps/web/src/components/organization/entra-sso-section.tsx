@@ -42,7 +42,7 @@ export const ENTRA_SSO_RETURN_MESSAGES: Record<string, { ok: boolean; text: stri
   },
   not_tenant_admin: {
     ok: false,
-    text: "Connect as a Global Administrator or Application Administrator of your Entra tenant.",
+    text: "Connect as a Global Administrator or Privileged Role Administrator of your Entra tenant.",
   },
   sign_in_failed: { ok: false, text: "Microsoft sign-in didn't complete. Try again." },
   domains_unavailable: {
@@ -52,6 +52,10 @@ export const ENTRA_SSO_RETURN_MESSAGES: Record<string, { ok: boolean; text: stri
   tenant_in_use: {
     ok: false,
     text: "This Microsoft tenant is already connected to another organization.",
+  },
+  require_sso_on: {
+    ok: false,
+    text: "Turn off Require SSO before connecting a different Microsoft tenant.",
   },
   not_organization_admin: {
     ok: false,

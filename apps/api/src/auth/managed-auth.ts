@@ -32,7 +32,7 @@ import type {
 import {
   databasePasswordFileOptions,
   ensureManagedAccessForUser,
-  entraSsoCoversDomain,
+  isEntraSsoDomain,
   logDatabaseCredentialEvent,
   observeDatabaseCredentialEvents,
   rotatingDatabasePasswordFor,
@@ -63,7 +63,11 @@ import {
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
 import { managedAppleProviderOptions } from "./apple-sign-in";
 import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
-import { admitEntraSsoSession, completeEntraSsoSignIn } from "./entra-sso-sign-in";
+import {
+  admitEntraSsoSession,
+  admitMicrosoftLink,
+  completeEntraSsoSignIn,
+} from "./entra-sso-sign-in";
 import {
   createManagedAuthNewSignupsGate,
   type ManagedAuthNewSignupsGate,
@@ -221,6 +225,22 @@ export function managedAuthOAuthCallbackRefusal(error: unknown, path: string | u
   const message = error.body?.message ?? error.message;
   if (!message) return error;
   return new APIError(error.status, { code: message.split(" ").join("_"), message });
+}
+
+/**
+ * The Microsoft OAuth callback itself, where Microsoft has just signed the
+ * person in. Console and app handoffs run under the original session's
+ * provider but never on this path.
+ */
+export function isMicrosoftOAuthCallback(
+  context: { path?: string | undefined; params?: unknown } | null | undefined,
+): boolean {
+  const params = context?.params as { id?: unknown } | undefined;
+  return (
+    currentManagedAuthProviderId() === "microsoft" &&
+    Boolean(context?.path?.startsWith("/callback/")) &&
+    params?.id === "microsoft"
+  );
 }
 
 export function managedAuthUserCreateAdmission(
@@ -496,7 +516,7 @@ export function createManagedAuth(
   const newSignupsSocialProviderOptions = managedAuthSocialSignupOptions(settings);
   const apple = managedAppleProviderOptions(settings, newSignupsSocialProviderOptions);
   const microsoft = managedMicrosoftProviderOptions(settings, newSignupsSocialProviderOptions, {
-    ssoCoversEmail: (tenantId, email) => entraSsoCoversDomain(db, tenantId, email),
+    ssoDomain: (email) => isEntraSsoDomain(db, email),
   });
   const newSignupsGate =
     options.newSignupsGate ??
@@ -858,14 +878,26 @@ export function createManagedAuth(
     databaseHooks: {
       account: {
         create: {
-          before: async (account) => ({
-            data: {
-              ...account,
-              ...(currentManagedSignInConnectIntent()
-                ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
-                : {}),
-            },
-          }),
+          before: async (account, context) => {
+            if (account.providerId === "microsoft" && typeof account.userId === "string") {
+              try {
+                await admitMicrosoftLink(db, {
+                  authUserId: account.userId,
+                  microsoftAccountId: String(account.accountId),
+                });
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
+            return {
+              data: {
+                ...account,
+                ...(currentManagedSignInConnectIntent()
+                  ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
+                  : {}),
+              },
+            };
+          },
           after: async (account) => {
             if (
               !ManagedSignInProvider.safeParse(account.providerId).success ||
@@ -904,6 +936,7 @@ export function createManagedAuth(
                 const admitted = await admitEntraSsoSession(db, {
                   authUserId: session.userId,
                   providerId,
+                  freshMicrosoftSignIn: isMicrosoftOAuthCallback(context),
                 });
                 if (admitted.microsoftTenantId) {
                   sso = { microsoftTenantId: admitted.microsoftTenantId };
@@ -1002,11 +1035,11 @@ export function createManagedAuth(
               },
             };
           },
-          after: async (session) => {
+          after: async (session, context) => {
             funnel?.recordSignIn();
             recordCurrentManagedAuthSession(session.id);
             if (!shouldDiscardCurrentManagedAuthProviderSession()) {
-              if (currentManagedAuthProviderId() === "microsoft") {
+              if (isMicrosoftOAuthCallback(context)) {
                 await completeEntraSsoSignIn(
                   db,
                   { authUserId: session.userId, name: null },

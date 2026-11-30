@@ -10,6 +10,7 @@ import {
   deleteEntraSsoConnection,
   entraSsoCoversDomain,
   EntraSsoConflictError,
+  entraSsoOfferedToOrganization,
   findEntraSsoPolicyForEmail,
   findMicrosoftIdentity,
   getEntraSsoConnection,
@@ -339,4 +340,104 @@ test("the daily check claims due people once, and a pause ends sessions and MCP 
     objectId,
   });
   expect(await isEntraSsoAccessPaused(client!.db, person)).toBe(false);
+
+  // Microsoft unreachable: back off, and pause after three unconfirmed days.
+  expect(await settleEntraSsoCheck(client!.db, person, "retry")).toBe("settled");
+  expect(await settleEntraSsoCheck(client!.db, person, "retry")).toBe("settled");
+  const [backoff] = await shared!
+    .admin`select next_check_at > now() + interval '110 minutes' as later,
+    failure_count from entra_sso_users where auth_user_id = ${person}`;
+  expect(backoff).toMatchObject({ later: true, failure_count: 2 });
+  await shared!.admin`update entra_sso_users set last_checked_at = now() - interval '73 hours'
+    where auth_user_id = ${person}`;
+  expect(await settleEntraSsoCheck(client!.db, person, "retry")).toBe("expired");
+});
+
+test("claims take turns across tenants", async () => {
+  if (skip()) return;
+  const busy = { domain: `${label()}.example`, tid: tenantId() };
+  const quiet = { domain: `${label()}.example`, tid: tenantId() };
+  const people: Record<string, string[]> = {};
+  for (const [name, tenant, count] of [
+    ["busy", busy, 5],
+    ["quiet", quiet, 1],
+  ] as const) {
+    const org = await organization(tenant.domain);
+    await saveEntraSsoConnection(client!.db, {
+      accountId: org.accountId,
+      tenantId: tenant.tid,
+      tenantName: null,
+      verifiedDomains: [tenant.domain],
+      connectedBySubjectId: `user:${org.ownerId}`,
+      connectedByLabel: null,
+    });
+    await updateEntraSsoConnection(client!.db, org.accountId, {
+      expectedRevision: 1,
+      domains: [tenant.domain],
+      enabled: true,
+    });
+    people[name] = [];
+    for (let index = 0; index < count; index += 1) {
+      const objectId = crypto.randomUUID();
+      const person = await user(
+        `p${index}-${label()}@${tenant.domain}`,
+        "microsoft",
+        `${tenant.tid}:${objectId}`,
+      );
+      await recordEntraSsoSignIn(client!.db, {
+        authUserId: person,
+        accountId: org.accountId,
+        tenantId: tenant.tid,
+        objectId,
+      });
+      people[name]!.push(person);
+    }
+  }
+  // Everyone else's due rows are not ours; make ours the oldest due.
+  await shared!.admin`update entra_sso_users set next_check_at = now() - interval '1 day'
+    where auth_user_id = any(${people.busy!})`;
+  await shared!.admin`update entra_sso_users set next_check_at = now() - interval '1 hour'
+    where auth_user_id = any(${people.quiet!})`;
+  const claimed = (await claimDueEntraSsoUsers(client!.db, 2)).map((row) => row.tenantId);
+  expect(claimed).toContain(quiet.tid);
+});
+
+test("SSO is offered to Enterprise organizations; Require SSO keeps the tenant", async () => {
+  if (skip()) return;
+  const domain = `${label()}.example`;
+  const org = await organization(domain);
+  expect(await entraSsoOfferedToOrganization(client!.db, org.accountId)).toBe(false);
+  await shared!.admin`insert into organization_plans (account_id, plan_key, status)
+    values (${org.accountId}::uuid, 'enterprise', 'active')
+    on conflict (account_id) do update set plan_key = 'enterprise', status = 'active'`;
+  expect(await entraSsoOfferedToOrganization(client!.db, org.accountId)).toBe(true);
+
+  const tid = tenantId();
+  await saveEntraSsoConnection(client!.db, {
+    accountId: org.accountId,
+    tenantId: tid,
+    tenantName: null,
+    verifiedDomains: [domain],
+    connectedBySubjectId: `user:${org.ownerId}`,
+    connectedByLabel: null,
+  });
+  await updateEntraSsoConnection(client!.db, org.accountId, {
+    expectedRevision: 1,
+    domains: [domain],
+    enabled: true,
+    requireSso: true,
+    emergencyOwnerSubjectId: `user:${org.ownerId}`,
+  });
+  expect(
+    await conflict(
+      saveEntraSsoConnection(client!.db, {
+        accountId: org.accountId,
+        tenantId: tenantId(),
+        tenantName: null,
+        verifiedDomains: [domain],
+        connectedBySubjectId: `user:${org.ownerId}`,
+        connectedByLabel: null,
+      }),
+    ),
+  ).toBe("require_sso_on");
 });

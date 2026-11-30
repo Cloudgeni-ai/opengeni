@@ -20,7 +20,8 @@ import {
  * redeeming their refresh token in their tenant. When Microsoft refuses (the
  * user was disabled, deleted, or their sessions were revoked), every session
  * of theirs ends and their personal API keys pause until they sign in with
- * Microsoft again. A Microsoft outage or a network error only retries.
+ * Microsoft again. A Microsoft outage or a network error retries with
+ * backoff; after three days without a confirmation the person is paused too.
  */
 
 const PERIOD_MS = 5 * 60_000;
@@ -28,6 +29,18 @@ const BATCH = 25;
 const SCOPE = "openid profile email User.Read offline_access";
 /** Token errors where Microsoft refuses the person, not a transient failure. */
 const REFUSALS = new Set(["invalid_grant", "interaction_required", "consent_required"]);
+/**
+ * AADSTS codes that refuse whatever the OAuth error: the tenant deleted or
+ * disabled the app (700016, 7000112), the user is disabled (50057) or gone
+ * (50034), or their sign-in sessions were revoked (50173, 70043, 700082).
+ */
+const REFUSAL_CODES = new Set([700016, 7000112, 50057, 50034, 50173, 70043, 700082]);
+
+function refused(status: number, body: { error?: string; error_codes?: unknown }): boolean {
+  if (status < 400 || status >= 500) return false;
+  const codes = Array.isArray(body.error_codes) ? body.error_codes : [];
+  return REFUSALS.has(body.error ?? "") || codes.some((code) => REFUSAL_CODES.has(Number(code)));
+}
 
 export type EntraSsoCheckOutcome = "allowed" | "refused" | "retry" | "not_linked";
 
@@ -65,9 +78,7 @@ export async function checkEntraSsoUser(
     }
     return "allowed";
   }
-  return response.status >= 400 && response.status < 500 && REFUSALS.has(response.body.error ?? "")
-    ? "refused"
-    : "retry";
+  return refused(response.status, response.body) ? "refused" : "retry";
 }
 
 export async function runEntraSsoChecks(
@@ -87,7 +98,7 @@ export async function runEntraSsoChecks(
         fetchImpl,
       );
       if (outcome === "allowed") await settleEntraSsoCheck(deps.db, user.authUserId, "allowed");
-      else if (outcome === "retry") await settleEntraSsoCheck(deps.db, user.authUserId, "retry");
+      else if (outcome === "retry") await retry(deps, user);
       else if (outcome === "not_linked") {
         // They disconnected Microsoft from their sign-in; stop checking.
         await deps.db.execute(
@@ -101,7 +112,7 @@ export async function runEntraSsoChecks(
         });
       }
     } catch (error) {
-      await settleEntraSsoCheck(deps.db, user.authUserId, "retry").catch(() => undefined);
+      await retry(deps, user).catch(() => undefined);
       deps.observability?.warn("Entra SSO check will retry", {
         organizationId: user.accountId,
         error: error instanceof Error ? error.message.slice(0, 200) : "unknown",
@@ -109,6 +120,19 @@ export async function runEntraSsoChecks(
     }
   }
   return due.length;
+}
+
+/** Retries later, or pauses the person once Microsoft hasn't confirmed them for too long. */
+async function retry(
+  deps: Pick<ApiRouteDeps, "db" | "observability">,
+  user: DueEntraSsoUser,
+): Promise<void> {
+  if ((await settleEntraSsoCheck(deps.db, user.authUserId, "retry")) !== "expired") return;
+  const ended = await pauseEntraSsoUser(deps.db, user.authUserId);
+  deps.observability?.warn("Entra SSO check: Microsoft unconfirmed for too long; access paused", {
+    organizationId: user.accountId,
+    endedSessions: ended,
+  });
 }
 
 /** Runs in the API process, which holds the Microsoft credentials. Returns a stop handle. */

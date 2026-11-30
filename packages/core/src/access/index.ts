@@ -51,7 +51,7 @@ import {
   withAccountRls,
   listWorkspacesForSubject,
   findActiveApiKeyByHash,
-  isEntraSsoAccessPaused,
+  entraSsoApiKeyRefusal,
   getWorkspaceGrant,
   subjectHasLiveWorkspaceAuthorityInScope,
   requireWorkspace,
@@ -561,16 +561,22 @@ export async function stampPersonalApiKeyRequest(
     await sha256Hex(authorization.slice(bearerPrefix.length)),
   );
   if (!apiKey || apiKey.credentialKind !== "personal" || !apiKey.ownerSubjectId) return false;
-  // The owner's organization sign-in (Entra SSO) refused them at its daily
-  // check; their next Microsoft sign-in restores the key.
-  if (
-    apiKey.ownerSubjectId.startsWith("user:") &&
-    (await isEntraSsoAccessPaused(deps.db, apiKey.ownerSubjectId.slice("user:".length)))
-  ) {
-    throw new HTTPException(403, {
-      message:
-        "This API key is paused because Microsoft no longer confirms its owner. Sign in to Opengeni with Microsoft to restore it.",
-    });
+  // Entra SSO: Microsoft refused the owner at the daily check, or Require SSO
+  // covers them and they haven't signed in through it. Their next Microsoft
+  // sign-in through the organization restores the key.
+  if (apiKey.ownerSubjectId.startsWith("user:")) {
+    const refusal = await entraSsoApiKeyRefusal(
+      deps.db,
+      apiKey.ownerSubjectId.slice("user:".length),
+    );
+    if (refusal) {
+      throw new HTTPException(403, {
+        message:
+          refusal === "paused"
+            ? "This API key is paused because Microsoft no longer confirms its owner. Sign in to Opengeni with Microsoft to restore it."
+            : "Your organization requires single sign-on. Sign in to Opengeni with Microsoft to use this API key.",
+      });
+    }
   }
   // A suspended organization's API keys stop working (its people can still
   // sign in and buy credit).

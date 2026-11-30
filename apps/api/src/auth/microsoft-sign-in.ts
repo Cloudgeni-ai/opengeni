@@ -249,8 +249,8 @@ export function microsoftAccountKey(claims: Pick<MicrosoftIdClaims, "tid" | "oid
 }
 
 export type MicrosoftProviderDeps = {
-  /** Whether the tenant's organization turned on SSO for this email's domain. */
-  ssoCoversEmail?: (tenantId: string, email: string) => Promise<boolean>;
+  /** Whether an organization's Entra SSO lists this email's domain. */
+  ssoDomain?: (email: string) => Promise<boolean>;
   keys?: Parameters<typeof jwtVerify>[1];
 };
 
@@ -288,15 +288,7 @@ export function managedMicrosoftProviderOptions(
         return null;
       }
       const email = microsoftEmail(claims);
-      // A guest (`acct` 1) signs in to someone else's tenant with an outside
-      // address; that tenant never verified it.
-      const guest = claims.acct === 1 || claims.acct === "1";
-      const emailVerified =
-        email !== undefined &&
-        !guest &&
-        (claims.tid === MICROSOFT_CONSUMER_TENANT_ID ||
-          edovTrue(claims.xms_edov) ||
-          ((await deps.ssoCoversEmail?.(claims.tid, email).catch(() => false)) ?? false));
+      const emailVerified = await microsoftEmailVerified(claims, email, deps);
       const name =
         (typeof claims.name === "string" && claims.name.trim()) || email || "Microsoft user";
       return {
@@ -309,6 +301,28 @@ export function managedMicrosoftProviderOptions(
       };
     }) as NonNullable<MicrosoftOptions["getUserInfo"]>,
   };
+}
+
+/**
+ * Whether Microsoft vouches for the email, so it may match an existing
+ * Opengeni account:
+ * - Work or school: the tenant verified the email's domain (`xms_edov`), or,
+ *   for a member without a mail address, the sign-in name (a UPN, always in
+ *   a tenant-verified domain). A guest (`acct` 1) never.
+ * - Personal: Microsoft confirmed the address, except in a domain an
+ *   organization's Entra SSO covers, which only that tenant vouches for.
+ */
+async function microsoftEmailVerified(
+  claims: MicrosoftIdClaims,
+  email: string | undefined,
+  deps: MicrosoftProviderDeps,
+): Promise<boolean> {
+  if (email === undefined || claims.acct === 1 || claims.acct === "1") return false;
+  if (claims.tid === MICROSOFT_CONSUMER_TENANT_ID) {
+    return !((await deps.ssoDomain?.(email).catch(() => true)) ?? false);
+  }
+  if (typeof claims.email === "string" && claims.email.trim()) return edovTrue(claims.xms_edov);
+  return claims.acct === 0 || claims.acct === "0";
 }
 
 /** For tests: the thumbprint form Entra shows (SHA-1 hex) is not accepted; this is SHA-256. */

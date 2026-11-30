@@ -167,15 +167,15 @@ test("email comes from email or a mail-shaped sign-in name, never a guest placeh
   expect(microsoftEmail({ ...base, preferred_username: "ada" })).toBeUndefined();
 });
 
-test("the provider keys people by tenant and object ID and verifies email only when Microsoft or SSO vouches", async () => {
+test("the provider keys people by tenant and object ID and verifies email only when Microsoft vouches", async () => {
   const jwks = await keys();
-  const covered = new Set<string>();
+  const ssoDomains = new Set<string>();
   const options = managedMicrosoftProviderOptions(
     settings,
     {},
     {
       keys: jwks,
-      ssoCoversEmail: async (tid, email) => covered.has(`${tid}/${email}`),
+      ssoDomain: async (email) => ssoDomains.has(email.split("@")[1]!),
     },
   )!;
   expect(options).toMatchObject({ clientId, tenantId: "common", prompt: "select_account" });
@@ -195,9 +195,18 @@ test("the provider keys people by tenant and object ID and verifies email only w
     (await info({ email: "ada@example.com", tid: MICROSOFT_CONSUMER_TENANT_ID }))?.user
       .emailVerified,
   ).toBe(true);
-  covered.add(`${tenant}/ada@example.com`);
-  expect((await info({ email: "ada@example.com" }))?.user.emailVerified).toBe(true);
-  // A guest is never verified, even with xms_edov or SSO.
+  // A member without a mail address signs in with their UPN.
+  expect((await info({ preferred_username: "ada@example.com", acct: 0 }))?.user.emailVerified).toBe(
+    true,
+  );
+  // A personal account never vouches for a domain an organization's SSO covers.
+  ssoDomains.add("example.com");
+  expect(
+    (await info({ email: "ada@example.com", tid: MICROSOFT_CONSUMER_TENANT_ID }))?.user
+      .emailVerified,
+  ).toBe(false);
+  expect((await info({ email: "ada@example.com" }))?.user.emailVerified).toBe(false);
+  // A guest is never verified, even with xms_edov.
   expect(
     (await info({ email: "ada@example.com", xms_edov: true, acct: 1 }))?.user.emailVerified,
   ).toBe(false);
