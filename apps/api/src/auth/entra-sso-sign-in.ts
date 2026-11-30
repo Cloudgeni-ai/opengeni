@@ -7,8 +7,10 @@ import {
   getEntraSsoConnection,
   getEntraSsoUserTenant,
   findAuthUserEmail,
+  listEntraSsoJoinActorCandidates,
   listSelfOrganizationInvitations,
   listSelfOrganizationMemberships,
+  recordEntraSsoJoinActor,
   recordEntraSsoSignIn,
   type Database,
   type EntraSsoPolicy,
@@ -176,7 +178,7 @@ export async function completeEntraSsoSignIn(
     // The admin who connected Entra adds the people it vouches for; if they
     // have left, the last admin who changed or viewed the SSO settings, or
     // the emergency owner, does.
-    const actors = [
+    const recorded = [
       ...new Set(
         [
           connection.connectedBySubjectId,
@@ -185,26 +187,39 @@ export async function completeEntraSsoSignIn(
         ].filter((actor): actor is string => Boolean(actor)),
       ),
     ];
+    const invite = (actorSubjectId: string) =>
+      createOrganizationInvitation(db, {
+        organizationId: policy.accountId,
+        actorSubjectId,
+        operationId: derivedOperationId(
+          "opengeni:entra-sso:join",
+          `${policy.accountId}:${input.authUserId}:${day}:${actorSubjectId}`,
+        ),
+        targetSubjectId: subjectId,
+        targetEmail: email,
+        ...(input.name ? { targetName: input.name.slice(0, 200) } : {}),
+        role: "member",
+        expiresAt,
+      });
     let invitation;
     let lastError: unknown;
-    for (const actorSubjectId of actors) {
+    for (const actorSubjectId of recorded) {
       try {
-        invitation = await createOrganizationInvitation(db, {
-          organizationId: policy.accountId,
-          actorSubjectId,
-          operationId: derivedOperationId(
-            "opengeni:entra-sso:join",
-            `${policy.accountId}:${input.authUserId}:${day}:${actorSubjectId}`,
-          ),
-          targetSubjectId: subjectId,
-          targetEmail: email,
-          ...(input.name ? { targetName: input.name.slice(0, 200) } : {}),
-          role: "member",
-          expiresAt,
-        });
+        invitation = await invite(actorSubjectId);
         break;
       } catch (error) {
         lastError = error;
+      }
+    }
+    if (!invitation) {
+      // None of them is an admin any more: any current owner or admin does,
+      // and is recorded so later sign-ins go straight to them.
+      for (const candidate of await listEntraSsoJoinActorCandidates(db, policy.accountId)) {
+        if (recorded.includes(candidate)) continue;
+        if (!(await isActiveOrganizationAdmin(db, candidate, policy.accountId))) continue;
+        invitation = await invite(candidate);
+        await recordEntraSsoJoinActor(db, policy.accountId, candidate);
+        break;
       }
     }
     if (!invitation) throw lastError ?? new Error("no organization admin can add people");

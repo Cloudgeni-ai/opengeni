@@ -210,28 +210,36 @@ test("a paused emergency owner still gets in with their password or passkey", as
   expect(await admitted(org.ownerId, "google")).toBe("sso_required");
 });
 
-test("when the connecting admin has left, a current admin recorded by the settings adds people", async () => {
+test("when the recorded admins have left, any current owner or admin adds people", async () => {
   if (!client) return;
   const org = await connectedOrganization({ requireSso: false });
   await shared!.admin`update entra_sso_connections
     set connected_by_subject_id = ${`user:${crypto.randomUUID()}`}, updated_by_subject_id = null
     where account_id = ${org.accountId}::uuid`;
-  const person = await user(`late-${label()}@${org.domain}`, [
-    ["microsoft", `${org.tenantId}:${crypto.randomUUID()}`],
-  ]);
   const warnings: string[] = [];
   const warn = (message: string) => warnings.push(message);
-  const joined = async () =>
+  const joined = async (person: string) =>
     (await listSelfOrganizationMemberships(client!.db, `user:${person}`)).some(
       (membership) => membership.organizationId === org.accountId,
     );
+  const person = await user(`late-${label()}@${org.domain}`, [
+    ["microsoft", `${org.tenantId}:${crypto.randomUUID()}`],
+  ]);
   await completeEntraSsoSignIn(client!.db, { authUserId: person, name: null }, warn);
-  expect(warnings).toHaveLength(1);
-  expect(await joined()).toBe(false);
-  await recordEntraSsoJoinActor(client!.db, org.accountId, `user:${org.ownerId}`);
-  await completeEntraSsoSignIn(client!.db, { authUserId: person, name: null }, warn);
-  expect(warnings).toHaveLength(1);
-  expect(await joined()).toBe(true);
+  expect(warnings).toEqual([]);
+  expect(await joined(person)).toBe(true);
+  // The owner found is recorded, so the next person goes straight to them.
+  expect(
+    await shared!.admin`select 1 from entra_sso_connections
+      where account_id = ${org.accountId}::uuid and updated_by_subject_id = ${`user:${org.ownerId}`}`,
+  ).toHaveLength(1);
+  await recordEntraSsoJoinActor(client!.db, org.accountId, `user:${crypto.randomUUID()}`);
+  const next = await user(`next-${label()}@${org.domain}`, [
+    ["microsoft", `${org.tenantId}:${crypto.randomUUID()}`],
+  ]);
+  await completeEntraSsoSignIn(client!.db, { authUserId: next, name: null }, warn);
+  expect(warnings).toEqual([]);
+  expect(await joined(next)).toBe(true);
 });
 
 test("a person with a pending invitation accepts it instead of auto-joining", async () => {

@@ -312,6 +312,27 @@ export async function recordEntraSsoJoinActor(
     where account_id = ${accountId}::uuid`);
 }
 
+/**
+ * People in the organization's workspaces, longest-standing first: where SSO
+ * looks for a current admin to add people when none it recorded is one.
+ * The caller confirms each is an active owner or admin.
+ */
+export async function listEntraSsoJoinActorCandidates(
+  db: Database,
+  accountId: string,
+  limit = 50,
+): Promise<string[]> {
+  const rows = await withAccountRls(db, accountId, (scoped) =>
+    rawRows<{ subject_id: string }>(
+      scoped,
+      sql`select subject_id from workspace_memberships
+          where account_id = ${accountId}::uuid and subject_id like 'user:%'
+          group by subject_id order by min(created_at) limit ${limit}`,
+    ),
+  );
+  return rows.map((row) => row.subject_id);
+}
+
 /** The SSO that covers an email address, if its organization turned SSO on. */
 export type EntraSsoPolicy = {
   accountId: string;

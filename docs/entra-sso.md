@@ -62,8 +62,9 @@ session-create hook, which every sign-in method passes through:
   recorded for the daily check and, unless they have a pending invitation,
   joins the organization as a member (an invitation from the connecting admin,
   else the last admin who changed the settings, else the emergency owner,
-  accepted as the person). When none of them is an active admin any more, the
-  next admin who opens the SSO settings is recorded instead.
+  else any current owner or admin of the organization's workspaces, who is
+  then recorded; accepted as the person). An admin who opens the SSO settings
+  when none of the recorded ones is still an admin is recorded too.
 
 Turning Require SSO on deletes that domain's sessions not created by the
 tenant's Microsoft sign-in (`auth_sessions.microsoft_tenant_id`) and revokes
