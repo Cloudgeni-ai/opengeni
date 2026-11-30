@@ -3571,6 +3571,8 @@ describe("interaction attempt tools", () => {
         sessions?: BrowserSession[];
         /** The agent also has the Connect card tool. */
         cardTool?: boolean;
+        /** The deployment's own browser extension. */
+        browserExtension?: { name: string; installUrl: string };
       } = {},
     ) => {
       let createRequest: Record<string, unknown> | null = null;
@@ -3613,6 +3615,7 @@ describe("interaction attempt tools", () => {
           : ["browser_open"],
         permissions: ["sessions:control"],
         ...(postSetupCard ? { postSetupCard } : {}),
+        ...(machines.browserExtension ? { browserExtension: machines.browserExtension } : {}),
       });
       const result = await definitions[0]!.execute(
         { placement: { kind: "attached_device" } },
@@ -3672,7 +3675,9 @@ describe("interaction attempt tools", () => {
       const { result, createRequest } = await open([gone], undefined, { sessions: [stale] });
       expect(createRequest).toBeNull();
       expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.structuredContent)).toContain("No Chrome profile is connected");
+      expect(JSON.stringify(result.structuredContent)).toContain(
+        "Their own Chrome isn't connected yet",
+      );
       expect(JSON.stringify(result.structuredContent)).not.toContain(stale.id);
     });
 
@@ -3761,7 +3766,9 @@ describe("interaction attempt tools", () => {
       );
       expect(createRequest).toBeNull();
       expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.structuredContent)).toContain("No Chrome profile is connected");
+      expect(JSON.stringify(result.structuredContent)).toContain(
+        "Their own Chrome isn't connected yet",
+      );
       expect(JSON.stringify(result.structuredContent)).toContain("attached_browser_unavailable");
       // Without a card poster, the model is told to post the card itself.
       expect(JSON.stringify(result.structuredContent)).toContain(
@@ -3774,7 +3781,7 @@ describe("interaction attempt tools", () => {
       const chatUrl = "https://app.example.test/workspaces/w/sessions/s";
       const { result, createRequest } = await open([], async (blocker, toolName) => {
         posted.push({ code: blocker.code, purpose: blocker.purpose, toolName });
-        return { chatUrl };
+        return { reader: "elsewhere", chatUrl };
       });
       expect(posted).toEqual([
         { code: "attached_browser_unavailable", purpose: "chrome", toolName: "browser_open" },
@@ -3783,11 +3790,38 @@ describe("interaction attempt tools", () => {
       expect(result.isError).toBe(true);
       const text = JSON.stringify(result.structuredContent);
       expect(text).toContain("attached_browser_unavailable");
-      expect(text).toContain("No Chrome profile is connected");
+      expect(text).toContain("Their own Chrome isn't connected yet");
       expect(text).toContain("A card that fixes this is now posted in this chat");
       expect(text).toContain("do not post another card");
       expect(text).toContain(chatUrl);
       expect(text).not.toContain("capability_authorization_request");
+    });
+
+    test("in a host app, points to the card without a product name, link or jargon", async () => {
+      const { result } = await open([], async () => ({ reader: "here", chatUrl: null }), {
+        browserExtension: { name: "Host Browser", installUrl: "https://host.example.test/ext" },
+      });
+      expect(result.isError).toBe(true);
+      const text = JSON.stringify(result.structuredContent);
+      expect(text).toContain("attached_browser_unavailable");
+      expect(text).toContain("A card that fixes this is now posted in this chat");
+      expect(text).toContain("tell them in one short, plain sentence to use it");
+      expect(text).not.toContain("Opengeni");
+      expect(text).not.toContain("http");
+      expect(text).not.toContain("Chrome profile");
+      expect(text).not.toContain("somewhere else");
+    });
+
+    test("without a card, a host app's own extension is the next step", async () => {
+      const { result } = await open([], async () => null, {
+        cardTool: true,
+        browserExtension: { name: "Host Browser", installUrl: "https://host.example.test/ext" },
+      });
+      const text = JSON.stringify(result.structuredContent);
+      expect(text).toContain("Offer the fix in this reply");
+      expect(text).toContain("https://host.example.test/ext");
+      expect(text).not.toContain("chromewebstore.google.com");
+      expect(text).not.toContain("Opengeni");
     });
 
     test("asks the model to offer the fix when the card can't be posted", async () => {
@@ -3819,7 +3853,7 @@ describe("interaction attempt tools", () => {
       let posts = 0;
       const { result } = await open([profile("Personal", "2026-10-15T10:00:00.000Z")], async () => {
         posts += 1;
-        return { chatUrl: null };
+        return { reader: "here", chatUrl: null };
       });
       expect(result.isError).toBeFalsy();
       expect(posts).toBe(0);
@@ -3896,7 +3930,7 @@ describe("interaction attempt tools", () => {
         permissions: ["sessions:read", "sessions:control"],
         postSetupCard: async (blocker, toolName) => {
           posted.push({ code: blocker.code, toolName });
-          return { chatUrl: null };
+          return { reader: "here", chatUrl: null };
         },
       })[0]!.execute(
         { mode: "new" },
@@ -9905,7 +9939,7 @@ describe("open reuses only a session on the chat's current machine", () => {
       permissions: ["sessions:read", "sessions:control"],
       postSetupCard: async (blocker, toolName, options) => {
         posted.push({ code: blocker.code, toolName, ...options });
-        return { chatUrl: null };
+        return { reader: "here", chatUrl: null };
       },
     });
     const result = await definitions[0]!.execute(
