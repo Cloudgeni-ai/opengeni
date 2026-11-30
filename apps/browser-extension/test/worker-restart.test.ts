@@ -522,6 +522,21 @@ describe("the tabs an agent controls", () => {
     expect(chrome.groupTitle(9)).toBeNull();
   });
 
+  test("leave the group when it was turned off while the extension was not running", async () => {
+    const chrome = new FakeChrome();
+    const command = await chrome.startWorker().ready();
+    await command({ type: "debugger.attach", tabId: "8" });
+    await flush();
+    expect(chrome.groupTitle(8)).toBe(`Opengeni${GROUP_TITLE_MARK}`);
+    // Removed with no worker to see it, as while the extension was off.
+    chrome.granted.delete("tabGroups");
+    await chrome.restartWorker().ready();
+    await flush();
+    await flush();
+    expect(chrome.groupTitle(8)).toBeNull();
+    expect(chrome.groups.size).toBe(0);
+  });
+
   test("a group of theirs Chrome opens again leaves, unless it holds a controlled tab", async () => {
     const chrome = new FakeChrome();
     const running = chrome.startWorker();

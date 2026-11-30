@@ -312,25 +312,37 @@ function followTabGroupPermission(): Promise<void> {
   tabGroupPermission = tabGroupPermission.then(async () => {
     const allowed = await tabGroupsAllowed();
     if (!allowed) {
-      // Turned off: its tabs go back as when control ends.
+      // Turned off: its tabs go back as when control ends. Turned off while
+      // no run was there to see it (the extension was off): the last run's
+      // record says which tabs.
       const old = tabGroup;
       tabGroup = null;
-      await old?.dispose();
+      if (old) return await old.dispose();
+      const recorded = parseTabGroupState(
+        await recordedControlledTabs(TAB_GROUP_KEY).catch(() => null),
+      );
+      if (!recorded || Object.keys(recorded.tabs).length === 0) return;
+      await newTabGroup().dispose(recorded);
       return;
     }
-    if (tabGroup || !chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
+    // Allowed again: Chrome may hand out a new tabGroups object.
     followTabGroups();
-    tabGroup = new TabGroup(chrome as never, {
-      title: BRAND.product,
-      color: "grey",
-      releaseDelayMs: CONTROLLED_TAB_RELEASE_MS,
-      onChange: (state) => recordControlledTabs(TAB_GROUP_KEY, state),
-    });
+    if (tabGroup || !chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
+    tabGroup = newTabGroup();
     void tabGroup.resume(recordedControlledTabs(TAB_GROUP_KEY).then(parseTabGroupState), () =>
       attachedDebuggerTabs.keys(),
     );
   });
   return tabGroupPermission;
+}
+
+function newTabGroup(): TabGroup {
+  return new TabGroup(chrome as never, {
+    title: BRAND.product,
+    color: "grey",
+    releaseDelayMs: CONTROLLED_TAB_RELEASE_MS,
+    onChange: (state) => recordControlledTabs(TAB_GROUP_KEY, state),
+  });
 }
 
 async function tabGroupsAllowed(): Promise<boolean> {

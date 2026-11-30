@@ -249,12 +249,18 @@ export class TabGroup {
   }
 
   /** The person turned the group off: every tab in it goes back as when
-   * control ends, and nothing changes the tab strip afterwards. */
-  dispose(): Promise<void> {
+   * control ends, and nothing changes the tab strip afterwards. A run that
+   * starts with the group already off passes the last run's record, whose
+   * tabs still in their group go back too. */
+  dispose(recorded?: TabGroupState | null): Promise<void> {
     for (const timer of [...this.releases.values(), ...this.retries.values()]) this.cancel(timer);
     this.releases.clear();
     this.retries.clear();
     return this.run(async () => {
+      for (const [tab, entry] of Object.entries(recorded?.tabs ?? {})) {
+        const current = await this.chrome.tabs.get(Number(tab)).catch(() => null);
+        if (current?.groupId === entry.groupId) this.indicated.set(Number(tab), entry);
+      }
       const groups = new Set([...this.indicated.values()].map((entry) => entry.groupId));
       for (const [tabId, entry] of this.indicated) {
         await this.putBack(tabId, entry).catch(() =>

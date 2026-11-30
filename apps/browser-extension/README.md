@@ -44,7 +44,9 @@ warns about, so new permissions must always be optional.
   first, but a group still open when its window closes or Chrome quits stays
   a closed saved group, which no extension API can list or delete; clicking
   its chip lets the extension remove it. Turning the tab group off puts its
-  tabs back as when control ends.
+  tabs back as when control ends. Two installs of the same brand in one
+  profile (a store and a development build) share the title, so each takes
+  the other's group for one left behind; keep one of them on.
 - `src/tab-icon.ts`: the page's own icon links are set aside and the cursor
   added once each page has loaded, and they are put back exactly, with any
   icon the page set meanwhile. Titles and content are left alone. Pages load
