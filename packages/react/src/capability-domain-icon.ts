@@ -28,6 +28,29 @@ const NON_PUBLIC_TOP_LEVELS = new Set([
 ]);
 const RESERVED_EXAMPLE_DOMAINS = new Set(["example.com", "example.net", "example.org"]);
 
+/**
+ * Second-level labels under country codes ("co.il", "com.ar"): a domain that
+ * ends there is a registry, never the service, so the service is one label up.
+ */
+const COUNTRY_SECOND_LEVELS = new Set([
+  "ac",
+  "co",
+  "com",
+  "edu",
+  "go",
+  "gov",
+  "ne",
+  "net",
+  "or",
+  "org",
+]);
+
+/**
+ * Gateways that serve many vendors' MCP servers under one host, told apart
+ * only by path: their icon is the gateway's, never the vendor's.
+ */
+const MCP_GATEWAY_DOMAINS = new Set(["composio.dev", "pipedream.net", "smithery.ai"]);
+
 const HOST_NAME =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
 
@@ -54,17 +77,32 @@ export function serviceIconSite(host: string): string | null {
   if (/^\d+$/u.test(top) || NON_PUBLIC_TOP_LEVELS.has(top)) return null;
   const shared = sharedHostingDomain(name);
   if (shared) return name === shared ? null : name;
-  const site = registrableHostDomain(name);
+  let site = registrableHostDomain(name);
   if (!site) return null;
+  const [first, second] = site.split(".");
+  if (second?.length === 2 && COUNTRY_SECOND_LEVELS.has(first!)) {
+    if (labels.length < 3) return null;
+    site = labels.slice(-3).join(".");
+  }
+  if (MCP_GATEWAY_DOMAINS.has(site)) return null;
   return RESERVED_EXAMPLE_DOMAINS.has(site) ? null : site;
 }
 
 /**
+ * Whether a catalog row's provider domain was reviewed (an imported registry
+ * row or a built-in one). Any other row's domain is only what its author
+ * claims, so it never picks a brand's mark.
+ */
+export function reviewedCatalogSource(source: string | null | undefined): boolean {
+  return source === "registry" || source === "built_in";
+}
+
+/**
  * The service's site icon for a catalog row: the first of its addresses that
- * names a public site. A reviewed row (registry or built in) is known by its
- * provider domain first; any other row by its server's real address, so a
- * hand-added server can't borrow another brand's icon through the domain it
- * claims. Null when no public site is known.
+ * names a public site. A reviewed row is known by its provider domain first;
+ * any other row only by its server's real address, so a hand-added server
+ * can't borrow another brand's icon through the domain it claims. Null when
+ * no public site is known.
  */
 export function capabilityDomainIcon(item: {
   source?: string | null | undefined;
@@ -72,14 +110,8 @@ export function capabilityDomainIcon(item: {
   mcpUrl?: string | null | undefined;
   endpointUrl?: string | null | undefined;
 }): string | null {
-  const reviewed =
-    item.source === undefined || item.source === "registry" || item.source === "built_in";
-  const server = [item.mcpUrl, item.endpointUrl].filter(Boolean);
-  const candidates = reviewed
-    ? [item.providerDomain, ...server]
-    : server.length > 0
-      ? server
-      : [item.providerDomain];
+  const server = [item.mcpUrl, item.endpointUrl];
+  const candidates = reviewedCatalogSource(item.source) ? [item.providerDomain, ...server] : server;
   for (const value of candidates) {
     const host = hostOf(value);
     const site = host ? serviceIconSite(host) : null;

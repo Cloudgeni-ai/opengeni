@@ -61,6 +61,7 @@ function curatedWithoutLogo(item: LogoFallbackItem): boolean {
   const curation = metadata?.curation;
   return (
     metadata?.logoSource === "generic_monogram" &&
+    metadata.originalLogoUrl == null &&
     typeof curation === "object" &&
     curation !== null &&
     (curation as { curated?: unknown }).curated === true

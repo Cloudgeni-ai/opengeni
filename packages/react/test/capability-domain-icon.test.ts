@@ -11,10 +11,20 @@ describe("a service's site icon", () => {
     expect(capabilityDomainIcon({ mcpUrl: "https://mcp.linear.app/sse" })).toBe(
       "https://linear.app/favicon.ico",
     );
-    // The provider's own domain wins over its server host.
+    // A reviewed row's provider domain wins over its server host.
     expect(
-      capabilityDomainIcon({ providerDomain: "notion.so", mcpUrl: "https://mcp.notion.com/mcp" }),
+      capabilityDomainIcon({
+        source: "registry",
+        providerDomain: "notion.so",
+        mcpUrl: "https://mcp.notion.com/mcp",
+      }),
     ).toBe("https://notion.so/favicon.ico");
+    // Country registries the shared list doesn't name: the service, not the registry.
+    expect(serviceIconSite("api.vendor.co.il")).toBe("vendor.co.il");
+    expect(serviceIconSite("mcp.vendor.com.ar")).toBe("vendor.com.ar");
+    expect(serviceIconSite("co.il")).toBeNull();
+    // Path-based MCP gateways never show the gateway's icon for a vendor.
+    expect(serviceIconSite("server.smithery.ai")).toBeNull();
     expect(serviceIconSite("shop.example.co.uk")).toBe("example.co.uk");
     expect(serviceIconSite("mcp.vendor.com.au")).toBe("vendor.com.au");
     expect(serviceIconSite("WWW.Vendor.IO.")).toBe("vendor.io");
@@ -40,12 +50,17 @@ describe("a service's site icon", () => {
   test("falls through to the server address when the provider domain is not public", () => {
     expect(
       capabilityDomainIcon({
+        source: "registry",
         providerDomain: "mcp.corp.internal",
         mcpUrl: "https://mcp.vendor.io/mcp",
       }),
     ).toBe("https://vendor.io/favicon.ico");
     expect(
-      capabilityDomainIcon({ providerDomain: "nango:gmail", endpointUrl: "https://api.acme.dev" }),
+      capabilityDomainIcon({
+        source: "registry",
+        providerDomain: "nango:gmail",
+        endpointUrl: "https://api.acme.dev",
+      }),
     ).toBe("https://acme.dev/favicon.ico");
   });
 
@@ -88,9 +103,11 @@ describe("a hand-added server's site icon", () => {
         endpointUrl: "https://10.0.0.5/mcp",
       }),
     ).toBeNull();
-    expect(capabilityDomainIcon({ source: "manual", providerDomain: "vendor.io" })).toBe(
-      "https://vendor.io/favicon.ico",
-    );
+    // Without a server address, a claimed domain is never enough; nor is a row
+    // that doesn't say where it came from.
+    expect(capabilityDomainIcon({ source: "manual", providerDomain: "vendor.io" })).toBeNull();
+    expect(capabilityDomainIcon({ source: "library", providerDomain: "github.com" })).toBeNull();
+    expect(capabilityDomainIcon({ providerDomain: "github.com" })).toBeNull();
   });
 });
 
@@ -134,6 +151,7 @@ describe("capability logo fallback", () => {
     expect(
       capabilityLogoFallback({
         id: "mcp:asset",
+        source: "registry",
         providerDomain: "vendor.io",
         logoAssetPath: "catalog-assets/logos/vendor.svg",
       }),
@@ -145,6 +163,7 @@ describe("capability logo fallback", () => {
     expect(
       capabilityLogoFallback({
         id: "mcp:curated",
+        source: "registry",
         providerDomain: "vendor.io",
         metadata: { logoSource: "generic_monogram", curation: { curated: true } },
       }),
@@ -153,6 +172,7 @@ describe("capability logo fallback", () => {
     expect(
       capabilityLogoFallback({
         id: "mcp:placeholder",
+        source: "registry",
         providerDomain: "vendor.io",
         metadata: { logoSource: "generic_monogram" },
       }),

@@ -29,7 +29,7 @@ import {
 } from "../app/lib/shared-catalog-reads";
 import { ConnectCardMessage, type CardStepUp } from "../connect-card-message";
 import { attemptHint, type ConnectWindowHost } from "../connect-window-host";
-import { fetchSharedQuery, peekSharedQuery, useSharedQuery } from "../hooks/shared-query";
+import { fetchSharedQuery, peekRetainedSharedQuery, useSharedQuery } from "../hooks/shared-query";
 import { useConnect, type ConnectView } from "../hooks/use-connect";
 import { matchingActiveMcpConnections } from "../mcp-connection-status";
 import {
@@ -168,8 +168,8 @@ export function mcpCardReading(
 }
 
 /**
- * A finished card from reads this client already holds (another card, the
- * chat's own reads, or a chat opened before), for the first paint. Only a
+ * A finished card from reads this client retains (another card, the chat's
+ * own reads, or a chat opened before), for the first paint. Only a
  * finished reading is drawn before this card's own check: an action is never
  * offered from remembered reads.
  */
@@ -181,17 +181,19 @@ function rememberedFinishedReading(
   reconnectConnectionId: string | undefined,
 ): { item: CapabilityCatalogItem; reading: McpCardReading } | null {
   if (!sessionId) return null;
-  const catalog = peekSharedQuery<CapabilityCatalogResponse>(
+  const catalog = peekRetainedSharedQuery<CapabilityCatalogResponse>(
     client,
     workspaceCapabilitiesQueryKey(workspaceId),
   )?.data;
   const item = catalog?.items.find((entry) => entry.id === capabilityId);
   if (!item || item.kind !== "mcp" || item.authKind !== "oauth2") return null;
   const accounts =
-    peekSharedQuery<ConnectionMetadata[]>(client, connectionHealthAccountsQueryKey(workspaceId))
-      ?.data ?? null;
+    peekRetainedSharedQuery<ConnectionMetadata[]>(
+      client,
+      connectionHealthAccountsQueryKey(workspaceId),
+    )?.data ?? null;
   const session =
-    peekSharedQuery<ChatSession>(client, connectCardSessionQueryKey(workspaceId, sessionId))
+    peekRetainedSharedQuery<ChatSession>(client, connectCardSessionQueryKey(workspaceId, sessionId))
       ?.data ?? undefined;
   const reading = mcpCardReading(item, accounts, session, reconnectConnectionId);
   return reading?.complete ? { item, reading } : null;
@@ -395,7 +397,9 @@ export function useMcpCapabilityConnect({
   // offers Try again instead of opening the step-up again and again.
   const steppedUp = useRef(false);
   // When this card last changed its own state by an action: shared reads that
-  // finished before then never overwrite what the action just showed.
+  // finished before then never overwrite what the action just showed. A read
+  // still in flight from before an action can't finish after it with old data:
+  // the action's own fresh read replaces it (see shared-query's readInto).
   const actedAt = useRef(0);
   const startKey = useRef(crypto.randomUUID());
   const advanceKey = useRef(crypto.randomUUID());
@@ -546,17 +550,32 @@ export function useMcpCapabilityConnect({
     if (resolved.kind !== "mcp" || resolved.authKind !== "oauth2") return;
     const reading = mcpCardReading(
       resolved,
-      accountsRead.data,
+      Array.isArray(accountsRead.data) ? accountsRead.data : null,
       sessionRead.data ?? undefined,
       reconnectConnectionId,
     );
     if (!reading) return;
+    setItem(resolved);
     setConnected(reading.connected);
     setOwnLogin(reading.ownLogin);
     setComplete(reading.complete);
-    // Only the shared reads' data drives this; the guards are read as of now.
+    // Re-run when the reads change and when a guard lifts, so an update that
+    // arrived during setup still lands after it; `actedAt` keeps reads older
+    // than this card's own action from undoing it. `item` is written here and
+    // is not a trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalogRead.data, accountsRead.data, sessionRead.data]);
+  }, [
+    catalogRead.data,
+    accountsRead.data,
+    sessionRead.data,
+    settled,
+    error,
+    expanded,
+    busy,
+    waiting,
+    reconciling,
+    attemptOpen,
+  ]);
 
   async function run(action: (active: () => boolean) => Promise<void>) {
     if (operation.current || !current()) return;
