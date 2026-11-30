@@ -5446,6 +5446,7 @@ function SessionChatPane(props: {
                     {/* The simplified interface has one model policy: a chat keeps the one it started with. */}
                     {simplifiedInterface ? null : (
                       <ModelPicker
+                        composer
                         hasImageAttachments={attachments.attachments.some(
                           (file) =>
                             file.status !== "failed" && file.contentType.startsWith("image/"),
