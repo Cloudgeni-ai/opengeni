@@ -23,6 +23,7 @@ import {
   type Database,
   type EventChainLimitNotice,
   type EventOccurrenceToStart,
+  type EventOwnerOnlyNotice,
   type EventThrottleNotice,
 } from "@opengeni/db";
 import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
@@ -54,6 +55,10 @@ export function eventChainLimitNoticeKey(taskId: string): string {
   return `automation-chain-limit-${taskId}`;
 }
 
+export function eventOwnerOnlyNoticeKey(taskId: string): string {
+  return `automation-owner-only-${taskId}`;
+}
+
 function clip(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
@@ -81,6 +86,24 @@ export function eventChainLimitNoticePayload(
     title: "Automation skipped a chain of automations",
     subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
     body: `${events} came from automations that were themselves started by other automations, ${notice.maxChainDepth} levels deep. To stop automations from waking each other in a loop, it didn't run for them. Its run history shows a skipped run with reason "chain limit".`,
+    urgency: "normal",
+    replaced: false,
+  });
+}
+
+/**
+ * Others may read the automation's chat, so the notice names no event: only
+ * that some events of its owner's were left out, why, and how to include them.
+ */
+export function eventOwnerOnlyNoticePayload(
+  notice: EventOwnerOnlyNotice,
+): SessionNotificationPostedPayload {
+  const events = notice.withheldEvents === 1 ? "An event" : `${notice.withheldEvents} events`;
+  return SessionNotificationPostedPayload.parse({
+    key: eventOwnerOnlyNoticeKey(notice.taskId),
+    title: "Automation skipped its owner's private events",
+    subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
+    body: `${events} only the automation's owner may see, such as an Only me meeting or chat, would have run in this chat, which is shared with the workspace, so it didn't run for them. To include such events, make this chat Only me, share them with the workspace, or run the automation in a new chat each time. Its run history shows the skipped run.`,
     urgency: "normal",
     replaced: false,
   });
@@ -134,6 +157,15 @@ export async function dispatchDueEventTriggers(
           dispatch.chainLimitNotice,
           eventChainLimitNoticePayload(dispatch.chainLimitNotice),
           "Automation chain limit notice was not posted",
+        );
+      }
+      if (dispatch.ownerOnlyNotice) {
+        await postNotice(
+          deps,
+          due.workspaceId,
+          dispatch.ownerOnlyNotice,
+          eventOwnerOnlyNoticePayload(dispatch.ownerOnlyNotice),
+          "Automation private-event notice was not posted",
         );
       }
       for (const occurrence of dispatch.start) {
