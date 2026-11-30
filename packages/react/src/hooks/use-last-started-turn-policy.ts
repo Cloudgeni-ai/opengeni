@@ -6,7 +6,7 @@ import type {
   SessionTurn,
   SessionModelAccountChoiceResponse,
 } from "@opengeni/sdk";
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useOpenGeni, type ClientOverride } from "../session-context";
 import {
   projectionReadThrough,
@@ -100,30 +100,43 @@ export function useLastStartedTurnPolicy(
   const { client, workspaceId, registerSessionReconciler } = useOpenGeni(options);
   const enabled = (options.enabled ?? true) && Boolean(sessionId);
   const includeServingModel = options.includeServingModel === true;
+  // Reads in progress and the newest finished read's result. An event is
+  // compared with that result only while no read is in progress: one in flight
+  // may have seen a later selection, which the event could be undoing.
+  const readsRef = useRef<{
+    inFlight: number;
+    last: { query: string; policy: LastStartedTurnPolicy | null } | null;
+  }>({ inFlight: 0, last: null });
+  const query = `${workspaceId}\u0000${sessionId ?? ""}\u0000${includeServingModel}`;
 
   const load = useCallback(
     async (signal?: AbortSignal): Promise<LastStartedTurnPolicy | null> => {
       if (!sessionId) return null;
-      const turns = await client.listTurns(workspaceId, sessionId, {
-        latestStarted: true,
-        signal,
-      });
-      const policy = policyFromTurn(turns[0]);
-      if (!includeServingModel || !policy || !client.getSessionModelAccount) return policy;
-      const choice = await client.getSessionModelAccount(workspaceId, sessionId);
-      return withServingModel(policy, choice.serving);
+      const reads = readsRef.current;
+      reads.inFlight += 1;
+      try {
+        const turns = await client.listTurns(workspaceId, sessionId, {
+          latestStarted: true,
+          signal,
+        });
+        let policy = policyFromTurn(turns[0]);
+        if (includeServingModel && policy && client.getSessionModelAccount) {
+          const choice = await client.getSessionModelAccount(workspaceId, sessionId);
+          policy = withServingModel(policy, choice.serving);
+        }
+        reads.last = { query, policy };
+        return policy;
+      } finally {
+        reads.inFlight -= 1;
+      }
     },
-    [client, workspaceId, sessionId, includeServingModel],
+    [client, workspaceId, sessionId, includeServingModel, query],
   );
 
   const { data, loading, error, refresh } = usePolledValue(load, {
     pollIntervalMs: options.pollIntervalMs,
     enabled,
   });
-  const policyRef = useRef(data);
-  useLayoutEffect(() => {
-    policyRef.current = data;
-  }, [data]);
 
   useEffect(() => {
     if (!sessionId || !enabled) return;
@@ -148,7 +161,10 @@ export function useLastStartedTurnPolicy(
         (event.type === "subscription.account.selected" ||
           event.type === "subscription.account.switched")),
     (event) => {
-      if (!eventAlreadyShown(event, policyRef.current, includeServingModel)) void refresh();
+      const reads = readsRef.current;
+      const settled =
+        reads.inFlight === 0 && reads.last?.query === query ? reads.last.policy : null;
+      if (!eventAlreadyShown(event, settled, includeServingModel)) void refresh();
     },
     {
       events: options.events,

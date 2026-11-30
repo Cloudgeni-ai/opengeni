@@ -879,9 +879,9 @@ export default defineConfig({
     // The first loads people land on: a chat, the new-chat page in a
     // workspace, and the sign-in page. Measured on 30 Nov 2026 (rendered
     // bytes loaded but never imported): sign-in 35,579 (3.37 MB before the
-    // icon leaf); new chat 446,175, mostly the chat's own code, which it
-    // loads early on purpose (see the session group); a chat opened directly
-    // 106,296, mostly management-ui-primitives the workspace shell loads.
+    // icon leaf); new chat 104,446, counting the chat route it loads early on
+    // purpose (see the session group) as used; a chat opened directly
+    // 106,296. Both are mostly management-ui-primitives the shell loads.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -891,8 +891,12 @@ export default defineConfig({
         },
         {
           name: "new chat in a workspace",
-          routes: ["src/routes/workspace.tsx", "packages/react/src/app/routes/sessions-index.tsx"],
-          allowanceBytes: 448 * 1024,
+          routes: [
+            "src/routes/workspace.tsx",
+            "packages/react/src/app/routes/sessions-index.tsx",
+            "src/routes/session-route.tsx",
+          ],
+          allowanceBytes: 128 * 1024,
         },
         {
           name: "sign-in page",

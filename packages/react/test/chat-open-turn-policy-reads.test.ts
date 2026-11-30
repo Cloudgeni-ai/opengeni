@@ -53,16 +53,21 @@ function accountSelected(
 }
 
 function policyClient() {
+  type Serving = { turnId: string; modelId: string; reasoningEffort: string } | null;
   let latest = "turn-1";
   let turnReads = 0;
   let accountReads = 0;
   // The serving model the latest account selection reports, or null.
-  let serving: { turnId: string; modelId: string; reasoningEffort: string } | null = null;
+  let serving: Serving = null;
   let held: Array<() => void> | null = null;
+  // What the read in progress saw: the account read reports the selection
+  // current when the read started, as a read that crossed a switch would.
+  let servingAtRead: Serving = null;
   const client = fakeClient({
     listTurns: async () => {
       turnReads += 1;
       const seen = latest;
+      servingAtRead = serving;
       if (held) await new Promise<void>((resolve) => held?.push(resolve));
       return [
         {
@@ -76,8 +81,8 @@ function policyClient() {
     getSessionModelAccount: async () => {
       accountReads += 1;
       return {
-        serving: serving && {
-          ...serving,
+        serving: servingAtRead && {
+          ...servingAtRead,
           provider: "codex",
           connectionId: null,
           preferredModelId: "model-x",
@@ -218,5 +223,33 @@ describe("the session header's last started turn", () => {
     await flush();
     expect(reads.accountReads()).toBe(2);
     expect(hook.result.current.policy?.model).toBe("model-fallback");
+  });
+
+  test("switching back while the re-read for a switch is in flight reads again", async () => {
+    const reads = policyClient();
+    reads.serve({ turnId: "turn-1", modelId: "model-a", reasoningEffort: "medium" });
+    const hook = await renderPolicy(reads.client);
+    await flush();
+    const shown = [turnStarted(7, "turn-1"), accountSelected(8, "turn-1", "model-a")];
+    await hook.rerender({ events: shown });
+    await flush();
+    expect(hook.result.current.policy?.model).toBe("model-a");
+
+    // A → B: the re-read sees B and is still in flight…
+    reads.hold();
+    reads.serve({ turnId: "turn-1", modelId: "model-b", reasoningEffort: "medium" });
+    const toB = [...shown, accountSelected(9, "turn-1", "model-b")];
+    await hook.rerender({ events: toB });
+    await flush();
+    // …when the turn switches back to A, which matches the finished read.
+    reads.serve({ turnId: "turn-1", modelId: "model-a", reasoningEffort: "medium" });
+    await hook.rerender({ events: [...toB, accountSelected(10, "turn-1", "model-a")] });
+    await flush();
+    reads.release();
+    await flush();
+    await flush();
+    await flush();
+    expect(hook.result.current.policy?.model).toBe("model-a");
+    expect(reads.accountReads()).toBe(3);
   });
 });

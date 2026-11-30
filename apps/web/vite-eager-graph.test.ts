@@ -225,8 +225,8 @@ describe("web build configuration", () => {
     expect(source).toContain(
       'routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"]',
     );
-    expect(source).toContain(
-      'routes: ["src/routes/workspace.tsx", "packages/react/src/app/routes/sessions-index.tsx"]',
+    expect(source).toMatch(
+      /name: "new chat in a workspace",\s*routes: \[\s*"src\/routes\/workspace\.tsx",\s*"packages\/react\/src\/app\/routes\/sessions-index\.tsx",\s*"src\/routes\/session-route\.tsx",\s*\],\s*allowanceBytes: 128 \* 1024,/,
     );
     expect(source).toContain('routes: ["src/components/signed-out-page.tsx"]');
     // Icons stay in one leaf so the entry-aware groups cannot merge them into chat-only code.
