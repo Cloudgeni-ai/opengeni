@@ -136,6 +136,7 @@ function identity(id: string, name: string, updatedAt: string): BrowserIdentity 
     status: "active",
     version: 1,
     defaultRevisionId: null,
+    opensOn: null,
     headGeneration: 1,
     revisionCount: 0,
     createdBySubjectId: "user:test",
