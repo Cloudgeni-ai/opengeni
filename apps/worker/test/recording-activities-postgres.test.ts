@@ -231,6 +231,7 @@ function activities(
   now?: () => number,
   startMeetingSummary?: RecordingActivityOptions["startMeetingSummary"],
   settingsOverrides: Parameters<typeof testSettings>[0] = {},
+  leaseCheckMilliseconds?: number,
 ) {
   const warnings: string[] = [];
   const services = async () =>
@@ -252,6 +253,7 @@ function activities(
       aligner: () => aligner,
       ...(now ? { now } : {}),
       ...(startMeetingSummary ? { startMeetingSummary } : {}),
+      ...(leaseCheckMilliseconds ? { leaseCheckMilliseconds } : {}),
     }),
   };
 }
@@ -493,6 +495,142 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     });
     expect(version).toMatchObject({ state: "failed", errorCode: "timed_out" });
   });
+
+  test("a newer version replaces one still being made: its worker stops and saves nothing", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    let asked!: () => void;
+    const askedOnce = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let aborted = false;
+    let answer!: () => void;
+    // It answers only when told to, long after the version was replaced.
+    const provider = fakeProvider(async (request) => {
+      request.signal?.addEventListener("abort", () => {
+        aborted = true;
+      });
+      asked();
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return {
+        languages: ["en"],
+        audioMilliseconds: 2_000,
+        diarized: false,
+        words: [
+          {
+            text: "Late.",
+            startMilliseconds: 100,
+            endMilliseconds: 400,
+            speaker: null,
+            spaceBefore: false,
+          },
+        ],
+      };
+    });
+    const run = activities(
+      storage,
+      provider,
+      "key",
+      null,
+      null,
+      undefined,
+      undefined,
+      {},
+      50,
+    ).activities.transcribeRecordingVersion(recording.input);
+    await askedOnce;
+    const newer = crypto.randomUUID();
+    const created = await createRecordingTranscriptVersion(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+      versionId: newer,
+      transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
+    });
+    expect(created).toMatchObject({ versionNumber: 2, state: "queued" });
+    expect(await run).toEqual({ outcome: "skipped" });
+    // Its provider request was told to stop; a late answer changes nothing.
+    expect(aborted).toBe(true);
+    answer();
+    const versions = await listRecordingTranscriptVersions(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(
+      Object.fromEntries(versions.map((version) => [version.versionNumber, version])),
+    ).toMatchObject({
+      1: {
+        id: recording.input.versionId,
+        state: "failed",
+        errorCode: "superseded",
+        isCurrent: false,
+      },
+      2: { id: newer, state: "queued" },
+    });
+    // The replaced version's worker can't take it back.
+    expect(
+      await activities(storage, provider).activities.transcribeRecordingVersion(recording.input),
+    ).toEqual({ outcome: "skipped" });
+  }, 60_000);
+
+  test("a replace while a version is being charged and saved is refused: the charged version is kept", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    const services = async () =>
+      ({
+        db: client!.db,
+        objectStorage: storage.storage,
+        settings: testSettings({ voiceInputFfmpegPath: ffmpegPath }),
+        observability: { warn: () => undefined, info: () => undefined, error: () => undefined },
+        startRecordingWorkflow: null,
+      }) as unknown as ControlActivityServices;
+    let refused: unknown;
+    const run = createRecordingActivities(services, {
+      registry: createRecordingTranscriptionProviderRegistry([
+        fakeProvider(async () => ({
+          languages: ["en"],
+          audioMilliseconds: 2_000,
+          diarized: false,
+          words: [
+            {
+              text: "Kept.",
+              startMilliseconds: 100,
+              endMilliseconds: 400,
+              speaker: null,
+              spaceBefore: false,
+            },
+          ],
+        })),
+      ]),
+      loadApiKey: async () => "key",
+      heartbeat: () => undefined,
+      cancellationSignal: () => undefined,
+      diarizer: () => null,
+      aligner: () => null,
+      startMeetingSummary: async () => ({ started: false, reason: "test" }),
+      // Someone presses "Transcribe again" once it is charged, before it is saved.
+      saveTranscript: async (db, version) => {
+        refused = await createRecordingTranscriptVersion(client!.db, {
+          ...recording.actor,
+          recordingId: recording.input.recordingId,
+          versionId: crypto.randomUUID(),
+          transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
+        }).catch((error: unknown) => error);
+        return completeRecordingTranscriptVersion(db, version);
+      },
+    });
+    expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
+    expect(refused).toMatchObject({ name: "RecordingConflictError", code: "transcript_pending" });
+    const versions = await listRecordingTranscriptVersions(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(versions).toHaveLength(1);
+    expect(versions[0]).toMatchObject({ state: "complete", isCurrent: true });
+  }, 60_000);
 
   test("a provider still working when the budget runs out fails the version as timed_out", async () => {
     if (!client) return;
@@ -765,6 +903,15 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       recordingId: recording.input.recordingId,
     });
     expect(version?.state).not.toBe("failed");
+    // Waiting for that retry, it may already be charged, so it can't be replaced.
+    await expect(
+      createRecordingTranscriptVersion(client.db, {
+        ...recording.actor,
+        recordingId: recording.input.recordingId,
+        versionId: crypto.randomUUID(),
+        transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
+      }),
+    ).rejects.toMatchObject({ name: "RecordingConflictError", code: "transcript_pending" });
   }, 60_000);
 
   test("prepares each track, diarizes every track and names the microphone's one voice after the person recording", async () => {

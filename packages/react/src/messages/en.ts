@@ -2777,6 +2777,8 @@ export const englishMessages = {
   "meetings.detailPage.loadingMeeting": "Loading meeting",
   "meetings.detailPage.makesANewTranscriptNotesToo":
     "Makes a new transcript from the audio. Speaker names carry over, and notes written automatically that no one has changed are written again. Corrected words don't carry over.",
+  "meetings.detailPage.replacesTheTranscriptBeingMade":
+    "Stops the transcript being made now and makes a new one from the audio.",
   "meetings.detailPage.numberOfSpeakers": "Number of speakers",
   "meetings.detailPage.me": "Me",
   "meetings.detailPage.meetings": "Meetings",
@@ -3216,6 +3218,7 @@ export const englishMessages = {
     "Transcribing took too long and was stopped. Try again, or try another model.",
   "meetings.recordings.errorWorkerStopped":
     "The server kept stopping while it transcribed this meeting, most likely for lack of memory. Try again later, or ask whoever runs this server.",
+  "meetings.recordings.errorSuperseded": "Replaced by a newer transcript before it finished.",
   "meetings.recordings.errorUnknown":
     "Something went wrong while transcribing. Try again, or pick another model.",
   /** A speaker nobody has named yet. */
