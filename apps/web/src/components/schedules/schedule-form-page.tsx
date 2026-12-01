@@ -19,6 +19,7 @@ import { MACHINES_COMPOSER_POLL_MS } from "@opengeni/react/machines";
 import { t } from "@opengeni/react/app/lib/console-text";
 import {
   AutomationWhenField,
+  automationEventsPatch,
   automationTemplateOfSaved,
   automationTemplatesFor,
   emptyEventTriggersDraft,
@@ -720,6 +721,13 @@ function AgentScheduleForm({
     if (template) return draftFromTemplate(template, defaults);
     return newScheduleDraft(defaults);
   }
+  // Only a blank new automation's default schedule gives way to its first event.
+  const startsBlank =
+    mode.kind === "create" &&
+    !task &&
+    !template &&
+    !mode.sourceSessionId &&
+    !(mode.eventSourceId && eventTriggers);
   const [draft, setDraft] = useState<ScheduleDraft>(() => {
     const workspaceDefaultToolIds =
       initial.workspaceDefaultToolIds ??
@@ -1806,7 +1814,9 @@ function AgentScheduleForm({
             cadence={draft.cadence}
             onCadenceChange={(cadence) => update({ cadence })}
             events={draft.events}
-            onEventsChange={(events) => update({ events })}
+            onEventsChange={(events) =>
+              update(automationEventsPatch(draft, events, initial, startsBlank))
+            }
             eventTriggers={eventTriggers}
             sources={formSources}
             loadEventTypes={standIns.loadEventTypes}

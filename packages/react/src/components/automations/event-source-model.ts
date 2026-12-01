@@ -15,11 +15,13 @@ import {
   WEBHOOK_FORMAT_PRESETS,
   webhookPresetOf,
   type EventStatusReasonCode,
+  type EventTypeNameSource,
   type WebhookFormatPreset,
 } from "@opengeni/contracts/event-triggers";
 
 import type { OpenGeniText } from "../../messages/runtime";
 import type { ProductStatus } from "../../ui/status-badge";
+import { inSentence } from "../../ui/time-format";
 import { eventTypeLabel } from "./event-trigger-model";
 
 /** What a person picks when adding a source. One per kind and webhook adapter. */
@@ -241,8 +243,8 @@ export function eventSourceAddLabel(t: OpenGeniText, choice: EventSourceChoice):
 }
 
 /**
- * "GitHub", "Linear webhook", "Webhook", "MCP server", "Workspace events": the
- * kind, not the name.
+ * "GitHub", "Linear webhook", "Webhook", "MCP server", "Chats, meetings, apps
+ * and usage": the kind, not the name.
  */
 export function eventSourceKindLabel(t: OpenGeniText, source: EventSourceChoiceSubject): string {
   const choice = eventSourceChoiceOf(source);
@@ -533,25 +535,26 @@ export function deliveryEventsLabel(
 }
 
 /**
- * What a delivery became, as its row's title: "pull_request.opened",
- * "issues.opened and issue_comment.created", "push and 2 more", or the count
- * when the server does not say which types.
+ * What a delivery became, as its row's title: "Pull request opened",
+ * "Issue opened and comment on an issue or pull request", "Commits pushed and
+ * 2 more", or the count when the server does not say which types.
  */
 export function deliveryTitle(
   t: OpenGeniText,
   delivery: Pick<EventDelivery, "eventIds"> & { eventTypes?: readonly string[] | undefined },
+  source?: EventTypeNameSource | null,
 ): string {
   const types = delivery.eventTypes ?? [];
   if (types.length === 0) return deliveryEventsLabel(t, delivery);
   const [first, second] = types as [string, ...string[]];
-  if (types.length === 1) return eventTypeLabel(t, first);
+  if (types.length === 1) return eventTypeLabel(t, first, source);
   if (types.length === 2)
     return t("automations.delivery.titleTwo", {
-      first: eventTypeLabel(t, first),
-      second: eventTypeLabel(t, second!),
+      first: eventTypeLabel(t, first, source),
+      second: inSentence(eventTypeLabel(t, second!, source), t),
     });
   return t("automations.eventTypes.firstAndMore", {
-    first: eventTypeLabel(t, first),
+    first: eventTypeLabel(t, first, source),
     count: types.length - 1,
   });
 }

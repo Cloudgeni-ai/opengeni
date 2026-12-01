@@ -1810,13 +1810,13 @@ describe("MCP event sources", () => {
       {
         type: "ticket.created",
         description: "A ticket was created in a queue.",
-        fields: [{ field: "data.queue" }, { field: "data.title" }],
+        fields: ["data.queue", "data.title"],
         argumentsSchema: TICKET_CREATED.inputSchema,
       },
       {
         type: "ticket.closed",
         description: "A ticket was closed.",
-        fields: [{ field: "data.title" }],
+        fields: ["data.title"],
         argumentsSchema: TICKET_CLOSED.inputSchema,
       },
     ]);
@@ -1921,6 +1921,10 @@ describe("MCP event sources", () => {
       statusReasonCode: "forbidden",
       statusReasonDetail: "Queue is private",
     });
+    // A refusal of one trigger's settings is not about the source: it stays active.
+    expect(
+      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers })),
+    ).toMatchObject({ status: "active" });
 
     await f.pump();
     expect((await f.task(automation.id)).events.triggers[0]).toMatchObject({
@@ -3490,6 +3494,52 @@ describe("Gmail event sources", () => {
       statusReason: "Reconnect Gmail to keep its mail coming",
       statusReasonCode: "reconnect",
     });
+    // The source reads as blocked too: nothing listening on it receives mail.
+    const sourceNow = async () =>
+      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers }));
+    // Marked as rolled up, so pickers still offer it: the fix is reconnecting, not a new source.
+    expect(await sourceNow()).toMatchObject({
+      status: "blocked",
+      statusReasonCode: "reconnect",
+      triggersBlocked: true,
+    });
+    const listed = (
+      await f.json(await f.app.request(f.sources, { headers: f.owner.headers }))
+    ).sources.find((entry: { id: string }) => entry.id === source.id);
+    expect(listed).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
+    // Changing the source while it is blocked answers with the rolled-up status too.
+    const renamed = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Support inbox" }),
+    });
+    expect(renamed.status).toBe(200);
+    expect(await f.json(renamed)).toMatchObject({
+      name: "Support inbox",
+      status: "blocked",
+      triggersBlocked: true,
+    });
+    // A run-once automation that has run no longer listens, so it blocks nothing.
+    await shared.admin`update scheduled_task_event_settings set once = true, completed_at = now()
+      where task_id = ${automation.id}`;
+    expect(await sourceNow()).toMatchObject({ status: "active" });
+    expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
+    await shared.admin`update scheduled_task_event_settings set once = false, completed_at = null
+      where task_id = ${automation.id}`;
+    // A block a person fixes is checked again every 15 minutes, however long it lasts.
+    const waitMinutes = async () =>
+      Number(
+        (
+          await shared.admin`select extract(epoch from next_action_at - now()) / 60 as minutes
+            from event_source_feeds where workspace_id = ${f.workspace.id}`
+        )[0]!.minutes,
+      );
+    expect(await waitMinutes()).toBeGreaterThan(14);
+    await shared.admin`update event_source_feeds set failing_since = now() - interval '2 hours'
+      where workspace_id = ${f.workspace.id}`;
+    await f.pump();
+    expect(await waitMinutes()).toBeGreaterThan(14);
+    expect(await waitMinutes()).toBeLessThan(16);
 
     f.gmail.revoke(false);
     await f.pump();
@@ -3498,6 +3548,8 @@ describe("Gmail event sources", () => {
       statusReason: null,
       statusReasonCode: null,
     });
+    expect(await sourceNow()).toMatchObject({ status: "active", statusReason: null });
+    expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
 
     const paused = await f.app.request(`${f.tasks}/${automation.id}`, {
       method: "PATCH",
@@ -3707,7 +3759,7 @@ describe("This workspace event sources", () => {
     expect(stored.some((event) => event.subject === "Their private 1:1")).toBe(false);
     expect(stored.some((event) => event.data.recordingId === earlier)).toBe(false);
     expect(ready.find((event) => event.data.recordingId === mine)).toMatchObject({
-      summary: "Transcript ready: Weekly sync",
+      summary: "Meeting transcript ready: Weekly sync",
       actor: { kind: "unknown" },
       data: {
         recordingId: mine,
@@ -3798,7 +3850,7 @@ describe("This workspace event sources", () => {
     );
     expect(saved).toHaveLength(2);
     expect(saved.find((event) => event.data.sessionId === agentChat)).toMatchObject({
-      summary: "Notes saved: Planning",
+      summary: "Meeting notes saved: Planning",
       actor: { kind: "opengeni" },
       data: { recordingId, noteRevision: 1 },
     });

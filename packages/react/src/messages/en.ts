@@ -392,6 +392,7 @@ export const englishMessages = {
   "automations.editor.triggersMax": "An automation can listen for up to {max} events.",
   "automations.eventType.every": "Every event",
   "automations.eventType.everyPrefix": "Every {prefix} event",
+  "automations.eventType.quoted": "“{label}”",
   "automations.eventTypes.either": "{first} or {second}",
   "automations.eventTypes.firstAndMore_other": "{first} and {count} more",
   "automations.eventTypes.none": "No events picked",
@@ -622,7 +623,7 @@ export const englishMessages = {
     "New messages in your connected mailbox. Only you can see them.",
   "automations.source.kind.appWebhook": "{app} webhook",
   "automations.source.kind.webhook": "Webhook",
-  "automations.source.kind.workspace": "Workspace events",
+  "automations.source.kind.workspace": "Chats, meetings, apps and usage",
   "automations.source.linear.description":
     "Issues, comments and projects. You paste a webhook URL into Linear once.",
   "automations.source.mcp.description":
@@ -640,7 +641,7 @@ export const englishMessages = {
     "Anything that can send a signed webhook, using the Standard Webhooks format.",
   "automations.source.webhook.name": "Your own app",
   "automations.source.workspace.description":
-    "Meetings recorded in {product}: when one ends and when its transcript is ready. You only see meetings you may open.",
+    "Chats, meetings and apps in {product}, such as when a meeting's transcript is ready or a chat finishes. You only see what you may open.",
   "automations.source.workspace.name": "This workspace",
   "automations.statusReason.accountChanged":
     "The connection for {source} now signs in as {account}. Reconnect the original account.",

@@ -893,7 +893,11 @@ function SuggestionSources({
       {draft.events.triggers.map((trigger, index) => {
         const wanted = trigger.templateSource;
         const label = draft.events.triggers.length > 1 ? `Source ${index + 1}` : "Source";
-        const hint = eventTypesLabel(t, trigger.eventTypes);
+        const hint = eventTypesLabel(
+          t,
+          trigger.eventTypes,
+          sources?.find((source) => source.id === trigger.sourceId) ?? wanted,
+        );
         if (!trigger.sourceId && pendingSource && wanted) {
           return (
             <Field key={trigger.key} label={label} hint={hint}>
