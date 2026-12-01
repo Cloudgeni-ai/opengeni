@@ -4,7 +4,7 @@
 // whole worker being stopped for running out of memory.
 
 import { readFileSync } from "node:fs";
-import { totalmem } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 
 const MIB = 1024 * 1024;
 
@@ -47,6 +47,43 @@ export function workerMemoryBytes(read: (path: string) => string = readText): nu
 
 function readText(path: string): string {
   return readFileSync(path, "utf8");
+}
+
+/**
+ * The CPUs this worker may use: its container's CPU limit, rounded down and
+ * at least one, else the machine's.
+ */
+export function workerCpuCount(read: (path: string) => string = readText): number {
+  const machine = availableParallelism();
+  const quota = (quotaText: string, periodText: string): number | null => {
+    const quotaMicros = Number(quotaText);
+    const periodMicros = Number(periodText);
+    if (!Number.isFinite(quotaMicros) || quotaMicros <= 0) return null;
+    if (!Number.isFinite(periodMicros) || periodMicros <= 0) return null;
+    return Math.max(1, Math.floor(quotaMicros / periodMicros));
+  };
+  // cgroup v2 writes "max 100000" when unlimited; v1 writes a quota of -1.
+  try {
+    const [quotaText = "", periodText = ""] = read("/sys/fs/cgroup/cpu.max").trim().split(/\s+/u);
+    return Math.min(machine, quota(quotaText, periodText) ?? machine);
+  } catch {}
+  try {
+    const limit = quota(
+      read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").trim(),
+      read("/sys/fs/cgroup/cpu/cpu.cfs_period_us").trim(),
+    );
+    return Math.min(machine, limit ?? machine);
+  } catch {}
+  return machine;
+}
+
+/**
+ * The aligner's threads: every CPU the worker may use but one, which stays
+ * free for the worker's own workflow tasks so a long alignment never takes
+ * the whole CPU limit from them.
+ */
+export function alignerThreads(cpus: number = workerCpuCount()): number {
+  return Math.max(1, cpus - 1);
 }
 
 /**

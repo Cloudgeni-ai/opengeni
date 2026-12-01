@@ -1,20 +1,77 @@
 import { describe, expect, test } from "bun:test";
 import {
+  alignerThreads,
   MemoryBudget,
   speakerDetectionBytes,
+  workerCpuCount,
   workerMemoryBytes,
 } from "../src/activities/recording-memory";
-import { totalmem } from "node:os";
+import { alignerServeCommand } from "../src/activities/recording-speakers";
+import { availableParallelism, totalmem } from "node:os";
 
 const MIB = 1024 * 1024;
 
+const files = (entries: Record<string, string>) => (path: string) => {
+  const text = entries[path];
+  if (text === undefined) throw new Error("ENOENT");
+  return text;
+};
+
+describe("the aligner's CPU", () => {
+  test("is the container's CPU limit when it has one, else the machine's", () => {
+    const machine = availableParallelism();
+    expect(workerCpuCount(files({ "/sys/fs/cgroup/cpu.max": "400000 100000\n" }))).toBe(
+      Math.min(machine, 4),
+    );
+    // A fraction of a CPU still counts as one.
+    expect(workerCpuCount(files({ "/sys/fs/cgroup/cpu.max": "50000 100000\n" }))).toBe(1);
+    expect(workerCpuCount(files({ "/sys/fs/cgroup/cpu.max": "max 100000\n" }))).toBe(machine);
+    expect(
+      workerCpuCount(
+        files({
+          "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "200000",
+          "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000",
+        }),
+      ),
+    ).toBe(Math.min(machine, 2));
+    expect(
+      workerCpuCount(
+        files({
+          "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1",
+          "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000",
+        }),
+      ),
+    ).toBe(machine);
+    expect(workerCpuCount(files({}))).toBe(machine);
+  });
+
+  test("leaves one CPU for the worker's own work", () => {
+    expect(alignerThreads(4)).toBe(3);
+    expect(alignerThreads(2)).toBe(1);
+    expect(alignerThreads(1)).toBe(1);
+  });
+
+  test("the aligner runs at lower priority with bounded threads", () => {
+    const config = { binaryPath: "/bin/speakers", modelsDir: "/models" };
+    const nice = ["/usr/bin/nice", "-n", "10"];
+    const command = alignerServeCommand(config, 1, nice);
+    expect(command.slice(0, 4)).toEqual([...nice, "/bin/speakers"]);
+    expect(command[command.indexOf("--threads") + 1]).toBe(String(alignerThreads()));
+    expect(alignerServeCommand({ ...config, threads: 2 }, 2, [])).toEqual([
+      "/bin/speakers",
+      "align-serve",
+      "--models",
+      "/models",
+      "--sessions",
+      "2",
+      "--threads",
+      "2",
+    ]);
+  });
+});
+
 describe("the speaker models' memory", () => {
   test("is the container's limit when it has one, else the machine's", () => {
-    const files = (entries: Record<string, string>) => (path: string) => {
-      const text = entries[path];
-      if (text === undefined) throw new Error("ENOENT");
-      return text;
-    };
     expect(workerMemoryBytes(files({ "/sys/fs/cgroup/memory.max": "2147483648\n" }))).toBe(
       2 * 1024 * MIB,
     );
