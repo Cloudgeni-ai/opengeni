@@ -18,6 +18,8 @@ const resetSessionView = mock(() => undefined);
 let workspacePermissions: string[] = [];
 let acmeRole: "owner" | "admin" | "member" = "owner";
 let routerSearch: Record<string, unknown> = {};
+/** The search on screen when a link with a search function is followed. */
+let linkCurrentSearch: Record<string, unknown> = {};
 
 function workspace(id: string, accountId: string, name: string, kind = "shared") {
   return { id, accountId, name, kind, inferenceControl: { state: "active" } };
@@ -79,7 +81,7 @@ mock.module("@tanstack/react-router", () => ({
     children,
     to,
     params,
-    search: _search,
+    search,
     state,
     ...props
   }: {
@@ -97,6 +99,10 @@ mock.module("@tanstack/react-router", () => ({
           .replace("$workspaceId", params?.workspaceId ?? "")
           .replace("$sessionId", params?.sessionId ?? ""),
         "data-restored-session": state?.restoredSessionId,
+        "data-search":
+          typeof search === "function"
+            ? JSON.stringify((search as (current: unknown) => unknown)(linkCurrentSearch))
+            : undefined,
       },
       children,
     ),
@@ -136,6 +142,7 @@ beforeEach(() => {
   workspacePermissions = [];
   acmeRole = "owner";
   routerSearch = {};
+  linkCurrentSearch = {};
   document.body.replaceChildren();
   window.sessionStorage.clear();
 });
@@ -751,5 +758,34 @@ describe("settings rail", () => {
     const old = workspaceManagementLocation(`${base}/computer-use`, workspaceId);
     expect(old).toEqual({ kind: "page", target: "/workspaces/$workspaceId/computer-use" });
     expect(settingsPageId(old!, {})).toBe("account:this-computer");
+  });
+  test("Spend and Activity keep Insights' own selection, and nothing from other pages", async () => {
+    workspacePermissions = ["workspace:admin"];
+    const tabSearch = (view: Awaited<ReturnType<typeof renderShell>>, label: string) =>
+      JSON.parse(
+        Array.from(view.container.querySelectorAll('nav[aria-label="Usage"] a'))
+          .find((link) => link.textContent === label)
+          ?.getAttribute("data-search") ?? "null",
+      );
+    linkCurrentSearch = { range: "month", agent: "a1", from: "/x", fromLabel: "Billing" };
+    const insights = await renderShell(
+      { kind: "page", target: "/workspaces/$workspaceId/insights" },
+      {},
+      createElement(PlaceTabsProbe),
+    );
+    try {
+      expect(tabSearch(insights, "Activity")).toEqual({ ...linkCurrentSearch, view: "activity" });
+    } finally {
+      await insights.unmount();
+    }
+    // Organization › Agents uses `agent` and `from` too; Spend must not pick them up.
+    linkCurrentSearch = { section: "usage", agent: "a1", from: "/x", fromLabel: "Agents" };
+    const usage = await renderShell({ kind: "settings", section: "usage" });
+    try {
+      expect(tabSearch(usage, "Spend")).toEqual({});
+      expect(tabSearch(usage, "Activity")).toEqual({ view: "activity" });
+    } finally {
+      await usage.unmount();
+    }
   });
 });

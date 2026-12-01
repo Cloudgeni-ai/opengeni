@@ -40,11 +40,14 @@ export function PersonalSettingsShell({
     ? { label: returnTo.label, link: returnLink(returnTo.path) }
     : { label: "Back to Opengeni", link: <Link to="/" /> };
   // Preferences and This computer open through the workspace Account was opened
-  // from, only when it is one the person can open (not one they manage without access).
+  // from, when it is one the person can open (not one they manage without access).
   const workspaces = useOptionalAppContext()?.workspaces;
   const returnWorkspaceId = workspaceIdOfPath(returnTo?.path);
+  // Without the app's workspace list (managed sign-in renders Account before
+  // it), the links stay; the workspace's own page checks access.
   const workspaceId =
-    returnWorkspaceId && workspaces?.some((workspace) => workspace.id === returnWorkspaceId)
+    returnWorkspaceId &&
+    (!workspaces || workspaces.some((workspace) => workspace.id === returnWorkspaceId))
       ? returnWorkspaceId
       : null;
   return (

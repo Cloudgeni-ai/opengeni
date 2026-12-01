@@ -34,7 +34,9 @@ export const ORGANIZATION_SETTINGS_ITEMS: readonly OrganizationSettingsItem[] = 
   { id: "people", label: "People", icon: UsersIcon },
   { id: "workspaces", label: "Workspaces", icon: SquareStackIcon },
   { id: "identity", label: "Organization identity", icon: FingerprintIcon },
-  { id: "shared", label: "Shared", icon: LayersIcon },
+  // Shared is usually a tab of the workspace's What agents can use; on its own
+  // (a workspace managed without access) it has the same name.
+  { id: "shared", label: "What agents can use", icon: LayersIcon },
   { id: "models", label: "Models", icon: SparklesIcon },
   { id: "integrations", label: "Connectors", icon: BlocksIcon },
   { id: "agents", label: "Outside agents", icon: BotIcon },

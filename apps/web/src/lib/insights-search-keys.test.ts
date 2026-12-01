@@ -16,7 +16,7 @@ describe("switching between Spend and Activity", () => {
     expect(insightsTabSearch({ ...onSpend, view: "activity" }, null)).toEqual(onSpend);
   });
 
-  test("from another settings page, only the view", () => {
+  test("from another settings page, only the view (callers pass {} off Insights)", () => {
     expect(insightsTabSearch({ section: "usage" }, "activity")).toEqual({ view: "activity" });
     expect(insightsTabSearch({ section: "usage" }, null)).toEqual({});
   });

@@ -395,8 +395,10 @@ export function useSettingsRail(input: {
         ? organizationLink(section, label)
         : null;
     const item = ORGANIZATION_SETTINGS_ITEMS.find((each) => each.id === section);
+    // As a tab of What agents can use, search names Shared by what it is.
+    const searchLabel = section === "shared" ? "Shared by the organization" : item?.label;
     return link && item
-      ? { id: `organization:${section}`, label, searchLabel: item.label, icon: item.icon, link }
+      ? { id: `organization:${section}`, label, searchLabel, icon: item.icon, link }
       : null;
   };
   /** A place's row in the rail; its other tabs stay findable in settings search. */
@@ -468,6 +470,8 @@ export function useSettingsRail(input: {
         : null;
     const insights = "/workspaces/$workspaceId/insights" as const;
     const listsInsights = canReadInsights && interfaceListsDestination(simplified, insights);
+    // Only Insights' own selection carries over; other pages use some of the same keys.
+    const onInsights = location.kind === "page" && location.target === insights;
     const runtimeTab = (page: (typeof RUNTIME_PAGES)[number]) =>
       interfaceListsDestination(simplified, page.to)
         ? {
@@ -499,7 +503,9 @@ export function useSettingsRail(input: {
               <Link
                 to={insights}
                 params={{ workspaceId }}
-                search={(current: Record<string, unknown>) => insightsTabSearch(current, null)}
+                search={(current: Record<string, unknown>) =>
+                  insightsTabSearch(onInsights ? current : {}, null)
+                }
               />
             ),
           },
@@ -512,7 +518,7 @@ export function useSettingsRail(input: {
                 to={insights}
                 params={{ workspaceId }}
                 search={(current: Record<string, unknown>) =>
-                  insightsTabSearch(current, "activity")
+                  insightsTabSearch(onInsights ? current : {}, "activity")
                 }
               />
             ),
@@ -577,11 +583,9 @@ export function useSettingsRail(input: {
           );
         }
         const item = ORGANIZATION_SETTINGS_ITEMS.find((each) => each.id === id);
-        // Shared on its own wears its place's name.
-        const label = id === "shared" ? WORKSPACE_SETTINGS_COPY.available.title : item?.label;
-        const link = item && label ? organizationTab(id, label)?.link : null;
-        return item && label && link
-          ? [{ id: `organization:${id}`, label, icon: item.icon, link }]
+        const link = item ? organizationTab(id, item.label)?.link : null;
+        return item && link
+          ? [{ id: `organization:${id}`, label: item.label, icon: item.icon, link }]
           : [];
       });
     // Shared is a tab of the workspace's What agents can use. Without that place
