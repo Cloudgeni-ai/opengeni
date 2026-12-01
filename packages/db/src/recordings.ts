@@ -2405,7 +2405,15 @@ export async function finalizeRecording(
   });
 }
 
-/** Queue another transcript version over the same audio, for example with a newer model. */
+/** The error code of a version a newer one replaced before it finished. */
+export const RECORDING_TRANSCRIPT_SUPERSEDED = "superseded";
+
+/**
+ * Queue another transcript version over the same audio, for example with a
+ * newer model. A version still being made is replaced: it fails as
+ * `superseded` in the same transaction, so its worker can neither save nor
+ * keep anything more (both need its lease) and stops at its next lease check.
+ */
 export async function createRecordingTranscriptVersion(
   db: Database,
   input: RecordingActor & {
@@ -2432,9 +2440,15 @@ export async function createRecordingTranscriptVersion(
         "audio_deleted",
       );
     }
-    const [pending] = await tx
-      .select({ id: schema.recordingTranscriptVersions.id })
-      .from(schema.recordingTranscriptVersions)
+    const superseded = await tx
+      .update(schema.recordingTranscriptVersions)
+      .set({
+        state: "failed",
+        errorCode: RECORDING_TRANSCRIPT_SUPERSEDED,
+        processingOwner: null,
+        processingStartedAt: null,
+        completedAt: sql`clock_timestamp()`,
+      })
       .where(
         and(
           eq(schema.recordingTranscriptVersions.workspaceId, input.workspaceId),
@@ -2442,12 +2456,16 @@ export async function createRecordingTranscriptVersion(
           inArray(schema.recordingTranscriptVersions.state, ["queued", "processing"]),
         ),
       )
-      .limit(1);
-    if (pending) {
-      throw new RecordingConflictError(
-        "A transcript for this recording is already being made",
-        "transcript_pending",
-      );
+      .returning();
+    for (const replaced of superseded) {
+      await deletePieceResults(tx, input.workspaceId, replaced.id);
+      await insertEvent(tx, recording, "recording.transcript.failed", {
+        versionId: replaced.id,
+        versionNumber: replaced.versionNumber,
+        providerId: replaced.providerId,
+        model: replaced.model,
+        errorCode: replaced.errorCode,
+      });
     }
     const [last] = await tx
       .select({ versionNumber: schema.recordingTranscriptVersions.versionNumber })
@@ -3408,6 +3426,31 @@ export type RecordingTranscriptPieceResult = {
   requestKey: string;
   result: Record<string, unknown>;
 };
+
+/**
+ * Whether this owner still holds a version's lease: it is processing and
+ * nobody replaced it. A worker that lost it stops instead of paying for
+ * pieces it can never save.
+ */
+export async function recordingTranscriptVersionLeaseHeld(
+  db: Database,
+  input: RecordingActor & { versionId: string; processingOwner: string },
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [held] = await tx
+      .select({ id: schema.recordingTranscriptVersions.id })
+      .from(schema.recordingTranscriptVersions)
+      .where(
+        and(
+          eq(schema.recordingTranscriptVersions.workspaceId, input.workspaceId),
+          eq(schema.recordingTranscriptVersions.id, input.versionId),
+          eq(schema.recordingTranscriptVersions.state, "processing"),
+          eq(schema.recordingTranscriptVersions.processingOwner, input.processingOwner),
+        ),
+      );
+    return held !== undefined;
+  });
+}
 
 /**
  * The pieces a version's earlier attempts already got back, so a retry

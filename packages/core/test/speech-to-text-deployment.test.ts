@@ -386,6 +386,43 @@ describe("the model a workspace's meetings run", () => {
     expect(await meetingModelWithoutCreditsFor(pinned, scope)).toBe(null);
   });
 
+  test("a usable model that times its own words comes before a text-only subscription", async () => {
+    // Placing a text-only model's words runs on the worker's CPU at about half
+    // the audio's length, so an hour-long meeting took over an hour.
+    const billed = { ...azure, usageLimitsMode: "managed" as const };
+    const base = fakeTextProvider("timed", "deployment", async () => {
+      throw new Error("not called");
+    });
+    const timed: RecordingTranscriptionProvider = {
+      ...base,
+      models: base.models.map((spec) => ({
+        ...spec,
+        creditPricing: { microsPerMinute: 100 },
+        capabilities: { ...spec.capabilities, wordTimestamps: true },
+      })),
+    };
+    // The subscription comes first in the order, and the default can't run.
+    const deployment = deploymentWith({ signedIn: ["w"], settings: billed, providers: [timed] });
+    expect(deployment.order.indexOf("subscription")).toBeLessThan(
+      deployment.order.indexOf("timed"),
+    );
+    expect(await meetingModelFor(deployment, null, scope)).toEqual({
+      providerId: "timed",
+      model: "timed-model",
+    });
+    // Without credits, the workspace's own timed key comes before the subscription.
+    expect(
+      await meetingModelWithoutCreditsFor(
+        deploymentWith({ signedIn: ["w"], keyed: ["w"], settings: azure }),
+        scope,
+      ),
+    ).toEqual({ providerId: "elevenlabs", model: "scribe_v2" });
+    // A text-only subscription still runs when nothing timed can.
+    expect(
+      await meetingModelFor(deploymentWith({ signedIn: ["w"], settings: billed }), null, scope),
+    ).toEqual({ providerId: "subscription", model: "subscription-model" });
+  });
+
   test("while credits are billed an unpriced deployment model isn't chosen, except for a legacy billing account", async () => {
     // The deployment's Azure Speech account is the default and has no credit price.
     const billed = { ...azure, usageLimitsMode: "managed" as const };

@@ -385,6 +385,9 @@ describe("fixing a failed transcript", () => {
     expect(transcriptErrorText("allowance_exhausted")).toContain("allowance");
     expect(transcriptErrorText("monthly_model_cost_limit")).toContain("monthly spending limit");
     expect(transcriptErrorText("timed_out")).toContain("took too long");
+    expect(transcriptErrorText("superseded")).toBe(
+      "Replaced by a newer transcript before it finished.",
+    );
     expect(transcriptErrorText("policy_blocked")).toContain("policy");
   });
 });

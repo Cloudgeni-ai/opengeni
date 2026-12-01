@@ -555,11 +555,6 @@ describe("recording routes", () => {
       ],
     });
     expect(again.body.transcript.id).toBe(finalized.body.transcript.id);
-    const rerun = await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {});
-    expect(rerun).toMatchObject({
-      status: 409,
-      body: { error: { details: { code: "transcript_pending" } } },
-    });
     expect(
       (
         await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {
@@ -609,6 +604,25 @@ describe("recording routes", () => {
     expect(issued.length).toBeGreaterThan(0);
     expect(JSON.stringify(issued)).not.toContain("storage.example");
     expect(JSON.stringify(issued)).not.toContain("workspaces/");
+    // Asking again while a version is still being made replaces it: the
+    // pending one fails as superseded and the new one starts.
+    const second = await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {});
+    expect(second).toMatchObject({ status: 202, body: { versionNumber: 2, state: "queued" } });
+    const third = await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {});
+    expect(third).toMatchObject({ status: 202, body: { versionNumber: 3, state: "queued" } });
+    const replaced = await scope.owner.call("GET", `/recordings/${recordingId}/transcripts`);
+    expect(
+      Object.fromEntries(
+        (replaced.body.versions as Array<{ versionNumber: number; state: string }>).map((entry) => [
+          entry.versionNumber,
+          entry,
+        ]),
+      ),
+    ).toMatchObject({
+      2: { state: "failed", errorCode: "superseded" },
+      3: { state: "queued" },
+    });
+    expect(scope.started.at(-1)).toMatchObject({ kind: "transcript", versionId: third.body.id });
   });
 
   test("an app's own user's Only me meetings stay in the workspace that stores them", async () => {

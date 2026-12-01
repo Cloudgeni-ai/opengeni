@@ -55,6 +55,7 @@ import {
   completeRecordingAudioExpiry,
   completeRecordingTranscriptVersion,
   failRecordingTranscriptVersion,
+  recordingTranscriptVersionLeaseHeld,
   fillRecordingUnrecordedStretches,
   getRecordingTrackPreparedObject,
   getRecording,
@@ -252,9 +253,15 @@ export type RecordingActivityOptions = {
    * charged; defaults to one, two and four seconds.
    */
   saveRetryDelaysMilliseconds?: readonly number[];
+  /**
+   * How often a transcript in progress checks it still holds its version,
+   * which a newer version takes over; defaults to every 15 seconds.
+   */
+  leaseCheckMilliseconds?: number;
 };
 
 const SAVE_RETRY_DELAYS_MILLISECONDS = [1_000, 2_000, 4_000] as const;
+const LEASE_CHECK_MILLISECONDS = 15_000;
 
 /** The workspace's own key for the provider, else its organization's. */
 async function loadRecordingProviderApiKey(
@@ -868,10 +875,36 @@ export function createRecordingActivities(
       () => budget.abort(new PermanentRecordingFailure("timed_out")),
       Math.max(0, Math.min(deadline - now(), 2_147_483_647)),
     );
-    /** Temporal's cancellation, or the budget running out, whichever comes first. */
+    // A newer version replaces this one by taking its lease. The work stops
+    // then, aborting its provider requests and alignment, since nothing it
+    // makes can be kept or saved any more.
+    const replaced = new AbortController();
+    const leaseHeld = () =>
+      recordingTranscriptVersionLeaseHeld(db, {
+        ...actor,
+        versionId: input.versionId,
+        processingOwner: input.processingOwner,
+      });
+    let checkingLease = false;
+    const leaseTimer = setInterval(() => {
+      if (checkingLease || replaced.signal.aborted) return;
+      checkingLease = true;
+      void leaseHeld()
+        .then((held) => {
+          if (!held) replaced.abort(new Error("A newer transcript version replaced this one"));
+        })
+        // A failed check proves nothing; the next one asks again.
+        .catch(() => undefined)
+        .finally(() => {
+          checkingLease = false;
+        });
+    }, options.leaseCheckMilliseconds ?? LEASE_CHECK_MILLISECONDS);
+    /** Temporal's cancellation, the budget running out, or a newer version, whichever comes first. */
     const jobSignal = (): AbortSignal => {
       const temporal = cancellation();
-      return temporal ? AbortSignal.any([temporal, budget.signal]) : budget.signal;
+      return AbortSignal.any(
+        temporal ? [temporal, budget.signal, replaced.signal] : [budget.signal, replaced.signal],
+      );
     };
     // A dictation is kept only long enough for its owner to take the text.
     const expiry =
@@ -969,7 +1002,18 @@ export function createRecordingActivities(
           if (budget.signal.aborted) timedOut();
           else budget.signal.addEventListener("abort", timedOut, { once: true });
         });
-        return Promise.race([work, outOfTime]);
+        // Replaced, it ends at once; work already being charged and saved
+        // finds the version gone and saves nothing.
+        const superseded = new Promise<RecordingTranscriptOutcome>((resolve, reject) => {
+          const stop = () =>
+            (finishing ? work : Promise.resolve({ outcome: "skipped" } as const)).then(
+              resolve,
+              reject,
+            );
+          if (replaced.signal.aborted) stop();
+          else replaced.signal.addEventListener("abort", stop, { once: true });
+        });
+        return Promise.race([work, outOfTime, superseded]);
       });
       if (
         finished.outcome === "complete" &&
@@ -991,6 +1035,7 @@ export function createRecordingActivities(
       throw error;
     } finally {
       clearTimeout(budgetTimer);
+      clearInterval(leaseTimer);
       const timingOutcome =
         finished?.outcome === "skipped" ? "cancelled" : (finished?.outcome ?? "retry");
       endProcessing(timingOutcome);
@@ -1540,6 +1585,10 @@ export function createRecordingActivities(
           // Past the budget the version has failed: work that kept going
           // regardless is neither charged nor saved.
           budget.signal.throwIfAborted();
+          // Nor is a version a newer one replaced meanwhile.
+          if (replaced.signal.aborted || !(await leaseHeld())) {
+            return { outcome: "skipped" } as const;
+          }
           finishing = true;
           const creditCostMicros = charge
             ? await settleMeetingCredits({
@@ -1596,6 +1645,8 @@ export function createRecordingActivities(
         return stage;
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return { outcome: "skipped" };
+        // A newer version replaced this one; whatever the abort broke is moot.
+        if (replaced.signal.aborted && !finishing) return { outcome: "skipped" };
         // Out of time: whatever the abort broke, the reason is the budget.
         // Once it is being charged and saved it is never failed for time.
         // The save is retried here, so only a database that stays down past

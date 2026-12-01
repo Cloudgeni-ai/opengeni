@@ -408,6 +408,7 @@ function TranscribeAgainDialog({
   recording,
   models,
   defaultModel,
+  replacesPending,
   onClose,
   onRun,
 }: {
@@ -415,6 +416,8 @@ function TranscribeAgainDialog({
   recording: Recording;
   models: ReturnType<typeof useRecordingModels>["models"];
   defaultModel: ReturnType<typeof useRecordingModels>["defaultModel"];
+  /** A transcript is still being made; this one replaces it. */
+  replacesPending: boolean;
   onClose: () => void;
   onRun: (options: {
     providerId: string;
@@ -465,7 +468,11 @@ function TranscribeAgainDialog({
         if (!next) onClose();
       }}
       title={msg("meetings.detailPage.transcribeAgain")}
-      description={msg("meetings.detailPage.makesANewTranscriptNotesToo")}
+      description={
+        replacesPending
+          ? msg("meetings.detailPage.replacesTheTranscriptBeingMade")
+          : msg("meetings.detailPage.makesANewTranscriptNotesToo")
+      }
       submitLabel={msg("meetings.detailPage.transcribe")}
       pendingLabel={msg("meetings.detailPage.starting")}
       submitDisabled={!selected || !selected.available || speakersInvalid}
@@ -1537,8 +1544,8 @@ function MeetingDetailPageForRecording({
     (recording.audioDeletedAt !== null ||
       (recording.state !== "capturing" &&
         !recording.tracks.some((track) => track.playable || track.chunkCount > 0)));
-  const canRerun =
-    !readOnly && !imported && recording.state !== "capturing" && !audioGone && !rerunPending;
+  // A transcript still being made can be replaced, for example by a faster model.
+  const canRerun = !readOnly && !imported && recording.state !== "capturing" && !audioGone;
   // Pending before any transcript is done, it is the first one, not "again".
   const firstPending = rerunPending && shownVersionNumber === 0;
   const unnamedCount = speakerLabels.filter(
@@ -1760,9 +1767,7 @@ function MeetingDetailPageForRecording({
               {recording.state !== "capturing" && !imported ? (
                 <DropdownMenuItem disabled={!canRerun} onSelect={() => setRerunning(true)}>
                   <RefreshCwIcon aria-hidden="true" />
-                  {rerunPending && !firstPending
-                    ? msg("meetings.detailPage.transcribingAgain")
-                    : msg("meetings.detailPage.transcribeAgain")}
+                  {msg("meetings.detailPage.transcribeAgain")}
                 </DropdownMenuItem>
               ) : null}
               {owner ? (
@@ -1794,7 +1799,7 @@ function MeetingDetailPageForRecording({
           <DetailAsideItem label={msg("meetings.detailPage.speakers")}>
             <div className="grid w-full min-w-0 gap-1">
               <ul className="grid w-full min-w-0 gap-1">{speakerButtons("list")}</ul>
-              {canRerun ? (
+              {canRerun && !rerunPending ? (
                 <Button
                   type="button"
                   variant="link"
@@ -1844,7 +1849,7 @@ function MeetingDetailPageForRecording({
                   size="sm"
                   variant="outline"
                   onClick={() => setRerunning(true)}
-                  disabled={!canRerun}
+                  disabled={!canRerun || rerunPending}
                   className="w-fit rounded-[10px] pointer-coarse:h-11"
                 >
                   {rerunPending ? SPINNER : <RefreshCwIcon aria-hidden="true" />}
@@ -2144,6 +2149,7 @@ function MeetingDetailPageForRecording({
         recording={recording}
         models={models.models}
         defaultModel={models.defaultModel}
+        replacesPending={rerunPending}
         onClose={() => setRerunning(false)}
         onRun={async (options) => {
           await meeting.rerun(options);

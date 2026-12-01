@@ -347,6 +347,8 @@ export function transcriptErrorText(
       return msg("meetings.recordings.errorTimedOut");
     case "worker_stopped":
       return msg("meetings.recordings.errorWorkerStopped");
+    case "superseded":
+      return msg("meetings.recordings.errorSuperseded");
     default:
       return msg("meetings.recordings.errorUnknown");
   }
