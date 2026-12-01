@@ -2467,15 +2467,65 @@ describe("Live transcript", () => {
       await act(async () =>
         view.store.set({
           ...recorder,
-          upload: { ...recorder.upload!, retryingAfterError: "Failed to fetch" },
+          upload: {
+            ...recorder.upload!,
+            retryingAfterError: "Failed to fetch",
+            retryingWhileOnline: false,
+          },
         }),
       );
       text = view.container.textContent ?? "";
       expect(text).toContain("Offline");
       expect(text).not.toContain("Transcribing.");
+      // Storage refusing it while online is not called offline.
+      await act(async () =>
+        view.store.set({
+          ...recorder,
+          upload: {
+            ...recorder.upload!,
+            retryingAfterError: "Storage refused a chunk upload (HTTP 403).",
+            retryingWhileOnline: true,
+          },
+        }),
+      );
+      text = view.container.textContent ?? "";
+      expect(text).toContain(
+        "Can't upload right now. The audio is kept on this device and keeps retrying.",
+      );
+      expect(text).not.toContain("Offline");
     } finally {
       await view.unmount();
     }
+  });
+
+  test("the recorder says Offline only when offline, and Can't upload when refused while online", async () => {
+    const { uploadLine } = await import("./recorder-panel");
+    const { recorder } = await fakeRecorder("recording");
+    const retrying = (retryingAfterError: string, retryingWhileOnline?: boolean) => ({
+      ...recorder,
+      upload: {
+        ...recorder.upload!,
+        retryingAfterError,
+        ...(retryingWhileOnline === undefined ? {} : { retryingWhileOnline }),
+      },
+    });
+    // The browser says it's offline.
+    expect(uploadLine(recorder, false)).toStartWith("Offline. Recording continues");
+    // Online, with a retry error where nothing answered.
+    expect(uploadLine(retrying("Failed to fetch", false), true)).toStartWith("Offline.");
+    // Online, with a retry error the browser can't tell apart from offline,
+    // which the browser's online decides.
+    expect(uploadLine(retrying("Failed to fetch"), true)).toBe(
+      "Can't upload right now. Recording continues, and the audio is kept on this device and keeps retrying.",
+    );
+    // Online, with an HTTP error from storage, while recording and after Stop.
+    const refused = retrying("Storage refused a chunk upload (HTTP 403).", true);
+    expect(uploadLine(refused, true)).toStartWith("Can't upload right now. Recording continues");
+    expect(uploadLine({ ...refused, state: "stopped" }, true)).toBe(
+      "Can't upload right now. The audio is kept on this device and keeps retrying.",
+    );
+    // Offline still wins when the browser says so.
+    expect(uploadLine(refused, false)).toStartWith("Offline.");
   });
 
   test("the list says Transcribing for a meeting just stopped here", async () => {

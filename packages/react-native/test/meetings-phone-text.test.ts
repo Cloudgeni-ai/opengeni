@@ -53,9 +53,26 @@ describe("phone recorder wording", () => {
     expect(
       phoneUploadLine(
         msg,
-        recorder({ state: "recording", upload: upload({ retryingAfterError: true }) }),
+        recorder({
+          state: "recording",
+          upload: upload({
+            retryingAfterError: "Network request failed",
+            retryingWhileOnline: false,
+          }),
+        }),
       ),
     ).toStartWith("Offline. Recording continues");
+    // Storage refusing it while the phone is online is not called offline.
+    const refused = upload({
+      retryingAfterError: "Storage refused a chunk upload (HTTP 403).",
+      retryingWhileOnline: true,
+    });
+    expect(phoneUploadLine(msg, recorder({ state: "recording", upload: refused }))).toBe(
+      "Can't upload right now. Recording continues, and the audio is kept on this phone and keeps retrying.",
+    );
+    expect(phoneUploadLine(msg, recorder({ state: "idle", upload: refused }))).toBe(
+      "Can't upload right now. The audio is kept on this phone and keeps retrying.",
+    );
     expect(
       phoneUploadLine(msg, recorder({ state: "idle", upload: upload({ pendingChunks: 3 }) })),
     ).toBe("Saving the rest of the audio.");

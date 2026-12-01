@@ -45019,6 +45019,7 @@
       "TranscriptUnrecordedMark": "type",
       "transcriptUnrecordedMarks": "value",
       "unrecordedMarkText": "value",
+      "uploadWait": "value",
       "useLiveTranscript": "value",
       "UseLiveTranscriptOptions": "type",
       "UseLiveTranscriptResult": "type",

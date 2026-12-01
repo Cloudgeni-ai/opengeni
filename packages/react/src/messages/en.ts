@@ -3014,6 +3014,10 @@ export const englishMessages = {
     "Offline. Recording continues and uploads when you're back online.",
   "meetings.recorderPanel.notUploadingNoConnectionThe":
     "Offline. The audio uploads when you're back online.",
+  "meetings.recorderPanel.cantUploadRightNowRecording":
+    "Can't upload right now. Recording continues, and the audio is kept on this device and keeps retrying.",
+  "meetings.recorderPanel.cantUploadRightNowThe":
+    "Can't upload right now. The audio is kept on this device and keeps retrying.",
   "meetings.recorderPanel.pause": "Pause",
   "meetings.recorderPanel.paused": "Paused",
   "meetings.recorderPanel.pausedComputerAudio":
@@ -3828,6 +3832,10 @@ export const englishMessages = {
     "Offline. Recording continues and uploads when you're back online.",
   "native.meetings.phoneText.noConnectionTheAudioStays":
     "Offline. The audio uploads when you're back online.",
+  "native.meetings.phoneText.cantUploadRightNowRecording":
+    "Can't upload right now. Recording continues, and the audio is kept on this phone and keeps retrying.",
+  "native.meetings.phoneText.cantUploadRightNowThe":
+    "Can't upload right now. The audio is kept on this phone and keeps retrying.",
   "native.meetings.phoneText.pausedWhileAnotherAppUses":
     "Paused while a call or another app uses the microphone. It resumes by itself.",
   "native.meetings.phoneText.reconnecting": "Reconnecting…",
