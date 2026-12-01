@@ -111,6 +111,8 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
 
 /** Workspaces whose change can break the production web bundle Batch builds. */
 export const PR_WEB_BUNDLE_PACKAGES = ["opengeni-web", "@opengeni/browser-extension"];
+/** Files outside those packages whose change the production web bundle step checks. */
+export const PR_WEB_BUNDLE_FILES = ["scripts/web-bundle-budget.ts"];
 
 type LanePlan = Pick<ImpactPlan, "mode" | "changedFiles" | "e2eTests" | "browserAcceptanceLanes">;
 type BrowserLane = ImpactPlan["browserAcceptanceLanes"][number];
@@ -401,7 +403,8 @@ export function selectPrFastPlan<T extends Input>(
     plan.mode !== "docs" &&
     (plan.mode === "full" ||
       !Array.isArray(plan.affectedPackages) ||
-      plan.affectedPackages.some((name) => PR_WEB_BUNDLE_PACKAGES.includes(name)));
+      plan.affectedPackages.some((name) => PR_WEB_BUNDLE_PACKAGES.includes(name)) ||
+      plan.changedFiles.some((path) => PR_WEB_BUNDLE_FILES.includes(path)));
   return {
     ...plan,
     unitTests,

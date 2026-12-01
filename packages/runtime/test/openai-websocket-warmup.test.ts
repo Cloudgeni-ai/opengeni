@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { OpenAIResponsesModel, type ModelRequest } from "@openai/agents";
 import type { ResolvedModelProvider, Settings } from "@opengeni/config";
 import {
@@ -6,7 +9,13 @@ import {
   responsesTransport,
   withResponsesConversation,
 } from "@opengeni/network/responses-websocket";
-import { instrumentedModelFetch, warmOpenAIResponsesWebSocket } from "../src/model-provider-client";
+import {
+  instrumentedModelFetch,
+  openAIAgentsRequestHeaders,
+  warmOpenAIResponsesWebSocket,
+  type OpenAIResponsesWarmupSkip,
+} from "../src/model-provider-client";
+import { WORKER_RUNTIME_EXTERNALS } from "../../../scripts/assemble-server-runtime";
 import { withModelTransportStartedObserver } from "../src/model-preparation-diagnostics";
 import { ReplayableJsonOpenAI } from "../src/replayable-json-body";
 
@@ -135,4 +144,53 @@ test("a warm-up never sends a request over HTTP", async () => {
     } as Settings),
   );
   expect(httpCalls).toEqual([]);
+});
+
+test("the SDK request headers resolve without a runtime package lookup", () => {
+  expect(openAIAgentsRequestHeaders()?.["User-Agent"]).toMatch(/^Agents\/JavaScript \d+\.\d+\.\d+/);
+});
+
+test("the SDK request headers resolve inside the production worker bundle", async () => {
+  const outdir = await mkdtemp(join(tmpdir(), "warmup-bundle-"));
+  try {
+    // The worker's bundle options (scripts/build-runtime-processes.ts): only
+    // its runtime externals stay outside, and nothing else is resolvable from
+    // node_modules at run time.
+    const built = await Bun.build({
+      entrypoints: [join(import.meta.dir, "fixtures/openai-agents-request-headers-entry.ts")],
+      outdir,
+      target: "bun",
+      format: "esm",
+      splitting: true,
+      external: WORKER_RUNTIME_EXTERNALS,
+    });
+    expect(built.success).toBe(true);
+    const entry = built.outputs.find((output) => output.kind === "entry-point")!.path;
+    const run = Bun.spawnSync(["bun", entry], { cwd: outdir, env: { ...process.env } });
+    const headers = JSON.parse(run.stdout.toString().trim()) as Record<string, string> | null;
+    expect(headers?.["User-Agent"]).toBe(openAIAgentsRequestHeaders()!["User-Agent"]);
+  } finally {
+    await rm(outdir, { recursive: true, force: true });
+  }
+}, 120_000);
+
+test("a skipped warm-up says why", async () => {
+  const skipped: OpenAIResponsesWarmupSkip[] = [];
+  const client = new ReplayableJsonOpenAI({ apiKey: "k", maxRetries: 0 });
+  const route = (api: string, kind = "builtin") => ({
+    provider: { id: "p", kind, api } as ResolvedModelProvider,
+    client,
+    upstreamModelId: "m",
+  });
+  const enabled = { openaiResponsesWebSocketEnabled: true } as Settings;
+  await warmOpenAIResponsesWebSocket(
+    route("responses"),
+    { openaiResponsesWebSocketEnabled: false } as Settings,
+    (reason) => skipped.push(reason),
+  );
+  await warmOpenAIResponsesWebSocket(route("chat"), enabled, (reason) => skipped.push(reason));
+  await warmOpenAIResponsesWebSocket(route("responses", "codex-subscription"), enabled, (reason) =>
+    skipped.push(reason),
+  );
+  expect(skipped).toEqual(["websocket_disabled", "not_responses_api", "subscription_provider"]);
 });

@@ -4,7 +4,9 @@
  * fails when a page loads code it never imports; this gate fails when a page's
  * own code grows. CI runs it right after the production web build.
  *
- * Each limit is the measured size plus 1%, rounded up to a whole KiB. When a
+ * Each limit is the measured size plus 1% or 8 KiB, whichever is larger,
+ * rounded up to a whole KiB, and a page may load 3 more files. The headroom
+ * lets PRs queued together each add a little without failing the batch. When a
  * change grows a page on purpose, rebuild (`bun run --cwd apps/web build`),
  * run `bun run check:web-bundle-budget`, and replace that page's measurement
  * with the new one in the same PR, saying why in the PR.
@@ -14,12 +16,15 @@ import path from "node:path";
 
 export const KIB = 1024;
 
-/** Measured size plus 1%, rounded up to a whole KiB. */
+/** A page may load this many files more than measured. */
+export const FILE_HEADROOM = 3;
+
+/** Measured size plus 1% or 8 KiB, whichever is larger, rounded up to a whole KiB. */
 export function budgetFor(measured: number): number {
   if (!Number.isSafeInteger(measured) || measured < 0) {
     throw new TypeError("a measured size must be a non-negative integer");
   }
-  return Math.ceil((measured * 1.01) / KIB) * KIB;
+  return Math.ceil((measured + Math.max(measured * 0.01, 8 * KIB)) / KIB) * KIB;
 }
 
 export type ManifestEntry = {
@@ -69,6 +74,11 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
     measured: { raw: 2_777_370, gzip: 771_685, files: 81 },
+  },
+  {
+    name: "Console API keys opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
+    measured: { raw: 2_776_901, gzip: 771_481, files: 80 },
   },
 ];
 
@@ -124,7 +134,7 @@ export function checkBudgets(input: {
   const failures: string[] = [];
   const over = (label: string, actual: number, measured: number, limit: number) => {
     if (actual > limit) {
-      failures.push(`${label}: ${actual} exceeds ${limit} (measured ${measured} plus 1%)`);
+      failures.push(`${label}: ${actual} exceeds ${limit} (measured ${measured} plus headroom)`);
     }
   };
   for (const page of PAGE_GRAPHS) {
@@ -132,9 +142,9 @@ export function checkBudgets(input: {
     if (!actual) throw new Error(`no measurement for ${page.name}`);
     over(`${page.name} raw bytes`, actual.raw, page.measured.raw, budgetFor(page.measured.raw));
     over(`${page.name} gzip bytes`, actual.gzip, page.measured.gzip, budgetFor(page.measured.gzip));
-    if (actual.files > page.measured.files + 2) {
+    if (actual.files > page.measured.files + FILE_HEADROOM) {
       failures.push(
-        `${page.name} files: ${actual.files} exceeds ${page.measured.files + 2} (measured ${page.measured.files} plus 2)`,
+        `${page.name} files: ${actual.files} exceeds ${page.measured.files + FILE_HEADROOM} (measured ${page.measured.files} plus ${FILE_HEADROOM})`,
       );
     }
   }

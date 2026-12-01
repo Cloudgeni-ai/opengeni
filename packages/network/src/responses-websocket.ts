@@ -723,9 +723,11 @@ export function responsesTransport(
     options.createSocket === undefined ? nodeWebSocketFactory() : options.createSocket;
   if (!createSocket) {
     return Object.assign(
-      (input: string | URL | Request, init?: RequestInit) => {
+      async (input: string | URL | Request, init?: RequestInit) => {
+        // No socket to open: a warm-up has nothing to do and sends nothing.
+        if (isResponsesWarmup()) return responsesWarmupResponse();
         dispatchObservation.getStore()?.({ kind: "http", reason: "unavailable" });
-        return http(input, init);
+        return await http(input, init);
       },
       {
         warm: () => undefined,

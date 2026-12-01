@@ -177,6 +177,13 @@ test("the production web bundle runs when the web app or its build inputs are af
   expect(web({ mode: "full", affectedPackages: [] })).toBe(true);
   expect(web({})).toBe(true);
   expect(web({ mode: "docs", affectedPackages: ["opengeni-web"] })).toBe(false);
+  // The budget script itself is a web bundle input.
+  expect(
+    selectPrFastPlan(
+      { ...plan, affectedPackages: [], changedFiles: ["scripts/web-bundle-budget.ts"] },
+      dirs,
+    ).prWebBundle,
+  ).toBe(true);
   // The real graph: packages/react and packages/sdk reach the web app.
   for (const path of ["packages/react/src/index.ts", "packages/sdk/src/index.ts"]) {
     expect(selectPrFastPlan(createImpactPlan([path]), dirs).prWebBundle).toBe(true);

@@ -1169,6 +1169,16 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   upstreamModelId: resolvedModel.configured.upstreamModelId,
                 },
                 runSettings,
+                (reason, error) =>
+                  observability[reason === "failed" ? "warn" : "info"](
+                    "model socket warm-up skipped",
+                    {
+                      sessionId: input.sessionId,
+                      provider: resolvedModel.provider.id,
+                      reason,
+                      ...(error instanceof Error ? { error: error.message } : {}),
+                    },
+                  ),
               ),
             );
           }

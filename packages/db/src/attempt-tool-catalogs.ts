@@ -103,12 +103,7 @@ export async function persistAttemptToolCatalog(
         // repeated work on the turn's startup path. A conflicting replay must
         // still load the original row (including its original createdAt), and
         // hydrate and verify all of its stored content.
-        if (inserted) {
-          if (inserted.digest !== catalog.digest || inserted.generation !== catalog.generation) {
-            throw new AttemptToolCatalogConflictError();
-          }
-          return catalog;
-        }
+        if (inserted) return catalog;
         const stored = await attemptToolCatalogByAttemptTx(
           tx,
           catalog.workspaceId,

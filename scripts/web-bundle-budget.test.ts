@@ -43,9 +43,9 @@ const files = {
 };
 
 describe("web bundle budget", () => {
-  test("a budget is the measurement plus 1%, in whole KiB", () => {
-    expect(budgetFor(100 * KIB)).toBe(101 * KIB);
-    expect(budgetFor(100 * KIB + 1)).toBe(102 * KIB);
+  test("a budget is the measurement plus max(1%, 8 KiB), in whole KiB", () => {
+    expect(budgetFor(100 * KIB)).toBe(108 * KIB);
+    expect(budgetFor(100 * KIB + 1)).toBe(109 * KIB);
     expect(budgetFor(2_270_275)).toBe(2240 * KIB);
     expect(() => budgetFor(-1)).toThrow();
   });
@@ -85,11 +85,19 @@ describe("web bundle budget", () => {
     expect(failures.filter((line) => line.includes("raw bytes"))).toHaveLength(PAGE_GRAPHS.length);
   });
 
-  test("every page the eager-graph check gates also has a byte budget", async () => {
+  test("every page the eager-graph check gates has a byte budget with the same routes", async () => {
     const config = await Bun.file(new URL("../apps/web/vite.config.ts", import.meta.url)).text();
-    for (const page of PAGE_GRAPHS.filter((graph) => graph.routes.length > 0)) {
-      for (const route of page.routes) expect(config).toContain(`"${route}"`);
+    const directRoutes = config.slice(config.indexOf("directRoutes"));
+    const gated = [...directRoutes.matchAll(/name: "([^"]+)",\s*routes: \[([^\]]*)\]/g)].map(
+      (match) => ({
+        name: match[1]!,
+        routes: [...match[2]!.matchAll(/"([^"]+)"/g)].map((route) => route[1]!),
+      }),
+    );
+    expect(gated.length).toBeGreaterThanOrEqual(5);
+    for (const page of gated) {
+      const budget = PAGE_GRAPHS.find((graph) => graph.name === page.name);
+      expect(budget?.routes).toEqual(page.routes);
     }
-    expect(config).toContain('name: "Console opened directly"');
   });
 });

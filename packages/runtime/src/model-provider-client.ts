@@ -16,7 +16,7 @@ import {
 } from "@opengeni/config";
 import OpenAI from "openai";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { OPENAI_AGENTS_REQUEST_HEADERS } from "@openai/agents";
 import {
   CODEX_RESPONSE_SDK_OUTER_TIMEOUT_MS,
   CODEX_PROVIDER_BASE_URL,
@@ -305,23 +305,24 @@ export async function warmCodexResponsesWebSocket(baseUrl?: string): Promise<voi
   );
 }
 
-// The model SDK's request User-Agent (`Agents/JavaScript <version>`): part of
-// the socket handshake identity, so a warmed connection must carry the same.
-let agentsUserAgent: string | null | undefined;
-function agentsSdkUserAgent(): string | null {
-  if (agentsUserAgent !== undefined) return agentsUserAgent;
-  try {
-    const resolve = createRequire(import.meta.resolve("@openai/agents"));
-    const metadata = createRequire(resolve.resolve("@openai/agents-openai"))("./metadata.js") as {
-      METADATA?: { version?: unknown };
-    };
-    const version = metadata.METADATA?.version;
-    agentsUserAgent = typeof version === "string" ? `Agents/JavaScript ${version}` : null;
-  } catch {
-    agentsUserAgent = null;
-  }
-  return agentsUserAgent;
+/**
+ * The headers the model SDK adds to every Responses request (its
+ * `Agents/JavaScript <version>` User-Agent). They are part of the socket
+ * handshake identity, so a warmed connection must carry the same. Exported by
+ * our agents-openai patch and bundled statically: never a runtime lookup.
+ */
+export function openAIAgentsRequestHeaders(): Record<string, string> | null {
+  const headers = OPENAI_AGENTS_REQUEST_HEADERS as Record<string, unknown> | undefined;
+  if (!headers || typeof headers["User-Agent"] !== "string") return null;
+  return headers as Record<string, string>;
 }
+
+export type OpenAIResponsesWarmupSkip =
+  | "websocket_disabled"
+  | "not_responses_api"
+  | "subscription_provider"
+  | "sdk_headers_unavailable"
+  | "failed";
 
 /**
  * Opens the current conversation's OpenAI or Azure OpenAI Responses WebSocket
@@ -330,16 +331,28 @@ function agentsSdkUserAgent(): string | null {
  * the credential) exactly as for a model request, and the request stops at the
  * transport: nothing is sent to the provider. Call inside the turn's
  * conversation. Never throws; a route without a WebSocket does nothing.
+ * `onSkipped` names why no warm-up was attempted, or that it failed.
  */
 export async function warmOpenAIResponsesWebSocket(
   route: { provider: ResolvedModelProvider; client: OpenAI; upstreamModelId: string },
   settings: Settings,
+  onSkipped?: (reason: OpenAIResponsesWarmupSkip, error?: unknown) => void,
 ): Promise<void> {
   const { provider, client, upstreamModelId: model } = route;
-  if (!settings.openaiResponsesWebSocketEnabled || provider.api !== "responses") return;
-  if (provider.kind === "codex-subscription" || provider.kind === "xai-subscription") return;
-  const userAgent = agentsSdkUserAgent();
-  if (!userAgent) return;
+  const skip = (reason: OpenAIResponsesWarmupSkip, error?: unknown) => {
+    try {
+      onSkipped?.(reason, error);
+    } catch {
+      // Diagnostics never affect the turn.
+    }
+  };
+  if (!settings.openaiResponsesWebSocketEnabled) return skip("websocket_disabled");
+  if (provider.api !== "responses") return skip("not_responses_api");
+  if (provider.kind === "codex-subscription" || provider.kind === "xai-subscription") {
+    return skip("subscription_provider");
+  }
+  const headers = openAIAgentsRequestHeaders();
+  if (!headers) return skip("sdk_headers_unavailable");
   try {
     await withResponsesWarmup(() =>
       client
@@ -347,12 +360,13 @@ export async function warmOpenAIResponsesWebSocket(
           body: { model, input: [], stream: true },
           stream: true,
           maxRetries: 0,
-          headers: { "User-Agent": userAgent },
+          headers,
         })
         .asResponse(),
     );
-  } catch {
+  } catch (error) {
     // Only an optimization: the first request opens its own connection.
+    skip("failed", error);
   }
 }
 
