@@ -932,7 +932,7 @@ export function createCodexRealtimeController(
       if (error.code !== "track_ended" && !connectedInMode) {
         // No conversation exists yet: end the call and say how to fix the
         // microphone instead of holding an empty "reconnecting" call open.
-        await endAfterFailure(microphoneFailureMessage(error), null);
+        await endAfterFailure(microphoneFailureMessage(error), null, error.code);
         return;
       }
       if (error.code === "track_ended" && state.mode?.state === "active") {
@@ -1489,6 +1489,7 @@ export function createCodexRealtimeController(
   const endAfterFailure = async (
     message: string,
     refusal: CodexRealtimeRefusal | null,
+    microphoneFailure?: CodexRealtimeMicrophoneErrorCode,
   ): Promise<void> => {
     try {
       await controller.stop();
@@ -1507,6 +1508,9 @@ export function createCodexRealtimeController(
       diagnostic: diagnostic("terminal_stop", message, false),
       error: message,
       refusal,
+      // Stopping released the microphone; keep why it failed, so a host can
+      // word the failure from its code rather than show `error`.
+      ...(microphoneFailure ? { microphone: microphoneFailure } : {}),
     });
   };
 
@@ -1590,11 +1594,16 @@ export function createCodexRealtimeController(
         releaseMicrophone();
         incoming = null;
         clearOwner();
+        const microphoneFailure = error instanceof CodexRealtimeMicrophoneError ? error : null;
         publish({
           status: "error",
           realtimeId: null,
           mode: null,
-          error: refusal?.message ?? safeError(error),
+          error:
+            refusal?.message ??
+            (microphoneFailure ? microphoneFailureMessage(microphoneFailure) : safeError(error)),
+          // The failed capture's code, which a host words in its own language.
+          ...(microphoneFailure ? { microphone: microphoneFailure.code } : {}),
           ...(refusal
             ? { refusal, diagnostic: diagnostic("terminal_stop", refusal.message, false) }
             : {}),

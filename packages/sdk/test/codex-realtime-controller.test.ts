@@ -2528,50 +2528,57 @@ describe("Codex realtime browser controller", () => {
     await controller.stop();
   });
 
-  test("ends a call when microphone permission is denied before it connects", async () => {
-    let current = mode();
-    const ends: string[] = [];
-    const controller = createCodexRealtimeController({
-      workspaceId: WORKSPACE_ID,
-      sessionId: SESSION_ID,
-      storage: storageFixture(),
-      randomUUID: uuidSource(),
-      ...timerFixture(),
-      getUserMedia: async () => {
-        throw new DOMException("Permission denied", "NotAllowedError");
-      },
-      client: {
-        beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
-          current = mode({
-            operationId: request.operationId,
-            browserInstanceId: request.browserInstanceId,
-          });
-          return { mode: current, replay: false };
+  for (const [shape, denial] of [
+    ["a browser", () => new DOMException("Permission denied", "NotAllowedError")],
+    // React Native WebRTC rejects with a plain MediaStreamError object, not an Error.
+    ["a React Native", () => ({ name: "SecurityError", message: "Permission denied." })],
+  ] as const)
+    test(`ends a call when ${shape} microphone permission is denied before it connects`, async () => {
+      let current = mode();
+      const ends: string[] = [];
+      const controller = createCodexRealtimeController({
+        workspaceId: WORKSPACE_ID,
+        sessionId: SESSION_ID,
+        storage: storageFixture(),
+        randomUUID: uuidSource(),
+        ...timerFixture(),
+        getUserMedia: async () => {
+          throw denial();
         },
-        negotiateCodexRealtimeWebrtc: async () => {
-          throw new Error("provider negotiation must not start without a microphone");
+        client: {
+          beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+            current = mode({
+              operationId: request.operationId,
+              browserInstanceId: request.browserInstanceId,
+            });
+            return { mode: current, replay: false };
+          },
+          negotiateCodexRealtimeWebrtc: async () => {
+            throw new Error("provider negotiation must not start without a microphone");
+          },
+          activateCodexRealtimeConnection: async () => {
+            throw new Error("activation must not start without a microphone");
+          },
+          heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+          syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+          endSessionRealtime: async (_workspaceId, _sessionId, _realtimeId, request) => {
+            ends.push(request.reason);
+            current = mode({ ...current, state: "ended", version: current.version + 1 });
+            return { mode: current, replay: false };
+          },
         },
-        activateCodexRealtimeConnection: async () => {
-          throw new Error("activation must not start without a microphone");
-        },
-        heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
-        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
-        endSessionRealtime: async (_workspaceId, _sessionId, _realtimeId, request) => {
-          ends.push(request.reason);
-          current = mode({ ...current, state: "ended", version: current.version + 1 });
-          return { mode: current, replay: false };
-        },
-      },
-    });
+      });
 
-    await expect(controller.start()).rejects.toThrow();
-    expect(ends).toEqual(["user_stop"]);
-    expect(controller.snapshot()).toMatchObject({
-      status: "error",
-      mode: null,
-      error: "Microphone access is blocked. Allow it in site settings, then try again.",
+      await expect(controller.start()).rejects.toThrow();
+      expect(ends).toEqual(["user_stop"]);
+      expect(controller.snapshot()).toMatchObject({
+        status: "error",
+        mode: null,
+        // The code survives the stop that released the microphone.
+        microphone: "permission_denied",
+        error: "Microphone access is blocked. Allow it in site settings, then try again.",
+      });
     });
-  });
 
   test("acquires the microphone while begin is in flight and releases it when begin is refused", async () => {
     const stopped: string[] = [];

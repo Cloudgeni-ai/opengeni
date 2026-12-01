@@ -3,6 +3,7 @@ import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 import { sessionRealtimeTransportKind } from "@opengeni/sdk/realtime";
 import type { SessionRealtimeModel } from "@opengeni/sdk";
 import { useOpenGeniText } from "@opengeni/react/messages";
+import { realtimeErrorText } from "@opengeni/react/session-realtime";
 
 /** System events from the platform call service (CallKit on iOS). */
 export type NativeCallEvent =
@@ -351,15 +352,19 @@ export function useNativeRealtimeCall(options: {
   }, [call, status, callId]);
 
   // Voice ending or failing ends the call; a reconnect keeps it.
+  const { error: snapshotError, microphone: snapshotMicrophone } = realtime.snapshot;
   useEffect(() => {
     if (!callIdRef.current) return;
     if (status === "error" || status === "lost_owner") {
-      setError(realtime.snapshot.error ?? t("native.realtime.nativeCall.voiceDisconnected"));
+      setError(
+        realtimeErrorText(t, { error: snapshotError, microphone: snapshotMicrophone }, "app") ??
+          t("native.realtime.nativeCall.voiceDisconnected"),
+      );
       void finish("failed");
     } else if (status === "idle" && connectedRef.current === callIdRef.current) {
       void finish("ended");
     }
-  }, [finish, realtime.snapshot.error, status, t]);
+  }, [finish, snapshotError, snapshotMicrophone, status, t]);
 
   const start = useCallback(async () => {
     if (callIdRef.current) return;

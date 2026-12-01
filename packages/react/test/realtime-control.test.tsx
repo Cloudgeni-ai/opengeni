@@ -1748,6 +1748,42 @@ describe("ordinary session Codex realtime control", () => {
     expect(reason()).toBeNull();
   });
 
+  test("a microphone start failure reads in the host's words, not the SDK's", async () => {
+    const render = async (messages?: Record<string, string>) =>
+      await act(async () => {
+        root.render(
+          <OpenGeniMessagesProvider messages={messages}>
+            <RealtimeVoiceControl
+              snapshot={{
+                ...idle,
+                status: "error",
+                microphone: "acquisition_failed",
+                error: "Microphone capture could not be started",
+              }}
+              canStart={true}
+              modelAvailable={true}
+              audioRef={createRef<HTMLAudioElement>()}
+              onStart={async () => undefined}
+              onStop={async () => undefined}
+              onRetry={async () => undefined}
+              onRetryAudibleOutput={async () => undefined}
+              onSetInputMuted={() => undefined}
+              onSetOutputMuted={() => undefined}
+            />
+          </OpenGeniMessagesProvider>,
+        );
+      });
+    const reason = () =>
+      container.querySelector('[data-testid="realtime-failure-reason"]')?.textContent ?? "";
+    await render();
+    expect(reason()).toBe("The microphone could not start. Try again.");
+    expect(container.textContent).not.toContain("Microphone capture could not be started");
+    await render({
+      "realtime.microphoneFailure.acquisitionFailed": "Mikrofonen kunne ikke starte.",
+    });
+    expect(reason()).toBe("Mikrofonen kunne ikke starte.");
+  });
+
   test("starting dictation in the same composer retires a stale start failure", async () => {
     await act(async () => {
       root.render(

@@ -203,6 +203,23 @@ describe("native realtime call", () => {
     expect(hook.result.current.error).toBe("Voice failed");
   });
 
+  test("a microphone that can't start reads in the app's words, not the SDK's", async () => {
+    const { voice, system, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    await hook.rerender({
+      ...voice.realtime,
+      snapshot: {
+        ...snapshot("error"),
+        microphone: "permission_denied",
+        error: "Microphone access is blocked. Allow it in site settings, then try again.",
+      },
+    });
+    expect(system.log).toContain("call.end:failed");
+    expect(hook.result.current.error).toBe(
+      "Microphone access is off for this app. Allow it in Settings, then try again.",
+    );
+  });
+
   test("ending in the app stops voice and hangs up normally", async () => {
     const { voice, system, hook, status } = await setup();
     await act(async () => await hook.result.current.start());

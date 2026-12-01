@@ -1,6 +1,9 @@
 import { useSession, useSessionEvents, useTurnQueue } from "@opengeni/react/session";
 import type { ChatClient } from "@opengeni/sdk";
-import { useRealtimeModelSelection } from "@opengeni/react/session-realtime";
+import {
+  realtimeStartFailureText,
+  useRealtimeModelSelection,
+} from "@opengeni/react/session-realtime";
 import { OpenGeniApiError, type EffectiveSessionControl, type OpenGeniClient } from "@opengeni/sdk";
 import {
   createContext,
@@ -463,6 +466,7 @@ function ActiveAgentCall(
   },
 ) {
   const { client, codexConnected, messages, onError, onFinished } = props;
+  const t = useOpenGeniText();
   const { workspaceId, sessionId } = props.target;
   // Always live, also in the background: a call keeps running with the phone locked.
   const feed = useSessionEvents(sessionId, { client, workspaceId, enabled: true });
@@ -552,10 +556,11 @@ function ActiveAgentCall(
     startedRef.current = true;
     onCallStartingRef.current?.();
     void start().catch((error: unknown) => {
-      onError(messages.couldNotStart, error instanceof Error ? error.message : undefined);
+      // A microphone failure reads in the host's words; others keep their own text.
+      onError(messages.couldNotStart, realtimeStartFailureText(t, error, "app"));
       onFinished();
     });
-  }, [messages.couldNotStart, onError, onFinished, ready, start]);
+  }, [messages.couldNotStart, onError, onFinished, ready, start, t]);
   // A call that ran and ended (here, on the lock screen or by the agent) closes.
   const observedStartedCall = useRef(false);
   useEffect(() => {
