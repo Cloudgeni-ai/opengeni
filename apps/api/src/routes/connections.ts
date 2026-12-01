@@ -316,8 +316,10 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     ) {
       const config = DirectModelProviderMetadata.safeParse(payload.metadata?.directModelProvider);
       const domain = config.success ? new URL(directModelBaseUrl(config.data)).hostname : null;
-      // The no-key marker is reserved: a person can't enter it as a key.
+      // The no-key marker is reserved: a person can't enter it as an endpoint's key.
       if (
+        config.success &&
+        config.data.provider === "openai_compatible" &&
         typeof payload.credential.apiKey === "string" &&
         payload.credential.apiKey.trim() === COMPATIBLE_MODEL_NO_API_KEY
       )

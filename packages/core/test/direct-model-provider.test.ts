@@ -267,6 +267,9 @@ test("hosted deployments accept only public HTTPS base URLs; self-host also acce
     "https://llm.cluster.internal/v1",
     "https://ollama/v1",
     "https://app.localhost/v1",
+    // Deliberately stricter than before: a trailing dot doesn't hide a private name.
+    "https://localhost./v1",
+    "https://a.local./v1",
   ]) {
     expect(compatibleModelBaseUrlRefusal(url, cloud)).toBe(COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL);
     expect(compatibleModelBaseUrlRefusal(url, selfHost)).toBeNull();
