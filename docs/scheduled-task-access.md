@@ -473,10 +473,26 @@ clock schedule reserves the organization's next free slot in
 `scheduled_task_start_pacing` (one row per organization, FORCE RLS, holding
 only the next slot time) and waits for it. The first start after a quiet spell
 goes at once, so a single schedule is never delayed. No start waits more than
-60 seconds: once the queue reaches that bound, further starts share the last
-slot. Later occurrences of each schedule keep their own times. Event triggers,
+60 seconds: once the queue reaches that bound (the 31st start at the defaults),
+further starts share the last slot and start together. An interval schedule
+never waits half its own period or more, so a paced start cannot run into the
+schedule's next occurrence and be skipped or buffered by the overlap policy.
+Later occurrences of each schedule keep their own times. Event triggers,
 manual runs and retries are not paced. Reserving is best effort: if it fails, the run
-starts at once.
+starts at once. A paced start is logged as `scheduled task start paced`.
+
+Pacing is per organization. Schedules of different organizations that are due
+at the same instant are not paced against each other and still start together.
+
+The maximum delay can be lowered but never raised above 120 seconds
+(`SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS`): the configuration rejects larger
+values and the workflow clamps any wait to the same limit.
+
+Rolling back to a release without pacing is not replay-safe for starts that are
+still waiting for their slot (at most the maximum delay, 60 seconds by
+default): those workflow runs fail replay on the older worker. Roll back
+outside a busy minute, or set `OPENGENI_SCHEDULED_TASK_START_SPACING_MS=0` and
+wait out the delay first.
 
 Why: 30 or more runs starting in the same second each open fresh database
 connections and plan their first statements against cold caches, which made

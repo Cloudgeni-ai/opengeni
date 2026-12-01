@@ -1383,4 +1383,71 @@ describe("one installation of the deployment's App", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  test("listing every installation shares one cap on requests in flight", async () => {
+    const originalFetch = globalThis.fetch;
+    const ids = Array.from({ length: 20 }, (_, index) => 100 + index);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await Bun.sleep(10);
+        if (url.pathname === "/app/installations") {
+          return Response.json(
+            ids.map((id) => ({
+              id,
+              account: { id: 700 + id, login: `org${id}`, type: "Organization" },
+              suspended_at: null,
+            })),
+          );
+        }
+        const token = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(url.pathname);
+        if (token) {
+          return Response.json(
+            { token: `token-${token[1]}`, expires_at: "2099-01-01T00:00:00Z" },
+            { status: 201 },
+          );
+        }
+        if (url.pathname === "/installation/repositories") {
+          const auth = new Headers(init?.headers).get("authorization") ?? "";
+          const id = Number(/token-(\d+)/.exec(auth)?.[1]);
+          const page = Number(url.searchParams.get("page"));
+          const start = (page - 1) * 100;
+          const count = Math.max(0, Math.min(100, 250 - start));
+          return Response.json({
+            total_count: 250,
+            repositories: Array.from({ length: count }, (_, index) => ({
+              id: id * 10_000 + start + index,
+              full_name: `org${id}/repo-${String(start + index).padStart(4, "0")}`,
+              name: `repo-${start + index}`,
+              default_branch: "main",
+            })),
+          });
+        }
+        return Response.json({ message: `unexpected request ${url}` }, { status: 500 });
+      } finally {
+        inFlight -= 1;
+      }
+    }) as typeof fetch;
+    try {
+      const repositories = await listGitHubAppRepositories(authoritySettings());
+      expect(repositories).toHaveLength(20 * 250);
+      expect(repositories.map((repository) => repository.fullName)).toEqual(
+        ids.flatMap((id) =>
+          Array.from(
+            { length: 250 },
+            (_, index) => `org${id}/repo-${String(index).padStart(4, "0")}`,
+          ),
+        ),
+      );
+      // 20 installations with 3 pages each, yet never more than 8 requests at once.
+      expect(maxInFlight).toBeLessThanOrEqual(8);
+      expect(maxInFlight).toBeGreaterThanOrEqual(3);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

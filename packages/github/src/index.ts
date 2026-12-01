@@ -800,6 +800,10 @@ export async function listGitHubAppRepositoriesWithSigningSettings(
     return [];
   }
   const jwt = await createGitHubAppJwt(settings);
+  // One cap on GitHub requests in flight for the whole listing, shared by
+  // every installation (the no-IDs path lists all of the App's installations).
+  // Only leaf requests take a slot, so tasks waiting on each other never hold one.
+  const limit = createRequestLimiter(GITHUB_LISTING_REQUEST_CONCURRENCY);
   // Named installations are read one by one rather than paging through every
   // installation of the App.
   const installations = allowedInstallations
@@ -807,7 +811,7 @@ export async function listGitHubAppRepositoriesWithSigningSettings(
         await Promise.all(
           [...allowedInstallations].map(async (installationId) =>
             Number.isSafeInteger(installationId) && installationId > 0
-              ? await getInstallation(jwt, installationId)
+              ? await limit(() => getInstallation(jwt, installationId))
               : null,
           ),
         )
@@ -831,8 +835,8 @@ export async function listGitHubAppRepositoriesWithSigningSettings(
         typeof installation.account === "object" && installation.account
           ? (installation.account as Record<string, unknown>)
           : {};
-      const token = await createInstallationToken(jwt, { installationId });
-      return await listInstallationRepositories(token.token, installationId, account);
+      const token = await limit(() => createInstallationToken(jwt, { installationId }));
+      return await listInstallationRepositories(token.token, installationId, account, limit);
     }),
   );
   const repositories = lists.flat();
@@ -1673,12 +1677,15 @@ async function listInstallationRepositories(
   token: string,
   installationId: number,
   account: Record<string, unknown>,
+  limit: RequestLimiter = (request) => request(),
 ): Promise<GitHubRepository[]> {
   const readPage = async (page: number) => {
-    const payload = await githubGet("/installation/repositories", token, {
-      per_page: String(INSTALLATION_REPOSITORY_PAGE_SIZE),
-      page: String(page),
-    });
+    const payload = await limit(() =>
+      githubGet("/installation/repositories", token, {
+        per_page: String(INSTALLATION_REPOSITORY_PAGE_SIZE),
+        page: String(page),
+      }),
+    );
     if (
       !payload ||
       typeof payload !== "object" ||
@@ -1736,6 +1743,29 @@ async function listInstallationRepositories(
 
 const INSTALLATION_REPOSITORY_PAGE_SIZE = 100;
 const INSTALLATION_REPOSITORY_PAGE_CONCURRENCY = 8;
+const GITHUB_LISTING_REQUEST_CONCURRENCY = 8;
+
+type RequestLimiter = <T>(request: () => Promise<T>) => Promise<T>;
+
+/** At most `max` requests run at once; the rest start in arrival order. */
+function createRequestLimiter(max: number): RequestLimiter {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(request: () => Promise<T>): Promise<T> => {
+    if (active >= max) {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    } else {
+      active += 1;
+    }
+    try {
+      return await request();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active -= 1;
+    }
+  };
+}
 
 function installationSummaryFromPayload(
   payload: Record<string, unknown>,

@@ -688,7 +688,9 @@ export * from "./scheduled-task-access";
 export { buildSlackApiRateLimiter } from "./slack-api-rate-limits";
 export { admitMcpConnectionRateLimit } from "./mcp-connection-rate-limits";
 export {
+  readScheduledTaskScheduleSpec,
   reserveScheduledTaskStartSlot,
+  scheduledTaskStartDelayCapMs,
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
 export * from "./scheduled-human-wait";

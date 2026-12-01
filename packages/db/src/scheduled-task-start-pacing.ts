@@ -1,5 +1,6 @@
-import { sql } from "drizzle-orm";
-import { rawRows, withAccountRls, type Database } from "./database";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { rawRows, withAccountRls, withWorkspaceRls, type Database } from "./database";
+import { scheduledTasks } from "./schema";
 
 export type ScheduledTaskStartPacing = {
   /** Time between two scheduled starts of one account. 0 turns pacing off. */
@@ -52,5 +53,42 @@ export async function reserveScheduledTaskStartSlot(
         )::bigint as delay_ms`,
     );
     return Number(rows[0]?.delay_ms ?? 0);
+  });
+}
+
+/**
+ * The longest a start of this schedule may be held back: under half its own
+ * period for interval schedules, so a paced fire always finishes before the
+ * next one and an overlap policy that skips or buffers overlapping fires never
+ * drops an occurrence. Other schedules run at most daily and are not capped
+ * here.
+ */
+export function scheduledTaskStartDelayCapMs(schedule: unknown): number {
+  if (!schedule || typeof schedule !== "object") return Number.POSITIVE_INFINITY;
+  const spec = schedule as { type?: unknown; everySeconds?: unknown };
+  if (spec.type !== "interval") return Number.POSITIVE_INFINITY;
+  const everySeconds = Number(spec.everySeconds);
+  if (!Number.isFinite(everySeconds) || everySeconds <= 0) return 0;
+  return Math.max(0, Math.floor((everySeconds * 1_000) / 2) - 1);
+}
+
+/** Only the schedule spec of a live task (no configuration payload). */
+export async function readScheduledTaskScheduleSpec(
+  db: Database,
+  input: { workspaceId: string; taskId: string },
+): Promise<unknown | null> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scoped) => {
+    const [row] = await scoped
+      .select({ schedule: scheduledTasks.schedule })
+      .from(scheduledTasks)
+      .where(
+        and(
+          eq(scheduledTasks.workspaceId, input.workspaceId),
+          eq(scheduledTasks.id, input.taskId),
+          isNull(scheduledTasks.deletedAt),
+        ),
+      )
+      .limit(1);
+    return row?.schedule ?? null;
   });
 }

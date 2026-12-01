@@ -3,7 +3,9 @@ import {
   getScheduledTaskClaudeProviderAccountAuthoritySnapshot,
   readScheduledTaskBillingOrigin,
   canonicalSecretPermissions,
+  readScheduledTaskScheduleSpec,
   reserveScheduledTaskStartSlot,
+  scheduledTaskStartDelayCapMs,
 } from "@opengeni/db";
 import { retryScheduledTaskAdmission } from "./scheduled-task-admission";
 import { commentOnRefusedPullRequests } from "../scheduled-refusal-pr-comments";
@@ -2561,11 +2563,22 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
     }): Promise<{ delayMs: number }> => {
       try {
         const { db, settings } = await services();
-        const delayMs = await reserveScheduledTaskStartSlot(db, {
+        let delayMs = await reserveScheduledTaskStartSlot(db, {
           accountId: input.accountId,
           spacingMs: settings.scheduledTaskStartSpacingMs ?? 2_000,
           maxDelayMs: settings.scheduledTaskStartMaxDelayMs ?? 60_000,
         });
+        if (delayMs > 0) {
+          // Only a delayed start reads its schedule: an interval schedule is
+          // never held back for half its period or more.
+          const schedule = await readScheduledTaskScheduleSpec(db, input);
+          delayMs = Math.min(delayMs, scheduledTaskStartDelayCapMs(schedule));
+          console.info("scheduled task start paced", {
+            workspaceId: input.workspaceId,
+            taskId: input.taskId,
+            delayMs,
+          });
+        }
         return { delayMs };
       } catch (error) {
         console.warn("scheduled task start pacing failed; starting now", {

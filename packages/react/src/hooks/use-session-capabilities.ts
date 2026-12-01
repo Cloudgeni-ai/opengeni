@@ -481,6 +481,9 @@ export function useSessionCapabilities(
               // had already minted a holder. It is too late to publish the result,
               // but abandoning it would keep the old sandbox warm until the
               // reaper runs. Release that exact old-session holder immediately.
+              // Cleanup already sent a detach for this id, but that DELETE may
+              // have reached the server before the attach created the row, so
+              // this second (idempotent) detach is kept on purpose.
               void client.detachViewer(workspaceId, sessionId, holder.viewerId).catch(() => {});
               return;
             }
@@ -664,8 +667,9 @@ export function useSessionCapabilities(
       clearTimers();
       // Fire-and-forget detach (idempotent delete-my-row). Capture the id so a
       // re-render/unmount race still releases the right holder.
-      // The id named before the attach is released too, even if the attach
-      // never answered; the server's release of an aborted attach is a backstop.
+      // Best effort: the id named before the attach is released too, even if
+      // the attach never answered; the server's release of an aborted attach
+      // is the backstop when this request is lost.
       const releaseIds = new Set(
         [localViewerId ?? viewerIdRef.current, requestedViewerId].filter((id): id is string =>
           Boolean(id),

@@ -3031,6 +3031,74 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
+  test(
+    "scheduled fires from before start pacing replay on the current workflow; paced fires pin the patch",
+    async () => {
+      const legacyPath = new URL(
+        "../../apps/worker/test/fixtures/legacy-scheduled-task-fire-workflow.ts",
+        import.meta.url,
+      ).pathname;
+      const scope = workflowScope();
+      const execute = async (workflowsPath: string, label: string) => {
+        const taskQueue = `scheduled-pacing-replay-${label}-${crypto.randomUUID()}`;
+        const workflowId = `scheduled-pacing-replay-${label}-${crypto.randomUUID()}`;
+        const worker = await Worker.create({
+          connection: nativeConnection,
+          namespace: "default",
+          taskQueue,
+          workflowsPath,
+          activities: {
+            reserveScheduledTaskStartSlot: async () => ({ delayMs: 50 }),
+            dispatchScheduledTaskRun: async () => ({ action: "blocked", reason: "test" }),
+            recordScheduledTaskDispatchFailure: async () => undefined,
+          },
+        });
+        const run = worker.run();
+        try {
+          const client = new Client({ connection });
+          const handle = await client.workflow.start("scheduledTaskFireWorkflow", {
+            taskQueue,
+            workflowId,
+            args: [{ ...scope, taskId: crypto.randomUUID(), triggerType: "scheduled" }],
+          });
+          await handle.result();
+          return { history: await handle.fetchHistory(), workflowId };
+        } finally {
+          worker.shutdown();
+          await run;
+        }
+      };
+
+      // A fire started by the previous release replays on this one without
+      // pacing (the patch is false while replaying its history).
+      const legacy = await execute(legacyPath, "legacy");
+      expect(patchIds(legacy.history)).not.toContain("scheduled-task-start-pacing-v1");
+      await Worker.runReplayHistory(
+        { workflowsPath: workflowDefinitionsPath },
+        legacy.history,
+        legacy.workflowId,
+      );
+
+      // A paced fire records the patch, its reservation and its wait, and
+      // replays on the current workflow.
+      const current = await execute(workflowDefinitionsPath, "current");
+      expect(patchIds(current.history)).toContain("scheduled-task-start-pacing-v1");
+      expect(current.history.events?.some((event) => !!event.timerStartedEventAttributes)).toBe(
+        true,
+      );
+      await Worker.runReplayHistory(
+        { workflowsPath: workflowDefinitionsPath },
+        current.history,
+        current.workflowId,
+      );
+      // Rolling back is not replay-safe for a fire still waiting for its slot
+      // (at most the configured cap): the previous release does not know the
+      // reservation or the wait. That direction is documented, not replayed
+      // here (the SDK replayer does not settle on that mismatch).
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
   test("exhausted scheduled and event dispatches record failed runs and notify the owner once", async () => {
     const { createControlActivities } = await import("../../apps/worker/src/activities-control");
     const { createScheduledTaskActivities } =

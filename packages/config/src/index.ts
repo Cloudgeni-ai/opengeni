@@ -145,7 +145,7 @@ export { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
 
 /** Parsed settings JSON per parser, keyed by raw text (see memoizedSettingsJson). */
 const settingsJsonParseCaches = new Map<(raw: string) => unknown, Map<string, unknown>>();
@@ -541,9 +541,15 @@ const SettingsSchema = z.object({
   workerDatabaseWarmConnections: z.coerce.number().int().nonnegative().max(100).optional(),
   // Scheduled-run start pacing per organization (docs/scheduled-task-
   // access.md, "Start pacing"). Unset → 2000 ms spacing, 60000 ms cap; a
-  // spacing of 0 turns pacing off.
+  // spacing of 0 turns pacing off. The cap may not exceed the workflow's own
+  // clamp, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS (120000 ms).
   scheduledTaskStartSpacingMs: z.coerce.number().int().nonnegative().max(60_000).optional(),
-  scheduledTaskStartMaxDelayMs: z.coerce.number().int().nonnegative().max(300_000).optional(),
+  scheduledTaskStartMaxDelayMs: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .max(SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS)
+    .optional(),
   // Step I (§7.8 runtime half). Dedicated Postgres schema for the EMBEDDED
   // topology. Default "" → standalone: no search_path scoping, server default
   // (`public`). When set (e.g. "opengeni"), the db handle + the managed-auth
