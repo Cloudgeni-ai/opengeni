@@ -293,6 +293,67 @@ for (const wire of WIRES) {
         "An earlier image was omitted",
       );
     }, 60_000);
+    // A compaction checkpoint is withheld in place of the next ordinary
+    // request and sent on that request's prefix: it must extend the previous
+    // request, so the checkpoint reads the cache the chat already warmed.
+    // Every route except Chat Completions summarizes on the agent's prefix.
+    if (!wire.name.startsWith("chat"))
+      for (const [name, earlierPrompt] of [
+        ["a compaction checkpoint extends the previous request", false],
+        [
+          "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
+          true,
+        ],
+      ] as const) {
+        const known = expectedBreak(`${wire.name}: ${name}`, name);
+        (known ? test.failing : test)(
+          `${name}${known ? ` (${known})` : ""}`,
+          async () => {
+            const chat = prefixChat(wire);
+            await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+            await chat.turn(INITIAL_STATE, MESSAGE);
+            // The reply called a tool; a new attempt continues that reply.
+            // With an earlier prompt, a release changed the system prompt in
+            // between, so the reply's earlier thinking records that prompt.
+            chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+            if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
+            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+            chat.transition(name);
+            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+            const checkpoint = chat.requests.findIndex((request) => request.transition === name);
+            expect(checkpoint).toBeGreaterThan(0);
+            expect(
+              prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!),
+            ).toEqual([]);
+          },
+          60_000,
+        );
+      }
+    // A new turn appends to history; it never changes how the previous
+    // request sent the reply before it, including that reply's thinking
+    // issued under an earlier system prompt (a release in between).
+    {
+      const name =
+        "a new turn extends the previous request when the reply holds thinking from an earlier system prompt";
+      const known = expectedBreak(`${wire.name}: ${name}`, name);
+      (known ? test.failing : test)(
+        `${name}${known ? ` (${known})` : ""}`,
+        async () => {
+          const chat = prefixChat(wire);
+          await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+          chat.issueThinkingUnderEarlierPrompt();
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+          chat.transition(name);
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          const next = chat.requests.findIndex((request) => request.transition === name);
+          expect(next).toBeGreaterThan(0);
+          expect(prefixBreaks(chat.requests[next - 1]!, chat.requests[next]!)).toEqual([]);
+        },
+        60_000,
+      );
+    }
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {
         const chat = prefixChat(wire);

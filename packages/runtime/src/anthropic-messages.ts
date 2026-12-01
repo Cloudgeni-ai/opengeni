@@ -211,63 +211,142 @@ const REASONING_REPLAY_REJECTION =
  * names. Tools are left out: loading a tool changes them between requests of
  * one turn. Earlier messages change only through compaction, which resets the
  * prefix explicitly. Any other refusal is caught by the one retry. A digest
- * keeps credentials and prompt text out of stored history.
+ * keeps credentials and prompt text out of stored history. A prefix-bound
+ * model's binding keeps the system prompt as its own last part, so a later
+ * request can tell a block issued under another system prompt of the same
+ * model and account (which Claude's `drop_block` covers) from one issued
+ * under another model or account (which Claude refuses).
  */
 export function claudeReplayScope(
   request: Pick<ModelRequest, "systemInstructions">,
   model: string,
   provider: ClaudeRequestProvider,
 ): string {
-  const binding = createHash("sha256")
-    .update(provider.baseUrl ?? "https://api.anthropic.com/v1")
-    .update("\0")
-    .update(anthropicSearchAccountScope(provider) ?? `provider:${provider.id}`);
-  if (claudeNativeModelProfile(model)?.prefixBoundThinking)
-    binding.update("\0").update(request.systemInstructions ?? "");
-  return `claude:${model}:${binding.digest("base64url").slice(0, 22)}`;
+  const account = claudeAccountScope(model, provider);
+  return claudeNativeModelProfile(model)?.prefixBoundThinking
+    ? `${account}:${digest22(createHash("sha256").update(request.systemInstructions ?? ""))}`
+    : account;
+}
+
+/** The model, platform and account part of `claudeReplayScope`. */
+function claudeAccountScope(model: string, provider: ClaudeRequestProvider): string {
+  return `claude:${model}:${digest22(accountBinding(provider))}`;
 }
 
 /**
- * Signed thinking in earlier turns goes back natively only under the binding
- * it was issued with (`claudeReplayScope`); elsewhere it is left out of the
- * request, which is what Claude itself does with a block whose binding no
- * longer matches (`drop_block`). It is never resent as readable text: Claude's
- * own reasoning shown back to it as assistant text in a later turn can trip
- * Claude's safety systems, which refuse the whole request and every retry of
- * it (a turn "blocked by Claude's safety systems"). The turn
- * boundary is the one Claude sees: the last user message that is not only
- * tool results (a machine-origin continuation has its own). The reply in
- * progress keeps its thinking native whatever binding it records: the system
- * prompt can legitimately differ between requests of one turn (a one-shot
- * directive on its first request), Claude accepts that, and text in place of
- * leaving out the turn's thinking would turn thinking off for the rest of the
- * turn. A refusal is still caught by the retry. (That Claude accepts the reply in
- * progress under a changed system prompt is inferred from production, not
- * documented; if it is wrong, the cost is one refusal and retry.) Claude binds
- * every block to the prefix before it, so once a block of an earlier turn
- * is left out, the later blocks of that turn are too.
+ * The single-digest binding recorded before the system prompt became its own
+ * part, still matched so blocks recorded under it keep rendering as before.
  */
-function omitEarlierThinkingUnderOtherBinding(
+function legacyClaudeReplayScope(
+  request: Pick<ModelRequest, "systemInstructions">,
+  model: string,
+  provider: ClaudeRequestProvider,
+): string | undefined {
+  if (!claudeNativeModelProfile(model)?.prefixBoundThinking) return undefined;
+  const binding = accountBinding(provider)
+    .update("\0")
+    .update(request.systemInstructions ?? "");
+  return `claude:${model}:${digest22(binding)}`;
+}
+
+function accountBinding(provider: ClaudeRequestProvider) {
+  return createHash("sha256")
+    .update(provider.baseUrl ?? "https://api.anthropic.com/v1")
+    .update("\0")
+    .update(anthropicSearchAccountScope(provider) ?? `provider:${provider.id}`);
+}
+
+function digest22(hash: ReturnType<typeof createHash>): string {
+  return hash.digest("base64url").slice(0, 22);
+}
+
+/**
+ * Whether Claude itself receives `drop_block` as sent: Claude's own API does
+ * (production reports the blocks it drops); a gateway may strip it, and
+ * Bedrock may refuse its beta, so neither is counted on.
+ */
+function honorsDropBlock(provider: ClaudeRequestProvider): boolean {
+  if (provider.bedrock) return false;
+  try {
+    return new URL(provider.baseUrl ?? "https://api.anthropic.com/v1").host === "api.anthropic.com";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a request carries Claude's `drop_block` (see `prepare`): a
+ * prefix-bound model's request that thinks, or that holds a reset prefix
+ * without forcing a tool.
+ */
+function claudeDropsStaleThinking(
+  model: string,
+  request: { thinking: boolean; resetsPrefix: boolean; forcesTool: boolean },
+): boolean {
+  return (
+    claudeNativeModelProfile(model)?.prefixBoundThinking === true &&
+    (request.thinking || (request.resetsPrefix && !request.forcesTool))
+  );
+}
+
+/** A request whose history a compaction checkpoint replaced. */
+function resetsThinkingPrefix(request: Pick<ModelRequest, "input" | "modelSettings">): boolean {
+  return (
+    request.modelSettings.providerData?.opengeni_portable_compaction === true ||
+    (Array.isArray(request.input) && request.input.some(isCompactionSummary))
+  );
+}
+
+/**
+ * Which signed thinking goes back natively. The rule is append-stable: whether
+ * a block is sent depends only on the block, the messages before it and
+ * request-wide settings that reset the cached prefix anyway (model, account,
+ * system prompt, thinking mode, a compaction summary), never on messages after
+ * it. So appending a message (a new user turn, a machine continuation, a
+ * checkpoint's prompt) never changes how an earlier request's history renders.
+ *
+ * A block goes back natively when it was issued under this request's binding
+ * (`claudeReplayScope`), or under another system prompt of the same model and
+ * account while the request carries Claude's `drop_block`: Claude itself then
+ * leaves out a block whose prefix no longer matches, keeps it when it does,
+ * and the prefix stays what the earlier request sent. Otherwise (another model
+ * or account, which Claude refuses, or another system prompt without
+ * `drop_block`) the block is left out, wherever it sits. Claude binds every
+ * block to the prefix before it, so once a block of a turn is left out, the
+ * later blocks of that turn are too; a user message that is not only tool
+ * results starts the next turn. A refusal is still caught by the retry.
+ *
+ * Thinking is never resent as readable text: Claude's own reasoning shown
+ * back to it as assistant text can trip Claude's safety systems, which refuse
+ * the whole request and every retry of it (a turn "blocked by Claude's safety
+ * systems"). Native blocks do not: Claude reads or drops them itself.
+ */
+function omitThinkingUnderOtherBinding(
   messages: Message[],
   origins: ReadonlyMap<string, string>,
-  scope: string,
+  binding: {
+    scope: string;
+    legacyScope: string | undefined;
+    /** Set when the request carries `drop_block`: this model and account's scope. */
+    dropsStaleBlocksFor: string | undefined;
+  },
 ): void {
   if (!origins.size) return;
-  let turnStart = -1;
-  const opensTurn = (message: Message) =>
-    message.role === "user" && message.content.some((block) => block.type !== "tool_result");
-  messages.forEach((message, index) => {
-    if (opensTurn(message)) turnStart = index;
-  });
+  const native = (origin: string | undefined) =>
+    origin === undefined ||
+    origin === binding.scope ||
+    origin === binding.legacyScope ||
+    (binding.dropsStaleBlocksFor !== undefined &&
+      origin.startsWith(`${binding.dropsStaleBlocksFor}:`));
   let omitted = false;
-  for (const message of messages.slice(0, Math.max(turnStart, 0))) {
-    if (opensTurn(message)) omitted = false;
+  for (const message of messages) {
+    if (message.role === "user" && message.content.some((block) => block.type !== "tool_result"))
+      omitted = false;
     if (message.role !== "assistant") continue;
     message.content = message.content.filter((block) => {
       const fingerprint = claudeThinkingFingerprint(block);
       if (!fingerprint) return true;
-      const origin = origins.get(fingerprint);
-      if (!omitted && (origin === undefined || origin === scope)) return true;
+      if (!omitted && native(origins.get(fingerprint))) return true;
       omitted = true;
       return false;
     });
@@ -599,7 +678,7 @@ function contentBlocks(
     // History recorded while progress updates became assistant messages keeps
     // Claude's own signed thinking block on the message. It goes back exactly
     // as received, never as the summary text it was shown as.
-    // One this provider refused is left out (see omitEarlierThinkingUnderOtherBinding).
+    // One this provider refused is left out (see omitThinkingUnderOtherBinding).
     const signed = options.assistant ? block.providerData?.anthropic?.block : undefined;
     if (signed?.type === "thinking") {
       if (!options.isRefusedThinking?.(claudeThinkingFingerprint(signed)))
@@ -753,7 +832,7 @@ export function anthropicMessages(
         const block = item.providerData?.anthropic?.block;
         if (block) {
           // Claude's own thinking this provider refused is left out, never
-          // resent as readable text (see omitEarlierThinkingUnderOtherBinding).
+          // resent as readable text (see omitThinkingUnderOtherBinding).
           if (!options.isRefusedThinking?.(claudeThinkingFingerprint(object(block))))
             append("assistant", [structuredClone(object(block))]);
         } else if (item.content?.length) append("assistant", contentBlocks(item.content));
@@ -954,7 +1033,7 @@ function placeConversationSystems(messages: Message[]): Message[] {
 }
 
 type ClaudeRequestProvider = Pick<ResolvedModelProvider, "anthropic"> &
-  Partial<Pick<ResolvedModelProvider, "kind" | "apiKey" | "id" | "baseUrl">>;
+  Partial<Pick<ResolvedModelProvider, "kind" | "apiKey" | "id" | "baseUrl" | "bedrock">>;
 
 export function buildAnthropicRequest(
   request: ModelRequest,
@@ -992,6 +1071,17 @@ export function buildAnthropicRequest(
       );
     return matches[0]![0];
   };
+  const requestedEffort = settings.reasoning?.effort;
+  // Preserve actual native levels; do not silently turn Extra into High.
+  const effort = requestedEffort === "minimal" ? "low" : requestedEffort;
+  const supportsThinking = profile ? profile.efforts.length > 0 : !managed;
+  // Anthropic forbids forced tool selection together with thinking.
+  const forcedTool =
+    Boolean(settings.toolChoice) &&
+    request.tools.length + request.handoffs.length > 0 &&
+    settings.toolChoice !== "auto" &&
+    settings.toolChoice !== "none";
+  const thinks = supportsThinking && Boolean(effort) && effort !== "none" && !forcedTool;
   // Signed thinking goes back natively only under the binding it was issued
   // with, and never once this provider refused it (opaque-reasoning-replay).
   const remembered = provider.id ? refusedOpaqueReasoning(provider.id) : undefined;
@@ -1042,11 +1132,19 @@ export function buildAnthropicRequest(
   while (messages[0]?.role === "system") system.push(...messages.shift()!.content);
   if (!messages.length) throw new AnthropicProtocolError("Claude requires a conversation message");
   messages = placeConversationSystems(messages);
-  omitEarlierThinkingUnderOtherBinding(
-    messages,
-    recordedThinkingOrigins(request.input),
-    claudeReplayScope(request, model, provider),
-  );
+  omitThinkingUnderOtherBinding(messages, recordedThinkingOrigins(request.input), {
+    scope: claudeReplayScope(request, model, provider),
+    legacyScope: legacyClaudeReplayScope(request, model, provider),
+    dropsStaleBlocksFor:
+      honorsDropBlock(provider) &&
+      claudeDropsStaleThinking(model, {
+        thinking: thinks,
+        resetsPrefix: resetsThinkingPrefix(request),
+        forcesTool: forcedTool,
+      })
+        ? claudeAccountScope(model, provider)
+        : undefined,
+  });
   // Plain history carries no thinking block of any kind, signed or not.
   if (plainHistory === true)
     for (const message of messages)
@@ -1132,13 +1230,7 @@ export function buildAnthropicRequest(
       ...(body.tool_choice ?? { type: "auto" }),
       disable_parallel_tool_use: true,
     };
-  const requestedEffort = settings.reasoning?.effort;
-  // Preserve actual native levels; do not silently turn Extra into High.
-  const effort = requestedEffort === "minimal" ? "low" : requestedEffort;
-  const supportsThinking = profile ? profile.efforts.length > 0 : !managed;
-  // Anthropic forbids forced tool selection together with thinking.
-  const forcedTool = body.tool_choice?.type === "any" || body.tool_choice?.type === "tool";
-  if (supportsThinking && effort && effort !== "none" && !forcedTool) {
+  if (thinks && effort) {
     if (profile && !profile.efforts.includes(effort))
       throw new AnthropicProtocolError(
         "The selected Claude model does not support this reasoning effort",
@@ -1635,14 +1727,12 @@ export class AnthropicMessagesModel implements Model {
     // Where drop_block is unavailable (a gateway that strips it) or does not
     // apply (another model, account or platform), our own replay policy still
     // keeps every request valid (opaque-reasoning-replay).
-    const resetsPrefix =
-      projection.resized ||
-      request.modelSettings.providerData?.opengeni_portable_compaction === true ||
-      (Array.isArray(request.input) && request.input.some(isCompactionSummary));
-    const forcesTool = body.tool_choice?.type === "any" || body.tool_choice?.type === "tool";
     if (
-      claudeNativeModelProfile(this.model)?.prefixBoundThinking &&
-      (Boolean(body.thinking) || (resetsPrefix && !forcesTool))
+      claudeDropsStaleThinking(this.model, {
+        thinking: Boolean(body.thinking),
+        resetsPrefix: projection.resized || resetsThinkingPrefix(request),
+        forcesTool: body.tool_choice?.type === "any" || body.tool_choice?.type === "tool",
+      })
     ) {
       body.thinking = {
         type: "adaptive",

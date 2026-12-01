@@ -38,11 +38,15 @@ import * as db from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import {
   buildOpenGeniAgent,
+  buildCompactionPromptInput,
+  preparedCompactionRequest,
   prepareAgentTools,
   prepareRunInput,
   projectHistoryForProvider,
   resolveTurnModel,
   runAgentStream,
+  summarizeForCompaction,
+  takeWithheldCompactionInput,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
@@ -53,6 +57,7 @@ import {
   type XaiSubscriptionRequestContext,
 } from "@opengeni/xai-subscription";
 import { requestBodyText } from "../../../../packages/runtime/src/replayable-json-body";
+import { ARTIFACT_ORIGIN_KEY } from "../../../../packages/runtime/src/provider-history-adapter";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
 import { acceptsPromptCacheKeyForTurn } from "../../src/activities/agent-turn/codex";
 import {
@@ -318,7 +323,8 @@ export const WIRES: readonly Wire[] = [
       id: "prefix-claude",
       label: "Claude",
       api: "anthropic-messages",
-      baseUrl: "https://prefix-invariant-anthropic.example.test/v1",
+      // Claude's own API: production's route, where Claude honors drop_block.
+      baseUrl: "https://api.anthropic.com/v1",
       apiKey: "fixture-key",
     },
     ["claude-opus-5-5", "claude-sonnet-5"],
@@ -494,7 +500,21 @@ export function prefixChat(wire: Wire) {
     }
   };
 
-  async function turn(state: SessionState, trigger: TurnTrigger) {
+  /**
+   * With `checkpoint`, compaction becomes due at the turn's first model
+   * boundary: the ordinary request is prepared and withheld, and the
+   * production summarizer sends the checkpoint on that request's prefix and
+   * history, as the worker does on every route that keeps the agent's prefix
+   * for its checkpoint.
+   *
+   * With `resume`, a new attempt continues the reply in progress (after a
+   * worker restart, for example): the trigger adds no item to history.
+   */
+  async function turn(
+    state: SessionState,
+    trigger: TurnTrigger,
+    options: { checkpoint?: boolean; resume?: boolean } = {},
+  ) {
     turnStart = { history: [...history], channels: new Map(channels) };
     builtAgentInstructions ??= state.agentInstructions;
     const turnNumber = ++turns;
@@ -802,7 +822,7 @@ export function prefixChat(wire: Wire) {
         channels.set(channel, value);
         store(turnId, channelItem(channel, value));
       }
-      store(turnId, triggerItem(trigger, state));
+      if (!options.resume) store(turnId, triggerItem(trigger, state));
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -838,6 +858,45 @@ export function prefixChat(wire: Wire) {
         });
         return wire.respond(body, requests.length);
       };
+      if (options.checkpoint) {
+        await withProviderContext(wire, credentialId, turnId, async () => {
+          const run = await runAgentStream(
+            built.agent,
+            {
+              input: prepared.input as AgentInputItem[],
+              persistedHistoryCount: prepared.persistedHistoryCount,
+            },
+            settings,
+            { contextCompactionRequested: () => true, onCompactionHandover: () => {} },
+          );
+          try {
+            for await (const _event of run.toStream()) void _event;
+            await run.completed;
+          } catch {
+            // The withheld model step ends the run; the checkpoint follows.
+          }
+          const withheld = takeWithheldCompactionInput(built.agent);
+          if (!withheld) throw new Error(`${wire.name}: no ordinary request was withheld`);
+          await summarizeForCompaction(settings, buildCompactionPromptInput(withheld), {
+            client: resolvedModel.client,
+            provider: resolvedModel.provider,
+            api: resolvedModel.provider.api,
+            model: turnExecutionPolicy.upstreamModelId,
+            maxOutputTokens: 4_000,
+            preparedRequest: preparedCompactionRequest(built.agent),
+            ...(acceptsPromptCacheKeyForTurn(resolvedModel)
+              ? { promptCacheKey: SCOPE.sessionId }
+              : {}),
+          }).catch(() => {
+            // The fixture answers in the streaming form only; the checkpoint
+            // request it captured is what the case compares.
+          });
+        });
+        if (requests.length === first)
+          throw new Error(`${wire.name}: turn ${turnNumber} sent no checkpoint`);
+        transition = "next turn";
+        return;
+      }
       const result = await withProviderContext(wire, credentialId, turnId, async () => {
         const run = await runAgentStream(
           built.agent,
@@ -933,6 +992,32 @@ export function prefixChat(wire: Wire) {
       channels.clear();
       for (const [key, value] of turnStart.channels) channels.set(key, value);
       turns -= 1;
+    },
+    /**
+     * A release changes the system prompt: Claude thinking already in history
+     * stays recorded under the binding it was issued with: the same model and
+     * account under the earlier prompt (the binding's last part).
+     */
+    issueThinkingUnderEarlierPrompt() {
+      history = history.map((item) => {
+        const providerData = (item as { providerData?: Record<string, unknown> }).providerData;
+        const anthropic = providerData?.anthropic as { block?: { type?: string } } | undefined;
+        if (anthropic?.block?.type !== "thinking" || !providerData?.[ARTIFACT_ORIGIN_KEY])
+          return item;
+        const issued = {
+          ...item,
+          providerData: {
+            ...providerData,
+            [ARTIFACT_ORIGIN_KEY]: String(providerData[ARTIFACT_ORIGIN_KEY]).replace(
+              /:[^:]+$/,
+              ":earlier-prompt",
+            ),
+          },
+        } as AgentInputItem;
+        const row = rows.get(item);
+        if (row) rows.set(issued, row);
+        return issued;
+      });
     },
     /** Compaction replaces the history with its summary and the latest context channels. */
     compact() {
