@@ -74,25 +74,15 @@ test("an empty field is pinned to one line for a one-line placeholder", () => {
   ).toBe(60);
 });
 
-test("an empty field shows a placeholder that wraps at a large text size, up to its maximum", () => {
-  // AX5 on a tall phone: the placeholder wraps to three lines and all three show.
+test("an empty field stays one line at the largest text size", () => {
+  // AX5 on an iPhone SE: one 69 pt line, however long the prompt (the
+  // composer cuts it short), while typed text may still grow to two lines.
   const line = Math.ceil(22 * 3.12);
-  expect(
-    composerFieldSize({ ...stacked, line, hasText: false, placeholderLines: 3, windowHeight: 844 })
-      .height,
-  ).toBe(16 + 3 * line);
-  // On an iPhone SE two lines fit in a third of the screen: two show.
-  expect(
-    composerFieldSize({ ...stacked, line, hasText: false, placeholderLines: 2, windowHeight: 667 })
-      .height,
-  ).toBe(16 + 2 * line);
-  // Never taller than the field could grow with text.
-  const capped = composerFieldSize({
-    ...stacked,
-    line,
-    hasText: false,
-    placeholderLines: 9,
-    windowHeight: 667,
-  });
-  expect(capped.height).toBe(capped.maxHeight);
+  const idle = composerFieldSize({ ...stacked, line, hasText: false, windowHeight: 667 });
+  expect(idle.height).toBe(16 + line);
+  expect(idle.maxHeight).toBe(16 + 2 * line);
+  const inline = { line, padding: 14, minHeight: 36 };
+  expect(composerFieldSize({ ...inline, hasText: false, windowHeight: 667 }).height).toBe(
+    14 + line,
+  );
 });

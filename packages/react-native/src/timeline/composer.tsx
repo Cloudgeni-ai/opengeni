@@ -240,7 +240,8 @@ export function SessionComposer(props: SessionComposerProps) {
   const { fontScale, height: windowHeight } = useWindowDimensions();
   const line = Math.ceil(22 * fontScale);
   const keyboard = useKeyboardMetrics();
-  // Lines the placeholder wraps to (iOS pins an empty field to them).
+  // Lines the placeholder wraps to at the field's width and text size. An empty
+  // field stays one line, so a prompt that wraps shows on one line, cut short.
   const [placeholderLines, setPlaceholderLines] = useState(1);
   const floating = props.floating ?? false;
   // Only Liquid Glass lets the conversation scroll beneath the composer, and
@@ -281,7 +282,6 @@ export function SessionComposer(props: SessionComposerProps) {
       padding: inline ? 14 : 16,
       minHeight: inline ? 36 : 40,
       hasText: Boolean(props.value),
-      placeholderLines,
       windowHeight,
       keyboardHeight: keyboard?.height ?? 0,
     });
@@ -290,6 +290,10 @@ export function SessionComposer(props: SessionComposerProps) {
   const placeholder =
     props.placeholder ?? (props.paused ? messages.pausedPlaceholder : m.followUpPlaceholder);
   const fieldText = { ...fontStyle(theme), fontSize: fieldSize, lineHeight: 22 };
+  // A prompt longer than the one-line idle field (at accessibility text sizes,
+  // or a long host prompt): a text field's own placeholder can only wrap or be
+  // clipped, so the composer draws it on one line with an ellipsis instead.
+  const promptCut = !props.value && Boolean(placeholder) && placeholderLines > 1;
   const field = (inline: boolean) => (
     <View>
       <TextInput
@@ -297,9 +301,10 @@ export function SessionComposer(props: SessionComposerProps) {
         ref={props.inputRef}
         testID={pasteInputId}
         accessibilityLabel={messages.inputLabel}
+        {...(promptCut ? { accessibilityHint: placeholder } : {})}
         value={props.value}
         onChangeText={props.onChangeText}
-        placeholder={placeholder}
+        placeholder={promptCut ? undefined : placeholder}
         placeholderTextColor={c["fg-subtle"]}
         multiline
         autoFocus={props.autoFocus}
@@ -310,16 +315,37 @@ export function SessionComposer(props: SessionComposerProps) {
             ? { paddingTop: 7, paddingBottom: 7, paddingHorizontal: 6 }
             : { paddingTop: 14, paddingBottom: 2, paddingHorizontal: 16 }),
           // The field grows with its text up to several lines, then scrolls.
-          // On iOS an empty field is pinned to its placeholder's lines; Android
-          // sizes it itself.
+          // On iOS an empty field is pinned to one line; Android sizes it
+          // itself, and without a wrapping placeholder that is one line too.
           ...fieldBounds(inline),
           textAlignVertical: inline ? "center" : "top",
         }}
       />
-      {ios && !props.value && placeholder ? (
+      {promptCut ? (
+        <Text
+          testID="composer-prompt"
+          aria-hidden
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          style={{
+            ...fieldText,
+            color: c["fg-subtle"],
+            position: "absolute",
+            top: inline ? 7 : 14,
+            left: inline ? 6 : 16,
+            right: inline ? 6 : 16,
+          }}
+        >
+          {placeholder}
+        </Text>
+      ) : null}
+      {!props.value && placeholder ? (
         // An invisible copy of the placeholder at the field's width and text
-        // size: iOS can't size a field to its placeholder, so this counts the
-        // lines it wraps to (more than one at accessibility text sizes).
+        // size: it counts the lines the prompt wraps to (more than one at
+        // accessibility text sizes), which a text field can't report.
         <View
           aria-hidden
           accessibilityElementsHidden
