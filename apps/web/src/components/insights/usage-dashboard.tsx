@@ -1472,8 +1472,8 @@ function DashboardSkeleton() {
         Loading Insights
       </span>
       <div className="flex gap-2">
-        <span className="h-8 w-40 rounded-[8px] bg-surface-2 motion-safe:animate-og-skeleton" />
-        <span className="h-8 w-24 rounded-[8px] bg-surface-2 motion-safe:animate-og-skeleton" />
+        <span className="h-8 w-40 rounded-[8px] bg-surface-2 animate-og-skeleton" />
+        <span className="h-8 w-24 rounded-[8px] bg-surface-2 animate-og-skeleton" />
       </div>
       <StatGroup columns={4}>
         <StatTile label="Spend" loading />
@@ -1482,8 +1482,8 @@ function DashboardSkeleton() {
         <StatTile label="Cache hit rate" loading />
       </StatGroup>
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-        <div className={cn(PANEL, "h-72 motion-safe:animate-og-skeleton")} />
-        <div className={cn(PANEL, "h-72 motion-safe:animate-og-skeleton")} />
+        <div className={cn(PANEL, "h-72 animate-og-skeleton")} />
+        <div className={cn(PANEL, "h-72 animate-og-skeleton")} />
       </div>
       <div className="flex flex-col">
         {[0, 1, 2, 3, 4].map((index) => (

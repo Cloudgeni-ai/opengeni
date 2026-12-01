@@ -56,14 +56,18 @@ describe("one control per job", () => {
 
   test("the console content pane paints the app canvas, like the main and settings rails", async () => {
     const shell = await Bun.file(`${repo}/apps/web/src/routes/console/shell.tsx`).text();
-    expect(shell).toMatch(/<div data-canvas /);
+    expect(shell).toMatch(/<div\b[^>]*\sdata-canvas\b/);
   });
 
   test("the console's period is the Period menu, not a segmented control", async () => {
     const shared = await Bun.file(`${repo}/apps/web/src/routes/console/console-shared.tsx`).text();
-    const control = shared.slice(shared.indexOf("export function RangeControl"));
+    const start = shared.indexOf("export function RangeControl");
+    expect(start).toBeGreaterThan(-1);
+    const end = shared.indexOf("\n}\n", start);
+    const control = shared.slice(start, end);
     expect(control).toContain("<SelectMenu");
     expect(control).toContain('aria-label="Period"');
+    expect(control).not.toContain("SegmentedControl");
   });
 });
 
@@ -75,5 +79,24 @@ describe("loading placeholders never blink", () => {
     const css = await Bun.file(`${repo}/packages/react/styles/index.css`).text();
     expect(css).toMatch(/--animate-og-skeleton:\s*og-skeleton-reveal \S+ \S+ 250ms backwards/);
     expect(css).toMatch(/@keyframes og-skeleton-reveal \{\s*from \{\s*opacity: 0;/);
+  });
+
+  test("the wait applies once inside DelayedSkeleton and also under reduced motion", async () => {
+    const css = await Bun.file(`${repo}/packages/react/styles/index.css`).text();
+    expect(css).toMatch(
+      /\[data-og-delayed-skeleton\] \.animate-og-skeleton \{\s*animation-delay: 0ms/,
+    );
+    expect(css).toMatch(
+      /prefers-reduced-motion: reduce\) \{\s*\.animate-og-skeleton\.animate-og-skeleton \{\s*animation: og-skeleton-reveal \S+ \S+ 250ms backwards;/,
+    );
+    // Motion variants would drop the wait (motion-safe:) or the reveal (motion-reduce:).
+    const offenders = (await productSources())
+      .filter(({ text }) =>
+        /motion-(safe|reduce):animate-og-skeleton|animate-og-skeleton[^"`]*motion-reduce:animate-none/.test(
+          text,
+        ),
+      )
+      .map(({ path }) => path);
+    expect(offenders).toEqual([]);
   });
 });

@@ -46364,9 +46364,7 @@
       "SegmentedControlOption": "type",
       "SegmentedControlProps": "type",
       "SegmentedControlSize": "type",
-      "SegmentedControlVariant": "type",
-      "segmentedOptionClassName": "value",
-      "segmentedTrackClassName": "value"
+      "SegmentedControlVariant": "type"
     },
     "@opengeni/react/ui/select": {
       "Select": "value"

@@ -19,6 +19,7 @@ import {
   ConsoleQueryState,
   auditActionText,
   useConsole,
+  useConsolePagedRead,
   useConsoleRead,
   useInvalidateConsoleReads,
 } from "./console-shared";
@@ -64,7 +65,9 @@ export function ConsoleSettingsRoute() {
       const updated = await client.updateConsoleSettings(organizationId, { reviewLevel: next });
       setSaved(updated);
       // The audit log shows the change; another visit reads the new level.
-      invalidate("settings", "audit-log");
+      // Cached session lists show end users' first messages, so a lower
+      // review level must never paint them from cache.
+      invalidate("settings", "audit-log", "sessions", "agent-sessions");
       setAuditRevision((value) => value + 1);
       toast.success("Session review updated");
     } catch (error) {
@@ -128,31 +131,19 @@ const AUDIT_PAGE = 50;
 function AuditLog() {
   const { client, organizationId, search } = useConsole();
   const navigate = useNavigate();
-  const first = useConsoleRead("audit-log", [AUDIT_PAGE], (signal) =>
-    client.listConsoleAuditLog(organizationId, { limit: AUDIT_PAGE, signal }),
-  );
-  const [more, setMore] = useState<ConsoleAuditEvent[]>([]);
-  const [cursor, setCursor] = useState<string | null | undefined>(undefined);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const nextCursor = cursor === undefined ? (first.data?.nextCursor ?? null) : cursor;
-  const events = [...(first.data?.events ?? []), ...more];
-
-  async function loadMore() {
-    if (!nextCursor) return;
-    setLoadingMore(true);
-    try {
-      const page = await client.listConsoleAuditLog(organizationId, {
+  const log = useConsolePagedRead(
+    "audit-log",
+    [AUDIT_PAGE],
+    (cursor, signal) =>
+      client.listConsoleAuditLog(organizationId, {
         limit: AUDIT_PAGE,
-        cursor: nextCursor,
-      });
-      setMore((current) => [...current, ...page.events]);
-      setCursor(page.nextCursor);
-    } catch (error) {
-      toast.error("Couldn't load more of the audit log", { description: userErrorText(error) });
-    } finally {
-      setLoadingMore(false);
-    }
-  }
+        ...(cursor ? { cursor } : {}),
+        ...(signal ? { signal } : {}),
+      }),
+    { items: (page) => page.events, next: (page) => page.nextCursor },
+  );
+  const first = log.first;
+  const events: ConsoleAuditEvent[] = log.items;
 
   return (
     <Section title="Audit log" description="Every opened session and changed setting.">
@@ -199,10 +190,16 @@ function AuditLog() {
             );
           })}
         </RowList>
-        {nextCursor ? (
+        {log.moreError ? (
+          <ConsoleLoadError error={log.moreError} onRetry={() => void log.loadMore()} />
+        ) : log.nextCursor ? (
           <div className="flex justify-center">
-            <Button variant="outline" disabled={loadingMore} onClick={() => void loadMore()}>
-              {loadingMore ? "Loading…" : "Load more"}
+            <Button
+              variant="outline"
+              disabled={log.loadingMore}
+              onClick={() => void log.loadMore()}
+            >
+              {log.loadingMore ? "Loading…" : "Load more"}
             </Button>
           </div>
         ) : null}

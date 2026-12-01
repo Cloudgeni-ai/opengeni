@@ -9943,12 +9943,6 @@
       }
     }
   }
-:where(.og-root).motion-safe\:animate-og-skeleton,:where(.og-root) .motion-safe\:animate-og-skeleton {
-    @media (prefers-reduced-motion: no-preference) {
-      animation: og-skeleton-reveal 160ms var(--og-ease-out) 250ms backwards,
-    og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 410ms infinite;
-    }
-  }
 :where(.og-root).motion-safe\:animate-pulse,:where(.og-root) .motion-safe\:animate-pulse {
     @media (prefers-reduced-motion: no-preference) {
       animation: og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
@@ -14055,6 +14049,17 @@
 @keyframes og-skeleton-reveal {
   from {
     opacity: 0;
+  }
+}
+:where(.og-root)[data-og-delayed-skeleton] .animate-og-skeleton,:where(.og-root) [data-og-delayed-skeleton] .animate-og-skeleton {
+  animation-delay: 0ms, 160ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :where(.og-root).animate-og-skeleton.animate-og-skeleton,:where(.og-root) .animate-og-skeleton.animate-og-skeleton {
+    animation: og-skeleton-reveal 1ms linear 250ms backwards;
+  }
+  :where(.og-root)[data-og-delayed-skeleton] .animate-og-skeleton,:where(.og-root) [data-og-delayed-skeleton] .animate-og-skeleton {
+    animation: none;
   }
 }
 @keyframes og-pulse {

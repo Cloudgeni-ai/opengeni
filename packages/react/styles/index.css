@@ -606,6 +606,23 @@
   }
 }
 
+/* Inside DelayedSkeleton the wait has already passed: placeholders show at
+   once, so the delay applies once. */
+[data-og-delayed-skeleton] .animate-og-skeleton {
+  animation-delay: 0ms, 160ms;
+}
+
+/* Reduced motion: placeholders still wait before showing, so fast loads never
+   blink, then appear without a fade or pulse. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-og-skeleton.animate-og-skeleton {
+    animation: og-skeleton-reveal 1ms linear 250ms backwards;
+  }
+  [data-og-delayed-skeleton] .animate-og-skeleton {
+    animation: none;
+  }
+}
+
 @keyframes og-pulse {
   0%,
   100% {

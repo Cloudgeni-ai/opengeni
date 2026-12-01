@@ -36,7 +36,13 @@ const client = {
   listOrganizationApiKeys: mock(async () => []),
 };
 
-const { ConsoleContext, useConsoleQuery } = await import("./console-shared");
+const {
+  ConsoleContext,
+  invalidateConsoleReads,
+  useConsolePagedRead,
+  useConsoleQuery,
+  useConsoleRead,
+} = await import("./console-shared");
 const { ConsoleWorkspacesRoute } = await import("./workspaces");
 const { RouterFrame } = await import("@/lib/list-search-test-router");
 const { forgetListSearches } = await import("@opengeni/react/app/lib/list-search");
@@ -297,5 +303,84 @@ describe("Console view switches", () => {
       data: "data for b",
       stale: false,
     });
+  });
+});
+
+describe("Console reads keep what is right to keep", () => {
+  const readClient = {};
+  function provide(child: ReactNode) {
+    return createElement(
+      ConsoleContext.Provider,
+      {
+        value: {
+          client: readClient as never,
+          organizationId,
+          organizationLabel: "Kontali",
+          search: { org: organizationId },
+          appWorkspaceId: null,
+          access: "full",
+        },
+      },
+      child,
+    );
+  }
+  async function render(child: ReactNode) {
+    if (!root) {
+      container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+    }
+    await act(async () => root!.render(provide(child)));
+    await wait(0);
+  }
+
+  test("pages loaded with Load more survive a quiet recheck of the first page", async () => {
+    clearSharedQueries(readClient);
+    let firstReads = 0;
+    let latest: { items: string[]; loadMore: () => Promise<void> } | null = null;
+    function List() {
+      const paged = useConsolePagedRead(
+        "paged",
+        [],
+        async (cursor) => {
+          if (cursor === null) {
+            firstReads += 1;
+            return { rows: ["a", "b"], next: "c1" };
+          }
+          return { rows: ["c", "d"], next: null };
+        },
+        { items: (response) => response.rows, next: (response) => response.next },
+      );
+      latest = { items: paged.items, loadMore: paged.loadMore };
+      return null;
+    }
+    await render(createElement(List));
+    expect(latest!.items).toEqual(["a", "b"]);
+    await act(async () => latest!.loadMore());
+    expect(latest!.items).toEqual(["a", "b", "c", "d"]);
+    // A quiet recheck (a tab return or another page's change) rereads page one.
+    await act(async () => invalidateConsoleReads(readClient, organizationId, "paged"));
+    await wait(0);
+    expect(firstReads).toBe(2);
+    expect(latest!.items).toEqual(["a", "b", "c", "d"]);
+  });
+
+  test("an access refusal never shows the previous view's data", async () => {
+    clearSharedQueries(readClient);
+    let latest: { data: string | null; error: unknown } | null = null;
+    function Panel({ view }: { view: string }) {
+      const read = useConsoleRead("refusal", [view], async () => {
+        if (view === "denied") throw Object.assign(new Error("Forbidden"), { status: 403 });
+        return `rows for ${view}`;
+      });
+      latest = { data: read.data, error: read.error };
+      return null;
+    }
+    await render(createElement(Panel, { view: "open" }));
+    expect(latest!.data).toBe("rows for open");
+    await render(createElement(Panel, { view: "denied" }));
+    await wait(0);
+    expect(latest!.error).not.toBeNull();
+    expect(latest!.data).toBeNull();
   });
 });

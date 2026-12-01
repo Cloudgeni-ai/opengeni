@@ -147,6 +147,19 @@ function consoleReadKey(organizationId: string, name: string, parts: SharedQuery
   return ["console-read", organizationId, name, ...parts] as const;
 }
 
+// One id per API client (one per signed-in identity), so data held for one
+// person is never shown, even dimmed, while another person's view loads.
+const clientIds = new WeakMap<object, number>();
+let nextClientId = 0;
+function clientId(client: object): number {
+  let id = clientIds.get(client);
+  if (id === undefined) {
+    id = nextClientId += 1;
+    clientIds.set(client, id);
+  }
+  return id;
+}
+
 /**
  * One cached Console read through the client's shared read layer: `name`
  * names what is read (one result shape per name) and `parts` every other
@@ -154,28 +167,40 @@ function consoleReadKey(organizationId: string, name: string, parts: SharedQuery
  * at once and rechecks it quietly; mounted readers of one key share one
  * request. Switching `parts` (a filter or period) keeps the previous view's
  * data as `stale` until the new view's arrives. `reload()` rereads this
- * read's mounted views and forgets its other cached views.
+ * read's mounted views and forgets its other cached views. An error (such as
+ * an access refusal) never shows the previous view's data. `staleTimeMs`
+ * sets how old cached data may be before a revisit or a return to the tab
+ * rechecks it (default: the shared layer's).
  */
 export function useConsoleRead<T>(
   name: string,
   parts: SharedQueryKey,
   load: (signal: AbortSignal) => Promise<T>,
+  options: { staleTimeMs?: number } = {},
 ): ConsoleQuery<T> {
   const { client, organizationId } = useConsole();
-  const read = useSharedQuery<T>(client, consoleReadKey(organizationId, name, parts), load);
+  const read = useSharedQuery<T>(
+    client,
+    consoleReadKey(organizationId, name, parts),
+    load,
+    options.staleTimeMs === undefined ? {} : { staleTimeMs: options.staleTimeMs },
+  );
   const held = useHeldWhileLoading(
     read.data ?? undefined,
     JSON.stringify(parts),
-    `${organizationId}\n${name}`,
+    `${clientId(client)}\n${organizationId}\n${name}`,
   );
   const reload = useCallback(
     () => void invalidateConsoleReads(client, organizationId, name),
     [client, organizationId, name],
   );
+  if (read.error !== null) {
+    return { data: read.data, error: read.error, loading: false, stale: false, reload };
+  }
   return {
     data: held.value ?? null,
-    error: read.error,
-    loading: read.data === null && read.error === null,
+    error: null,
+    loading: read.data === null,
     stale: held.stale,
     reload,
   };
@@ -224,9 +249,11 @@ export type ConsolePagedRead<P, R> = {
 };
 
 /**
- * A paged Console list: the first page is a cached read (`useConsoleRead`);
- * pages after it belong to that exact first page and start over when the
- * view changes or the first page is read again.
+ * A paged Console list: the first page is a cached read (`useConsoleRead`).
+ * Once more pages are loaded, the list stays as loaded (the first page it was
+ * extended from, then its pages): a quiet recheck of the first page never
+ * collapses it or shifts rows. Switching the view or `first.reload()` starts
+ * over, and a load for another view is aborted and ignored.
  */
 export function useConsolePagedRead<P, R>(
   name: string,
@@ -243,18 +270,34 @@ export function useConsolePagedRead<P, R>(
     next: string | null;
     error: unknown;
   } | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const base = first.stale ? null : first.data;
-  const extra = base !== null && more?.key === key && more.base === base ? more : null;
-  const items = first.data ? [...page.items(first.data), ...(extra?.items ?? [])] : [];
+  const [loadingKey, setLoadingKey] = useState<string | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  // Another view: its pages start over (adjusted while rendering).
+  if (more !== null && more.key !== key) setMore(null);
+  useEffect(() => () => pending.current?.abort(), [key]);
+  const extra = more?.key === key && first.error === null ? more : null;
+  const base = extra ? extra.base : first.stale ? null : first.data;
+  const shown = extra ? extra.base : first.data;
+  const items = shown ? [...page.items(shown), ...(extra?.items ?? [])] : [];
   const nextCursor = base === null ? null : extra ? extra.next : page.next(base);
+  const loadingMore = loadingKey === key;
+  const firstReload = first.reload;
+  const reload = useCallback(() => {
+    pending.current?.abort();
+    setMore(null);
+    firstReload();
+  }, [firstReload]);
 
   const loadMore = async () => {
     if (base === null || !nextCursor || loadingMore) return;
     const prior = extra ?? { key, base, items: [], next: nextCursor, error: null };
-    setLoadingMore(true);
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    setLoadingKey(key);
     try {
-      const response = await load(nextCursor);
+      const response = await load(nextCursor, controller.signal);
+      if (controller.signal.aborted) return;
       setMore({
         ...prior,
         items: [...prior.items, ...page.items(response)],
@@ -262,13 +305,23 @@ export function useConsolePagedRead<P, R>(
         error: null,
       });
     } catch (error) {
-      setMore({ ...prior, error });
+      if (!controller.signal.aborted) setMore({ ...prior, error });
     } finally {
-      setLoadingMore(false);
+      if (pending.current === controller) {
+        pending.current = null;
+        setLoadingKey(null);
+      }
     }
   };
 
-  return { first, items, nextCursor, loadingMore, moreError: extra?.error ?? null, loadMore };
+  return {
+    first: { ...first, reload },
+    items,
+    nextCursor,
+    loadingMore,
+    moreError: extra?.error ?? null,
+    loadMore,
+  };
 }
 
 /**

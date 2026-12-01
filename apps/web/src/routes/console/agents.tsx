@@ -68,6 +68,8 @@ export function agentVersionText(
   return { published: agent.publishedVersion, draft };
 }
 
+const AGENT_USAGE_STALE_MS = 5 * 60_000;
+
 export function ConsoleAgentsRoute() {
   const enabled = useOrgAgentsEnabled();
   // The list is read only once the flag is known to be on (the agent routes
@@ -84,20 +86,26 @@ function AgentsList() {
   const canEdit = useConsoleCan("editor");
   const rows = (agents.data?.agents ?? []).filter((agent) => agent.archivedAt === null);
   const ids = rows.map((agent) => agent.id).join(",");
-  // Chats and cost per agent, the last 30 days (one usage read each).
-  const usage = useConsoleRead("agent-usage-by-id", [ids], async (signal) => {
-    const entries = await Promise.all(
-      (ids ? ids.split(",") : []).map(async (id) => {
-        try {
-          return [id, await api.usage(id, { signal })] as const;
-        } catch (error) {
-          if (signal.aborted) throw error;
-          return [id, null] as const;
-        }
-      }),
-    );
-    return new Map(entries);
-  });
+  // Chats and cost per agent, the last 30 days (one usage read each). A
+  // 30-day total barely moves, so it is rechecked at most every five minutes.
+  const usage = useConsoleRead(
+    "agent-usage-by-id",
+    [ids],
+    async (signal) => {
+      const entries = await Promise.all(
+        (ids ? ids.split(",") : []).map(async (id) => {
+          try {
+            return [id, await api.usage(id, { signal })] as const;
+          } catch (error) {
+            if (signal.aborted) throw error;
+            return [id, null] as const;
+          }
+        }),
+      );
+      return new Map(entries);
+    },
+    { staleTimeMs: AGENT_USAGE_STALE_MS },
+  );
   const create = () => void navigate({ to: "/console/agents/new", search });
   const open = (agent: OrgAgentSummary) =>
     void navigate({

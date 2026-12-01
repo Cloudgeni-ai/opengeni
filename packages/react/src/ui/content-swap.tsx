@@ -32,7 +32,11 @@ export function useDelayedFlag(active: boolean, delayMs = LOADING_SHOW_DELAY_MS)
   return active && shown;
 }
 
-/** Renders `children` (a skeleton) only once it has been needed for `delayMs`. */
+/**
+ * Renders `children` (a skeleton) only once it has been needed for `delayMs`.
+ * Placeholders inside (`animate-og-skeleton`) then show at once, so the delay
+ * applies once, not twice.
+ */
 export function DelayedSkeleton({
   delayMs = LOADING_SHOW_DELAY_MS,
   children,
@@ -41,7 +45,11 @@ export function DelayedSkeleton({
   children: ReactNode;
 }) {
   const shown = useDelayedFlag(true, delayMs);
-  return shown ? <>{children}</> : null;
+  return shown ? (
+    <div data-og-delayed-skeleton="" className="contents">
+      {children}
+    </div>
+  ) : null;
 }
 
 /**

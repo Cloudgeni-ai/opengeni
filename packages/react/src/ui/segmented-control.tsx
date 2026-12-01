@@ -226,8 +226,6 @@ export const SegmentedControl = /* @__PURE__ */ forwardRef(SegmentedControlRende
   props: SegmentedControlProps<Value> & RefAttributes<HTMLDivElement>,
 ) => ReactElement | null;
 
-export { segmentedOptionClassName, segmentedTrackClassName } from "./segmented-styles";
-
 // States key on aria-checked, not data-state: a disabled-reason tooltip trigger
 // replaces data-state on the items it wraps.
 function itemClasses(variant: SegmentedControlVariant, size: SegmentedControlSize): string {
