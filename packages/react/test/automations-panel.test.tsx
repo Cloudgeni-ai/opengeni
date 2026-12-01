@@ -652,6 +652,45 @@ test("events read as what happened, and a meeting's transcript is found by searc
   expect(container.textContent).not.toContain("recording.transcript.ready");
 });
 
+test("a template's schedule stays when an event is added to it", async () => {
+  const client = fakeClient({ sources: [workspaceSource] });
+  const container = await render(client, {
+    sessionId: SESSION_ID,
+    templates: [morningBrief],
+    workspaceEvents: true,
+  });
+  await click(button(container, "New automation"));
+  await click(row(container, morningBrief.name));
+  await click(button(container, "Add an event"));
+  await flush();
+  await pick("Choose an event", "recording.transcript.ready");
+  await click(button(container, "Create automation"));
+  const [, request] = client.createScheduledTask.mock.calls[0] as unknown as [
+    string,
+    Record<string, unknown>,
+  ];
+  expect(request).toMatchObject({
+    schedule: { type: "calendar" },
+    events: { triggers: [{ eventTypes: ["recording.transcript.ready"] }] },
+  });
+});
+
+test("This workspace takes a typed wildcard only when it covers a listed event", async () => {
+  const client = fakeClient({ sources: [workspaceSource] });
+  const container = await render(client, { sessionId: SESSION_ID, workspaceEvents: true });
+  await click(button(container, "New automation"));
+  await click(button(container, "Add an event"));
+  await flush();
+  const offered = () =>
+    [...container.querySelectorAll('[aria-label="Choose an event"] li')].map(
+      (item) => item.textContent,
+    );
+  await actRun(() => searches.get("Choose an event")!("recording.*"));
+  expect(offered().some((text) => text?.startsWith("Use “recording.*”"))).toBe(true);
+  await actRun(() => searches.get("Choose an event")!("deploy.*"));
+  expect(offered().some((text) => text?.startsWith("Use"))).toBe(false);
+});
+
 test("a template on this workspace's events isn't offered where those aren't", async () => {
   const client = fakeClient({ sources: [] });
   const container = await render(client, { templates: [meetingNotes, morningBrief] });

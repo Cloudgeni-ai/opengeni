@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   EVENT_TYPE_NAMES,
+  eventTypeFamily,
   eventTypeName,
+  eventTypePrefixName,
   type EventTypeFamily,
 } from "@opengeni/contracts/event-triggers";
 import {
+  DOCUMENTED_WEBHOOK_PRESETS,
   githubEventTypeCatalog,
   gmailEventTypeCatalog,
   slackEventTypeCatalog,
@@ -20,12 +23,24 @@ const CATALOGS: Record<EventTypeFamily, string[]> = {
   linear: webhookEventTypeCatalog({ adapter: "linear", format: null }, []).map((e) => e.type),
   sentry: webhookEventTypeCatalog({ adapter: "sentry", format: null }, []).map((e) => e.type),
   tailscale: webhookEventTypeCatalog(
-    { adapter: "custom", format: { preset: "tailscale" } } as never,
+    { adapter: "custom", format: { preset: "tailscale" } },
     [],
   ).map((entry) => entry.type),
 };
 
 describe("event type names", () => {
+  test("every documented webhook preset has a family of names", () => {
+    for (const preset of DOCUMENTED_WEBHOOK_PRESETS) {
+      expect(eventTypeFamily({ kind: "webhook", adapter: "custom", format: { preset } })).toBe(
+        preset as EventTypeFamily,
+      );
+    }
+    // A standard webhook's leftover preset names nothing, as in the catalog.
+    expect(
+      eventTypeFamily({ kind: "webhook", adapter: "standard", format: { preset: "tailscale" } }),
+    ).toBeNull();
+  });
+
   test("every catalog type has a plain name, and no name is for a type that is gone", () => {
     for (const [family, types] of Object.entries(CATALOGS) as [EventTypeFamily, string[]][]) {
       expect(types.length).toBeGreaterThan(0);
@@ -52,5 +67,13 @@ describe("event type names", () => {
     // A custom webhook's `push` is not GitHub's.
     expect(eventTypeName("push", { kind: "webhook", adapter: "standard" })).toBe("Push");
     expect(eventTypeName("push", { kind: "github_personal" })).toBe("Commits pushed");
+  });
+
+  test("a wildcard names what its prefix is about", () => {
+    expect(eventTypePrefixName("recording", { kind: "workspace" })).toBe("Meeting");
+    expect(eventTypePrefixName("recording", { kind: "webhook", adapter: "standard" })).toBe(
+      "Recording",
+    );
+    expect(eventTypePrefixName("pull_request", { kind: "github" })).toBe("Pull request");
   });
 });

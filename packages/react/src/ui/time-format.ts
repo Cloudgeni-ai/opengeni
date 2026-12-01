@@ -266,8 +266,9 @@ export function formatAbsoluteTime(input: DateInput, options: TimeFormatOptions 
 /**
  * Lowercases the leading word of a label for use inside a sentence:
  * "Yesterday" becomes "yesterday", "Today, 14:00" becomes "today, 14:00".
- * Weekdays, months and numbers keep their case. Pass the same `text` the
- * label was formatted with, so its weekday and month names are recognized.
+ * Weekdays, months, numbers and acronyms ("PR opened", "API") keep their
+ * case. Pass the same `text` the label was formatted with, so its weekday
+ * and month names are recognized.
  */
 export function inSentence(label: string, text: OpenGeniText = ENGLISH): string {
   const codePoint = label.codePointAt(0);
@@ -275,6 +276,11 @@ export function inSentence(label: string, text: OpenGeniText = ENGLISH): string 
   const first = String.fromCodePoint(codePoint);
   const lower = lowerCase(first, text.locale);
   if (lower === first) return label;
+  const second = label.slice(first.length).codePointAt(0);
+  if (second !== undefined) {
+    const next = String.fromCodePoint(second);
+    if (lowerCase(next, text.locale) !== next) return label;
+  }
   for (const key of NAME_KEYS) {
     if (label.startsWith(text(key))) return label;
   }

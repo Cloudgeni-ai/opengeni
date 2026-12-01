@@ -154,21 +154,41 @@ describe("event trigger drafts and requests", () => {
 });
 
 describe("a new automation's first event", () => {
-  test("replaces the default schedule nobody touched, and nothing else", () => {
+  test("replaces a blank automation's default schedule once an event is picked", () => {
     const initial = newAutomationDraft();
     expect(initial.cadence).not.toBeNull();
-    const events = { ...emptyEventTriggersDraft(), triggers: [newEventTriggerDraft()] };
-    expect(automationEventsPatch(initial, events, initial, false)).toEqual({
+    const added = { ...emptyEventTriggersDraft(), triggers: [newEventTriggerDraft()] };
+    // Add an event alone keeps the schedule: nothing is picked yet.
+    expect(automationEventsPatch(initial, added, initial, true)).toEqual({ events: added });
+    const withAdded = { ...initial, events: added };
+    const events = {
+      ...added,
+      triggers: [{ ...added.triggers[0]!, eventTypes: ["recording.transcript.ready"] }],
+    };
+    expect(automationEventsPatch(withAdded, events, initial, true)).toEqual({
       events,
       cadence: null,
     });
-    // A schedule the person changed, an automation being edited, or a second event keep it.
-    const changed = { ...initial, cadence: { ...initial.cadence! } };
-    expect(automationEventsPatch(changed, events, initial, false)).toEqual({ events });
-    expect(automationEventsPatch(initial, events, initial, true)).toEqual({ events });
-    const withOne = { ...initial, events };
+    // Removing the event brings the schedule back.
+    const picked = { ...initial, cadence: null, events };
+    expect(automationEventsPatch(picked, emptyEventTriggersDraft(), initial, true)).toEqual({
+      events: emptyEventTriggersDraft(),
+      cadence: initial.cadence,
+    });
+    // A schedule the person changed, or a second event, keep what is there.
+    const changed = { ...withAdded, cadence: { ...initial.cadence! } };
+    expect(automationEventsPatch(changed, events, initial, true)).toEqual({ events });
     const two = { ...events, triggers: [...events.triggers, newEventTriggerDraft()] };
-    expect(automationEventsPatch(withOne, two, initial, false)).toEqual({ events: two });
+    expect(automationEventsPatch(picked, two, initial, true)).toEqual({ events: two });
+  });
+
+  test("keeps the schedule of a saved, duplicated or template automation", () => {
+    const initial = newAutomationDraft();
+    const events = {
+      ...emptyEventTriggersDraft(),
+      triggers: [{ ...newEventTriggerDraft(), eventTypes: ["turn.completed"] }],
+    };
+    expect(automationEventsPatch(initial, events, initial, false)).toEqual({ events });
   });
 });
 
@@ -295,6 +315,15 @@ describe("event trigger words", () => {
       }),
     ).toBe("Issue created");
     expect(eventTypesLabel(t, ["push"], { kind: "webhook", adapter: "standard" })).toBe("Push");
+  });
+
+  test("acronyms keep their case mid-sentence, and a meeting wildcard says meeting", () => {
+    expect(eventTypesLabel(t, ["deploy.done", "PR.opened"])).toBe("Deploy done or PR opened");
+    expect(eventTypesLabel(t, ["deploy.done", "API.*"])).toBe("Deploy done or every API event");
+    expect(eventTypesLabel(t, ["recording.*"], { kind: "workspace" })).toBe("Every meeting event");
+    expect(eventTypesLabel(t, ["check_run.completed", "PR.opened"], null, { quoted: true })).toBe(
+      "“Check run completed” or “PR opened”",
+    );
   });
 
   test("conditions read as one only-when clause", () => {

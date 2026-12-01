@@ -3730,7 +3730,7 @@ describe("This workspace event sources", () => {
     expect(stored.some((event) => event.subject === "Their private 1:1")).toBe(false);
     expect(stored.some((event) => event.data.recordingId === earlier)).toBe(false);
     expect(ready.find((event) => event.data.recordingId === mine)).toMatchObject({
-      summary: "Transcript ready: Weekly sync",
+      summary: "Meeting transcript ready: Weekly sync",
       actor: { kind: "unknown" },
       data: {
         recordingId: mine,
@@ -3821,7 +3821,7 @@ describe("This workspace event sources", () => {
     );
     expect(saved).toHaveLength(2);
     expect(saved.find((event) => event.data.sessionId === agentChat)).toMatchObject({
-      summary: "Notes saved: Planning",
+      summary: "Meeting notes saved: Planning",
       actor: { kind: "opengeni" },
       data: { recordingId, noteRevision: 1 },
     });

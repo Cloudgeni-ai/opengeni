@@ -7,7 +7,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { PlusIcon, Trash2Icon, XIcon } from "lucide-react";
 
-import type { EventTypeNameSource } from "@opengeni/contracts/event-triggers";
+import { eventTypeFamily, type EventTypeNameSource } from "@opengeni/contracts/event-triggers";
 import type { EventSource, EventTypeDescriptor } from "@opengeni/sdk";
 
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
@@ -523,6 +523,8 @@ export function EventTypePicker({
   const [query, setQuery] = useState("");
   const descriptors = state?.status === "ready" ? state.eventTypes : NO_EVENT_TYPES;
   const closed = source?.kind === "workspace" || source?.kind === "gmail";
+  // Where types have no plain names (MCP, hand-written webhooks), the raw type tells them apart.
+  const showsRawType = eventTypeFamily(source) === null;
   const options = useMemo(() => {
     const picked = new Set(value);
     const known: SelectOption[] = descriptors
@@ -543,6 +545,7 @@ export function EventTypePicker({
         return {
           value: descriptor.type,
           label,
+          ...(showsRawType ? { meta: descriptor.type } : {}),
           // The catalog's sentence when it says more than the name.
           description:
             unavailable ??
@@ -567,10 +570,15 @@ export function EventTypePicker({
           ];
     const matches = filterSelectOptions([...all, ...known], query);
     const typed = query.trim();
+    // A closed source sends only what it lists, so a typed prefix must cover a listed type.
+    const typedFits =
+      !closed ||
+      (typed.endsWith(".*") &&
+        descriptors.some((descriptor) => descriptor.type.startsWith(typed.slice(0, -1))));
     const custom =
       typed &&
       !single &&
-      !closed &&
+      typedFits &&
       !picked.has(typed) &&
       !descriptors.some((descriptor) => descriptor.type === typed) &&
       eventTypeIssue(t, typed) === null
@@ -585,7 +593,7 @@ export function EventTypePicker({
           ]
         : [];
     return [...matches, ...custom];
-  }, [closed, descriptors, grouped, query, single, source, sourceName, t, value]);
+  }, [closed, descriptors, grouped, query, showsRawType, single, source, sourceName, t, value]);
 
   const add = (picked: string) => {
     const type = picked.startsWith(CUSTOM_PREFIX) ? picked.slice(CUSTOM_PREFIX.length) : picked;

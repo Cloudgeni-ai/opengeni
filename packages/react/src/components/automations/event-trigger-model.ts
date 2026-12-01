@@ -14,7 +14,7 @@ import {
   EVENT_TYPE_MAX_LENGTH,
   MAX_EVENT_RUNS_PER_HOUR,
   eventTypeName,
-  humanizeEventType,
+  eventTypePrefixName,
   type EventTypeNameSource,
 } from "@opengeni/contracts/event-triggers";
 import type {
@@ -376,25 +376,32 @@ export function eventTypeLabel(
   if (type === "*") return t("automations.eventType.every");
   if (type.endsWith(".*"))
     return t("automations.eventType.everyPrefix", {
-      prefix: inSentence(humanizeEventType(type.slice(0, -2)), t),
+      prefix: inSentence(eventTypePrefixName(type.slice(0, -2), source), t),
     });
   return eventTypeName(type, source);
 }
 
-/** "Pull request opened", "Pull request opened or issue opened", "Pull request opened and 2 more". */
+/**
+ * "Pull request opened", "Pull request opened or issue opened", "Pull request
+ * opened and 2 more". Quoted, a name reads inside a sentence: "“Check
+ * finished” or “Release published”"; "every event" stays a phrase.
+ */
 export function eventTypesLabel(
   t: OpenGeniText,
   types: readonly string[],
   source?: EventTypeNameSource | null,
+  options: { quoted?: boolean } = {},
 ): string {
   if (types.length === 0) return t("automations.eventTypes.none");
-  const first = eventTypeLabel(t, types[0]!, source);
+  const word = (type: string, position: number) => {
+    const label = eventTypeLabel(t, type, source);
+    if (options.quoted && !type.endsWith("*")) return t("automations.eventType.quoted", { label });
+    return position === 0 && !options.quoted ? label : inSentence(label, t);
+  };
+  const first = word(types[0]!, 0);
   if (types.length === 1) return first;
   if (types.length === 2)
-    return t("automations.eventTypes.either", {
-      first,
-      second: inSentence(eventTypeLabel(t, types[1]!, source), t),
-    });
+    return t("automations.eventTypes.either", { first, second: word(types[1]!, 1) });
   return t("automations.eventTypes.firstAndMore", { first, count: types.length - 1 });
 }
 
@@ -442,7 +449,7 @@ export function eventTriggerWords(
   const events = eventTypesLabel(
     t,
     trigger.eventTypes,
-    found?.kind ? (found as EventTypeNameSource) : null,
+    found?.kind ? { kind: found.kind, adapter: found.adapter, format: found.format } : null,
   );
   return {
     source: source ?? t("automations.trigger.hiddenSource"),

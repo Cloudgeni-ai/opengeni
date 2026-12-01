@@ -392,6 +392,7 @@ export const englishMessages = {
   "automations.editor.triggersMax": "An automation can listen for up to {max} events.",
   "automations.eventType.every": "Every event",
   "automations.eventType.everyPrefix": "Every {prefix} event",
+  "automations.eventType.quoted": "“{label}”",
   "automations.eventTypes.either": "{first} or {second}",
   "automations.eventTypes.firstAndMore_other": "{first} and {count} more",
   "automations.eventTypes.none": "No events picked",

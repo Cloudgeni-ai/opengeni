@@ -1,4 +1,5 @@
 import {
+  EVENT_TYPE_NAMES,
   WORKSPACE_WEBHOOK_EVENT_TYPES,
   type EventTypeDescriptor,
   type RecordingEventType,
@@ -46,7 +47,13 @@ export type WorkspaceRecordingFact = {
   sharedWithWorkspace?: boolean | undefined;
 };
 
-type CatalogEntry = { description: string; summary: string };
+type CatalogEntry = { description: string };
+
+/** "Meeting transcript ready": an event's summary opens with the name people pick it by. */
+function workspaceEventName(type: string): string {
+  const names = EVENT_TYPE_NAMES.workspace;
+  return Object.hasOwn(names, type) ? names[type]! : type;
+}
 
 type WorkspaceEventType = (typeof WORKSPACE_WEBHOOK_EVENT_TYPES)[number];
 
@@ -126,7 +133,6 @@ const APP_RECORD_FIELDS: Field[] = [
 const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[] }> = {
   "turn.completed": {
     description: "A chat finished its work",
-    summary: "Chat finished",
     fields: [
       ...CHAT_FIELDS,
       ["data.answerExcerpt", "The first 1,000 characters of the final answer"],
@@ -134,7 +140,6 @@ const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[]
   },
   "turn.failed": {
     description: "A chat stopped with an error",
-    summary: "Chat failed",
     fields: [
       ...CHAT_FIELDS,
       ["data.error.code", "The error's code, if it has one"],
@@ -143,22 +148,18 @@ const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[]
   },
   "turn.cancelled": {
     description: "Someone stopped a chat",
-    summary: "Chat stopped",
     fields: [...CHAT_FIELDS, ["data.reason", "Why it was stopped, if known"]],
   },
   "session.requiresAction": {
     description: "A chat is waiting for a tool approval",
-    summary: "Waiting for approval",
     fields: [...CHAT_FIELDS, ["data.tools", "The tools waiting for approval, at most 10"]],
   },
   "session.humanInput.requested": {
     description: "A chat asked a person a question",
-    summary: "Asked a question",
     fields: [...CHAT_FIELDS, ["data.questions", "The questions asked, at most 5"]],
   },
   "session.notification.posted": {
     description: "An agent sent someone a notification",
-    summary: "Notification sent",
     fields: [
       ...CHAT_FIELDS,
       ["data.title", "The notification's title"],
@@ -168,37 +169,30 @@ const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[]
   },
   "usage.threshold_reached": {
     description: "Usage passed a configured share of a usage limit",
-    summary: "Usage threshold reached",
     fields: [...USAGE_FIELDS, THRESHOLD_FIELD],
   },
   "usage.exhausted": {
     description: "A usage limit was used up",
-    summary: "Usage limit used up",
     fields: [...USAGE_FIELDS, THRESHOLD_FIELD],
   },
   "usage.period_reset": {
     description: "A new usage period started",
-    summary: "New usage period",
     fields: USAGE_FIELDS,
   },
   "app.record.added": {
     description: "A record was added to an app's collection",
-    summary: "Record added",
     fields: APP_RECORD_FIELDS,
   },
   "app.record.changed": {
     description: "A record in an app's collection was changed",
-    summary: "Record changed",
     fields: APP_RECORD_FIELDS,
   },
   "app.record.removed": {
     description: "A record was removed from an app's collection",
-    summary: "Record removed",
     fields: APP_RECORD_FIELDS,
   },
   "app.sql.changed": {
     description: "Rows were written to an app's SQL database",
-    summary: "App database changed",
     fields: [
       ...APP_FIELDS,
       ["data.query", "The saved query that wrote, if one did"],
@@ -209,35 +203,28 @@ const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[]
 
 /** Every recording event type, so a new one can't be left out of the source. */
 const RECORDING_TYPES: Record<RecordingEventType, CatalogEntry> = {
-  "recording.started": { description: "A meeting recording started", summary: "Recording started" },
+  "recording.started": { description: "A meeting recording started" },
   "recording.finished": {
     description: "A meeting recording finished",
-    summary: "Recording finished",
   },
   "recording.transcript.ready": {
     description: "A meeting's transcript is ready to read",
-    summary: "Transcript ready",
   },
   "recording.transcript.failed": {
     description:
       "A meeting's transcript could not be made, or a newer one replaced it first (errorCode superseded)",
-    summary: "Transcript failed",
   },
   "recording.transcript.current_changed": {
     description: "A meeting's current transcript was replaced",
-    summary: "Transcript replaced",
   },
   "recording.speakers.updated": {
     description: "Who spoke in a meeting was changed",
-    summary: "Speakers updated",
   },
   "recording.notes.updated": {
     description: "A meeting's notes were saved, by a person or an agent",
-    summary: "Notes saved",
   },
   "recording.deleted": {
     description: "A meeting recording was deleted",
-    summary: "Recording deleted",
   },
 };
 
@@ -334,7 +321,7 @@ export function workspaceRecordingEvent(
   fact: WorkspaceRecordingFact,
   viewerSubjectId: string | null,
 ): NormalizedEventInput {
-  const what = recordingEntry(fact.type)?.summary ?? fact.type;
+  const what = workspaceEventName(fact.type);
   const title = fact.title ? oneLine(fact.title, 300) : null;
   const shared = fact.sharedWithWorkspace ?? fact.data.visibility === "workspace";
   return {
@@ -417,7 +404,7 @@ export function workspaceActivityEvent(
   viewerSubjectId: string | null,
 ): NormalizedEventInput {
   const mine = viewerSubjectId !== null && fact.subjectId === viewerSubjectId;
-  const what = activityEntry(fact.type)?.summary ?? fact.type;
+  const what = workspaceEventName(fact.type);
   const occurredAt = new Date(fact.occurredAt);
   const shared = fact.sharedWithWorkspace === true;
   if (fact.type.startsWith("usage.")) {

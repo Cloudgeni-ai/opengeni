@@ -296,7 +296,7 @@ describe("decideScheduledTaskBlocker", () => {
       return decision.message;
     };
     expect(message(manual, { once: true, completed: true })).toBe(
-      "The last scheduled run failed or was skipped. Open the latest run to see why. It has no more runs scheduled.",
+      "The last run failed or was skipped. Open the latest run to see why. It has no more runs scheduled.",
     );
     expect(message(daily, { once: true, completed: true })).toContain(
       "It has no more runs scheduled.",
@@ -311,6 +311,13 @@ describe("decideScheduledTaskBlocker", () => {
       "It runs again when the next event arrives.",
     );
     expect(message(spent, null)).toContain("It has no more runs scheduled.");
+    // A schedule that runs again alongside repeating events keeps both, and its schedule.
+    expect(message(daily, { once: false, completed: false })).toBe(
+      "The last run failed or was skipped. Open the latest run to see why. It runs again at its next scheduled time or event.",
+    );
+    expect(message(daily, null)).toBe(
+      "The last scheduled run failed or was skipped. Open the latest run to see why. The schedule keeps trying.",
+    );
     // Repeating triggers keep a frequent schedule's tolerance for a short streak.
     expect(scheduledTaskBlockerCadence(hourly, failed, { once: false, completed: false })).toEqual({
       streak: SCHEDULED_TASK_BLOCKER_STREAK,

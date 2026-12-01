@@ -17,7 +17,6 @@ import type {
 } from "@opengeni/sdk";
 
 import type { OpenGeniMessageKey, OpenGeniText } from "../../messages/runtime";
-import { inSentence } from "../../ui/time-format";
 import {
   sessionAutomationWait,
   sessionAutomationWaitLabel,
@@ -428,24 +427,28 @@ export function newAutomationDraft(
 }
 
 /**
- * The change a new event list makes. A new automation's first event replaces
- * the default schedule the person never touched, so "when a transcript is
- * ready" doesn't also run every weekday; Add a schedule brings one back.
+ * The change a new event list makes. In a blank new automation, picking the
+ * first event replaces the default schedule the person never touched, so
+ * "when a transcript is ready" doesn't also run every weekday; removing every
+ * event brings it back. Saved, duplicated and template automations keep the
+ * schedule they came with.
  */
 export function automationEventsPatch<D extends Pick<AutomationDraft, "cadence" | "events">>(
   draft: D,
   events: AutomationDraft["events"],
   initial: D,
-  editing: boolean,
+  startsBlank: boolean,
 ): Pick<AutomationDraft, "events"> & Partial<Pick<AutomationDraft, "cadence">> {
-  const firstEvent =
-    !editing &&
-    initial.events.triggers.length === 0 &&
-    draft.events.triggers.length === 0 &&
-    events.triggers.length > 0;
-  return firstEvent && draft.cadence !== null && draft.cadence === initial.cadence
-    ? { events, cadence: null }
-    : { events };
+  if (!startsBlank || initial.cadence === null) return { events };
+  const before = hasPickedEvent(draft.events);
+  const after = hasPickedEvent(events);
+  if (!before && after && draft.cadence === initial.cadence) return { events, cadence: null };
+  if (before && !after && draft.cadence === null) return { events, cadence: initial.cadence };
+  return { events };
+}
+
+function hasPickedEvent(events: AutomationDraft["events"]): boolean {
+  return events.triggers.some((trigger) => trigger.eventTypes.length > 0);
 }
 
 /** The draft of a saved automation. */
@@ -641,12 +644,11 @@ function listWords(
   }
 }
 
-/** "deploy finished or deploy failed from Deploys", "every event from a source you can't see". */
+/** "“Check finished” or “Release published” from GitHub", "every event from a source you can't see". */
 function waitEventWords(t: OpenGeniText, event: SessionAutomationWaitEvent): string {
-  const types = eventTypesLabel(t, event.eventTypes, event.source);
   return t("automations.trigger.short", {
-    // It reads mid-sentence: "Waiting for meeting transcript ready from This workspace".
-    events: inSentence(types, t),
+    // It reads mid-sentence: "Waiting for “Meeting transcript ready” from This workspace".
+    events: eventTypesLabel(t, event.eventTypes, event.source, { quoted: true }),
     source: event.source?.name ?? t("automations.trigger.hiddenSourceInline"),
   });
 }

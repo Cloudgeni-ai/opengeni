@@ -7,6 +7,8 @@
  * stays for details views, conditions and the agent.
  */
 
+import { webhookPresetOf, type WebhookEventAdapter } from "./event-triggers";
+
 export type EventTypeFamily =
   | "workspace"
   | "github"
@@ -123,6 +125,24 @@ export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<
     },
   };
 
+/** What a wildcard's prefix is about where its words would mislead: `recording.*` is every meeting event. */
+const EVENT_PREFIX_NAMES: Readonly<
+  Partial<Record<EventTypeFamily, Readonly<Record<string, string>>>>
+> = {
+  workspace: {
+    recording: "Meeting",
+    "recording.transcript": "Meeting transcript",
+    turn: "Chat",
+    session: "Chat",
+    "app.record": "App record",
+  },
+  github: {
+    issues: "Issue",
+    check_run: "Check",
+    check_suite: "Check suite",
+  },
+};
+
 /** What a source names its types after; a source shape as clients and templates hold it. */
 export interface EventTypeNameSource {
   kind: string;
@@ -146,10 +166,14 @@ export function eventTypeFamily(
     case "github_personal":
       return "github";
     case "webhook": {
+      // A template names its wanted preset; a saved source reads its adapter and format.
       const preset =
-        source.adapter === "linear" || source.adapter === "sentry"
-          ? source.adapter
-          : (source.format?.preset ?? source.preset ?? null);
+        source.adapter === null || source.adapter === undefined
+          ? (source.preset ?? null)
+          : webhookPresetOf({
+              adapter: source.adapter as WebhookEventAdapter,
+              preset: source.format?.preset,
+            }).preset;
       return preset === "linear" || preset === "sentry" || preset === "tailscale" ? preset : null;
     }
     default:
@@ -178,4 +202,12 @@ export function eventTypeName(type: string, source?: EventTypeNameSource | null)
   const names = family ? EVENT_TYPE_NAMES[family] : undefined;
   if (names && Object.hasOwn(names, type)) return names[type]!;
   return humanizeEventType(type);
+}
+
+/** A wildcard prefix's plain name: "recording" is "Meeting" for This workspace, else its words. */
+export function eventTypePrefixName(prefix: string, source?: EventTypeNameSource | null): string {
+  const family = eventTypeFamily(source);
+  const names = family ? EVENT_PREFIX_NAMES[family] : undefined;
+  if (names && Object.hasOwn(names, prefix)) return names[prefix]!;
+  return humanizeEventType(prefix);
 }
