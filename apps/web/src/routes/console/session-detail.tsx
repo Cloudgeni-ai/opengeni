@@ -16,6 +16,7 @@ import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Notice } from "@opengeni/react/ui/notice";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
+import { DelayedSkeleton } from "@opengeni/react/ui/content-swap";
 import { returnToList } from "@opengeni/react/app/lib/list-search";
 
 import {
@@ -177,11 +178,13 @@ export function ConsoleSessionRoute() {
   if (!current) {
     return (
       <DetailPage back={back} className="px-0 pt-0 max-sm:px-0">
-        <div className="flex flex-col gap-3" aria-busy="true">
-          <Skeleton className="h-7 w-80" />
-          <Skeleton className="h-4 w-56" />
-          <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
-        </div>
+        <DelayedSkeleton>
+          <div className="flex flex-col gap-3" aria-busy="true">
+            <Skeleton className="h-7 w-80" />
+            <Skeleton className="h-4 w-56" />
+            <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
+          </div>
+        </DelayedSkeleton>
       </DetailPage>
     );
   }
@@ -288,7 +291,9 @@ export function ConsoleSessionRoute() {
                 />
               </div>
             ) : (
-              <Skeleton className="h-[600px] w-full rounded-[12px]" />
+              <DelayedSkeleton>
+                <Skeleton className="h-[600px] w-full rounded-[12px]" />
+              </DelayedSkeleton>
             )
           ) : (
             <Notice tone="muted" icon={<LockIcon />}>

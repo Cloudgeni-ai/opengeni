@@ -531,6 +531,11 @@ system; a new main-rail page of things follows them.
   it, with the reason; the rest of the form stays editable.
 - **Never claim a count you don't have.** Detail meta and "Used by" say "Checking use..." while
   unknown and fail closed (no count, no "Not used") when the check fails.
+- **Loading never blinks.** Never show an empty state ("No … here") before that view's data is
+  known. Switching a filter, period, tab or workspace keeps the previous content in place (dimmed
+  only if the wait passes 250 ms) until the new data arrives. A skeleton appears only on a first
+  load that takes longer than 250 ms. Use `LoadState` (`@opengeni/react/ui/content-swap`) and the
+  shared cached reads (`useSharedQuery`) so revisits paint from cache and recheck quietly.
 - **Say each fact once.** A detail page's aside must not repeat what the header already says
   (plan, owner, "Belongs to"). If the aside would only repeat the header, drop it. The header meta
   is one line ("ChatGPT Pro · Shared by Acme" or "ChatGPT Pro · This workspace"); an object you

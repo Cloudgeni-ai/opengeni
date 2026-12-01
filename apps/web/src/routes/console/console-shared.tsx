@@ -21,12 +21,18 @@ import { useOptionalBrowserAccounts } from "@opengeni/react/accounts";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { formatMoneyMicros } from "@opengeni/react/app/lib/format";
 import {
+  invalidateSharedQueries,
+  useSharedQuery,
+  type SharedQueryKey,
+} from "@opengeni/react/app/lib/shared-query";
+import {
   apiErrorDetails,
   apiErrorFacts,
   userErrorText,
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
+import { LoadState, useHeldWhileLoading } from "@opengeni/react/ui/content-swap";
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
@@ -80,41 +86,221 @@ export function useOrgAgentsEnabled(): boolean | null {
 /* -------------------------------------------------------------- loading */
 
 export type ConsoleQuery<T> = {
+  /** This view's data or, while it loads, the previous view's (`stale`). */
   data: T | null;
   error: unknown;
+  /** True until this view's own data is known, also while `stale` data stands in. */
   loading: boolean;
+  /** True while the previous view's data (another filter or period) stands in. */
+  stale: boolean;
   reload: () => void;
 };
 
-/** Loads once per dependency change, drops stale answers, and can reload. */
+/**
+ * Loads once per dependency change, drops stale answers, and can reload. The
+ * render that changes `deps` already reports `loading` (never the old view's
+ * "loaded"), and the old data stays as `stale` until the new data arrives.
+ * Uncached: for editors whose form starts from the read. Lists and panels use
+ * `useConsoleRead`.
+ */
 export function useConsoleQuery<T>(
   load: (signal: AbortSignal) => Promise<T>,
   deps: DependencyList,
 ): ConsoleQuery<T> {
-  const [state, setState] = useState<{ data: T | null; error: unknown; loading: boolean }>({
+  const [revision, setRevision] = useState(0);
+  // One token per set of inputs, so the render that changes them already
+  // knows the data it holds is for other inputs.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- the caller names the inputs
+  const token = useMemo(() => ({}), [...deps, revision]);
+  const [state, setState] = useState<{ token: object | null; data: T | null; error: unknown }>({
+    token: null,
     data: null,
     error: null,
-    loading: true,
   });
-  const [revision, setRevision] = useState(0);
   const loadRef = useRef(load);
   loadRef.current = load;
   useEffect(() => {
     const controller = new AbortController();
-    setState((current) => ({ ...current, error: null, loading: true }));
     loadRef.current(controller.signal).then(
       (data) => {
-        if (!controller.signal.aborted) setState({ data, error: null, loading: false });
+        if (!controller.signal.aborted) setState({ token, data, error: null });
       },
       (error: unknown) => {
-        if (!controller.signal.aborted) setState({ data: null, error, loading: false });
+        if (!controller.signal.aborted) setState({ token, data: null, error });
       },
     );
     return () => controller.abort();
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the caller names the inputs
-  }, [...deps, revision]);
+  }, [token]);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
-  return { ...state, reload };
+  const current = state.token === token;
+  return {
+    data: state.data,
+    error: current ? state.error : null,
+    loading: !current,
+    stale: !current && state.data !== null,
+    reload,
+  };
+}
+
+function consoleReadKey(organizationId: string, name: string, parts: SharedQueryKey) {
+  return ["console-read", organizationId, name, ...parts] as const;
+}
+
+/**
+ * One cached Console read through the client's shared read layer: `name`
+ * names what is read (one result shape per name) and `parts` every other
+ * input of `load`, besides the organization. A revisit paints the cached data
+ * at once and rechecks it quietly; mounted readers of one key share one
+ * request. Switching `parts` (a filter or period) keeps the previous view's
+ * data as `stale` until the new view's arrives. `reload()` rereads this
+ * read's mounted views and forgets its other cached views.
+ */
+export function useConsoleRead<T>(
+  name: string,
+  parts: SharedQueryKey,
+  load: (signal: AbortSignal) => Promise<T>,
+): ConsoleQuery<T> {
+  const { client, organizationId } = useConsole();
+  const read = useSharedQuery<T>(client, consoleReadKey(organizationId, name, parts), load);
+  const held = useHeldWhileLoading(
+    read.data ?? undefined,
+    JSON.stringify(parts),
+    `${organizationId}\n${name}`,
+  );
+  const reload = useCallback(
+    () => void invalidateConsoleReads(client, organizationId, name),
+    [client, organizationId, name],
+  );
+  return {
+    data: held.value ?? null,
+    error: read.error,
+    loading: read.data === null && read.error === null,
+    stale: held.stale,
+    reload,
+  };
+}
+
+/**
+ * After a change: rereads the named Console reads that are on screen and
+ * forgets their other cached views, so no later visit shows them as they were.
+ */
+export function invalidateConsoleReads(
+  client: object,
+  organizationId: string,
+  ...names: string[]
+): Promise<void> {
+  return Promise.all(
+    names.map((name) => invalidateSharedQueries(client, consoleReadKey(organizationId, name, []))),
+  ).then(() => undefined);
+}
+
+/** Every Console read that lists workspaces or counts them by kind. */
+export const WORKSPACE_LIST_READS = [
+  "workspaces",
+  "summary",
+  "team-workspace-names",
+  "console-keys",
+] as const;
+
+/** `invalidateConsoleReads` for this organization's Console. */
+export function useInvalidateConsoleReads(): (...names: string[]) => void {
+  const { client, organizationId } = useConsole();
+  return useCallback(
+    (...names: string[]) => void invalidateConsoleReads(client, organizationId, ...names),
+    [client, organizationId],
+  );
+}
+
+export type ConsolePagedRead<P, R> = {
+  /** The first page: a cached `useConsoleRead`, so a revisit paints at once. */
+  first: ConsoleQuery<P>;
+  /** The first page's items, then every page loaded after it. */
+  items: R[];
+  nextCursor: string | null;
+  loadingMore: boolean;
+  moreError: unknown;
+  loadMore: () => Promise<void>;
+};
+
+/**
+ * A paged Console list: the first page is a cached read (`useConsoleRead`);
+ * pages after it belong to that exact first page and start over when the
+ * view changes or the first page is read again.
+ */
+export function useConsolePagedRead<P, R>(
+  name: string,
+  parts: SharedQueryKey,
+  load: (cursor: string | null, signal?: AbortSignal) => Promise<P>,
+  page: { items: (page: P) => R[]; next: (page: P) => string | null },
+): ConsolePagedRead<P, R> {
+  const first = useConsoleRead(name, parts, (signal) => load(null, signal));
+  const key = JSON.stringify(parts);
+  const [more, setMore] = useState<{
+    key: string;
+    base: P;
+    items: R[];
+    next: string | null;
+    error: unknown;
+  } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const base = first.stale ? null : first.data;
+  const extra = base !== null && more?.key === key && more.base === base ? more : null;
+  const items = first.data ? [...page.items(first.data), ...(extra?.items ?? [])] : [];
+  const nextCursor = base === null ? null : extra ? extra.next : page.next(base);
+
+  const loadMore = async () => {
+    if (base === null || !nextCursor || loadingMore) return;
+    const prior = extra ?? { key, base, items: [], next: nextCursor, error: null };
+    setLoadingMore(true);
+    try {
+      const response = await load(nextCursor);
+      setMore({
+        ...prior,
+        items: [...prior.items, ...page.items(response)],
+        next: page.next(response),
+        error: null,
+      });
+    } catch (error) {
+      setMore({ ...prior, error });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  return { first, items, nextCursor, loadingMore, moreError: extra?.error ?? null, loadMore };
+}
+
+/**
+ * The body a Console read fills (`LoadState`): its error, a skeleton only for
+ * a slow first load, the previous view kept in place while a new filter or
+ * period loads, and `empty` only once this view's data is known.
+ */
+export function ConsoleQueryState({
+  query,
+  skeleton,
+  empty,
+  className,
+  children,
+}: {
+  query: ConsoleQuery<unknown>;
+  skeleton: ReactNode;
+  /** Set only when the data is empty (`rows.length === 0 ? <EmptyState … /> : null`). */
+  empty?: ReactNode;
+  className?: string | undefined;
+  children?: ReactNode;
+}) {
+  return (
+    <LoadState
+      error={query.error ? <ConsoleLoadError error={query.error} onRetry={query.reload} /> : null}
+      pending={query.data === null}
+      stale={query.stale}
+      empty={empty}
+      skeleton={skeleton}
+      className={className}
+    >
+      {children}
+    </LoadState>
+  );
 }
 
 /* --------------------------------------------------------------- errors */
