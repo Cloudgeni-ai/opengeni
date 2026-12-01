@@ -10,6 +10,7 @@ import {
   eventTriggersEnabled,
   pumpDueEventSourceFeeds,
   pumpDueMcpEventSubscriptions,
+  runEventSourceFeedStep,
   type EventSourceFeedPumpDeps,
   type McpEventSubscriptionPumpDeps,
 } from "@opengeni/core";
@@ -20,6 +21,8 @@ import {
   markEventOccurrenceStarted,
   pruneEventIntake,
   recordEventOccurrenceStartFailure,
+  sessionListChangesFor,
+  wakeWorkspaceEventSourceFeeds,
   type Database,
   type EventChainLimitNotice,
   type EventOccurrenceToStart,
@@ -242,23 +245,85 @@ export function startEventTriggerDispatchPump(
 const DAY_SECONDS = 24 * 60 * 60;
 
 /**
+ * Reads a workspace's "This workspace" feeds as soon as its facts commit:
+ * the database hints on the session-list LISTEN connection, and each hinted
+ * workspace's listening feeds are woken and read here, one workspace at a
+ * time, with hints that arrive meanwhile coalesced. Without that connection
+ * the feeds keep their 15-second timer.
+ */
+export function startWorkspaceFactWakes(deps: EventSourceFeedPumpDeps): {
+  heard: () => boolean;
+  stop: () => Promise<void>;
+} {
+  const source = sessionListChangesFor(deps.db);
+  if (!source?.subscribeWorkspaceFacts) return { heard: () => false, stop: async () => {} };
+  let connected = false;
+  let stopped = false;
+  // Its reads schedule the slow safety timer too.
+  const stepDeps = { ...deps, workspaceFactsHeard: () => connected };
+  const pending = new Set<string>();
+  let draining: Promise<void> | undefined;
+  const drain = async () => {
+    while (pending.size > 0) {
+      const workspaceId = pending.values().next().value as string;
+      pending.delete(workspaceId);
+      if (stopped) return;
+      try {
+        if (!eventTriggersEnabled(deps.settings)) continue;
+        for (const sourceId of await wakeWorkspaceEventSourceFeeds(deps.db, workspaceId)) {
+          await runEventSourceFeedStep(stepDeps, workspaceId, sourceId);
+        }
+      } catch (error) {
+        // The feed stays due; the subscription pump reads it.
+        deps.observability?.warn("Waking a workspace's event feeds failed", {
+          workspaceId,
+          error: errorMessage(error),
+        });
+      }
+    }
+  };
+  const release = source.subscribeWorkspaceFacts((event) => {
+    if (event.type !== "facts") {
+      connected = event.type === "connected";
+      return;
+    }
+    if (stopped) return;
+    pending.add(event.workspaceId);
+    draining ??= drain().finally(() => {
+      draining = undefined;
+    });
+  });
+  return {
+    heard: () => connected,
+    stop: async () => {
+      stopped = true;
+      release();
+      await draining;
+    },
+  };
+}
+
+/**
  * Keeps event subscriptions alive: each due MCP subscription is polled, or its
  * webhook subscription created or refreshed, and each due source feed (Gmail)
- * is read. Steps hold a lease, so replicas share the work without stepping on
- * each other.
+ * is read, and "This workspace" feeds are also read when their facts commit.
+ * Steps hold a lease, so replicas share the work without stepping on each
+ * other.
  */
 export function startEventSubscriptionPump(
   deps: McpEventSubscriptionPumpDeps & EventSourceFeedPumpDeps,
   intervalMs = 5_000,
 ): () => Promise<void> {
+  const wakes = startWorkspaceFactWakes(deps);
+  const pumpDeps = { ...deps, workspaceFactsHeard: wakes.heard };
   const stop = startLoop(
     async () => {
       if (!eventTriggersEnabled(deps.settings)) return;
       // Keep going while full batches come back, so a backlog drains promptly.
       for (let pass = 0; pass < 10; pass += 1) {
         const stepped = await Promise.all([
-          pumpDueMcpEventSubscriptions(deps),
-          pumpDueEventSourceFeeds(deps),
+          pumpDueMcpEventSubscriptions(pumpDeps),
+          pumpDueEventSourceFeeds(pumpDeps),
         ]);
         if (stepped.every((count) => count < 32)) return;
       }
@@ -271,6 +336,7 @@ export function startEventSubscriptionPump(
   );
   return async () => {
     await stop();
+    await wakes.stop();
     // End the MCP sessions the subscriptions kept open between steps.
     await closeKeptMcpEventSessions();
   };

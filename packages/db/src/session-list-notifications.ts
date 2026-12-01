@@ -10,6 +10,8 @@ import type { Database } from "./database";
 import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "./lossless-json";
 
 export const SESSION_LIST_NOTIFICATION_CHANNEL = "opengeni_session_lists";
+/** A workspace's recording events or activity facts were written (migration 1706). */
+export const WORKSPACE_FACTS_NOTIFICATION_CHANNEL = "opengeni_workspace_facts";
 
 /** Database-private hint. Never forward this payload directly to a client. */
 export type SessionListDatabaseChange = {
@@ -28,8 +30,13 @@ export type SessionListDatabaseChange = {
 export type SessionListNotification =
   | { type: "connected" | "disconnected" }
   | { type: "change"; change: SessionListDatabaseChange };
+export type WorkspaceFactsNotification =
+  | { type: "connected" | "disconnected" }
+  | { type: "facts"; workspaceId: string };
 export type SessionListChangeSource = {
   subscribe(listener: (event: SessionListNotification) => void): () => void;
+  /** Hints that a workspace's facts were committed, on the same connection. */
+  subscribeWorkspaceFacts?(listener: (event: WorkspaceFactsNotification) => void): () => void;
   close(): Promise<void>;
 };
 
@@ -53,6 +60,17 @@ function parseChange(payload: string): SessionListDatabaseChange | null {
   )
     return null;
   return row as SessionListDatabaseChange;
+}
+
+function parseFacts(payload: string): { schema: string; workspaceId: string } | null {
+  try {
+    const value = JSON.parse(payload) as { schema?: unknown; workspaceId?: unknown } | null;
+    return value && typeof value.schema === "string" && typeof value.workspaceId === "string"
+      ? { schema: value.schema, workspaceId: value.workspaceId }
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -90,6 +108,7 @@ export function createSessionListChangeSource(
 ): SessionListChangeSource {
   const credential = options.credential;
   const listeners = new Set<(event: SessionListNotification) => void>();
+  const factListeners = new Set<(event: WorkspaceFactsNotification) => void>();
   const stop = new AbortController();
   let loop: Promise<void> | undefined;
   let driver: postgres.Sql | undefined;
@@ -100,8 +119,8 @@ export function createSessionListChangeSource(
   /** Reconnects right after a 28P01 since the last successful LISTEN. */
   let immediateReconnects = 0;
   let immediateReconnectsGeneration: number | undefined;
-  const emit = (event: SessionListNotification) => {
-    for (const listener of listeners) {
+  const emitTo = <Event>(targets: Set<(event: Event) => void>, event: Event) => {
+    for (const listener of targets) {
       // One stopped HTTP consumer cannot disconnect every other subscriber.
       try {
         listener(event);
@@ -110,11 +129,16 @@ export function createSessionListChangeSource(
       }
     }
   };
+  const emit = (event: SessionListNotification) => emitTo(listeners, event);
+  const emitState = (type: "connected" | "disconnected") => {
+    emit({ type });
+    emitTo(factListeners, { type });
+  };
   const disconnect = () => {
     generation++;
     if (connected) {
       connected = false;
-      emit({ type: "disconnected" });
+      emitState("disconnected");
     }
     wake?.();
   };
@@ -139,7 +163,14 @@ export function createSessionListChangeSource(
       },
       onclose: disconnect,
       onnotify: (channel, payload) => {
-        if (channel !== SESSION_LIST_NOTIFICATION_CHANNEL || !connected || !listeners.size) return;
+        if (!connected) return;
+        if (channel === WORKSPACE_FACTS_NOTIFICATION_CHANNEL) {
+          const facts = factListeners.size ? parseFacts(payload) : null;
+          if (facts && facts.schema === schema)
+            emitTo(factListeners, { type: "facts", workspaceId: facts.workspaceId });
+          return;
+        }
+        if (channel !== SESSION_LIST_NOTIFICATION_CHANNEL || !listeners.size) return;
         const change = parseChange(payload);
         if (change && change.schema === schema) emit({ type: "change", change });
       },
@@ -155,6 +186,7 @@ export function createSessionListChangeSource(
         // LISTEN is committed before the caller's reconciliation read. Any
         // earlier change is in that read; any later commit reaches the socket.
         await driver.unsafe(`listen ${SESSION_LIST_NOTIFICATION_CHANNEL}`);
+        await driver.unsafe(`listen ${WORKSPACE_FACTS_NOTIFICATION_CHANNEL}`);
         const [row] = await driver<{ schema: string }[]>`select current_schema() as schema`;
         if (stop.signal.aborted) break;
         if (generation !== observedGeneration) continue;
@@ -162,7 +194,7 @@ export function createSessionListChangeSource(
         if (!schema) throw new Error("Notification schema unavailable");
         connected = true;
         immediateReconnects = 0;
-        emit({ type: "connected" });
+        emitState("connected");
         await lost;
       } catch (error) {
         // A refused login moves this connection to the next candidate unless
@@ -213,12 +245,22 @@ export function createSessionListChangeSource(
         listeners.delete(listener);
       };
     },
+    subscribeWorkspaceFacts(listener) {
+      if (stop.signal.aborted) throw new Error("Session list listener closed");
+      factListeners.add(listener);
+      listener({ type: connected ? "connected" : "disconnected" });
+      loop ??= run();
+      return () => {
+        factListeners.delete(listener);
+      };
+    },
     async close() {
       stop.abort();
       disconnect();
       await driver?.end();
       await loop;
       listeners.clear();
+      factListeners.clear();
     },
   };
 }

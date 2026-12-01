@@ -347,7 +347,8 @@ are the facts workspace webhooks already send, by the same type names.
   again returns the existing one, so clients add it on first use without a
   setup step. A workspace-level caller (an API key alone) gets 422.
 - **A feed read as the owner.** It has no route and is read like Gmail's
-  feed, but every 15 seconds and from the database: both fact tables, under
+  feed, but from the database, woken by a commit-time hint when a fact is
+  written (a 5-minute safety read otherwise): both fact tables, under
   the owner's row security, so a trigger only ever sees what its owner may
   see (their own recordings and chats and those shared with the workspace;
   workspace usage for administrators, a member's usage for that member).

@@ -13,6 +13,7 @@ import {
 import {
   appendSessionEvents,
   bindAuthorizedGitHubInstallationRepositories,
+  claimEventSourceFeed,
   claimRecordingTranscriptVersion,
   completeRecordingTranscriptVersion,
   createConnection,
@@ -28,11 +29,13 @@ import {
   encryptEnvironmentValue,
   ensureExternalIdentity,
   eventOccurrenceProducerKey,
+  finishEventSourceFeedStep,
   getScheduledTask,
   GITHUB_REMOVED_REPOSITORY_HOLD_MS,
   githubInstallationRouteKey,
   listGitHubInstallationAccessForWorkspace,
   markEventOccurrenceStarted,
+  wakeWorkspaceEventSourceFeeds,
   withBillingOriginOverride,
   type DbClient,
 } from "@opengeni/db";
@@ -46,7 +49,7 @@ import {
 } from "@opengeni/testing/mcp-events-server";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../src/app";
-import { dispatchDueEventTriggers } from "../src/event-trigger-dispatch";
+import { dispatchDueEventTriggers, startWorkspaceFactWakes } from "../src/event-trigger-dispatch";
 import {
   runPendingGitHubInstallationRepositoryResyncs,
   settleGitHubInstallationRepositorySyncs,
@@ -3943,7 +3946,95 @@ describe("This workspace event sources", () => {
     await f.dispatch();
     expect(f.started.map((run) => run.taskId)).toEqual([automation.id]);
   });
+
+  test("a written fact wakes the feed at once; the timer only catches missed wakes", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["recording.transcript.ready"] }],
+    });
+    await f.pump();
+    const waitSeconds = async () =>
+      Number(
+        (
+          await shared.admin`select extract(epoch from next_action_at - now()) as seconds
+            from event_source_feeds where source_id = ${source.id}`
+        )[0]!.seconds,
+      );
+    // Nobody hears the hints: the 15-second timer.
+    expect(await waitSeconds()).toBeLessThan(16);
+
+    const listening = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    const wakes = startWorkspaceFactWakes({ db: listening.db, settings: f.settings, bus: f.bus });
+    try {
+      await until(wakes.heard);
+      // The meeting's transcript commits, the hint wakes the feed, and it is read now.
+      await f.meeting(f.owner.subjectId, "Weekly sync", "private");
+      await until(async () =>
+        (await f.events(source.id, f.owner.headers)).some(
+          (event) => event.type === "recording.transcript.ready",
+        ),
+      );
+      // Hints are heard, so the next read is a 5-minute safety check.
+      await until(async () => (await waitSeconds()) > 60);
+      expect(await waitSeconds()).toBeLessThan(301);
+    } finally {
+      await wakes.stop();
+      await listening.close();
+    }
+  });
+
+  test("a wake during a read keeps the feed due; a failing feed keeps its retry wait", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    // Nothing listens yet: nothing to wake.
+    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([]);
+    await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["turn.completed"] }],
+    });
+    await f.pump();
+    const later = new Date(Date.now() + 60_000);
+    const due = async () =>
+      (
+        await shared.admin<{ due: boolean }[]>`select next_action_at <= now() as due
+          from event_source_feeds where source_id = ${source.id}`
+      )[0]!.due;
+    const read = async (wakeMidway: boolean) => {
+      await shared.admin`update event_source_feeds set next_action_at = now() - interval '1 second'
+        where source_id = ${source.id}`;
+      expect(await claimEventSourceFeed(db.db, f.workspace.id, source.id, 60_000)).not.toBeNull();
+      // Claimed: the next read is the lease's end, to the microsecond.
+      const [leased] = await shared.admin<{ same: boolean }[]>`
+        select next_action_at = lease_until as same from event_source_feeds
+        where source_id = ${source.id}`;
+      expect(leased?.same).toBe(true);
+      if (wakeMidway) {
+        expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([source.id]);
+      }
+      await finishEventSourceFeedStep(db.db, f.workspace.id, source.id, {
+        nextActionAt: later,
+        outcome: { kind: "success" },
+      });
+    };
+    await read(false);
+    expect(await due()).toBe(false);
+    await read(true);
+    expect(await due()).toBe(true);
+
+    await shared.admin`update event_source_feeds set failures = 2, next_action_at = ${later}
+      where source_id = ${source.id}`;
+    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([]);
+    expect(await due()).toBe(false);
+  });
 });
+
+async function until(check: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 
 describe("automation templates", () => {
   const sendJson = (headers: Record<string, string>, method: string, body?: unknown) => ({

@@ -44,6 +44,8 @@ export type EventSourceFeedPumpDeps = {
   githubFetch?: typeof fetch | undefined;
   observability?: Pick<Observability, "warn" | "error"> | undefined;
   now?: () => Date;
+  /** True while this process hears fact hints, so "This workspace" feeds read on a slow safety timer. */
+  workspaceFactsHeard?: (() => boolean) | undefined;
 };
 
 /** What one read found out: where to continue and when to read again. */

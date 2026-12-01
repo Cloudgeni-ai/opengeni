@@ -81,11 +81,12 @@ export async function claimEventSourceFeed(
 ): Promise<ClaimedEventSourceFeed | null> {
   return await withWorkspaceRls(db, workspaceId, async (scoped) =>
     scoped.transaction(async (tx) => {
+      // The next read moves to the lease's end, so a crashed read is retried
+      // then; a wake during the read moves it earlier (see finish).
+      const leaseEnd = sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`;
       const [row] = await tx
         .update(schema.eventSourceFeeds)
-        .set({
-          leaseUntil: sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`,
-        })
+        .set({ leaseUntil: leaseEnd, nextActionAt: leaseEnd })
         .where(
           and(
             feedIs(workspaceId, sourceId),
@@ -167,7 +168,15 @@ export async function finishEventSourceFeedStep(
       .set({
         ...(result.cursor !== undefined ? { cursor: result.cursor } : {}),
         ...(result.gapPending !== undefined ? { gapPending: result.gapPending } : {}),
-        nextActionAt: result.nextActionAt,
+        // The claim set the next read to the lease's end; a wake since then
+        // set it earlier. After a good read, a woken feed stays due, so a
+        // fact written during the read is read at once.
+        nextActionAt: success
+          ? sql`case when ${schema.eventSourceFeeds.leaseUntil} is not null
+              and ${schema.eventSourceFeeds.nextActionAt} < ${schema.eventSourceFeeds.leaseUntil}
+              then least(${result.nextActionAt.toISOString()}::timestamptz, now())
+              else ${result.nextActionAt.toISOString()}::timestamptz end`
+          : result.nextActionAt,
         leaseUntil: null,
         ...(success
           ? { failures: 0, failingSince: null, lastError: null, lastSuccessAt: sql`now()` }
@@ -184,6 +193,31 @@ export async function finishEventSourceFeedStep(
       .where(feedIs(workspaceId, sourceId))
       .returning();
     return row ? mapFeed(row) : null;
+  });
+}
+
+/**
+ * A workspace's facts were committed: make its "This workspace" feeds that an
+ * automation listens to due now; one being read is read again when it
+ * finishes. A failing feed keeps its retry wait. Returns the sources to read.
+ */
+export async function wakeWorkspaceEventSourceFeeds(
+  db: Database,
+  workspaceId: string,
+): Promise<string[]> {
+  return await withWorkspaceRls(db, workspaceId, async (scoped) => {
+    const rows = await rawRows<{ source_id: string }>(
+      scoped,
+      sql`update event_source_feeds feed set next_action_at = now(), updated_at = now()
+        from event_sources source
+        where feed.workspace_id = ${workspaceId}
+          and source.workspace_id = feed.workspace_id and source.id = feed.source_id
+          and source.kind = 'workspace' and source.status = 'active'
+          and feed.failures = 0
+          and ${automationsListenTo(workspaceId, sql`feed.source_id`)}
+        returning feed.source_id`,
+    );
+    return rows.map((row) => row.source_id);
   });
 }
 
