@@ -123,6 +123,8 @@ export function describeEagerGraphOverflow(
   reports: readonly EagerGraphReport[],
   allowanceBytes: number,
   root = "",
+  /** Per-page allowances that differ from `allowanceBytes`, by graph name. */
+  pageAllowances: ReadonlyMap<string, number> = new Map(),
 ): string {
   const relative = (id: string) => {
     const clean = id.replace(/\0/g, "").split("?")[0]!;
@@ -136,7 +138,11 @@ export function describeEagerGraphOverflow(
     "Pin the needed modules elsewhere, or stop the group from merging them into the lazy code.",
   ];
   for (const report of reports) {
-    lines.push(`- ${report.name}: ${report.unusedBytes} unused bytes across ${report.files} files`);
+    const own = pageAllowances.get(report.name);
+    const allowance = own !== undefined && own !== allowanceBytes ? ` (allowance ${own})` : "";
+    lines.push(
+      `- ${report.name}: ${report.unusedBytes} unused bytes across ${report.files} files${allowance}`,
+    );
     for (const chunk of report.chunks.slice(0, 4)) {
       const top = chunk.unusedModules
         .slice(0, 4)
@@ -160,12 +166,27 @@ export function describeEagerGraphOverflow(
   return lines.join("\n");
 }
 
+/**
+ * A page people open directly. A string is one route module, measured
+ * together with the entry. An object names a page made of several route
+ * modules (a layout and its child route), with its own allowance.
+ */
+export type EagerGraphDirectRoute =
+  | string
+  | Readonly<{
+      name: string;
+      /** Route modules the page loads with the entry, as module path suffixes. */
+      routes: readonly string[];
+      /** Rendered bytes of unimported code this page may load; defaults to the plugin's. */
+      allowanceBytes?: number;
+    }>;
+
 export type EagerGraphPluginOptions = {
   /**
    * Routes that people open directly, as module path suffixes. Each is
    * measured together with the entry, as a direct load would fetch them.
    */
-  directRoutes: readonly string[];
+  directRoutes: readonly EagerGraphDirectRoute[];
   /** Rendered bytes of unimported code each page may load. */
   allowanceBytes: number;
 };
@@ -199,22 +220,37 @@ export function eagerGraphPlugin(options: EagerGraphPluginOptions): Plugin {
       );
       const moduleIds = [...this.getModuleIds()];
       const graphs: EagerGraph[] = [{ name: "initial load", roots: entries }];
-      for (const route of options.directRoutes) {
-        const suffix = route.split("/").join(path.sep);
-        const routeId = moduleIds.find((id) => id.endsWith(suffix) || id.endsWith(route));
-        if (!routeId) {
-          this.error(`Eager graph check: no module matches the direct route ${route}.`);
-        }
-        graphs.push({ name: `direct ${route}`, roots: [...entries, routeId] });
+      const allowances = new Map<string, number>([["initial load", options.allowanceBytes]]);
+      for (const direct of options.directRoutes) {
+        const page =
+          typeof direct === "string" ? { name: `direct ${direct}`, routes: [direct] } : direct;
+        const routeIds = page.routes.map((route) => {
+          const suffix = route.split("/").join(path.sep);
+          const routeId = moduleIds.find((id) => id.endsWith(suffix) || id.endsWith(route));
+          if (!routeId) {
+            this.error(`Eager graph check: no module matches the direct route ${route}.`);
+          }
+          return routeId;
+        });
+        graphs.push({ name: page.name, roots: [...entries, ...routeIds] });
+        allowances.set(
+          page.name,
+          (typeof direct === "string" ? undefined : direct.allowanceBytes) ??
+            options.allowanceBytes,
+        );
       }
       const reports = measureEagerGraphs(
         chunks,
         (id) => this.getModuleInfo(id)?.importedIds ?? [],
         graphs,
       );
-      const overflowing = reports.filter((report) => report.unusedBytes > options.allowanceBytes);
+      const overflowing = reports.filter(
+        (report) => report.unusedBytes > (allowances.get(report.name) ?? options.allowanceBytes),
+      );
       if (overflowing.length > 0) {
-        this.error(describeEagerGraphOverflow(overflowing, options.allowanceBytes, root));
+        this.error(
+          describeEagerGraphOverflow(overflowing, options.allowanceBytes, root, allowances),
+        );
       }
     },
   };

@@ -21,7 +21,18 @@ const browserExtensionArchive = path.resolve(
 const allowedHosts = process.env.OPENGENI_WEB_ALLOWED_HOSTS?.split(",")
   .map((host) => host.trim())
   .filter(Boolean);
-export default defineConfig({
+const lucideIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/;
+// Icons the sign-in page draws that a chat group also names: in that group
+// they would make sign-in load the chat's code, so they stay in the icon leaf.
+const signInIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]message-square-text\.mjs$/;
+// The patterns of the other code-splitting groups, filled in below the config.
+const explicitGroupTests: RegExp[] = [];
+/** An icon no other group names (those stay where their group pins them), or a sign-in icon. */
+function unpinnedIcon(id: string): boolean {
+  if (!lucideIconFile.test(id)) return false;
+  return signInIconFile.test(id) || !explicitGroupTests.some((test) => test.test(id));
+}
+const config = defineConfig({
   build: {
     // The canonical post-build budget below computes gzip sizes for the exact
     // initial/session graphs and every chunk. Avoid Vite recomputing compressed
@@ -36,6 +47,21 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
+            {
+              // Icons are tiny and nearly every page draws some. Left to the
+              // entry-aware groups below, each icon follows its importers, so
+              // the sign-in page's icons land in subgroups the session group
+              // merges into chat-only chunks, and signing out loaded the whole
+              // chat. One icon leaf keeps the other icons out of those merges
+              // and removes dozens of tiny requests. It takes only icons no
+              // other group names, so explicit pins keep theirs at any
+              // priority (payment-identity-glyphs keeps billing glyphs off a
+              // direct chat; session-shared-primitives keeps the composer's).
+              name: "lucide-icons",
+              test: unpinnedIcon,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
             {
               // Pure contract tables startup reads at module load: Site sign-in
               // parses hostnames, and the contracts index builds tool-name and
@@ -707,10 +733,12 @@ export default defineConfig({
               // The session workbench is the primary interactive route. Keep
               // its static graph route-aware, but coalesce tiny shared groups
               // so a cold navigation does not fan out into dozens of requests.
-              // Coalesce the small shared chunks left after explicitly isolating
-              // workspace administration and the on-demand model menu. The
-              // 512 KiB merge threshold reduces duplicate wrappers and request
-              // fan-out; the unchanged post-build graph/chunk budgets still gate it.
+              // Merging subgroups pulls the chat's code into chunks the
+              // new-chat page needs, so that page downloads the chat early.
+              // An 8 KiB threshold avoided that but split a direct chat into
+              // ~40 requests and made it slower on slow links; at 512 KiB the
+              // early chat code also makes opening a chat from the list
+              // faster. The eager graph check below gates the first loads.
               name: "session",
               test: /packages[\\/]react[\\/]src[\\/]app[\\/]routes[\\/]session\.tsx$/,
               includeDependenciesRecursively: true,
@@ -861,7 +889,36 @@ export default defineConfig({
     chunkEvaluationOrderPlugin(),
     // Chats are opened directly from links and reloads. Allow a little
     // coalesced shell code, but fail when lazy-only code rides along.
-    eagerGraphPlugin({ directRoutes: ["src/routes/session-route.tsx"], allowanceBytes: 32 * 1024 }),
+    // The first loads people land on: a chat, the new-chat page in a
+    // workspace, and the sign-in page. Measured on 1 Dec 2026 (rendered
+    // bytes loaded but never imported): sign-in 36,152 (3.37 MB before the
+    // icon leaf); new chat 113,728, counting the chat route it loads early on
+    // purpose (see the session group) as used; a chat opened directly
+    // 115,578. Both are mostly management-ui-primitives the shell loads.
+    eagerGraphPlugin({
+      directRoutes: [
+        {
+          name: "chat opened directly",
+          routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
+          allowanceBytes: 128 * 1024,
+        },
+        {
+          name: "new chat in a workspace",
+          routes: [
+            "src/routes/workspace.tsx",
+            "packages/react/src/app/routes/sessions-index.tsx",
+            "src/routes/session-route.tsx",
+          ],
+          allowanceBytes: 128 * 1024,
+        },
+        {
+          name: "sign-in page",
+          routes: ["src/components/signed-out-page.tsx"],
+          allowanceBytes: 48 * 1024,
+        },
+      ],
+      allowanceBytes: 32 * 1024,
+    }),
     {
       name: "opengeni-browser-extension-archive",
       configureServer(server) {
@@ -907,3 +964,15 @@ export default defineConfig({
     },
   ],
 });
+
+type SplitGroup = { name?: unknown; test?: unknown };
+const splitOutput = config.build?.rolldownOptions?.output as
+  | { codeSplitting?: { groups?: SplitGroup[] } }
+  | undefined;
+for (const group of splitOutput?.codeSplitting?.groups ?? []) {
+  if (group.name !== "lucide-icons" && group.test instanceof RegExp) {
+    explicitGroupTests.push(group.test);
+  }
+}
+
+export default config;

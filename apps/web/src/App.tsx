@@ -62,6 +62,7 @@
 //   /dev/ui-kit                              → DEV-only component studio (src/dev/ui-kit)
 // The shared session UI renders through this app's router and API helpers.
 import "./app-host";
+import { useEffect } from "react";
 import {
   Navigate,
   RouterProvider,
@@ -854,6 +855,11 @@ const consoleSettingsRoute = createRoute({
 const workspaceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "workspaces/$workspaceId",
+  // Start the shell's code with the page's other chunks, not after the router
+  // has matched and rendered; rendering is unchanged.
+  beforeLoad: () => {
+    preloadPage(LazyWorkspaceShellRoute);
+  },
   component: WorkspaceShell,
 });
 const workspaceIndexRoute = createRoute({
@@ -879,11 +885,20 @@ const workspaceSessionsRoute = createRoute({
   path: "sessions",
   validateSearch: (search: Record<string, unknown>): ComposerLaunchSearch =>
     parseComposerLaunchSearch(search),
+  beforeLoad: () => {
+    preloadPage(LazySessionsIndexRoute);
+  },
   component: SessionsIndex,
 });
 const workspaceSessionRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "sessions/$sessionId",
+  // The chat's code is its own chunk group: start fetching it with the
+  // workspace shell's, not after the shell has loaded and rendered. This only
+  // starts the download; the page renders exactly as before.
+  beforeLoad: () => {
+    preloadPage(LazySessionRoute);
+  },
   validateSearch: (search: Record<string, unknown>): ComposerLaunchSearch & SessionSearchRoute => ({
     ...parseComposerLaunchSearch(search),
     ...parseSessionSearchRoute(search),
@@ -1679,7 +1694,29 @@ function WorkspaceIndexRedirect() {
 
 function WorkspaceShell() {
   const { workspaceId } = workspaceRoute.useParams();
+  // Once a signed-in workspace is up, fetch the chat's code in the background,
+  // so opening a chat from the list doesn't wait for it.
+  useEffect(() => whenIdle(() => preloadPage(LazySessionRoute)), []);
   return <LazyWorkspaceShellRoute workspaceId={workspaceId} />;
+}
+
+/** Start loading a lazy page's code; a failure loads (and reports) on its first visit. */
+function preloadPage(page: { preload?: (() => unknown) | undefined }): void {
+  try {
+    void Promise.resolve(page.preload?.()).catch(() => undefined);
+  } catch {
+    // As above.
+  }
+}
+
+/** Run `work` once the browser is idle (within 3 s); returns a cancel. */
+function whenIdle(work: () => void): () => void {
+  if (typeof window.requestIdleCallback === "function") {
+    const handle = window.requestIdleCallback(work, { timeout: 3_000 });
+    return () => window.cancelIdleCallback(handle);
+  }
+  const timer = window.setTimeout(work, 1_500);
+  return () => window.clearTimeout(timer);
 }
 
 function SessionsIndex() {
