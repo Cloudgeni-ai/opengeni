@@ -143,7 +143,9 @@ the archive state); messages to an archived session return 409
 `GET /v1/config/client` reports `sessionArchive: { enabled, idleDays }` when the
 deployment archives idle sessions. `PUT
 /v1/workspaces/:workspaceId/sessions/:sessionId/archive` with
-`{ "archived": true }` archives a chat for everyone (`sessions:control`), and
+`{ "archived": true }` archives a chat for everyone (`sessions:control`; any
+principal with it, including a workspace or organization API key that is not a
+workspace member; in a Personal workspace only its verified owner), and
 `{ "archived": false }` brings it back: exactly within ten seconds, and later
 by restoring its stored content in the background (`retention.archive.restoring`
 until done; 409 `session_archive_busy` while it is being stored or its stopped

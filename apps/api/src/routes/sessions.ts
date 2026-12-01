@@ -281,6 +281,7 @@ import {
   SessionArchiveRestoreRootError,
   SessionPinVersionConflictError,
   SessionArchivedPinError,
+  SessionArchivePersonalWorkspaceError,
   SessionPinAccessError,
   SessionListAccessError,
   SessionListCursorError,
@@ -2814,7 +2815,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         ),
       );
     } catch (error) {
-      if (error instanceof SessionPinAccessError) {
+      if (error instanceof SessionArchivePersonalWorkspaceError) {
         throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionArchiveBlockedError) {

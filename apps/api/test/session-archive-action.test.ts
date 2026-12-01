@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import postgres from "postgres";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -6,6 +7,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  createApiKey,
   createDb,
   createEventSource,
   createScheduledTask,
@@ -157,6 +159,23 @@ async function bearer(
     permissions: permissions as never,
     principalKind: "human_session",
     exp: Math.floor(Date.now() / 1000) + 3_600,
+  });
+  return `Bearer ${token}`;
+}
+
+/** A real workspace API key: a service principal with no workspace membership. */
+async function apiKeyBearer(
+  chat: { accountId: string; workspaceId: string },
+  permissions: string[],
+): Promise<string> {
+  const token = `archive-key-${crypto.randomUUID()}`;
+  await createApiKey(db, {
+    accountId: chat.accountId,
+    workspaceId: chat.workspaceId,
+    name: "archive test key",
+    prefix: "archive-key",
+    keyHash: createHash("sha256").update(token).digest("hex"),
+    permissions: permissions as never,
   });
   return `Bearer ${token}`;
 }
@@ -390,11 +409,26 @@ describe("archiving a chat", () => {
     expect(declaredRejectionReason(request)).toBe("session_archive_blocked");
   });
 
-  test("a caller with session control but no workspace membership is refused, and the refusal names that rule", async () => {
+  test("a workspace API key with session control archives and restores a chat it did not start, without being a member", async () => {
     if (!available) return;
     const chat = await freshChat("idle");
-    // An API key or a token that only names someone: it may control chats,
-    // but it is not a member of this workspace.
+    // Archive is a session-control action for the whole workspace, so a key
+    // that can message, pause or cancel any chat here can archive it too.
+    const authorization = await apiKeyBearer(chat, ["sessions:read", "sessions:control"]);
+    expect((await archive(chat, authorization)).archived).toBe(true);
+    expect(await archivedAt(chat.sessionId)).not.toBeNull();
+    expect((await archive(chat, authorization, false)).archived).toBe(false);
+    expect(await archivedAt(chat.sessionId)).toBeNull();
+    // After the Undo window too: the chat comes back.
+    expect((await archive(chat, authorization)).archived).toBe(true);
+    await admin`update sessions set archived_at = archived_at - interval '1 minute' where id = ${chat.sessionId}`;
+    expect((await archive(chat, authorization, false)).archived).toBe(false);
+    expect(await archivedAt(chat.sessionId)).toBeNull();
+  });
+
+  test("a key without session control is refused, and the refusal names the missing permission", async () => {
+    if (!available) return;
+    const chat = await freshChat("idle");
     let thrown: unknown;
     const probe = new Hono();
     probe.onError((error, c) => {
@@ -407,22 +441,24 @@ describe("archiving a chat", () => {
       {
         method: "PUT",
         headers: {
-          authorization: await bearer(chat, "service-key-subject"),
+          authorization: await apiKeyBearer(chat, ["sessions:read"]),
           "content-type": "application/json",
         },
         body: JSON.stringify({ archived: true }),
       },
     );
     expect(response.status).toBe(403);
-    expect(await response.text()).toBe("workspace access denied");
     expect(await archivedAt(chat.sessionId)).toBeNull();
+    const body = await response.text();
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(body);
+    } catch {
+      envelope = { error: { code: "forbidden", message: body } };
+    }
     expect(
-      httpRejectionFactsFromEnvelope(
-        { error: { code: "forbidden", message: "workspace access denied" } },
-        "forbidden",
-        { status: 403, thrown },
-      ).reason,
-    ).toBe("workspace_membership_required");
+      httpRejectionFactsFromEnvelope(envelope, "forbidden", { status: 403, thrown }).reason,
+    ).toBe("permission:sessions:control");
   });
 
   test("when the window ends, the chat's goal pauses and its work stops", async () => {

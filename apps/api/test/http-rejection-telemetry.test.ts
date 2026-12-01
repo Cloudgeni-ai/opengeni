@@ -7,7 +7,11 @@ import {
   WORKSPACE_SETTINGS_REFUSAL,
 } from "@opengeni/core";
 import { signDelegatedAccessToken } from "@opengeni/contracts";
-import { SessionListAccessError, SessionPinAccessError } from "@opengeni/db";
+import {
+  SessionArchivePersonalWorkspaceError,
+  SessionListAccessError,
+  SessionPinAccessError,
+} from "@opengeni/db";
 import { createObservability, turnExecutionTelemetryKey } from "@opengeni/observability";
 import {
   declareRejectionReason,
@@ -313,6 +317,14 @@ describe("HTTP rejection telemetry", () => {
     });
     expect(notMember.reason).toBe("workspace_membership_required");
     expect(new SessionListAccessError().code).toBe("workspace_membership_required");
+    // Archive in a Personal workspace by anyone but its verified owner.
+    const personal = new SessionArchivePersonalWorkspaceError();
+    expect(
+      httpRejectionFactsFromEnvelope(body, "forbidden", {
+        status: 403,
+        thrown: new HTTPException(403, { message: personal.message, cause: personal }),
+      }).reason,
+    ).toBe("personal_workspace_owner_required");
     // The same refusal and message still group under one fingerprint.
     expect(notMember.fingerprint).toBe(noGrant.fingerprint);
     // A plain rethrow with nothing typed stays unclassified.
