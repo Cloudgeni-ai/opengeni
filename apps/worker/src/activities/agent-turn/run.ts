@@ -45,6 +45,7 @@ import {
   type SandboxFileDownloadFailure,
   type CodemodeTokenWriterSession,
   warmCodexResponsesWebSocket,
+  warmOpenAIResponsesWebSocket,
 } from "@opengeni/runtime";
 
 import {
@@ -1154,6 +1155,20 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             void withResponsesConversation(responsesTurn, () =>
               codexRequestStorage.run(codexContext, () =>
                 warmCodexResponsesWebSocket(resolvedModel?.provider.baseUrl),
+              ),
+            );
+          }
+          if (resolvedModel && !codexContext) {
+            // The same for OpenAI and Azure OpenAI: the first request of every
+            // turn otherwise waits for its own socket handshake.
+            void withResponsesConversation(responsesTurn, () =>
+              warmOpenAIResponsesWebSocket(
+                {
+                  provider: resolvedModel.provider,
+                  client: resolvedModel.client,
+                  upstreamModelId: resolvedModel.configured.upstreamModelId,
+                },
+                runSettings,
               ),
             );
           }

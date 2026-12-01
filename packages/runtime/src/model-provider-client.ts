@@ -16,6 +16,7 @@ import {
 } from "@opengeni/config";
 import OpenAI from "openai";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import {
   CODEX_RESPONSE_SDK_OUTER_TIMEOUT_MS,
   CODEX_PROVIDER_BASE_URL,
@@ -27,8 +28,11 @@ import {
 import {
   responsesTransport,
   OPENAI_RESPONSES_WEBSOCKET_ENDPOINT,
+  isResponsesWarmup,
+  responsesWarmupResponse,
   withResponsesContinuationAdmission,
   withModelTransportObservation,
+  withResponsesWarmup,
 } from "@opengeni/network/responses-websocket";
 import {
   AzureEntraTokenError,
@@ -299,6 +303,57 @@ export async function warmCodexResponsesWebSocket(baseUrl?: string): Promise<voi
     sharedCodexWebSocketTransport(),
     baseUrl ?? CODEX_PROVIDER_BASE_URL,
   );
+}
+
+// The model SDK's request User-Agent (`Agents/JavaScript <version>`): part of
+// the socket handshake identity, so a warmed connection must carry the same.
+let agentsUserAgent: string | null | undefined;
+function agentsSdkUserAgent(): string | null {
+  if (agentsUserAgent !== undefined) return agentsUserAgent;
+  try {
+    const resolve = createRequire(import.meta.resolve("@openai/agents"));
+    const metadata = createRequire(resolve.resolve("@openai/agents-openai"))("./metadata.js") as {
+      METADATA?: { version?: unknown };
+    };
+    const version = metadata.METADATA?.version;
+    agentsUserAgent = typeof version === "string" ? `Agents/JavaScript ${version}` : null;
+  } catch {
+    agentsUserAgent = null;
+  }
+  return agentsUserAgent;
+}
+
+/**
+ * Opens the current conversation's OpenAI or Azure OpenAI Responses WebSocket
+ * ahead of its first model request, so the handshake overlaps the rest of turn
+ * preparation. The provider's own client builds the request headers (including
+ * the credential) exactly as for a model request, and the request stops at the
+ * transport: nothing is sent to the provider. Call inside the turn's
+ * conversation. Never throws; a route without a WebSocket does nothing.
+ */
+export async function warmOpenAIResponsesWebSocket(
+  route: { provider: ResolvedModelProvider; client: OpenAI; upstreamModelId: string },
+  settings: Settings,
+): Promise<void> {
+  const { provider, client, upstreamModelId: model } = route;
+  if (!settings.openaiResponsesWebSocketEnabled || provider.api !== "responses") return;
+  if (provider.kind === "codex-subscription" || provider.kind === "xai-subscription") return;
+  const userAgent = agentsSdkUserAgent();
+  if (!userAgent) return;
+  try {
+    await withResponsesWarmup(() =>
+      client
+        .post("/responses", {
+          body: { model, input: [], stream: true },
+          stream: true,
+          maxRetries: 0,
+          headers: { "User-Agent": userAgent },
+        })
+        .asResponse(),
+    );
+  } catch {
+    // Only an optimization: the first request opens its own connection.
+  }
 }
 
 function canonicalCacheJson(value: unknown): string {
@@ -854,6 +909,18 @@ export function instrumentedModelFetch(
   residency: InferenceResidencyRequirement | null = null,
 ): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (isResponsesWarmup()) {
+      // Connection warm-up (warmOpenAIResponsesWebSocket): only a persistent
+      // transport below may open its socket; no request leaves this process,
+      // so there is no dispatch to checkpoint, audit or admit.
+      if (!transportReportsDispatch || !isModelCallFetch(input)) return responsesWarmupResponse();
+      try {
+        init = await assertInferenceResidencyForRequest(provider, input, init, residency);
+      } catch {
+        return responsesWarmupResponse();
+      }
+      return await inner(input, init);
+    }
     if (!isModelCallFetch(input)) {
       // Under EU-only inference, other provider endpoints that carry content
       // (images, audio, files) are refused here; reads such as model lists pass.
