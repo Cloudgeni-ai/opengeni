@@ -222,7 +222,6 @@ import {
   approvalIdentifier,
   INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
   RequestHumanInteractionToolInput,
-  CAPABILITY_DESCRIPTORS,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
   EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS,
@@ -551,13 +550,10 @@ import {
   Capabilities,
   Manifest,
   SandboxAgent,
-  azureBlobMount,
   dir,
   file,
   filesystem,
   gitRepo,
-  inContainerMountStrategy,
-  s3Mount,
   renderManifestDescription,
   shell,
   type SandboxClient,
@@ -565,7 +561,6 @@ import {
   type SandboxSessionState,
   type SandboxRunConfig,
 } from "@openai/agents/sandbox";
-import { ModalCloudBucketMountStrategy } from "@openai/agents-extensions/sandbox/modal";
 import OpenAI from "openai";
 import {
   CODEX_APPS_MCP_SERVER_ID,
@@ -4503,7 +4498,7 @@ export function buildOpenGeniAgent(
     ),
     // The model reads the workspace from the layout history item
     // (`workspaceFilesystemLayout`), never from the system prompt: the layout
-    // names the active machine's root, and per-turn file mounts are described
+    // names the active machine's root, and per-turn attached files are described
     // by the turn's attachment notice.
     manifestInstructions: false,
     capabilities: buildAgentCapabilitiesFromComposition(settings, skillComposition, {
@@ -14386,11 +14381,17 @@ export type WorkspacePlacement = {
 
 /**
  * The manifest of a turn's workspace: its root and the resources Opengeni
- * puts there. A managed sandbox has `/workspace` with repositories and files
- * mounted. A Connected Machine is the person's own machine: its reported root
- * and no resource entries (repositories are not cloned there, and files reach
- * it by download only). File mounts follow the box the turn runs on, which is
- * also the backend its pre-signed downloads were decided for.
+ * puts there. A managed sandbox has `/workspace` with its repositories and an
+ * ordinary directory for each attached file. A Connected Machine is the
+ * person's own machine: its reported root and no resource entries
+ * (repositories are not cloned there).
+ *
+ * Attached files always arrive as verified downloads, never as object-storage
+ * mounts. A file is a per-turn input, but a box lives across turns: later turns
+ * resume it or restore it from its archive. A mount is applied only when a box
+ * is created (Modal's cloud bucket mounts; the SDK refuses to add a mount to a
+ * live box), so a file attached to a later message was silently missing from
+ * its path. A download lands the same way on every box, first turn or later.
  */
 export function buildManifest(
   settings: Settings,
@@ -14403,7 +14404,6 @@ export function buildManifest(
   if (onConnectedMachine && !placement.sandboxWorkspaceRoot) {
     throw new Error("A Connected Machine workspace requires its reported workspace root");
   }
-  const boxBackend = placement.activeSandboxBackend ?? settings.sandboxBackend;
   assertUniqueResourceMountPaths(resources);
   const entries: Record<string, any> = {};
   const downloadsByFileId = new Map(
@@ -14429,9 +14429,12 @@ export function buildManifest(
     if (resource.kind === "file") {
       const mountPath = resourceMountPath(resource);
       const download = downloadsByFileId.get(resource.fileId);
-      entries[mountPath] = download
-        ? sandboxDownloadDirectory(download, mountPath)
-        : objectStorageFileMount(settings, boxBackend, `files/${resource.fileId}/original`);
+      if (!download) {
+        throw new Error(
+          `File resource ${resource.fileId} has no verified download; attached files reach a sandbox only as downloads`,
+        );
+      }
+      entries[mountPath] = sandboxDownloadDirectory(download, mountPath);
     }
   }
   // No extraPathGrants here: remote sandbox clients (Modal) reject manifests
@@ -14539,133 +14542,6 @@ function sandboxDownloadDirectory(download: SandboxFileDownload, mountPath: stri
     });
   }
   return dir();
-}
-
-function objectStorageFileMount(
-  settings: Settings,
-  sandboxBackend: Settings["sandboxBackend"],
-  prefix: string,
-): any {
-  // Descriptor-driven: a native bucket-mount backend (modal) mounts via the
-  // provider's own bucket-mount strategy and cannot mount Azure Blob entries —
-  // it needs pre-signed downloads instead. Reading the descriptor (not a
-  // hard-coded backend name) keeps this honest as providers are added.
-  const nativeBucketMount = CAPABILITY_DESCRIPTORS[sandboxBackend].bucketMount === "native";
-  if (settings.objectStorageBackend === "azure-blob") {
-    if (nativeBucketMount) {
-      throw new Error(
-        "Modal sandbox Azure Blob file resources require pre-signed download materialization because the current OpenAI Agents SDK Modal client does not support Azure Blob mount entries.",
-      );
-    }
-    const config = azureBlobMountConfig(settings);
-    return azureBlobMount({
-      container: config.container,
-      prefix,
-      accountName: config.accountName,
-      accountKey: config.accountKey,
-      endpointUrl: config.endpointUrl,
-      readOnly: true,
-      mountStrategy: inContainerMountStrategy({
-        pattern: { type: "rclone", mode: "fuse" },
-      }),
-    });
-  }
-  if (settings.objectStorageBackend === "aws-s3" || settings.objectStorageBackend === "gcs") {
-    throw new Error(
-      `${settings.objectStorageBackend} file resources require pre-signed download materialization`,
-    );
-  }
-  const config = s3CompatibleMountConfig(settings);
-  return s3Mount({
-    bucket: config.bucket,
-    prefix,
-    endpointUrl: config.endpointUrl,
-    region: config.region,
-    s3Provider: config.s3Provider,
-    accessKeyId: config.accessKeyId,
-    secretAccessKey: config.secretAccessKey,
-    readOnly: true,
-    mountStrategy: nativeBucketMount
-      ? new ModalCloudBucketMountStrategy()
-      : inContainerMountStrategy({ pattern: { type: "rclone", mode: "fuse" } }),
-  });
-}
-
-function s3CompatibleMountConfig(settings: Settings): {
-  bucket: string;
-  endpointUrl: string;
-  region: string;
-  s3Provider: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-} {
-  const endpointUrl = settings.objectStorageSandboxEndpoint ?? settings.objectStorageEndpoint;
-  if (
-    !endpointUrl ||
-    !settings.objectStorageAccessKeyId ||
-    !settings.objectStorageSecretAccessKey
-  ) {
-    throw new Error("File resources require configured S3-compatible object storage");
-  }
-  return {
-    bucket: settings.objectStorageBucket,
-    endpointUrl,
-    region: settings.objectStorageRegion,
-    s3Provider: settings.objectStorageS3Provider,
-    accessKeyId: settings.objectStorageAccessKeyId,
-    secretAccessKey: settings.objectStorageSecretAccessKey,
-  };
-}
-
-function azureBlobMountConfig(settings: Settings): {
-  container: string;
-  accountName: string;
-  accountKey: string;
-  endpointUrl?: string;
-} {
-  const parsed = settings.objectStorageAzureConnectionString
-    ? parseAzureConnectionString(settings.objectStorageAzureConnectionString)
-    : {};
-  const accountName = settings.objectStorageAzureAccountName ?? parsed.AccountName;
-  const accountKey = settings.objectStorageAzureAccountKey ?? parsed.AccountKey;
-  if (!accountName || !accountKey) {
-    throw new Error("File resources require Azure Blob account name and account key");
-  }
-  const endpointUrl = azureBlobManifestEndpoint(
-    settings.objectStorageAzureEndpoint ?? parsed.BlobEndpoint,
-    accountName,
-  );
-  return {
-    container: settings.objectStorageBucket,
-    accountName,
-    accountKey,
-    ...(endpointUrl ? { endpointUrl } : {}),
-  };
-}
-
-function azureBlobManifestEndpoint(
-  endpoint: string | undefined,
-  accountName: string,
-): string | undefined {
-  if (!endpoint) {
-    return undefined;
-  }
-  const normalized = endpoint.replace(/\/+$/, "");
-  const standardAccountEndpoint = `https://${accountName}.blob.core.windows.net`;
-  return normalized === standardAccountEndpoint ? undefined : normalized;
-}
-
-function parseAzureConnectionString(value: string): Record<string, string> {
-  return Object.fromEntries(
-    value
-      .split(";")
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const index = part.indexOf("=");
-        return index === -1 ? [part, ""] : [part.slice(0, index), part.slice(index + 1)];
-      }),
-  );
 }
 
 function normalizeManifestPath(path: string): string {
