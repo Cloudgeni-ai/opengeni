@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type ComponentProps,
 } from "react";
-import { AudioLinesIcon, LockIcon, SearchIcon, Trash2Icon } from "lucide-react";
+import { AudioLinesIcon, LockIcon, Trash2Icon } from "lucide-react";
 import type { Recording } from "@opengeni/contracts";
 import {
   formatDuration,
@@ -32,7 +32,7 @@ import { DropdownMenuItem } from "../ui/dropdown-menu";
 import { EmptyState } from "../ui/empty-state";
 import { ErrorMessage } from "../ui/error-message";
 import { inAppClick } from "../ui/in-app-click";
-import { Input } from "../ui/input";
+import { Toolbar, ToolbarSearch } from "../ui/toolbar";
 import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "../ui/list-row";
 import { LogoTile } from "../ui/logo-tile";
 import { MetaChip } from "../ui/meta-chip";
@@ -259,20 +259,15 @@ function MeetingsListPageContent({
         ) : null}
         <div className="grid gap-3">
           {list.recordings.length > 0 || query ? (
-            <div className="relative max-w-80">
-              <SearchIcon
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-fg-subtle"
-              />
-              <Input
-                type="search"
+            <Toolbar>
+              <ToolbarSearch
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onValueChange={setSearch}
                 placeholder={msg("meetings.listPage.searchMeetings")}
                 aria-label={msg("meetings.listPage.searchMeetings")}
-                className="h-9 pl-9 pointer-coarse:h-11"
+                wrapperClassName="@xl/toolbar:max-w-80"
               />
-            </div>
+            </Toolbar>
           ) : null}
           {loading ? (
             <RowList

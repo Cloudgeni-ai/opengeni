@@ -62,6 +62,7 @@ import {
 import {
   azureModelRequestPolicy,
   chatModelRequestPolicy,
+  compatibleCacheControlFallbackFetch,
   modelRequestPolicyForProvider,
   withStorelessResponses,
 } from "./model-provider-request-policy";
@@ -821,13 +822,16 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                         : compatibleEndpoint
                           ? instrumentedModelFetch(
                               provider.id,
-                              // Connected without a key: the SDK's bearer (the
-                              // no-key marker) never reaches the wire.
-                              provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
-                                ? withoutAuthenticationHeaders(
-                                    compatibleModelEndpointFetch(settings),
-                                  )
-                                : compatibleModelEndpointFetch(settings),
+                              compatibleCacheControlFallbackFetch(
+                                provider.id,
+                                // Connected without a key: the SDK's bearer (the
+                                // no-key marker) never reaches the wire.
+                                provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
+                                  ? withoutAuthenticationHeaders(
+                                      compatibleModelEndpointFetch(settings),
+                                    )
+                                  : compatibleModelEndpointFetch(settings),
+                              ),
                               false,
                               residency,
                             )

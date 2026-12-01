@@ -7,6 +7,7 @@ import {
   compactRetainedScreenshotRunState,
   collectRetainedScreenshotReceipts,
   historyImagesToOmit,
+  historyImagesToOmitForTurn,
   inlineImagesFromToolResultItem,
   materializeRetainedScreenshotHistory,
   omitOlderHistoryImages,
@@ -751,9 +752,77 @@ describe("older images in the model history", () => {
       objectStorage: forbidden as never,
       workspaceId: "22222222-2222-4222-8222-222222222222",
       sessionId: "33333333-3333-4333-8333-333333333333",
-      history: omitOlderHistoryImages(history(3), 0, 1),
+      history: omitOlderHistoryImages(history(3), { kept: 0, batch: 1 }),
     });
     expect(outputs(materialized).every((output) => typeof output === "string")).toBe(true);
     expect(JSON.stringify(materialized)).not.toContain("retained_artifact");
+  });
+
+  describe("omission across turns", () => {
+    const minute = 60_000;
+    const t0 = Date.parse("2026-12-01T10:00:00Z");
+    // One turn: a user message and `images` view_image results, `start`
+    // minutes after t0, each row a second after the previous.
+    const turn = (turnId: string, start: number, images: number, first: number) =>
+      [
+        { role: "user", content: turnId },
+        ...Array.from({ length: images }, (_, i) => viewImage(first + i)).flat(),
+      ].map((item, index) => ({
+        turnId,
+        createdAt: new Date(t0 + start * minute + index * 1000),
+        item: item as Record<string, unknown>,
+      }));
+    const shown = (rows: ReturnType<typeof turn>) =>
+      omitOlderHistoryImages(
+        rows.map((row) => row.item),
+        { omit: historyImagesToOmitForTurn(rows) },
+      );
+
+    test("a turn that follows closely keeps the previous turn's omission and only appends", () => {
+      const first = turn("a", 0, 6, 0);
+      const second = [...first, ...turn("b", 1, 6, 6)];
+      const third = [...second, ...turn("c", 2, 1, 12)];
+      expect(historyImagesToOmitForTurn(second)).toBe(0);
+      expect(historyImagesToOmitForTurn(third)).toBe(0);
+      // Turn c's first request extends what turn b's last request sent.
+      const lastOfB = JSON.stringify(
+        omitOlderHistoryImages(
+          second.map((row) => row.item),
+          { omit: 0 },
+        ),
+      );
+      expect(JSON.stringify(shown(third)).startsWith(lastOfB.slice(0, -1))).toBe(true);
+    });
+
+    test("a turn after an idle gap catches up in whole batches", () => {
+      const rows = [...turn("a", 0, 6, 0), ...turn("b", 1, 6, 6), ...turn("c", 30, 1, 12)];
+      // Twelve images before turn c: two batches go, the newest seven stay.
+      expect(historyImagesToOmitForTurn(rows)).toBe(5);
+      expect(outputs(shown(rows)).filter((output) => typeof output === "string")).toHaveLength(5);
+      // Later warm turns keep that omission.
+      expect(historyImagesToOmitForTurn([...rows, ...turn("d", 31, 4, 13)])).toBe(5);
+    });
+
+    test("quick turns past the inline limit catch up", () => {
+      const rows = [
+        ...turn("a", 0, 10, 0),
+        ...turn("b", 1, 10, 10),
+        ...turn("c", 2, 1, 20),
+        ...turn("d", 3, 1, 21),
+      ];
+      expect(historyImagesToOmitForTurn(rows.slice(0, 22))).toBe(0);
+      // 21 inline images before turn d exceed the limit of 20.
+      expect(historyImagesToOmitForTurn(rows)).toBe(15);
+    });
+
+    test("every request of a turn and later attempts get the same omission", () => {
+      const rows = [...turn("a", 0, 9, 0), ...turn("b", 30, 6, 9)];
+      // Turn b's first request sees only its user message.
+      const atStart = historyImagesToOmitForTurn(rows.slice(0, 20));
+      expect(atStart).toBe(5);
+      expect(historyImagesToOmitForTurn(rows)).toBe(atStart);
+      // Rows without timestamps never start a cold turn.
+      expect(historyImagesToOmitForTurn(rows.map(({ createdAt: _, ...row }) => row))).toBe(0);
+    });
   });
 });

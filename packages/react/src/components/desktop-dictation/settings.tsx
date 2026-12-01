@@ -195,6 +195,13 @@ export type DesktopDictationSettingsProps = {
    * workspace's (`dictationWorkspace` says which it is).
    */
   workspaces?: DictationWorkspaces | undefined;
+  /**
+   * The host lists this computer's permissions in one place of its own (such
+   * as a permissions section on the page that links here), so the
+   * Accessibility row shows only while it is missing. Off by default: the row
+   * also says when it is allowed.
+   */
+  permissionsListedElsewhere?: boolean | undefined;
   className?: string | undefined;
 };
 
@@ -222,6 +229,7 @@ export function DesktopDictationSettings({
   models = NO_MODELS,
   modelsLoading = false,
   workspaces,
+  permissionsListedElsewhere = false,
   className,
 }: DesktopDictationSettingsProps) {
   const t = useOpenGeniText();
@@ -587,7 +595,10 @@ export function DesktopDictationSettings({
                 />
               }
             />
-            {accessibility && settings.output !== "copy" ? (
+            {/* Once allowed, a host that lists permissions elsewhere says so there. */}
+            {accessibility &&
+            settings.output !== "copy" &&
+            !(permissionsListedElsewhere && accessibility.granted) ? (
               <SettingRow
                 label={t("desktopDictation.settings.accessibilityLabel")}
                 description={t("desktopDictation.settings.accessibilityDescription")}

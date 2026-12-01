@@ -11,7 +11,8 @@ import { useAppContext } from "@opengeni/react/app/app-context";
 import { apiErrorDetails, userErrorTextWithoutReference } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
-import { CheckboxField, FieldStack, TextInput } from "@opengeni/react/ui/field";
+import { CheckboxField, FieldStack } from "@opengeni/react/ui/field";
+import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { FormPage } from "@opengeni/react/ui/form-dialog";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 
@@ -213,13 +214,14 @@ export function AgentSlackIntroPage({
         ) : (
           <fieldset className="grid gap-3" aria-label="Channels">
             {channels.length > INTRO_SEARCH_FROM ? (
-              <TextInput
-                type="search"
-                aria-label="Search channels"
-                placeholder="Search channels"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
+              <Toolbar>
+                <ToolbarSearch
+                  aria-label="Search channels"
+                  placeholder="Search channels"
+                  value={query}
+                  onValueChange={setQuery}
+                />
+              </Toolbar>
             ) : null}
             {visible.map((channel) => {
               const checked = selected.includes(channel.id);

@@ -156,7 +156,7 @@ export const WORKSPACE_CONFIG_GROUPS: WorkspaceConfigGroup[] = [
       {
         to: "/workspaces/$workspaceId/rigs",
         icon: "server-cog",
-        label: "Sandbox Environments",
+        label: "Sandbox environments",
         description: "Custom sandbox setup and health checks",
       },
       {

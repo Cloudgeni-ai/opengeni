@@ -346,7 +346,12 @@ export class TurnMediaArtifacts {
     );
   };
 
-  materializeScreenshotHistory = async (history: Array<Record<string, unknown>>) => {
+  materializeScreenshotHistory = async (
+    history: Array<Record<string, unknown>>,
+    // Required: every request of a chat, compaction included, must omit the
+    // same images, decided once per turn from the stored rows.
+    options: { historyImagesToOmit: number },
+  ) => {
     collectRetainedScreenshotReceipts(history, this.retainedScreenshotReceiptsByCallId);
     if (!this.modelCanReceiveRetainedSessionImages) return history;
     return await materializeRetainedScreenshotHistory({
@@ -356,7 +361,7 @@ export class TurnMediaArtifacts {
       sessionId: this.deps.sessionId,
       // Older images become a note on how to see them again; receipts above
       // still come from the complete history.
-      history: omitOlderHistoryImages(history),
+      history: omitOlderHistoryImages(history, { omit: options.historyImagesToOmit }),
     });
   };
 }

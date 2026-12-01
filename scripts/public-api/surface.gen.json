@@ -46024,7 +46024,11 @@
     },
     "@opengeni/react/ui/content-swap": {
       "ContentSwap": "value",
+      "DelayedSkeleton": "value",
       "HeldValue": "type",
+      "LOADING_SHOW_DELAY_MS": "value",
+      "LoadState": "value",
+      "useDelayedFlag": "value",
       "useHeldWhileLoading": "value"
     },
     "@opengeni/react/ui/context-menu": {

@@ -34,11 +34,13 @@ export const ORGANIZATION_SETTINGS_ITEMS: readonly OrganizationSettingsItem[] = 
   { id: "people", label: "People", icon: UsersIcon },
   { id: "workspaces", label: "Workspaces", icon: SquareStackIcon },
   { id: "identity", label: "Organization identity", icon: FingerprintIcon },
-  { id: "shared", label: "Shared", icon: LayersIcon },
+  // Shared is usually a tab of the workspace's What agents can use; on its own
+  // (a workspace managed without access) it has the same name.
+  { id: "shared", label: "What agents can use", icon: LayersIcon },
   { id: "models", label: "Models", icon: SparklesIcon },
-  { id: "integrations", label: "Connected tools", icon: BlocksIcon },
-  { id: "agents", label: "Connected agents", icon: BotIcon },
-  { id: "insights", label: "Insights", icon: ChartColumnIcon },
+  { id: "integrations", label: "Connectors", icon: BlocksIcon },
+  { id: "agents", label: "Outside agents", icon: BotIcon },
+  { id: "insights", label: "Usage", icon: ChartColumnIcon },
   { id: "billing", label: "Billing", icon: CreditCardIcon },
   { id: "developer", label: "Developer", icon: CodeIcon },
   { id: "security", label: "Security & data", icon: ShieldCheckIcon },
@@ -46,11 +48,14 @@ export const ORGANIZATION_SETTINGS_ITEMS: readonly OrganizationSettingsItem[] = 
 
 /**
  * The rail's two unlabeled groups: the organization and its people, then what
- * it provides (Shared first: all of it at a glance), pays for and protects.
+ * it provides and pays for. Outside agents, Developer and Security & data fold
+ * under Advanced (`settings-advanced.ts`). The identity is part of General,
+ * Shared is a tab of the workspace's What agents can use, and Usage a tab of
+ * Billing (`settings-places.tsx`), so none of them has its own row.
  */
 export const ORGANIZATION_SETTINGS_GROUPS: readonly (readonly OrganizationAdminSection[])[] = [
-  ["general", "people", "workspaces", "identity"],
-  ["shared", "models", "integrations", "agents", "insights", "billing", "developer", "security"],
+  ["general", "people", "workspaces"],
+  ["models", "integrations", "billing", "agents", "developer", "security"],
 ];
 
 export function organizationSettingsLabel(section: OrganizationAdminSection): string {
@@ -66,8 +71,7 @@ export function organizationSettingsDescription(
 ): string | undefined {
   switch (section) {
     case "general":
-      // The rows (Name, Organization ID) say it; a description would restate them.
-      return undefined;
+      return `${organizationName}'s name, and who it is and what it does, for every agent.`;
     case "people":
       return canAdminister
         ? `Everyone in ${organizationName}, with one role each and a private Personal workspace.`
