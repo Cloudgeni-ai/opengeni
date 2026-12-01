@@ -346,31 +346,48 @@ describe("API component integration", () => {
         loadDirectModelProviderConnection(dbClient.db, settings, workspaceId, model.id),
       ).rejects.toThrow("no longer available");
     }
-    for (const directModelProvider of [
-      // A private or loopback address is refused before any request.
-      { provider: "openai_compatible", model: "model", baseUrl: "https://10.0.0.8/v1" },
-      { provider: "openai_compatible", model: "model", baseUrl: "https://localhost/v1" },
-      { provider: "openai_compatible", model: "model", baseUrl: "http://models.customer.test/v1" },
-      // The key is bound to the base URL's own host.
-      { provider: "openai_compatible", model: "model", baseUrl: "https://elsewhere.test/v1" },
-    ]) {
-      const before = probeUrls.length;
-      const refused = await app.request(workspacePath(workspaceId, "/connections"), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          providerDomain: "models.customer.test",
-          kind: "api_key",
-          subjectId: null,
-          credential: { apiKey: "private-key" },
-          grantedScopes: [],
-          operationId: crypto.randomUUID(),
-          verifyModelAccess: true,
-          metadata: { credentialRole: "direct_openai_compatible", directModelProvider },
-        }),
-      });
-      expect(refused.status).toBe(422);
-      expect(probeUrls.length).toBe(before);
+    // A hosted deployment (no private network targets) refuses a private,
+    // loopback or plain-http base URL before any request; local/test and
+    // self-hosted deployments that allow private targets accept them.
+    const deployment = {
+      environment: settings.environment,
+      integrationsAllowPrivateNetworkTargets: settings.integrationsAllowPrivateNetworkTargets,
+    };
+    Object.assign(settings, {
+      environment: "production",
+      integrationsAllowPrivateNetworkTargets: false,
+    });
+    try {
+      for (const [providerDomain, baseUrl] of [
+        ["10.0.0.8", "https://10.0.0.8/v1"],
+        ["localhost", "https://localhost/v1"],
+        ["models.customer.test", "http://models.customer.test/v1"],
+        // The key is bound to the base URL's own host.
+        ["models.customer.test", "https://elsewhere.test/v1"],
+      ]) {
+        const before = probeUrls.length;
+        const refused = await app.request(workspacePath(workspaceId, "/connections"), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            providerDomain,
+            kind: "api_key",
+            subjectId: null,
+            credential: { apiKey: "private-key" },
+            grantedScopes: [],
+            operationId: crypto.randomUUID(),
+            verifyModelAccess: true,
+            metadata: {
+              credentialRole: "direct_openai_compatible",
+              directModelProvider: { provider: "openai_compatible", model: "model", baseUrl },
+            },
+          }),
+        });
+        expect(refused.status).toBe(422);
+        expect(probeUrls.length).toBe(before);
+      }
+    } finally {
+      Object.assign(settings, deployment);
     }
     const invalid = await app.request(workspacePath(workspaceId, "/connections"), {
       method: "POST",
