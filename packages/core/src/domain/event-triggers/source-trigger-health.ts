@@ -1,4 +1,4 @@
-import type { EventStatusReasonCode } from "@opengeni/contracts";
+import type { EventSource, EventStatusReasonCode } from "@opengeni/contracts";
 import {
   listEventSourceTriggerHealth,
   type Database,
@@ -26,14 +26,14 @@ const SOURCE_WIDE_REASONS: ReadonlySet<string> = new Set<EventStatusReasonCode>(
 
 /**
  * How an active source reads when every running automation on it is blocked
- * and the newest such block is about the source: blocked, with that reason.
- * A source nothing listens to, or with one trigger still receiving, stays as
- * stored.
+ * and one of the blocks is about the source: blocked, with the newest such
+ * reason, and marked `triggersBlocked`. A source nothing listens to, or with
+ * one trigger still receiving, stays as stored.
  */
 export function sourceStatusFromTriggers<T extends EventSourceRecord>(
   source: T,
   health: EventSourceTriggerHealth | undefined,
-): T {
+): T & { triggersBlocked?: true } {
   if (source.status !== "active" || !health || health.live === 0) return source;
   if (health.blocked.length < health.live) return source;
   const reason = health.blocked.find((entry) => entry.code && SOURCE_WIDE_REASONS.has(entry.code));
@@ -44,6 +44,7 @@ export function sourceStatusFromTriggers<T extends EventSourceRecord>(
     statusReason: reason.statusReason ?? "Blocked",
     statusReasonCode: reason.code,
     statusReasonDetail: reason.detail,
+    triggersBlocked: true,
   };
 }
 
@@ -52,7 +53,7 @@ export async function withTriggerHealth<T extends EventSourceRecord>(
   db: Database,
   workspaceId: string,
   sources: readonly T[],
-): Promise<T[]> {
+): Promise<Array<T & { triggersBlocked?: true }>> {
   const active = sources.filter(
     (source) => source.status === "active" && source.workspaceId === workspaceId,
   );
@@ -63,4 +64,24 @@ export async function withTriggerHealth<T extends EventSourceRecord>(
     active.map((source) => source.id),
   );
   return sources.map((source) => sourceStatusFromTriggers(source, health.get(source.id)));
+}
+
+/** A source as an update returns it, with trigger health rolled up as on a read. */
+export async function changedSourceWithTriggerHealth(
+  db: Database,
+  workspaceId: string,
+  record: EventSourceRecord,
+  shown: EventSource,
+): Promise<EventSource> {
+  if (shown.status !== "active") return shown;
+  const [rolled] = await withTriggerHealth(db, workspaceId, [{ ...record, status: shown.status }]);
+  if (!rolled?.triggersBlocked) return shown;
+  return {
+    ...shown,
+    status: rolled.status,
+    statusReason: rolled.statusReason,
+    statusReasonCode: rolled.statusReasonCode,
+    statusReasonDetail: rolled.statusReasonDetail,
+    triggersBlocked: true,
+  };
 }

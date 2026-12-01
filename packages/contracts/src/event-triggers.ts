@@ -577,24 +577,6 @@ export function currentWebhookAdapter(source: {
   return { adapter: source.adapter, format: source.format };
 }
 
-/**
- * Which webhook something names, for telling whether a source is the one a
- * template wants: `standard`, or `custom` with its preset (null for a format
- * written out by hand). The older `linear` and `sentry` are custom with that
- * preset.
- */
-export function webhookPresetOf(input: {
-  adapter?: WebhookEventAdapter | null | undefined;
-  preset?: string | null | undefined;
-}): { adapter: "standard" | "custom"; preset: string | null } {
-  if (input.adapter === "linear" || input.adapter === "sentry") {
-    return { adapter: "custom", preset: input.adapter };
-  }
-  return input.adapter === "custom"
-    ? { adapter: "custom", preset: input.preset ?? null }
-    : { adapter: "standard", preset: null };
-}
-
 export const EventSourceMcpBinding = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -635,6 +617,13 @@ export const EventSource = /* @__PURE__ */ defineSchema(() =>
     statusReasonCode: z.string().nullable().default(null),
     /** What the app or server said about it, verbatim, when it said something. */
     statusReasonDetail: z.string().nullable().default(null),
+    /**
+     * The source itself is active, but every automation on it is blocked for
+     * a reason about the source (it needs reconnecting, it isn't answering):
+     * `status` then reads `blocked` with that reason. Such a source can still
+     * be picked; fixing it brings its automations back. Absent otherwise.
+     */
+    triggersBlocked: z.literal(true).optional(),
     /** The URL to paste into the sending app. Webhook sources only. */
     webhookUrl: z.string().nullable(),
     /**

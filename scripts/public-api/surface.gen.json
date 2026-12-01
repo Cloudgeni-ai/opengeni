@@ -20264,6 +20264,7 @@
         "$.statusReason": "string! null",
         "$.statusReasonCode": "string! null",
         "$.statusReasonDetail": "string! null",
+        "$.triggersBlocked": "const?=[\"true\"]",
         "$.updatedAt": "string!",
         "$.viewerAccess": "enum?=[\"\\\"manage\\\"\",\"\\\"use\\\"\"]",
         "$.visibility": "ref(SessionVisibility)!",

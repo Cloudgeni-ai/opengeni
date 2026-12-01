@@ -3494,12 +3494,17 @@ describe("Gmail event sources", () => {
     // The source reads as blocked too: nothing listening on it receives mail.
     const sourceNow = async () =>
       await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers }));
-    expect(await sourceNow()).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
+    // Marked as rolled up, so pickers still offer it: the fix is reconnecting, not a new source.
+    expect(await sourceNow()).toMatchObject({
+      status: "blocked",
+      statusReasonCode: "reconnect",
+      triggersBlocked: true,
+    });
     const listed = (
       await f.json(await f.app.request(f.sources, { headers: f.owner.headers }))
     ).sources.find((entry: { id: string }) => entry.id === source.id);
     expect(listed).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
-    // It is checked again less often the longer it stays blocked.
+    // A block a person fixes is checked again every 15 minutes, however long it lasts.
     const waitMinutes = async () =>
       Number(
         (
@@ -3511,7 +3516,8 @@ describe("Gmail event sources", () => {
     await shared.admin`update event_source_feeds set failing_since = now() - interval '2 hours'
       where workspace_id = ${f.workspace.id}`;
     await f.pump();
-    expect(await waitMinutes()).toBeGreaterThan(110);
+    expect(await waitMinutes()).toBeGreaterThan(14);
+    expect(await waitMinutes()).toBeLessThan(16);
 
     f.gmail.revoke(false);
     await f.pump();
@@ -3521,6 +3527,7 @@ describe("Gmail event sources", () => {
       statusReasonCode: null,
     });
     expect(await sourceNow()).toMatchObject({ status: "active", statusReason: null });
+    expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
 
     const paused = await f.app.request(`${f.tasks}/${automation.id}`, {
       method: "PATCH",

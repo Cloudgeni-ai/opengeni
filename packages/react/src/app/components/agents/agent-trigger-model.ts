@@ -370,8 +370,14 @@ export function agentTriggerOptions(
         subject: source,
       };
       // A webhook waiting for its app's secret can be picked by whoever may
-      // set it: the secret is pasted here.
-      if (source.status === "active" || agentTriggerCanPasteSecret(source)) return option;
+      // set it: the secret is pasted here. A source blocked only through its
+      // automations is fixed in place (reconnecting), so it stays pickable.
+      if (
+        source.status === "active" ||
+        source.triggersBlocked ||
+        agentTriggerCanPasteSecret(source)
+      )
+        return option;
       const badge = eventSourceStatusBadge(t, source);
       if (agentTriggerAwaitsSecret(source) && source.viewerAccess === "use")
         return { ...option, unavailable: "Its owner pastes the secret." };

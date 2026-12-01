@@ -48,16 +48,29 @@ describe("a source's status from its triggers", () => {
 
 describe("checking a blocked stream again", () => {
   const now = new Date("2026-12-01T12:00:00Z");
-  const wait = (failingForMs: number | null) =>
+  const wait = (failingForMs: number | null, code: string | null = "not_answering") =>
     blockedRetryAt(
       failingForMs === null ? null : new Date(now.getTime() - failingForMs),
       now,
+      code,
     ).getTime() - now.getTime();
 
-  test("waits as long as it has been failing, from 15 minutes up to 6 hours", () => {
+  test("while the app isn't answering, waits as long as it has been failing, from 15 minutes up to 6 hours", () => {
     expect(wait(null)).toBe(BLOCKED_RETRY_MIN_MS);
     expect(wait(60_000)).toBe(BLOCKED_RETRY_MIN_MS);
     expect(wait(2 * 60 * 60_000)).toBe(2 * 60 * 60_000);
     expect(wait(30 * 24 * 60 * 60_000)).toBe(BLOCKED_RETRY_MAX_MS);
+  });
+
+  test("a block a person fixes, such as reconnecting, is checked every 15 minutes", () => {
+    for (const code of [
+      "reconnect",
+      "host_sign_in",
+      "missing_permission",
+      "connector_removed",
+      null,
+    ]) {
+      expect(wait(2 * 60 * 60_000, code)).toBe(BLOCKED_RETRY_MIN_MS);
+    }
   });
 });

@@ -69,8 +69,9 @@ import { errorMessage } from "@opengeni/contracts/values";
  * When the server refuses a stream for a reason a person has to fix (a
  * sign-in, changed arguments, an event type that went away), the triggers on
  * it are blocked with a plain reason, the automation's owner is told once,
- * and the step retries less often the longer it stays blocked (15 minutes up
- * to 6 hours). The first success unblocks them.
+ * and the step retries every 15 minutes; while the server isn't answering,
+ * less often the longer it lasts, up to 6 hours. The first success unblocks
+ * them.
  */
 
 export type McpEventSubscriptionPumpDeps = McpEventSourceClientDeps & {
@@ -616,7 +617,7 @@ async function handleStepFailure(
       reason = eventStatusReason("not_answering", `${serverName} hasn't answered for over an hour`);
     }
   }
-  await finish(blockedRetryAt(subscription.failingSince, now));
+  await finish(blockedRetryAt(subscription.failingSince, now, reason.code));
   await block(deps, subscription, reason);
 }
 

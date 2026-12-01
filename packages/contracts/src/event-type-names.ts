@@ -7,7 +7,7 @@
  * stays for details views, conditions and the agent.
  */
 
-import { webhookPresetOf, type WebhookEventAdapter } from "./event-triggers";
+import type { WebhookEventAdapter } from "./event-triggers";
 
 export type EventTypeFamily =
   | "workspace"
@@ -124,6 +124,24 @@ export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<
       test: "Test event",
     },
   };
+
+/**
+ * Which webhook something names, for telling whether a source is the one a
+ * template wants: `standard`, or `custom` with its preset (null for a format
+ * written out by hand). The older `linear` and `sentry` are custom with that
+ * preset.
+ */
+export function webhookPresetOf(input: {
+  adapter?: WebhookEventAdapter | null | undefined;
+  preset?: string | null | undefined;
+}): { adapter: "standard" | "custom"; preset: string | null } {
+  if (input.adapter === "linear" || input.adapter === "sentry") {
+    return { adapter: "custom", preset: input.adapter };
+  }
+  return input.adapter === "custom"
+    ? { adapter: "custom", preset: input.preset ?? null }
+    : { adapter: "standard", preset: null };
+}
 
 /** What a wildcard's prefix is about where its words would mislead: `recording.*` is every meeting event. */
 const EVENT_PREFIX_NAMES: Readonly<

@@ -33,6 +33,7 @@ import {
   scheduledTaskViewerForGrant,
   updateEventSourceForViewer,
   withSlackSourceSharing,
+  changedSourceWithTriggerHealth,
   withTriggerHealth,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -509,17 +510,24 @@ export function registerEventTools(
       );
       if (format) patch.format = parseFormat(format);
       if (Object.keys(patch).length === 0) throw new ToolArgumentError("Pass at least one change");
+      const source = await manageable(sourceId);
       const updated = await updateEventSourceForViewer({
         db: deps.db,
         settings: deps.settings,
-        source: await manageable(sourceId),
+        source,
         request: UpdateEventSourceRequest.parse(patch),
         baseUrl: webhookBaseUrl ?? "",
         ...(patch.signingSecret !== undefined || patch.format !== undefined
           ? { billingOrigin: await resolveTurnBillingOrigin(deps.db, { grant }) }
           : {}),
       }).catch(plainError);
-      return json(changedSource(withoutUnroutableUrl(updated)));
+      const shown = await changedSourceWithTriggerHealth(
+        deps.db,
+        grant.workspaceId,
+        source,
+        updated,
+      );
+      return json(changedSource(withoutUnroutableUrl(shown)));
     },
   );
 

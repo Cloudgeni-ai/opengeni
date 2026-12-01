@@ -30,8 +30,8 @@ import { errorMessage } from "@opengeni/contracts/values";
  *
  * A failure a person has to fix (a sign-in, a removed connector) blocks the
  * source's triggers with a plain reason, tells each automation's owner once,
- * and the feed retries less often the longer it stays blocked (15 minutes up
- * to 6 hours); the first good read unblocks them.
+ * and the feed retries every 15 minutes; while the app isn't answering, less
+ * often the longer it lasts, up to 6 hours. The first good read unblocks them.
  * Other failures retry with backoff and block after an hour.
  */
 
@@ -173,7 +173,7 @@ async function handleReadFailure(
       `${adapter.appName} hasn't answered for over an hour`,
     );
   }
-  await finish(blockedRetryAt(feed.failingSince, now));
+  await finish(blockedRetryAt(feed.failingSince, now, reason.code));
   await setTriggers(deps, source, { blocked: true, reason });
 }
 

@@ -35,6 +35,7 @@ import {
   sendTestEvent,
   updateEventSourceForViewer,
   withSlackSourceSharing,
+  changedSourceWithTriggerHealth,
   withTriggerHealth,
   type ApiRouteDeps,
   type EventSourceViewer,
@@ -199,7 +200,11 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
             statusReasonCode: shared!.statusReasonCode,
             statusReasonDetail: shared!.statusReasonDetail,
           };
-    return c.json(EventSource.parse(forViewer(viewer, shown)));
+    return c.json(
+      EventSource.parse(
+        forViewer(viewer, await changedSourceWithTriggerHealth(db, workspaceId, source, shown)),
+      ),
+    );
   });
 
   app.delete("/v1/workspaces/:workspaceId/event-sources/:sourceId", async (c) => {

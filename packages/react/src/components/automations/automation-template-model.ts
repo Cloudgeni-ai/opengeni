@@ -327,7 +327,9 @@ export function automationTemplateSourceId(
   sources: readonly EventSource[],
 ): string {
   const usable = sources.filter(
-    (source) => source.status === "active" && eventSourceFitsTemplate(wanted, source),
+    (source) =>
+      (source.status === "active" || source.triggersBlocked === true) &&
+      eventSourceFitsTemplate(wanted, source),
   );
   return usable.find((source) => source.id === wanted.sourceId)?.id ?? usable[0]?.id ?? "";
 }
