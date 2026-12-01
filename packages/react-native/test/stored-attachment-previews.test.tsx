@@ -23,10 +23,18 @@ function host(tag: string) {
     children?: ReactNode;
     accessibilityLabel?: string;
     accessibilityRole?: string;
+    testID?: string;
+    style?: unknown;
   }) {
     return createElement(
       tag,
-      { "aria-label": props.accessibilityLabel, "data-role": props.accessibilityRole },
+      {
+        "aria-label": props.accessibilityLabel,
+        "data-role": props.accessibilityRole,
+        "data-testid": props.testID,
+        "data-style":
+          props.style && typeof props.style === "object" ? JSON.stringify(props.style) : undefined,
+      },
       props.children,
     );
   };
@@ -355,4 +363,41 @@ test("the session view's attachment strip names restored files and shows their p
   );
   expect(await imageSources(mounted, 1)).toEqual([`https://files.example/${SCREENSHOT_ID}`]);
   expect(mounted.container.textContent).toContain("screenshot.png");
+});
+
+test("a picture and a file draft are removed with the same control", async () => {
+  const source = fileSource();
+  const photo: NativeAttachment = {
+    id: "photo-1",
+    name: "site-photo.png",
+    contentType: "image/png",
+    sizeBytes: 2048,
+    kind: "image",
+    status: "ready",
+    previewUri: "file:///photo.png",
+  };
+  const document: NativeAttachment = {
+    id: "doc-1",
+    name: "offer.pdf",
+    contentType: "application/pdf",
+    sizeBytes: 4096,
+    kind: "document",
+    status: "ready",
+  };
+  mounted = await renderComponent(
+    <AttachmentChips
+      attachments={attachmentsResult(source, [photo, document])}
+      fileSource={source}
+    />,
+  );
+  const marks = [
+    ...mounted.container.querySelectorAll('[data-testid="remove-attachment-mark"]'),
+  ].map((mark) => mark.getAttribute("data-style"));
+  expect(marks).toHaveLength(2);
+  // One look on the picture's corner and in the file's chip.
+  expect(marks[0]).toBe(marks[1]!);
+  expect(
+    mounted.container.querySelector('button[aria-label="Remove site-photo.png"]'),
+  ).not.toBeNull();
+  expect(mounted.container.querySelector('button[aria-label="Remove offer.pdf"]')).not.toBeNull();
 });

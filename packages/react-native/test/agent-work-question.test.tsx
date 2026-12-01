@@ -889,3 +889,71 @@ test("the voice marker reads in the host's language", async () => {
     await view.unmount();
   }
 });
+
+function failedCommandTurn(): SessionEvent[] {
+  sequence = 0;
+  return [
+    event("user.message", { text: "Find the estimate." }, null),
+    event("turn.started", {}),
+    event("agent.toolCall.created", {
+      id: "c1",
+      name: "exec_command",
+      arguments: { cmd: "rg -n estimate .opengeni/skills" },
+    }),
+    event("agent.toolCall.output", {
+      id: "c1",
+      output:
+        "Process exited with code 2\nOutput:\nrg: .opengeni/skills: No such file or directory",
+    }),
+    event("agent.message.completed", { messageId: "m1", phase: "final_answer", text: "Found it." }),
+    event("turn.completed", {}),
+  ];
+}
+
+test("a host's plain tool details reach the timeline's rows", async () => {
+  // The host asks for plain details; a failed command then reads as failed,
+  // without its command, its output or its exit code.
+  const plain = await renderComponent(
+    <MessageTimeline events={failedCommandTurn()} toolDetails="plain" />,
+  );
+  const full = await renderComponent(<MessageTimeline events={failedCommandTurn()} />);
+  try {
+    await pressLabelled(plain.container, /Worked for|Running a command|Ran a command/);
+    const text = plain.container.textContent ?? "";
+    expect(text).toContain("Running a command");
+    expect(text).toContain("failed");
+    expect(text).not.toContain(".opengeni");
+    expect(text).not.toContain("exit 2");
+    await pressLabelled(full.container, /Worked for|Running|Searching|Ran/);
+    expect(full.container.textContent).toContain("exit 2");
+  } finally {
+    await plain.unmount();
+    await full.unmount();
+  }
+});
+
+test("a message sent with only attachments shows them, not the stand-in text", async () => {
+  sequence = 0;
+  const events = [
+    event(
+      "user.message",
+      {
+        text: "(see attached context)",
+        resources: [{ kind: "file", fileId: "f1", name: "capture.m4a", mimeType: "audio/mp4" }],
+      },
+      null,
+    ),
+    event("user.message", { text: "(see attached context)" }, null),
+  ];
+  const view = await renderComponent(
+    <MessageTimeline events={events} renderUserAttachments={() => <p>attachment</p>} />,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("attachment");
+    // The message without attachments keeps its words.
+    expect(text.split("(see attached context)").length - 1).toBe(1);
+  } finally {
+    await view.unmount();
+  }
+});

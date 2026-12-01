@@ -1178,29 +1178,13 @@ export function AttachmentChips({
                   </View>
                 ) : null}
               </Pressable>
-              <Pressable
-                accessibilityRole="button"
+              <RemoveAttachmentButton
+                placement="corner"
                 accessibilityLabel={t("native.timeline.sessionScreen.removeName", {
                   name: item.name,
                 })}
                 onPress={() => remove(item)}
-                hitSlop={touchTargetSlop(20)}
-                style={{
-                  position: "absolute",
-                  top: -6,
-                  right: -6,
-                  width: 20,
-                  height: 20,
-                  borderRadius: 10,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  backgroundColor: c.fg,
-                  borderWidth: 1.5,
-                  borderColor: c["surface-1"],
-                }}
-              >
-                <Icon name="x" size={10} color={c.bg} />
-              </Pressable>
+              />
             </View>
           );
         }
@@ -1255,21 +1239,71 @@ export function AttachmentChips({
                 </Text>
               ) : null}
             </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            <RemoveAttachmentButton
+              placement="inline"
               accessibilityLabel={t("native.timeline.sessionScreen.removeName", {
                 name: item.name,
               })}
               onPress={() => remove(item)}
-              hitSlop={touchTargetSlop(28)}
-              style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}
-            >
-              <Icon name="x" size={12} color={c["fg-subtle"]} />
-            </Pressable>
+            />
           </View>
         );
       })}
     </View>
+  );
+}
+
+/** The remove control's round mark, the same on a picture's corner and in a file's chip. */
+const REMOVE_MARK = 20;
+
+/**
+ * Removes one draft attachment. One look for every kind: a small round mark
+ * on the surface colour with the border and a muted ×, sitting on a picture's
+ * corner or at the end of a file's chip, with a whole 44 pt touch target.
+ */
+function RemoveAttachmentButton({
+  placement,
+  accessibilityLabel,
+  onPress,
+}: {
+  placement: "corner" | "inline";
+  accessibilityLabel: string;
+  onPress: () => void;
+}) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const frame = placement === "corner" ? REMOVE_MARK : 28;
+  return (
+    <Pressable
+      testID="remove-attachment"
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      hitSlop={touchTargetSlop(frame)}
+      style={{
+        width: frame,
+        height: frame,
+        alignItems: "center",
+        justifyContent: "center",
+        ...(placement === "corner" ? { position: "absolute", top: -6, right: -6 } : {}),
+      }}
+    >
+      <View
+        testID="remove-attachment-mark"
+        style={{
+          width: REMOVE_MARK,
+          height: REMOVE_MARK,
+          borderRadius: REMOVE_MARK / 2,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: c["surface-1"],
+          borderWidth: 1,
+          borderColor: c.border,
+        }}
+      >
+        <Icon name="x" size={12} color={c["fg-muted"]} />
+      </View>
+    </Pressable>
   );
 }
 

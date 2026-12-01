@@ -324,6 +324,47 @@ test("the composer's toolbar buttons each have a whole 44 pt touch target", asyn
   }
 });
 
+test("at the largest text size the toolbar buttons grow with the text, up to 1.5 times", async () => {
+  platform = "ios";
+  const circles = async (scale: number) => {
+    fontScale = scale;
+    buttons.length = 0;
+    viewStyles.length = 0;
+    const rendered = await renderComponent(
+      createElement(SessionComposer, {
+        value: "",
+        onChangeText: () => {},
+        onSend: () => {},
+        canSend: false,
+        onAttach: () => {},
+        voice: { available: true, status: "idle", start: () => {} } as never,
+      }),
+    );
+    try {
+      const toolbar = buttons.filter(
+        (button) => button.label === "Attach files" || button.label === "Dictate",
+      );
+      return toolbar.map(({ style }) => ({
+        target: style.width,
+        room: style.width! + 2 * style.margin!,
+      }));
+    } finally {
+      await rendered.unmount();
+      fontScale = 1;
+    }
+  };
+  // The default size is unchanged: a 44 pt target around a 36 pt circle.
+  expect(await circles(1)).toEqual([
+    { target: 44, room: 36 },
+    { target: 44, room: 36 },
+  ]);
+  // At AX5 (about 3.1×) the circle stops at 1.5 times: 54 pt, its own target.
+  expect(await circles(3.12)).toEqual([
+    { target: 54, room: 54 },
+    { target: 54, room: 54 },
+  ]);
+});
+
 test("the composer's round send, call and dictation buttons each have a whole 44 pt target", async () => {
   platform = "ios";
   const voice = {

@@ -1,6 +1,7 @@
 // @opengeni/react/timeline-model: the pure presentation model behind the web timeline,
 // shared with non-DOM renderers (React Native). No DOM, no CSS, no styled components:
 // renderers that consume it make the same decisions the web MessageTimeline makes.
+export { displayedUserMessageText, isFileOnlyPlaceholderText } from "./timeline/file-only-message";
 export {
   BUILT_IN_TURN_SUMMARY_FACET_IDS,
   BUILT_IN_TURN_SUMMARY_FACETS,

@@ -894,7 +894,7 @@ function versionLine(
     parts.push(msg("meetings.detailPage.transcribing"));
   if (version.state === "failed") parts.push(msg("meetings.detailPage.failed"));
   if (version.state === "complete" && version.languages.length > 0) {
-    parts.push(version.languages.map((code) => languageName(code, msg.locale)).join(", "));
+    parts.push(version.languages.map((code) => languageName(code, msg.locale, msg)).join(", "));
   }
   return parts.join(" · ");
 }

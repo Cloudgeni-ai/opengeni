@@ -47,6 +47,7 @@ import {
   useTextFieldSelectionColors,
 } from "./theme";
 import type { NativeVoiceInput } from "../voice-input";
+import { textScale } from "../text-scale";
 import type { NativePickedFile } from "../adapters";
 import { useNativeTimelineMessages, type NativeTimelineMessages } from "./messages";
 import { useComposerImagePaste } from "./paste";
@@ -702,10 +703,20 @@ function ToolbarRow({ children }: { children: ReactNode }) {
 }
 
 /**
- * A quiet round toolbar button (the web composer's leading actions). The
- * pressable itself is a 44 pt square, the touch target and accessibility frame,
- * around the 36 pt circle people see; negative margins give it the circle's
- * room in the row.
+ * How far a toolbar button grows with the system text size. Its glyph sits
+ * beside the field's text, so at accessibility sizes it grows like a label's
+ * icon does, but only so far: a round button the size of the text would crowd
+ * out the field.
+ */
+const TOOLBAR_MAX_TEXT_SCALE = 1.5;
+
+/**
+ * A quiet round toolbar button (the web composer's leading actions), exported
+ * as `ComposerToolbarButton` so a host's own leading buttons (`renderLeading`)
+ * look and grow the same. The pressable itself is a 44 pt square, the touch
+ * target and accessibility frame, around the 36 pt circle people see; negative
+ * margins give it the circle's room in the row. At larger text sizes the glyph
+ * and its circle grow with the text, up to 1.5×, and the touch target with them.
  */
 export function ToolbarButton({
   icon,
@@ -717,31 +728,38 @@ export function ToolbarButton({
   onPress: () => void;
 }) {
   const theme = useNativeTimelineTheme();
+  const { fontScale } = useWindowDimensions();
+  const scale = Math.max(1, textScale(fontScale, TOOLBAR_MAX_TEXT_SCALE));
+  const circle = Math.round(TOOLBAR_CIRCLE * scale);
+  const target = Math.max(TOOLBAR_TOUCH_TARGET, circle);
+  // The row spaces buttons for the default circle; a grown one keeps that room.
+  const reach = (target - circle) / 2;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       onPress={onPress}
       style={{
-        width: TOOLBAR_TOUCH_TARGET,
-        height: TOOLBAR_TOUCH_TARGET,
-        margin: -TOOLBAR_REACH,
+        width: target,
+        height: target,
+        margin: -reach,
         alignItems: "center",
         justifyContent: "center",
       }}
     >
       {({ pressed }) => (
         <View
+          testID="composer-toolbar-circle"
           style={{
-            width: TOOLBAR_CIRCLE,
-            height: TOOLBAR_CIRCLE,
-            borderRadius: TOOLBAR_CIRCLE / 2,
+            width: circle,
+            height: circle,
+            borderRadius: circle / 2,
             alignItems: "center",
             justifyContent: "center",
             backgroundColor: pressed ? theme.colors.hover : "transparent",
           }}
         >
-          <Icon name={icon} size={20} color={theme.colors["fg-muted"]} />
+          <Icon name={icon} size={Math.round(20 * scale)} color={theme.colors["fg-muted"]} />
         </View>
       )}
     </Pressable>

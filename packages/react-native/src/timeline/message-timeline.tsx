@@ -38,6 +38,7 @@ import {
   noticeTone,
   knownSkillTitles,
   QUESTION_NAV_MARGIN_PX,
+  displayedUserMessageText,
   recordedWaitSummaryText,
   questionNavTarget,
   readableWorkDefaultOpen,
@@ -695,6 +696,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       toolRenderers: props.toolRenderers,
       renderTool: props.renderTool,
       computeLabel: props.computeLabel,
+      toolDetails: props.toolDetails,
       renderMarkdown: props.renderMarkdown,
       onOpenSession: props.onOpenSession,
       skillTitles,
@@ -703,6 +705,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       props.toolRenderers,
       props.renderTool,
       props.computeLabel,
+      props.toolDetails,
       props.renderMarkdown,
       props.onOpenSession,
       skillTitles,
@@ -1582,13 +1585,15 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   const failed = item.delivery?.state === "failed";
   const annotations = item.annotations ?? [];
   const sourceKey = item.annotationSource?.eventId;
+  // A send with only attachments carries a stand-in for the agent; show none.
+  const text = displayedUserMessageText(t, item);
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ alignItems: "flex-end" }}>
       <View style={{ maxWidth: "85%", alignItems: "flex-end", gap: 6 }}>
         {item.resources.some((resource) => resource.kind === "file")
           ? context.renderUserAttachments?.(item)
           : null}
-        {item.text || annotations.length > 0 ? (
+        {text || annotations.length > 0 ? (
           <View
             style={{
               backgroundColor: theme.colors["surface-2"],
@@ -1603,14 +1608,14 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             }}
           >
             {item.presentation ? <UserMessageVoiceMarker kind={item.presentation.kind} /> : null}
-            {item.text ? (
+            {text ? (
               <CollapsibleUserText>
                 <AnnotationSourceView
                   sourceKey={sourceKey}
                   style={{ marginHorizontal: -6, paddingHorizontal: 6 }}
                 >
                   {context.renderMarkdown ? (
-                    context.renderMarkdown(item.text, { tone: "body" })
+                    context.renderMarkdown(text, { tone: "body" })
                   ) : (
                     <Text
                       selectable
@@ -1622,14 +1627,14 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
                         color: theme.colors.fg,
                       }}
                     >
-                      {item.text}
+                      {text}
                     </Text>
                   )}
                 </AnnotationSourceView>
               </CollapsibleUserText>
             ) : null}
             {annotations.length > 0 ? (
-              <View style={item.text ? { marginTop: 10, marginBottom: 2 } : { paddingVertical: 2 }}>
+              <View style={text ? { marginTop: 10, marginBottom: 2 } : { paddingVertical: 2 }}>
                 <SentAnnotationCards
                   annotations={annotations}
                   onReveal={context.onRevealAnnotation}
@@ -1642,7 +1647,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           </View>
         ) : null}
         <MessageFooter
-          text={item.text}
+          text={text}
           occurredAt={item.occurredAt}
           align="end"
           actions={context.renderMessageActions?.(item)}
