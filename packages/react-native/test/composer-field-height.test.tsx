@@ -13,6 +13,8 @@ import { registerDom, renderComponent } from "../../react/test/render-hook";
  */
 type FieldStyle = { height?: number; minHeight?: number; maxHeight?: number };
 const fieldStyles: FieldStyle[] = [];
+/** The native placeholder and accessibility hint each render gave the field. */
+const fieldPrompts: { placeholder?: string | undefined; hint?: string | undefined }[] = [];
 type LayoutStyle = { width?: number; height?: number; margin?: number; gap?: number };
 const viewStyles: LayoutStyle[] = [];
 const buttons: { label?: string; hitSlop?: number; style: LayoutStyle }[] = [];
@@ -62,10 +64,19 @@ mock.module("react-native", () => ({
   View: HostView,
   Text: (props: {
     children?: ReactNode;
+    testID?: string;
+    numberOfLines?: number;
     onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void;
   }) => {
     if (props.onTextLayout) textLayouts.push(props.onTextLayout);
-    return createElement("span", null, props.children);
+    return createElement(
+      "span",
+      {
+        "data-testid": props.testID,
+        "data-lines": props.numberOfLines,
+      },
+      props.children,
+    );
   },
   ScrollView: host("div"),
   Modal: host("div"),
@@ -103,8 +114,9 @@ mock.module("react-native", () => ({
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
   },
-  TextInput: (props: { style: FieldStyle }) => {
+  TextInput: (props: { style: FieldStyle; placeholder?: string; accessibilityHint?: string }) => {
     fieldStyles.push(props.style);
+    fieldPrompts.push({ placeholder: props.placeholder, hint: props.accessibilityHint });
     return createElement("textarea");
   },
   AccessibilityInfo: {
@@ -210,33 +222,61 @@ test("Android never gets a fixed height", async () => {
   expect((await fieldStyle("a\nb\nc")).height).toBeUndefined();
 });
 
-test("on iOS an empty field shows its whole placeholder at the largest text size", async () => {
-  platform = "ios";
-  fontScale = 3.12;
-  fieldStyles.length = 0;
-  textLayouts.length = 0;
-  const rendered = await renderComponent(
-    createElement(SessionComposer, {
-      value: "",
-      onChangeText: () => {},
-      onSend: () => {},
-      canSend: false,
-      options: createElement("span", null, "Opus 5.5"),
-    }),
-  );
-  try {
-    const line = Math.ceil(22 * fontScale);
-    expect(fieldStyles.at(-1)!.height).toBe(16 + line);
-    // The placeholder wraps to three lines at this width: the field takes all three.
-    expect(textLayouts.length).toBeGreaterThan(0);
-    await act(async () => textLayouts.at(-1)!({ nativeEvent: { lines: [{}, {}, {}] } }));
-    expect(fieldStyles.at(-1)!.height).toBe(16 + 3 * line);
-  } finally {
-    await rendered.unmount();
-    fontScale = 1;
+test("at the largest text size on an iPhone SE an idle field stays one line, its prompt cut short", async () => {
+  // AX5 on an iPhone SE: the prompt wrapped to several 69 pt lines, and the
+  // idle composer took most of the screen. It is one line plus the toolbar.
+  for (const os of ["ios", "android"] as const) {
+    platform = os;
+    fontScale = 3.12;
+    windowHeight = 667;
+    fieldStyles.length = 0;
+    fieldPrompts.length = 0;
+    textLayouts.length = 0;
+    const rendered = await renderComponent(
+      createElement(SessionComposer, {
+        value: "",
+        onChangeText: () => {},
+        onSend: () => {},
+        canSend: false,
+        options: createElement("span", null, "Opus 5.5"),
+      }),
+    );
+    try {
+      const line = Math.ceil(22 * fontScale);
+      const prompt = () => rendered.container.querySelector('[data-testid="composer-prompt"]');
+      // Before the prompt is measured, the field's own placeholder shows.
+      expect(prompt()).toBeNull();
+      expect(fieldPrompts.at(-1)!.placeholder).toBeTruthy();
+      // The prompt wraps to three lines at this width...
+      expect(textLayouts.length).toBeGreaterThan(0);
+      await act(async () => textLayouts.at(-1)!({ nativeEvent: { lines: [{}, {}, {}] } }));
+      // ...but the field stays one line tall (iOS pins it; Android sizes it to
+      // its now-empty placeholder)...
+      if (os === "ios") expect(fieldStyles.at(-1)!.height).toBe(16 + line);
+      else expect(fieldStyles.at(-1)!.height).toBeUndefined();
+      // ...and shows the prompt on one line, with the field's placeholder moved
+      // to its accessibility hint so a screen reader still reads it.
+      const shown = fieldPrompts.at(-1)!;
+      expect(shown.placeholder).toBeUndefined();
+      expect(shown.hint).toBeTruthy();
+      expect(prompt()).not.toBeNull();
+      expect(prompt()!.getAttribute("data-lines")).toBe("1");
+      expect(prompt()!.textContent).toBe(shown.hint!);
+      // Typing, it may grow to two lines here (a third of the screen), then scrolls.
+      expect(fieldStyles.at(-1)!.maxHeight).toBe(16 + 2 * line);
+      expect(fieldStyles.at(-1)!.maxHeight).toBeLessThanOrEqual(667 / 3);
+    } finally {
+      await rendered.unmount();
+      fontScale = 1;
+      windowHeight = 844;
+      platform = "ios";
+    }
   }
-  // At the default size the one-line placeholder keeps the field one line tall.
+  // At the default size the one-line placeholder is the field's own, as before.
+  fieldPrompts.length = 0;
   expect((await fieldStyle("")).height).toBe(40);
+  expect(fieldPrompts.at(-1)!.placeholder).toBeTruthy();
+  expect(fieldPrompts.at(-1)!.hint).toBeUndefined();
 });
 
 test("the composer's toolbar buttons each have a whole 44 pt touch target", async () => {
