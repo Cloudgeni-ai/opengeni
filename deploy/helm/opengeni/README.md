@@ -173,6 +173,12 @@ restores the earlier revision's chain. Test both with
 
 ## Replicas and autoscaling
 
+The defaults are highly available (two or more replicas, disruption budgets,
+spreading) and are meant for production clusters. For a trial or small team,
+layer `values.small.yaml` over your values: one replica of each process with
+right-sized requests, about 0.5 CPU and 1.75 GiB requested in total against 3.2
+CPU and 7.5 GiB. `test/small-profile.test.ts` renders both profiles.
+
 When a workload's `autoscaling.enabled` is true (API, web, relay, control
 worker, turn worker), its HPA owns the replica count. The Deployment then keeps
 its live replica count on `helm upgrade` (via `lookup`) and omits `replicas`
