@@ -4002,14 +4002,18 @@ describe("This workspace event sources", () => {
     const read = async (wakeMidway: boolean) => {
       await shared.admin`update event_source_feeds set next_action_at = now() - interval '1 second'
         where source_id = ${source.id}`;
-      const claimed = await claimEventSourceFeed(db.db, f.workspace.id, source.id, 60_000);
+      expect(await claimEventSourceFeed(db.db, f.workspace.id, source.id, 60_000)).not.toBeNull();
+      // Claimed: the next read is the lease's end, to the microsecond.
+      const [leased] = await shared.admin<{ same: boolean }[]>`
+        select next_action_at = lease_until as same from event_source_feeds
+        where source_id = ${source.id}`;
+      expect(leased?.same).toBe(true);
       if (wakeMidway) {
         expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([source.id]);
       }
       await finishEventSourceFeedStep(db.db, f.workspace.id, source.id, {
         nextActionAt: later,
         outcome: { kind: "success" },
-        claimedNextActionAt: claimed!.feed.nextActionAt,
       });
     };
     await read(false);

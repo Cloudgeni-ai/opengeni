@@ -132,7 +132,6 @@ export async function runEventSourceFeedStep(
     await finishEventSourceFeedStep(deps.db, workspaceId, sourceId, {
       ...outcome,
       outcome: { kind: "success" },
-      claimedNextActionAt: feed.nextActionAt,
     });
     await setTriggers(deps, source, { blocked: false });
   } catch (error) {

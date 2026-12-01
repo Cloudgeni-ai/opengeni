@@ -81,11 +81,12 @@ export async function claimEventSourceFeed(
 ): Promise<ClaimedEventSourceFeed | null> {
   return await withWorkspaceRls(db, workspaceId, async (scoped) =>
     scoped.transaction(async (tx) => {
+      // The next read moves to the lease's end, so a crashed read is retried
+      // then; a wake during the read moves it earlier (see finish).
+      const leaseEnd = sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`;
       const [row] = await tx
         .update(schema.eventSourceFeeds)
-        .set({
-          leaseUntil: sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`,
-        })
+        .set({ leaseUntil: leaseEnd, nextActionAt: leaseEnd })
         .where(
           and(
             feedIs(workspaceId, sourceId),
@@ -151,12 +152,6 @@ export type EventSourceFeedStepResult = {
   gapPending?: boolean;
   nextActionAt: Date;
   outcome: { kind: "success" } | { kind: "failure"; error: string };
-  /**
-   * The feed's next read time when this step claimed it. A wake during the
-   * step moves it later than this; a successful step then stays due, so a
-   * fact written while the feed was being read is read at once.
-   */
-  claimedNextActionAt?: Date;
 };
 
 /** Store a read's result and release the lease. */
@@ -167,15 +162,18 @@ export async function finishEventSourceFeedStep(
   result: EventSourceFeedStepResult,
 ): Promise<EventSourceFeedRecord | null> {
   const success = result.outcome.kind === "success";
-  const woken = success ? result.claimedNextActionAt : undefined;
   return await withWorkspaceRls(db, workspaceId, async (scoped) => {
     const [row] = await scoped
       .update(schema.eventSourceFeeds)
       .set({
         ...(result.cursor !== undefined ? { cursor: result.cursor } : {}),
         ...(result.gapPending !== undefined ? { gapPending: result.gapPending } : {}),
-        nextActionAt: woken
-          ? sql`case when ${schema.eventSourceFeeds.nextActionAt} > ${woken.toISOString()}::timestamptz
+        // The claim set the next read to the lease's end; a wake since then
+        // set it earlier. After a good read, a woken feed stays due, so a
+        // fact written during the read is read at once.
+        nextActionAt: success
+          ? sql`case when ${schema.eventSourceFeeds.leaseUntil} is not null
+              and ${schema.eventSourceFeeds.nextActionAt} < ${schema.eventSourceFeeds.leaseUntil}
               then least(${result.nextActionAt.toISOString()}::timestamptz, now())
               else ${result.nextActionAt.toISOString()}::timestamptz end`
           : result.nextActionAt,
@@ -200,9 +198,8 @@ export async function finishEventSourceFeedStep(
 
 /**
  * A workspace's facts were committed: make its "This workspace" feeds that an
- * automation listens to due now, including one being read (see
- * claimedNextActionAt). A failing feed keeps its retry wait. Returns the
- * sources to read.
+ * automation listens to due now; one being read is read again when it
+ * finishes. A failing feed keeps its retry wait. Returns the sources to read.
  */
 export async function wakeWorkspaceEventSourceFeeds(
   db: Database,

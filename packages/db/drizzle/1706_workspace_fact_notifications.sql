@@ -4,7 +4,7 @@
 -- sends one hint per workspace when it commits; the API's listener wakes that
 -- workspace's feeds. A hint is never required: feeds still read on a slow
 -- safety timer. Older binaries ignore the channel.
-CREATE FUNCTION opengeni_private.notify_workspace_facts_v1() RETURNS trigger
+CREATE OR REPLACE FUNCTION opengeni_private.notify_workspace_facts_v1() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
