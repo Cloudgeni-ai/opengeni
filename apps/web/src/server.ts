@@ -45,7 +45,7 @@ const DEMO_API_PREFIX = "/demo-api";
 // Content-hashed build output. A tab opened on another web build (an older
 // one after a deploy, or a newer one mid-rollout) still requests these names,
 // so a local miss under one of them may be answered from a previous build.
-const HASHED_ASSET_DIRECTORIES = ["assets", "office/assets", "react-demo/assets"] as const;
+const HASHED_ASSET_DIRECTORIES = ["assets", "office/assets"] as const;
 const PREVIOUS_ASSET_ROOTS_ENV = "OPENGENI_WEB_PREVIOUS_ASSET_ROOTS";
 const NOINDEX_ENV = "OPENGENI_WEB_NOINDEX";
 const NOINDEX_ROBOTS_TAG = "noindex, nofollow";
@@ -227,8 +227,10 @@ export function createWebHandler(
         },
       });
     }
+    // The public React demo is no longer part of the console image (it was
+    // 33 MB of it); its old address answers 404 rather than the app shell.
     if (pathname === "/react-demo") {
-      return Response.redirect(new URL("/react-demo/", url), 308);
+      return new Response("Not Found", { status: 404 });
     }
     const staticPath = pathname.endsWith("/") ? `${pathname}index.html` : pathname;
     const requestedPath = safePath(distRoot, staticPath);

@@ -847,7 +847,7 @@ Temporal, NATS, and Garage process. It disables HPAs, disruption budgets, and
 topology spreading. Container resource requests and limits are omitted, so a
 busy role may use otherwise-idle CPU and memory on the machine.
 
-The profile creates four non-preempting Pod priority tiers. Under
+The single-node profile creates four non-preempting Pod priority tiers. Under
 kubelet-managed node pressure, presentation (web and relay) is evicted before
 turn execution, then live control (API, control worker, and NATS), while
 durable services and the migration gate are retained longest. Priority is not a
@@ -1053,6 +1053,20 @@ Failure behavior is intentionally uneven:
 
 This profile promises restart and persistence on one machine, not service
 continuity while that machine is down.
+
+### Small cluster profile
+
+For a small cluster with more than one node, or with managed Postgres,
+Temporal, NATS, and object storage, pass
+`deploy/helm/opengeni/values.small.yaml` first, before your own values, which
+override it. It keeps the chart's services and limits but runs one replica of
+each Opengeni process with right-sized requests (about 0.5 CPU and 1.75 GiB in
+total for those processes, against 3.2 CPU and 7.5 GiB for the highly
+available defaults; Postgres, Temporal, NATS and object storage are extra).
+Pods are scheduled by those requests, so a pod can burst to its limit only
+when the node has spare capacity, and above its request it is among the first
+evicted under memory pressure. The defaults remain the recommendation for
+production clusters.
 
 ### Database identities and runtime posture
 
@@ -4149,10 +4163,13 @@ run `scripts/bake-agent.sh build` without the signing key, and give
 step, which runs nothing but the pinned signer over the already-built,
 checksummed assets. The signed agent embeds matching browserd, the
 pinned browser driver, and the native computer helper; adjacent helpers from
-another download are not its default runtime. The image gate requires all four
-assets plus checksums and signatures for each architecture. The API serves a
+another download are not its default runtime. Only the agent is baked, so the
+image carries no standalone helper copies. The image gate requires the agent
+plus its checksum and signature for each architecture. The API serves a
 complete baked target or falls back when that whole target is absent; a partial
-baked target returns 503 rather than combining image and archive assets.
+baked target returns 503 rather than combining image and archive assets. For a
+baked target, standalone helper requests return 404, and `install.sh` then
+installs the agent alone, which writes out its embedded helpers on first use.
 The same deployment serves signed `/agent/stable/manifest.json` and
 `manifest.json.minisig` routes so an enrolled agent updates through a control
 plane it already trusts instead of depending on public DNS. Beta is independent

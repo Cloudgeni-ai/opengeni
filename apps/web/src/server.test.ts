@@ -385,31 +385,18 @@ describe("production web handler", () => {
     );
   });
 
-  test("serves the deployed public React demo without falling through to the app shell", async () => {
-    const root = await fixture();
-    await mkdir(join(root, "react-demo", "assets"), { recursive: true });
-    await Bun.write(
-      join(root, "react-demo", "index.html"),
-      "<!doctype html><title>React demo</title>",
-    );
-    await Bun.write(
-      join(root, "react-demo", "realtime.html"),
-      "<!doctype html><title>Realtime demo</title>",
-    );
-    const handler = createWebHandler(root);
-
-    const redirect = await handler(new Request("https://example.test/react-demo"));
-    expect(redirect.status).toBe(308);
-    expect(redirect.headers.get("location")).toBe("https://example.test/react-demo/");
-    expect(await (await handler(new Request("https://example.test/react-demo/"))).text()).toContain(
-      "React demo",
-    );
-    expect(
-      await (await handler(new Request("https://example.test/react-demo/realtime.html"))).text(),
-    ).toContain("Realtime demo");
-    expect(
-      (await handler(new Request("https://example.test/react-demo/assets/missing.js"))).status,
-    ).toBe(404);
+  test("the removed React demo's addresses are 404s, never the app shell", async () => {
+    const handler = createWebHandler(await fixture());
+    for (const path of [
+      "/react-demo",
+      "/react-demo/",
+      "/react-demo/realtime.html",
+      "/react-demo/assets/missing.js",
+    ]) {
+      const response = await handler(new Request(`https://example.test${path}`));
+      expect({ path, status: response.status }).toEqual({ path, status: 404 });
+      expect(await response.text()).not.toContain("<!doctype html>");
+    }
   });
 
   test("proxies only demo API routes and keeps credentials server-side", async () => {
@@ -689,22 +676,22 @@ describe("previous web build assets", () => {
     expect(await text("/assets/only-older-2.js")).toBe("only older\n");
   });
 
-  test("covers the Excel add-in and React demo asset directories with their usual caching", async () => {
+  test("covers the Excel add-in asset directory with its usual caching, not the removed demo's", async () => {
     const previous = await previousBuild({
       "office/assets/taskpane-old.js": "office\n",
       "office/assets/taskpane-old.js.gz": Bun.gzipSync("office\n"),
       "react-demo/assets/demo-old.js": "demo\n",
     });
     const handler = createWebHandler(await fixture(), { previousAssetRoots: [previous] });
-    for (const [path, body] of [
-      ["/office/assets/taskpane-old.js", "office\n"],
-      ["/react-demo/assets/demo-old.js", "demo\n"],
-    ] as const) {
+    for (const [path, body] of [["/office/assets/taskpane-old.js", "office\n"]] as const) {
       const response = await handler(new Request(`https://example.test${path}`));
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("public, max-age=3600");
       expect(await response.text()).toBe(body);
     }
+    expect(
+      (await handler(new Request("https://example.test/react-demo/assets/demo-old.js"))).status,
+    ).toBe(404);
     const compressed = await handler(
       new Request("https://example.test/office/assets/taskpane-old.js", {
         headers: { "accept-encoding": "gzip" },
