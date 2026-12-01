@@ -2,18 +2,18 @@ import { describe, expect, test } from "bun:test";
 
 import { runtimePages } from "./settings-rail";
 
-describe("the rail's runtime pages", () => {
-  test("list Computer use only inside a desktop app that offers it", () => {
+describe("the runtime pages", () => {
+  test("include This computer only inside a desktop app that offers it", () => {
     expect(runtimePages(false).map((page) => page.label)).toEqual([
       "Secrets",
-      "Sandbox environments",
       "Machines",
+      "Sandbox environments",
     ]);
     expect(runtimePages(true).map((page) => page.label)).toEqual([
       "Secrets",
-      "Sandbox environments",
       "Machines",
-      "Computer use",
+      "Sandbox environments",
+      "This computer",
     ]);
   });
 });

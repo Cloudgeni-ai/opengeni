@@ -84,6 +84,7 @@ import {
 } from "@opengeni/contracts";
 import { PASSKEY_STEP_UP_HANDOFF_PATH } from "@opengeni/contracts/managed-sign-in-methods";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
+import { thisComputerSearchForOldLink } from "@/lib/this-computer-link";
 import { NotFoundPanel, RootRouteErrorPanel, routerErrorOptions } from "@/components/route-error";
 import { ROUTER_PENDING_OPTIONS } from "@/components/route-pending";
 import { routePatternFromMatches, routePatternFromRoutes } from "@/lib/client-error-reporting";
@@ -225,9 +226,9 @@ const LazyToolApprovalRoute = lazyRouteComponent(
   "ToolApprovalRoute",
 );
 const LazyMachinesRoute = lazyRouteComponent(() => import("@/routes/machines"), "MachinesRoute");
-const LazyComputerUseRoute = lazyRouteComponent(
-  () => import("@/routes/computer-use"),
-  "ComputerUseRoute",
+const LazyThisComputerRoute = lazyRouteComponent(
+  () => import("@/routes/this-computer"),
+  "ThisComputerRoute",
 );
 const LazyInsightsRoute = lazyRouteComponent(() => import("@/routes/insights"), "InsightsRoute");
 const LazyOrgSettingsRoute = lazyRouteComponent(
@@ -975,10 +976,27 @@ const workspaceToolApprovalRoute = createRoute({
   path: "tool-approval",
   component: ToolApproval,
 });
+// Settings > You > This computer: what Opengeni may do on the computer the
+// desktop app runs on. `view=dictation` opens Dictation's own page.
+const workspaceThisComputerRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "this-computer",
+  validateSearch: (search: Record<string, unknown>): { view?: "dictation" } =>
+    search.view === "dictation" ? { view: "dictation" } : {},
+  component: LazyThisComputerRoute,
+});
+// Computer use was this page's earlier name; its links (and #dictation) still open it.
 const workspaceComputerUseRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "computer-use",
-  component: LazyComputerUseRoute,
+  beforeLoad: ({ params, location }) => {
+    throw redirect({
+      to: "/workspaces/$workspaceId/this-computer",
+      params: { workspaceId: params.workspaceId },
+      search: thisComputerSearchForOldLink(location.hash),
+      replace: true,
+    });
+  },
 });
 // Mirrors the UsageSearch keys in components/insights/usage-search.ts (kept here
 // so the route table doesn't import the lazy Insights chunk).
@@ -1295,7 +1313,7 @@ const workspaceSettingsRoute = createRoute({
   ): {
     section?: WorkspaceSettingsSection | "plugins";
     account?: string;
-    view?: ModelsView | AccessUrlView | DeveloperView | "agent-defaults";
+    view?: ModelsView | AccessUrlView | DeveloperView | "agent-defaults" | "meetings";
     key?: string;
     member?: string;
     webhook?: string;
@@ -1312,8 +1330,9 @@ const workspaceSettingsRoute = createRoute({
         ? parseModelsView(search.view)
         : section === "developer"
           ? parseDeveloperView(search.view)
-          : (section ?? "general") === "general" && search.view === "agent-defaults"
-            ? ("agent-defaults" as const)
+          : (section ?? "general") === "general" &&
+              (search.view === "agent-defaults" || search.view === "meetings")
+            ? search.view
             : undefined;
     const key = section === "api-keys" ? parseApiKeyParam(search.key) : undefined;
     const webhook = section === "developer" ? parseWebhookParam(search.webhook) : undefined;
@@ -1567,6 +1586,7 @@ const routeTree = rootRoute.addChildren([
     workspaceLegacyReadOnlyChatsRoute,
     workspaceInboxRoute,
     workspaceMachinesRoute,
+    workspaceThisComputerRoute,
     workspaceComputerUseRoute,
     workspaceInsightsRoute,
     workspaceCapabilitiesRoute,
@@ -2111,7 +2131,9 @@ function WorkspaceSettings() {
       workspaceId={workspaceId}
       section={section ?? "general"}
       generalView={
-        (section ?? "general") === "general" && view === "agent-defaults" ? view : undefined
+        (section ?? "general") === "general" && (view === "agent-defaults" || view === "meetings")
+          ? view
+          : undefined
       }
       apiKey={key}
       developer={

@@ -556,6 +556,24 @@ describe("DesktopDictationSettings", () => {
     );
   });
 
+  test("a host that lists permissions itself shows Accessibility here only while it is missing", async () => {
+    for (const granted of [true, false]) {
+      const app = fakeApp({ settings: { enabled: true }, accessibility: granted });
+      mounted = await renderComponent(
+        <DictationSettingsView dictation={app.dictation} permissionsListedElsewhere />,
+      );
+      await waitFor(() => mounted!.container.textContent?.includes("How the keys work") ?? false);
+      const text = mounted.container.textContent ?? "";
+      expect(text).not.toContain("Allowed");
+      const allow = [...mounted.container.querySelectorAll("button")].some(
+        (button) => button.textContent === "Allow",
+      );
+      expect(allow).toBe(!granted);
+      await mounted.unmount();
+      mounted = null;
+    }
+  });
+
   test("adding a shortcut gives it its own keys and the next language", async () => {
     // The first shortcut has the app's own name until there are two.
     const app = fakeApp({

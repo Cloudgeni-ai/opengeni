@@ -341,8 +341,8 @@ function GroupRows({
   );
 }
 
-/** The organization identity, in the same words as the rows above it. */
-function IdentityRow({ policy }: { policy: IdentityLearningPolicy }) {
+/** The organization identity, in the same words as Agent learning's rows. */
+export function IdentityRow({ policy }: { policy: IdentityLearningPolicy }) {
   if (policy.loading) {
     return (
       <SettingRowGroup>
@@ -393,6 +393,27 @@ function IdentityRow({ policy }: { policy: IdentityLearningPolicy }) {
   );
 }
 
+/**
+ * What agents may change on their own from your Only me chats, anywhere in the
+ * organization: a section of Preferences, since it is yours, not the workspace's.
+ */
+export function PrivateChatLearningSection({
+  defaults,
+  organizationName,
+}: {
+  defaults: LearningDefaults;
+  organizationName: string | null;
+}) {
+  return (
+    <Section
+      title="Agent learning in your private chats"
+      description={`Your Only me chats, in every workspace in ${organizationName ?? "your organization"}.`}
+    >
+      <GroupRows defaults={defaults} categories={LEARNING_DESTINATIONS} canEdit />
+    </Section>
+  );
+}
+
 /** Changes waiting in Knowledge > Review, for the Agent learning page. */
 export interface LearningReviewSummary {
   /** Null while loading. */
@@ -412,31 +433,23 @@ function reviewValue(review: LearningReviewSummary): string | null {
 }
 
 /**
- * Agent learning, the body of its settings page: shared chats and your private
- * chats as two labelled groups, the organization identity for owners and admins, and a
- * way into Review, where Review first changes wait.
+ * Agent learning, the body of its settings page: this workspace's chats, and a
+ * way into Review, where Review first changes wait. Your private chats' modes
+ * are in Preferences, and the organization identity's on Organization > General.
  */
 export function LearningSettings({
   workspaceName,
-  organizationName,
   personal,
   canManageWorkspace,
   shared,
-  mine,
-  identity,
   review,
 }: {
   workspaceName: string;
-  organizationName: string | null;
   /** A Personal workspace: its chats that aren't Only me are only its owner's. */
   personal: boolean;
   canManageWorkspace: boolean;
   /** Defaults for this workspace's chats that aren't Only me. */
   shared: LearningDefaults;
-  /** Defaults for your private chats. */
-  mine: LearningDefaults;
-  /** Organization owners and admins: whether agents may change the organization identity. */
-  identity?: IdentityLearningPolicy | null;
   /** Where Review first changes wait. */
   review?: LearningReviewSummary | null;
 }) {
@@ -458,20 +471,6 @@ export function LearningSettings({
           canEdit={canManageWorkspace}
         />
       </Section>
-      <Section
-        title="Your private chats (all workspaces)"
-        description={`Your Only me chats, anywhere in ${organizationName ?? "your organization"}.`}
-      >
-        <GroupRows defaults={mine} categories={LEARNING_DESTINATIONS} canEdit />
-      </Section>
-      {identity ? (
-        <Section
-          title={`All of ${organizationName ?? "your organization"}`}
-          description="Only organization owners and admins see and change this."
-        >
-          <IdentityRow policy={identity} />
-        </Section>
-      ) : null}
       {review ? (
         <Section
           title="Review"

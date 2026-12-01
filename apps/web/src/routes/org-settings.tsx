@@ -14,6 +14,7 @@ import type { ModelsView } from "@opengeni/react/app/lib/models-route";
 import { OrganizationBillingPage } from "@/components/organization/billing-page";
 import { OrganizationGeneralPage } from "@/components/organization/general-page";
 import { OrganizationIdentityPage } from "@/components/organization/identity-page";
+import { useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import {
   OrganizationDirectoryProvider,
   useOptionalOrganizationDirectory,
@@ -479,7 +480,18 @@ export function OrgSettingsRoute({
             </p>
           ) : null}
 
-          {!modelsRefused && section === "general" ? <OrganizationGeneralPage /> : null}
+          {!modelsRefused && section === "general" ? (
+            <>
+              {/* Owners and admins rename the organization; everyone sees its identity. */}
+              {administrator ? <OrganizationGeneralPage /> : null}
+              <OrganizationIdentityPage
+                workspaceId={workspaceId}
+                identityKey={identityKey}
+                canManage={canManageOrganizationKnowledge}
+                canManageAgentPolicy={canManageCompanyProfileAgentPolicy}
+              />
+            </>
+          ) : null}
 
           {!modelsRefused && section === "people" ? (
             <OrganizationPeoplePage
@@ -523,15 +535,6 @@ export function OrgSettingsRoute({
                 view={modelsView}
               />
             </Suspense>
-          ) : null}
-
-          {!modelsRefused && section === "identity" ? (
-            <OrganizationIdentityPage
-              workspaceId={workspaceId}
-              identityKey={identityKey}
-              canManage={canManageOrganizationKnowledge}
-              canManageAgentPolicy={canManageCompanyProfileAgentPolicy}
-            />
           ) : null}
 
           {!modelsRefused && section === "shared" ? (
@@ -770,6 +773,7 @@ function OrganizationSettingsFrame({
   const showPurchasePrompts = useShowPurchasePrompts();
   const nav = useOrganizationNavigation(workspaceId);
   const organizationLabel = directory?.overview.value?.organization.name ?? fallbackLabel;
+  const placeTabs = useSettingsPlaceTabs();
   let actions: ReactNode = null;
   if (section === "people" && canInviteOrganizationRole(actorRole, "member")) {
     actions = (
@@ -806,6 +810,7 @@ function OrganizationSettingsFrame({
                   )
           }
           actions={actions}
+          tabs={placeTabs}
         />
       )}
       <div className={hideHeader ? undefined : "mt-6"}>{body}</div>

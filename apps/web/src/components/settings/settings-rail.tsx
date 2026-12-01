@@ -8,6 +8,7 @@
 import { t } from "@opengeni/react/app/lib/console-text";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  ActivityIcon,
   BarChart3Icon,
   CircleUserRoundIcon,
   CodeIcon,
@@ -19,6 +20,7 @@ import {
   LayersIcon,
   LockKeyholeIcon,
   MonitorIcon,
+  PaletteIcon,
   PanelLeftIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
@@ -33,7 +35,18 @@ import {
   organizationSettingsLabel,
 } from "./organization-settings-pages";
 import { foldAdvancedSettings } from "./settings-advanced";
-import { settingsHomeLink, type SettingsRailSection } from "./settings-sidebar";
+import { settingsPlace, type SettingsPlace } from "./settings-places";
+import {
+  settingsHomeLink,
+  type SettingsRailItem,
+  type SettingsRailSection,
+} from "./settings-sidebar";
+import type { OrganizationAdminSection } from "@opengeni/react/app/lib/organization-admin";
+
+type SearchOnlyItem = NonNullable<SettingsRailSection["searchOnly"]>[number];
+const ORGANIZATION_BILLING_INDEX = ORGANIZATION_SETTINGS_ITEMS.findIndex(
+  (item) => item.id === "billing",
+);
 import {
   interfaceListsDestination,
   interfaceListsOrganizationSection,
@@ -77,12 +90,12 @@ export const WORKSPACE_SETTINGS_COPY: Record<
     title: "General",
   },
   access: {
-    title: "Access",
+    title: "People",
     description: ({ workspace, organization }) =>
       `People from ${organization} who can use ${workspace}.`,
   },
   available: {
-    title: "Available here",
+    title: "What agents can use",
     description: ({ workspace }) =>
       `What agents in ${workspace} can use, who it belongs to and who manages it.`,
   },
@@ -108,9 +121,13 @@ export const WORKSPACE_SETTINGS_COPY: Record<
     description: () => "What agents can change on their own, and what waits for your OK.",
   },
   mine: {
-    title: "My things",
+    title: "Your logins and plans",
     description: ({ organization }) =>
       `Your own logins, model plans and machines in ${organization}, and the workspaces where each works for your own messages.`,
+  },
+  preferences: {
+    title: "Preferences",
+    description: () => "How the app looks and works for you, in every workspace.",
   },
 };
 
@@ -124,31 +141,8 @@ const SECTION_ICONS = {
   "api-keys": KeyRoundIcon,
   developer: CodeIcon,
   mine: CircleUserRoundIcon,
+  preferences: PaletteIcon,
 } as const;
-
-// Agent learning sits with the workspace's own settings. A Personal workspace
-// keeps it too: it holds your private-chat modes.
-// Models is not a workspace page: every model setting, each workspace's included,
-// lives on Organization > Models, and the old workspace URL redirects there.
-const SECTION_ORDER: readonly WorkspaceSettingsSection[] = [
-  "general",
-  "access",
-  "available",
-  "learning",
-  "usage",
-  "api-keys",
-  "developer",
-];
-
-// Workspace dashboards in the settings rail. They open as their own pages.
-export const ACTIVITY_PAGES = [
-  {
-    to: "/workspaces/$workspaceId/insights" as const,
-    label: "Insights",
-    icon: BarChart3Icon,
-    requiresAdmin: true,
-  },
-] as const;
 
 export const RUNTIME_PAGES = [
   {
@@ -157,25 +151,25 @@ export const RUNTIME_PAGES = [
     icon: LockKeyholeIcon,
   },
   {
-    to: "/workspaces/$workspaceId/rigs" as const,
-    label: "Sandbox environments",
-    icon: ContainerIcon,
-  },
-  {
     to: "/workspaces/$workspaceId/machines" as const,
     label: "Machines",
     icon: LaptopIcon,
   },
   {
-    to: "/workspaces/$workspaceId/computer-use" as const,
-    label: "Computer use",
+    to: "/workspaces/$workspaceId/rigs" as const,
+    label: "Sandbox environments",
+    icon: ContainerIcon,
+  },
+  {
+    to: "/workspaces/$workspaceId/this-computer" as const,
+    label: "This computer",
     icon: MonitorIcon,
-    /** Only inside the desktop app, about the computer it runs on. */
+    /** Only inside the desktop app, about the computer it runs on. Listed under You. */
     desktopOnly: true,
   },
 ] as const;
 
-/** The runtime pages the rail lists: Computer use only inside a desktop app that has it. */
+/** The runtime pages there are: This computer only inside a desktop app that has it. */
 export function runtimePages(insideDesktopApp: boolean) {
   return RUNTIME_PAGES.filter((page) => !("desktopOnly" in page) || insideDesktopApp);
 }
@@ -185,10 +179,9 @@ export function workspacePageLabel(location: WorkspaceManagementLocation): strin
   if (location.kind === "settings")
     return WORKSPACE_SETTINGS_COPY[location.section ?? "general"].title;
   if (location.kind === "page") {
-    return (
-      [...ACTIVITY_PAGES, ...RUNTIME_PAGES].find((page) => page.to === location.target)?.label ??
-      "Settings"
-    );
+    // Insights is the Spend and Activity tabs of Usage.
+    if (location.target === "/workspaces/$workspaceId/insights") return "Usage";
+    return RUNTIME_PAGES.find((page) => page.to === location.target)?.label ?? "Settings";
   }
   return "Settings";
 }
@@ -205,14 +198,20 @@ function splitIntoGroups(groups: SettingsRailSection["groups"][number]["items"][
 export function settingsRailItemId(location: SettingsLocation): string | null {
   switch (location.kind) {
     case "settings":
-      // My things opens through a workspace, but it is the person's own page.
-      return location.section === "mine"
-        ? "account:mine"
+      // Your logins and plans and Preferences open through a workspace, but they
+      // are the person's own pages.
+      return location.section === "mine" || location.section === "preferences"
+        ? `account:${location.section}`
         : `workspace:${location.section ?? "general"}`;
     case "page":
-      return `workspace:${location.target}`;
+      return location.target === "/workspaces/$workspaceId/this-computer"
+        ? "account:this-computer"
+        : `workspace:${location.target}`;
     case "organization":
-      return location.section ? `organization:${location.section}` : null;
+      // The organization identity is part of General.
+      return location.section
+        ? `organization:${location.section === "identity" ? "general" : location.section}`
+        : null;
     case "account":
       return "account:security";
   }
@@ -244,6 +243,8 @@ export type SettingsRail = {
   scopeOf: (location: SettingsLocation) => string | undefined;
   /** The current organization page, after hiding pages this person can't use. */
   organizationSection: ReturnType<typeof resolveOrganizationSettingsSection> | null;
+  /** Rail rows whose related pages open as tabs (`settings-places.tsx`). */
+  places: SettingsPlace[];
 };
 
 /** Which settings a page belongs to, as the macOS window bar's trail names them. */
@@ -251,7 +252,9 @@ export function settingsWindowBarSection(location: SettingsLocation): string {
   if (location.kind === "organization") return "Organization settings";
   if (
     location.kind === "account" ||
-    (location.kind === "settings" && location.section === "mine")
+    (location.kind === "settings" &&
+      (location.section === "mine" || location.section === "preferences")) ||
+    (location.kind === "page" && location.target === "/workspaces/$workspaceId/this-computer")
   ) {
     return "Account settings";
   }
@@ -344,9 +347,9 @@ export function useSettingsRail(input: {
   // own URLs (Your account, New workspace).
   const hereLabel =
     location.kind === "organization"
-      ? `${organizationName ?? "Organization"} · ${organizationSettingsLabel(organizationSection ?? "identity")}`
+      ? `${organizationName ?? "Organization"} · ${organizationSettingsLabel(organizationSection ?? "general")}`
       : location.kind === "account"
-        ? "Your account"
+        ? "Account"
         : `${workspaceName ?? "Workspace"} · ${workspacePageLabel(location)}`;
   const here = location.kind === "account" ? undefined : currentPageReturnTo(hereLabel);
 
@@ -365,6 +368,43 @@ export function useSettingsRail(input: {
 
   const personal = isPersonalWorkspace(workspace, context.managedSelfContext);
   const sections: SettingsRailSection[] = [];
+  const places: SettingsPlace[] = [];
+  const insideDesktopApp = thisComputerSettingsAvailable();
+  const anchor = organizationWorkspaceId;
+  const organizationLink = (section: OrganizationAdminSection, label: string) =>
+    anchor ? (
+      <Link
+        to="/workspaces/$workspaceId/organization"
+        params={{ workspaceId: anchor }}
+        search={{ section }}
+        aria-label={`${label}, ${organizationName ?? "organization"} organization settings`}
+      />
+    ) : null;
+  const organizationTab = (section: OrganizationAdminSection, label: string) => {
+    const link =
+      access?.visibleSections.has(section) && interfaceListsOrganizationSection(simplified, section)
+        ? organizationLink(section, label)
+        : null;
+    const item = ORGANIZATION_SETTINGS_ITEMS.find((each) => each.id === section);
+    return link && item
+      ? { id: `organization:${section}`, label, searchLabel: item.label, icon: item.icon, link }
+      : null;
+  };
+  /** A place's row in the rail; its other tabs stay findable in settings search. */
+  const placeRow = (place: SettingsPlace | null, scope: string, searchOnly: SearchOnlyItem[]) => {
+    if (!place) return [];
+    places.push(place);
+    for (const tab of place.tabs.slice(1)) {
+      searchOnly.push({
+        id: tab.id,
+        label: tab.searchLabel ?? tab.label,
+        icon: tab.icon,
+        link: tab.link,
+        location: `${scope} · ${place.label}`,
+      });
+    }
+    return [{ id: place.id, label: place.label, icon: place.icon, link: place.tabs[0]!.link }];
+  };
 
   if (managedWorkspace) {
     sections.push({
@@ -395,75 +435,129 @@ export function useSettingsRail(input: {
       workspace,
       context.managedSelfContext,
     );
-    const activityPages = ACTIVITY_PAGES.filter(
-      (page) =>
-        (!page.requiresAdmin || canReadInsights) && interfaceListsDestination(simplified, page.to),
-    );
+    // Nobody administers a Personal workspace, so its API keys and Developer
+    // pages could only say they aren't available. Budgets apply to shared
+    // workspaces only, so a Personal workspace has no Your usage either.
+    const lists = (section: WorkspaceSettingsSection) =>
+      interfaceListsSettingsSection(simplified, section) &&
+      (!personal || (section !== "api-keys" && section !== "developer" && section !== "usage"));
+    const settingsTab = (section: WorkspaceSettingsSection, label?: string) =>
+      lists(section)
+        ? {
+            id: `workspace:${section}`,
+            label: label ?? WORKSPACE_SETTINGS_COPY[section].title,
+            searchLabel: WORKSPACE_SETTINGS_COPY[section].title,
+            icon: SECTION_ICONS[section],
+            link: (
+              <Link
+                to="/workspaces/$workspaceId/settings"
+                params={{ workspaceId }}
+                search={{ section }}
+              />
+            ),
+          }
+        : null;
+    const insights = "/workspaces/$workspaceId/insights" as const;
+    const listsInsights = canReadInsights && interfaceListsDestination(simplified, insights);
+    const runtimeTab = (page: (typeof RUNTIME_PAGES)[number]) =>
+      interfaceListsDestination(simplified, page.to)
+        ? {
+            id: `workspace:${page.to}`,
+            label: page.label,
+            icon: page.icon,
+            link: <Link to={page.to} params={{ workspaceId }} />,
+          }
+        : null;
+    const [secretsPage, machinesPage, rigsPage] = RUNTIME_PAGES;
+    const searchOnly: SearchOnlyItem[] = [];
+    const row = (section: WorkspaceSettingsSection) => {
+      const tab = settingsTab(section);
+      return tab ? [tab] : [];
+    };
+    const ownItems = [
+      ...row("general"),
+      ...row("access"),
+      ...placeRow(
+        settingsPlace("Usage", SECTION_ICONS.usage, [
+          settingsTab("usage", "Your usage"),
+          listsInsights && {
+            id: `workspace:${insights}`,
+            label: "Spend",
+            searchLabel: "Spend",
+            icon: BarChart3Icon,
+            link: <Link to={insights} params={{ workspaceId }} />,
+          },
+          listsInsights && {
+            id: `workspace:${insights}?view=activity`,
+            label: "Activity",
+            icon: ActivityIcon,
+            link: <Link to={insights} params={{ workspaceId }} search={{ view: "activity" }} />,
+          },
+        ]),
+        "Workspace",
+        searchOnly,
+      ),
+      ...placeRow(
+        settingsPlace("What agents can use", SECTION_ICONS.available, [
+          settingsTab("available", "This workspace"),
+          organizationTab("shared", "Organization"),
+        ]),
+        "Workspace",
+        searchOnly,
+      ),
+      ...row("learning"),
+      ...placeRow(
+        settingsPlace("Developer", SECTION_ICONS.developer, [
+          settingsTab("developer"),
+          settingsTab("api-keys"),
+        ]),
+        "Workspace",
+        searchOnly,
+      ),
+    ];
+    const runtimeItems = [
+      ...[runtimeTab(secretsPage)].filter((tab) => tab !== null),
+      ...placeRow(
+        settingsPlace("Machines", machinesPage.icon, [
+          runtimeTab(machinesPage),
+          runtimeTab(rigsPage),
+        ]),
+        "Workspace",
+        searchOnly,
+      ),
+    ];
     sections.push({
       id: "workspace",
       // The picker names the workspace; the header only names the scope.
       label: "Workspace",
-      // Two groups set apart by space, no labels: the workspace's own settings and
-      // dashboards, then the runtime it runs on.
-      groups: [
-        {
-          items: [
-            // Nobody administers a Personal workspace, so its API keys and
-            // Developer pages could only say they aren't available.
-            // Budgets apply to shared workspaces only, so a Personal workspace
-            // has no Usage page either.
-            ...SECTION_ORDER.filter(
-              (section) =>
-                interfaceListsSettingsSection(simplified, section) &&
-                (!personal ||
-                  (section !== "api-keys" && section !== "developer" && section !== "usage")),
-            ).map((section) => ({
-              id: `workspace:${section}`,
-              label: WORKSPACE_SETTINGS_COPY[section].title,
-              icon: SECTION_ICONS[section],
-              link: (
-                <Link
-                  to="/workspaces/$workspaceId/settings"
-                  params={{ workspaceId }}
-                  search={{ section }}
-                />
-              ),
-            })),
-            ...activityPages.map((page) => ({
-              id: `workspace:${page.to}`,
-              label: page.label,
-              icon: page.icon,
-              link: <Link to={page.to} params={{ workspaceId }} />,
-            })),
-          ],
-        },
-        {
-          items: runtimePages(thisComputerSettingsAvailable())
-            .filter((page) => interfaceListsDestination(simplified, page.to))
-            .map((page) => ({
-              id: `workspace:${page.to}`,
-              label: page.label,
-              icon: page.icon,
-              link: <Link to={page.to} params={{ workspaceId }} />,
-            })),
-        },
-      ],
-      // The Sidebar page (docs/sidebar-layout.md) opens from the rail and the
-      // account menu; search finds it here too.
-      searchOnly: [
-        {
-          id: "workspace:/workspaces/$workspaceId/sidebar",
-          label: "Sidebar",
-          icon: PanelLeftIcon,
-          link: <Link to="/workspaces/$workspaceId/sidebar" params={{ workspaceId }} />,
-          keywords: ["customize sidebar", "navigation", "links", "groups", "rail", "menu"],
-        },
-      ],
+      // Two groups set apart by space, no labels: the workspace's own settings,
+      // then the runtime it runs on.
+      groups: splitIntoGroups([ownItems, runtimeItems]),
+      searchOnly,
     });
   }
 
   if (accountId && organizationName && access) {
-    const anchor = organizationWorkspaceId;
+    const searchOnly: SearchOnlyItem[] = [];
+    const organizationItems = (ids: readonly OrganizationAdminSection[]) =>
+      ids.flatMap((id) => {
+        if (id === "billing") {
+          return placeRow(
+            settingsPlace(
+              "Billing",
+              ORGANIZATION_SETTINGS_ITEMS[ORGANIZATION_BILLING_INDEX]!.icon,
+              [organizationTab("billing", "Billing"), organizationTab("insights", "Usage")],
+            ),
+            "Organization",
+            searchOnly,
+          );
+        }
+        const item = ORGANIZATION_SETTINGS_ITEMS.find((each) => each.id === id);
+        const link = item ? organizationTab(id, item.label)?.link : null;
+        return item && link
+          ? [{ id: `organization:${id}`, label: item.label, icon: item.icon, link }]
+          : [];
+      });
     sections.push({
       id: "organization",
       label: "Organization",
@@ -471,71 +565,105 @@ export function useSettingsRail(input: {
       // workspace to open its pages through, the header names it.
       ...(picker && anchor ? {} : { meta: organizationName }),
       // Two groups set apart by space: the organization and its people, then
-      // what it provides, pays for and protects. A short list (a member's two
-      // pages) stays one group rather than two lone rows.
+      // what it provides and pays for. A short list (a member's two pages)
+      // stays one group rather than two lone rows.
       groups: anchor
-        ? splitIntoGroups(
-            ORGANIZATION_SETTINGS_GROUPS.map((group) =>
-              ORGANIZATION_SETTINGS_ITEMS.filter(
-                (item) =>
-                  group.includes(item.id) &&
-                  access.visibleSections.has(item.id) &&
-                  interfaceListsOrganizationSection(simplified, item.id),
-              ).map((item) => ({
-                id: `organization:${item.id}`,
-                label: item.label,
-                icon: item.icon,
-                link: (
-                  <Link
-                    to="/workspaces/$workspaceId/organization"
-                    params={{ workspaceId: anchor }}
-                    search={{ section: item.id }}
-                    aria-label={`${item.label}, ${organizationName} organization settings`}
-                  />
-                ),
-              })),
-            ),
-          )
+        ? splitIntoGroups(ORGANIZATION_SETTINGS_GROUPS.map((group) => organizationItems(group)))
         : [],
+      searchOnly,
     });
   }
 
-  if (context.clientConfig.auth.mode === "managedSession") {
-    // Your account's Security opens outside workspace settings; its back link
-    // returns here. My things opens through this workspace: your own things
-    // belong to you in its organization.
-    const myThingsWorkspaceId = managedWorkspace ? null : (workspace?.id ?? null);
+  // You: the person's own pages. Account opens outside workspace settings; its
+  // back link returns here. Preferences, This computer and Your logins and
+  // plans open through this workspace.
+  const ownWorkspaceId = managedWorkspace ? null : (workspace?.id ?? null);
+  const managedSession = context.clientConfig.auth.mode === "managedSession";
+  const youItems: SettingsRailItem[] = [
+    ...(managedSession
+      ? [
+          {
+            id: "account:security",
+            label: "Account",
+            icon: ShieldCheckIcon,
+            link: <Link to="/settings/security" search={returnToSearch(here)} />,
+          },
+        ]
+      : []),
+    ...(ownWorkspaceId
+      ? [
+          {
+            id: "account:preferences",
+            label: WORKSPACE_SETTINGS_COPY.preferences.title,
+            icon: SECTION_ICONS.preferences,
+            link: (
+              <Link
+                to="/workspaces/$workspaceId/settings"
+                params={{ workspaceId: ownWorkspaceId }}
+                search={{ section: "preferences" }}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(ownWorkspaceId && insideDesktopApp
+      ? [
+          {
+            id: "account:this-computer",
+            label: "This computer",
+            icon: MonitorIcon,
+            link: (
+              <Link
+                to="/workspaces/$workspaceId/this-computer"
+                params={{ workspaceId: ownWorkspaceId }}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(managedSession && ownWorkspaceId && interfaceListsSettingsSection(simplified, "mine")
+      ? [
+          {
+            id: "account:mine",
+            label: WORKSPACE_SETTINGS_COPY.mine.title,
+            icon: SECTION_ICONS.mine,
+            link: (
+              <Link
+                to="/workspaces/$workspaceId/settings"
+                params={{ workspaceId: ownWorkspaceId }}
+                search={{ section: "mine" }}
+              />
+            ),
+          },
+        ]
+      : []),
+  ];
+  if (youItems.length > 0 || ownWorkspaceId) {
     sections.push({
       id: "account",
-      label: "Your account",
-      groups: [
-        {
-          items: [
-            ...(myThingsWorkspaceId && interfaceListsSettingsSection(simplified, "mine")
-              ? [
-                  {
-                    id: "account:mine",
-                    label: WORKSPACE_SETTINGS_COPY.mine.title,
-                    icon: SECTION_ICONS.mine,
-                    link: (
-                      <Link
-                        to="/workspaces/$workspaceId/settings"
-                        params={{ workspaceId: myThingsWorkspaceId }}
-                        search={{ section: "mine" }}
-                      />
-                    ),
-                  },
-                ]
-              : []),
-            {
-              id: "account:security",
-              label: "Security",
-              icon: ShieldCheckIcon,
-              link: <Link to="/settings/security" search={returnToSearch(here)} />,
-            },
-          ],
-        },
-      ],
+      label: "You",
+      groups: youItems.length > 0 ? [{ items: youItems }] : [],
+      // The Sidebar page (docs/sidebar-layout.md) opens from Preferences and the
+      // account menu; search finds it here too.
+      ...(ownWorkspaceId
+        ? {
+            searchOnly: [
+              {
+                id: "workspace:/workspaces/$workspaceId/sidebar",
+                label: "Sidebar",
+                icon: PanelLeftIcon,
+                link: (
+                  <Link
+                    to="/workspaces/$workspaceId/sidebar"
+                    params={{ workspaceId: ownWorkspaceId }}
+                  />
+                ),
+                keywords: ["customize sidebar", "navigation", "links", "groups", "rail", "menu"],
+                location: "You · Preferences",
+              },
+            ],
+          }
+        : {}),
     });
   }
 
@@ -572,15 +700,22 @@ export function useSettingsRail(input: {
   return {
     picker,
     sections: railSections,
+    places,
     back,
     home: settingsHomeLink(sessionsWorkspaceId ?? undefined),
     organizationName,
     workspaceName,
     organizationSection,
     scopeOf: (at) => {
-      if (at.kind === "account") return "Your account";
+      if (at.kind === "account") return "You";
       if (at.kind === "settings" && at.section === "mine") {
-        return organizationName ? `Your account · ${organizationName}` : "Your account";
+        return organizationName ? `You · ${organizationName}` : "You";
+      }
+      if (
+        (at.kind === "settings" && at.section === "preferences") ||
+        (at.kind === "page" && at.target === "/workspaces/$workspaceId/this-computer")
+      ) {
+        return "You";
       }
       if (at.kind === "organization") {
         return organizationName ? `Organization · ${organizationName}` : "Organization";

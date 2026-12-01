@@ -16,11 +16,11 @@ const SECTIONS: SettingsRailSection[] = [
       {
         items: [
           item("workspace:general"),
+          item("workspace:available"),
           item("workspace:developer", CodeIcon),
-          item("workspace:api-keys"),
         ],
       },
-      { items: [item("workspace:/workspaces/$workspaceId/computer-use")] },
+      { items: [item("workspace:/workspaces/$workspaceId/secrets")] },
     ],
     searchOnly: [item("sidebar", PanelLeftIcon)],
   },
@@ -29,13 +29,19 @@ const SECTIONS: SettingsRailSection[] = [
     label: "Organization",
     groups: [
       { items: [item("organization:people")] },
-      { items: [item("organization:billing"), item("organization:developer", CodeIcon)] },
+      {
+        items: [
+          item("organization:billing"),
+          item("organization:security"),
+          item("organization:developer", CodeIcon),
+        ],
+      },
     ],
   },
   {
     id: "account",
-    label: "Your account",
-    groups: [{ items: [item("account:security")] }],
+    label: "You",
+    groups: [{ items: [item("account:security"), item("account:mine")] }],
   },
 ];
 
@@ -49,12 +55,11 @@ describe("foldAdvancedSettings", () => {
   test("rarely used pages go under one collapsed Advanced at the end, grouped by scope", () => {
     const folded = foldAdvancedSettings(SECTIONS);
     expect(ids(folded)).toEqual([
-      // Computer use stays at the top, where the desktop app shows it.
       [
         "workspace",
         [
           [null, ["workspace:general"]],
-          [null, ["workspace:/workspaces/$workspaceId/computer-use"]],
+          [null, ["workspace:/workspaces/$workspaceId/secrets"]],
         ],
       ],
       [
@@ -68,8 +73,9 @@ describe("foldAdvancedSettings", () => {
       [
         "advanced",
         [
-          ["Workspace", ["workspace:api-keys", "workspace:developer"]],
-          ["Organization", ["organization:developer"]],
+          ["Workspace", ["workspace:available", "workspace:developer"]],
+          ["Organization", ["organization:security", "organization:developer"]],
+          ["You", ["account:mine"]],
         ],
       ],
     ]);
@@ -78,7 +84,7 @@ describe("foldAdvancedSettings", () => {
   });
 
   test("a rail without any Advanced entry is unchanged", () => {
-    const plain = [SECTIONS[2]!];
+    const plain = [{ ...SECTIONS[2]!, groups: [{ items: [item("account:security")] }] }];
     expect(ids(foldAdvancedSettings(plain))).toEqual(ids(plain));
   });
 

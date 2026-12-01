@@ -52,7 +52,7 @@ const SECTIONS: SettingsRailSection[] = [
           },
           {
             id: "organization:agents",
-            label: "Connected agents",
+            label: "Outside agents",
             icon: BotIcon,
             link: link({ section: "agents" }),
           },
@@ -62,13 +62,13 @@ const SECTIONS: SettingsRailSection[] = [
   },
   {
     id: "account",
-    label: "Your account",
+    label: "You",
     groups: [
       {
         items: [
           {
             id: "account:security",
-            label: "Security",
+            label: "Account",
             icon: ShieldCheckIcon,
             link: link({}),
           },
@@ -112,10 +112,12 @@ describe("settings search", () => {
 
   test("finds the MCP setup by the words people use for it", () => {
     for (const query of ["mcp", "claude code", "Cursor", "coding agent", "install"]) {
-      expect(labels(query)).toContain("Connected agents");
+      expect(labels(query)).toContain("Outside agents");
     }
+    // The page keeps answering to its earlier name.
+    expect(labels("connected agents")).toContain("Outside agents");
     // The setup by its own name first, then its page.
-    expect(labels("mcp").slice(0, 2)).toEqual(["Opengeni MCP server", "Connected agents"]);
+    expect(labels("mcp").slice(0, 2)).toEqual(["Opengeni MCP server", "Outside agents"]);
     expect(labels("opengeni mcp")[0]).toBe("Opengeni MCP server");
   });
 
@@ -133,7 +135,7 @@ describe("settings search", () => {
   test("ignores case, accents and punctuation; an empty query finds nothing", () => {
     expect(labels("  VOICE-input ")).toEqual(["Voice input"]);
     expect(labels("sécurité")).toEqual([]);
-    expect(labels("Sécurity")).toContain("Security");
+    expect(labels("Sécurity")).toContain("Account");
     expect(labels("   ")).toEqual([]);
   });
 
@@ -151,9 +153,19 @@ describe("settings search", () => {
                 icon: SlidersHorizontalIcon,
                 link: link({ section: "general" }),
               },
+            ],
+          },
+        ],
+      },
+      {
+        id: "account",
+        label: "You",
+        groups: [
+          {
+            items: [
               {
-                id: "workspace:/workspaces/$workspaceId/computer-use",
-                label: "Computer use",
+                id: "account:this-computer",
+                label: "This computer",
                 icon: MonitorIcon,
                 link: link({}),
               },
@@ -167,13 +179,18 @@ describe("settings search", () => {
         (entry) => `${entry.label} (${entry.location})`,
       );
     expect(found("dictation")).toEqual([
-      "Dictation (Workspace · Computer use)",
+      "Dictation (You · This computer)",
       "Voice input (Workspace · General)",
-      "Computer use (Workspace)",
+      "This computer (You)",
     ]);
-    expect(found("hotkey")[0]).toBe("Dictation (Workspace · Computer use)");
-    expect(found("vocabulary")).toEqual(["Dictation (Workspace · Computer use)"]);
-    // Outside the desktop app there is no Computer use page, so no Dictation either.
+    expect(found("hotkey")[0]).toBe("Dictation (You · This computer)");
+    expect(found("vocabulary")).toEqual(["Dictation (You · This computer)"]);
+    // The earlier name still finds the page.
+    expect(found("computer use")[0]).toBe("This computer (You)");
+    // Dictation opens its own page.
+    const dictation = settingsSearchEntries(desktop).find((entry) => entry.label === "Dictation")!;
+    expect((dictation.link.props as { search: unknown }).search).toEqual({ view: "dictation" });
+    // Outside the desktop app there is no This computer page, so no Dictation either.
     expect(labels("dictation")).toEqual(["Voice input"]);
   });
 
@@ -201,6 +218,45 @@ describe("settings search", () => {
     expect(found("customize")).toEqual(["Sidebar (Workspace)"]);
     // Without it, nothing.
     expect(labels("sidebar")).toEqual([]);
+  });
+
+  test("a page that became a tab keeps its own settings, under its place", () => {
+    const developer: SettingsRailSection[] = [
+      {
+        id: "workspace",
+        label: "Workspace",
+        groups: [
+          {
+            items: [
+              {
+                id: "workspace:developer",
+                label: "Developer",
+                icon: KeyRoundIcon,
+                link: link({ section: "developer" }),
+              },
+            ],
+          },
+        ],
+        // API keys is the Developer place's second tab, not a rail row.
+        searchOnly: [
+          {
+            id: "workspace:api-keys",
+            label: "API keys",
+            icon: KeyRoundIcon,
+            link: link({ section: "api-keys" }),
+            location: "Workspace · Developer",
+          },
+        ],
+      },
+    ];
+    const found = searchSettings(settingsSearchEntries(developer), "create api key");
+    expect(found.map((entry) => `${entry.label} (${entry.location})`)).toEqual([
+      "Create API key (Workspace · Developer · API keys)",
+    ]);
+    // The page's own words still find it.
+    expect(
+      searchSettings(settingsSearchEntries(developer), "bearer token").map((entry) => entry.label),
+    ).toContain("API keys");
   });
 
   describe("Security & data", () => {

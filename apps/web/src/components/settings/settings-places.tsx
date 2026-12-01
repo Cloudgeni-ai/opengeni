@@ -1,0 +1,91 @@
+// Places in settings: one rail row whose related pages open as tabs at the top
+// of the page. Usage holds Your usage, Spend and Activity; Machines holds
+// Sandbox environments; Developer holds API keys; What agents can use holds
+// the organization's shared view; Billing holds the organization's usage.
+// Each tab keeps its own URL, so old links still open the same page, and the
+// rail marks the place's row as current on any of its tabs.
+import { cloneElement, createContext, useContext, type ReactElement, type ReactNode } from "react";
+import type { LucideIcon } from "lucide-react";
+
+import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
+
+export interface SettingsPlaceTab {
+  /** The rail id of the page the tab opens: "workspace:usage". */
+  id: string;
+  /** The tab's name: "Your usage". */
+  label: string;
+  /** The page's own name, for settings search: "Insights". Defaults to `label`. */
+  searchLabel?: string;
+  icon: LucideIcon;
+  /** The router link, without children. */
+  link: ReactElement;
+}
+
+export interface SettingsPlace {
+  /** The rail id of the place's row: its first tab's id. */
+  id: string;
+  /** The rail row's name: "Usage". */
+  label: string;
+  icon: LucideIcon;
+  tabs: SettingsPlaceTab[];
+}
+
+/** A place from the tabs the person can open; null when there are none. */
+export function settingsPlace(
+  label: string,
+  icon: LucideIcon,
+  tabs: readonly (SettingsPlaceTab | null | false | undefined)[],
+): SettingsPlace | null {
+  const open = tabs.filter((tab): tab is SettingsPlaceTab => Boolean(tab));
+  const first = open[0];
+  return first ? { id: first.id, label, icon, tabs: open } : null;
+}
+
+/** The place a page (by rail id) is a tab of. */
+export function settingsPlaceOf(
+  places: readonly SettingsPlace[],
+  id: string | null,
+): SettingsPlace | null {
+  if (!id) return null;
+  return places.find((place) => place.tabs.some((tab) => tab.id === id)) ?? null;
+}
+
+/** The tab row of a place, with the current page marked; none for a single page. */
+export function SettingsPlaceTabs({
+  place,
+  activeId,
+}: {
+  place: SettingsPlace;
+  activeId: string | null;
+}) {
+  if (place.tabs.length < 2) return null;
+  return (
+    <LineTabsNav aria-label={place.label} data-settings-place={place.id}>
+      {place.tabs.map((tab) => (
+        <LineTabsLink key={tab.id} asChild active={tab.id === activeId}>
+          {cloneElement(tab.link, {}, tab.label)}
+        </LineTabsLink>
+      ))}
+    </LineTabsNav>
+  );
+}
+
+const SettingsPlaceTabsContext = createContext<ReactNode>(undefined);
+
+/** Gives pages that draw their own header (Insights, Machines) their place's tabs. */
+export function SettingsPlaceTabsProvider({
+  tabs,
+  children,
+}: {
+  tabs: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <SettingsPlaceTabsContext.Provider value={tabs}>{children}</SettingsPlaceTabsContext.Provider>
+  );
+}
+
+/** The current place's tab row, for a page header's `tabs`; undefined outside a place. */
+export function useSettingsPlaceTabs(): ReactNode {
+  return useContext(SettingsPlaceTabsContext) ?? undefined;
+}

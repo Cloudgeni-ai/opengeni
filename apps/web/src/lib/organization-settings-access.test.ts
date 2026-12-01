@@ -89,7 +89,6 @@ describe("organization settings access", () => {
         "billing",
         "developer",
         "general",
-        "identity",
         "insights",
         "integrations",
         "models",
@@ -101,13 +100,13 @@ describe("organization settings access", () => {
     );
   });
 
-  test("members see only what they can use: identity (read-only), Models, their agents, People (names only) and security", () => {
+  test("members see only what they can use: General (identity, read-only), Models, their agents, People (names only) and security", () => {
     // Models shows a member their own Personal workspace's default and allowed models.
     // Every member connects their own coding agents to the organization MCP server.
     // People shows a member who is in the organization, by name only.
     expect(visible("member", ["account:read"])).toEqual([
       "agents",
-      "identity",
+      "general",
       "models",
       "people",
       "security",
@@ -127,7 +126,7 @@ describe("organization settings access", () => {
   });
 
   test("a session without an organization membership gets no Models page", () => {
-    expect(visible(undefined, ["account:read"])).toEqual(["identity", "security"]);
+    expect(visible(undefined, ["account:read"])).toEqual(["general", "security"]);
   });
 
   test("owners and admins manage the organization identity and Knowledge; members don't", () => {
@@ -243,7 +242,7 @@ describe("organization settings access", () => {
     ];
     expect(visible("member", ["account:read"], managed, grants)).toEqual([
       "agents",
-      "identity",
+      "general",
       "models",
       "people",
       "security",
@@ -284,10 +283,12 @@ describe("organization settings access", () => {
   });
 
   test("a hidden page falls back to the first page the person can use", () => {
-    const sections = new Set(["identity", "security"] as const);
-    expect(resolveOrganizationSettingsSection("people", sections)).toBe("identity");
+    const sections = new Set(["general", "security"] as const);
+    expect(resolveOrganizationSettingsSection("people", sections)).toBe("general");
+    // The identity page now lives in General; old links land there.
+    expect(resolveOrganizationSettingsSection("identity", sections)).toBe("general");
     expect(resolveOrganizationSettingsSection("security", sections)).toBe("security");
-    expect(resolveOrganizationSettingsSection(null, sections)).toBe("identity");
+    expect(resolveOrganizationSettingsSection(null, sections)).toBe("general");
   });
 });
 

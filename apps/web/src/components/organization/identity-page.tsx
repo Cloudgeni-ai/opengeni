@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { PencilIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -18,20 +18,15 @@ import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingNavRow, SettingRowGroup, SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
-  AGENT_LEARNING_TITLE,
-  IDENTITY_POLICY_MODE,
-  LEARNING_MODE_LABEL,
-} from "@opengeni/react/app/lib/agent-learning-vocabulary";
-import {
   apiErrorFacts,
   apiErrorDetails,
   isPermissionDenied,
   userFacingError,
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
+import { IdentityRow, useIdentityLearningPolicy } from "@/components/knowledge/knowledge-learning";
 import { OrganizationKnowledgePrompt } from "@/routes/organization-knowledge-prompt";
 import { useCompanyProfileInventory } from "@/routes/workspace-state-loader";
-import type { CompanyProfileAgentPolicy } from "@opengeni/react/app/types";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Organization identity: the small identity and
@@ -40,71 +35,12 @@ import type { CompanyProfileAgentPolicy } from "@opengeni/react/app/types";
    -------------------------------------------------------------------------- */
 
 /**
- * Whether agents may change the identity, as one line: the current Agent
- * learning mode, opening the Agent learning page where owners change it with
- * the workspace's other modes, in the same words.
+ * Whether agents may change the identity, set right here: the same Agent
+ * learning modes, in the same words, as Agent learning's other rows.
  */
 function AgentChangesSection({ workspaceId }: { workspaceId: string }) {
-  const client = useAppContext().client;
-  const navigate = useNavigate();
-  const [policy, setPolicy] = useState<CompanyProfileAgentPolicy | null>(null);
-  const [error, setError] = useState<Error | null>(null);
-  const [retry, setRetry] = useState(0);
-  const load = useCallback(() => setRetry((value) => value + 1), []);
-
-  useEffect(() => {
-    // A read for an earlier workspace (or retry) never overwrites a newer one.
-    let current = true;
-    setError(null);
-    client
-      .getCompanyProfileAgentPolicy(workspaceId)
-      .then((value) => {
-        if (current) setPolicy(value);
-      })
-      .catch((loadError: unknown) => {
-        if (current) {
-          setError(loadError instanceof Error ? loadError : new Error(String(loadError)));
-        }
-      });
-    return () => {
-      current = false;
-    };
-  }, [client, workspaceId, retry]);
-
-  return (
-    <Section title="Agent changes">
-      {error && !policy ? (
-        <ErrorMessage
-          variant="block"
-          title="Couldn't load whether agents can change the identity."
-          announce
-          action={<RowButton onClick={load}>Try again</RowButton>}
-          {...apiErrorDetails(error)}
-        >
-          {userErrorTextWithoutReference(error)}
-        </ErrorMessage>
-      ) : !policy ? (
-        <div role="status" aria-label="Loading agent changes…">
-          <SettingRowSkeleton />
-        </div>
-      ) : (
-        <SettingRowGroup>
-          <SettingNavRow
-            label={AGENT_LEARNING_TITLE}
-            description="Whether agents may update the identity when an owner or admin asks in a chat. Set with the other Agent learning modes."
-            value={LEARNING_MODE_LABEL[IDENTITY_POLICY_MODE[policy.mode]]}
-            onOpen={() =>
-              void navigate({
-                to: "/workspaces/$workspaceId/settings",
-                params: { workspaceId },
-                search: { section: "learning" },
-              })
-            }
-          />
-        </SettingRowGroup>
-      )}
-    </Section>
-  );
+  const policy = useIdentityLearningPolicy(workspaceId, true);
+  return <Section title="Agent changes">{policy ? <IdentityRow policy={policy} /> : null}</Section>;
 }
 
 const IDENTITY_LIMIT = COMPANY_PROFILE_SCALAR_MAX_CHARS.toLocaleString("en-US");
