@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import { bedrockFetch } from "./bedrock";
-import { isCompactionSummary } from "./context-compaction";
+import { isCompactionSummary, isSessionContextSnapshot } from "./context-compaction";
 import {
   ANTHROPIC_IMAGE_MAX_ENCODED_BYTES,
   ANTHROPIC_REQUEST_MAX_BYTES,
@@ -1120,13 +1120,35 @@ export function buildAnthropicRequest(
             isRefused?.(opaqueReasoningFingerprint(item)) === true,
         }) as ModelRequest["input"]);
   const webSearch = request.tools.some(isHostedWebSearchTool);
-  let messages = anthropicMessages(input, {
+  // The session context channels a chat starts with (Skill index, governance,
+  // personal instructions, workspace layout, agent instruction edits) belong
+  // in the top-level system field. Only those: any other leading system
+  // input, such as update batches a compaction kept, stays in the
+  // conversation where it was before the compaction, so the system field
+  // depends on the channels alone and a compaction that keeps them keeps the
+  // system field byte for byte.
+  const history = typeof input === "string" ? undefined : input;
+  let leadingChannels = 0;
+  while (
+    history &&
+    leadingChannels < history.length &&
+    isSessionContextSnapshot(history[leadingChannels] as Record<string, unknown>)
+  )
+    leadingChannels += 1;
+  const messageOptions = {
     // Plain history replays earlier searches as readable facts, never as
     // provider-encrypted results or citations into them.
     webSearch: webSearch && plainHistory !== true,
     accountScope: anthropicSearchAccountScope(provider),
     ...(isRefused ? { isRefusedThinking: isRefused } : {}),
-  });
+  };
+  const channels = history
+    ? anthropicMessages(history.slice(0, leadingChannels), messageOptions)
+    : [];
+  let messages = anthropicMessages(
+    history ? history.slice(leadingChannels) : input,
+    messageOptions,
+  );
   if (!messages.length) throw new AnthropicProtocolError("Claude requires at least one message");
   // A recorded session-independent prefix becomes its own block so it can
   // carry a cache breakpoint.
@@ -1143,10 +1165,10 @@ export function buildAnthropicRequest(
       ? ([{ type: "text", text: request.systemInstructions }] as Json[])
       : [];
   const stableSystem = split ? system[0] : undefined;
-  // Initial system/developer instructions belong in the top-level field. Later
-  // systems keep their authority within the same assistant-delimited phase.
-  while (messages[0]?.role === "system") system.push(...messages.shift()!.content);
-  if (!messages.length) throw new AnthropicProtocolError("Claude requires a conversation message");
+  for (const channel of channels) system.push(...channel.content);
+  if (!messages.some((message) => message.role !== "system"))
+    throw new AnthropicProtocolError("Claude requires a conversation message");
+  // Later systems keep their authority within the same assistant-delimited phase.
   messages = placeConversationSystems(messages);
   omitThinkingUnderOtherBinding(messages, recordedThinkingOrigins(request.input), {
     scope: claudeReplayScope(request, model, provider),
