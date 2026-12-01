@@ -4,6 +4,7 @@ import {
   PROMPT_CACHE_DIGEST_HEX_LENGTH,
   type PromptCacheRequestFingerprint,
 } from "@opengeni/contracts";
+import { SUMMARY_PREFIX } from "./context-compaction";
 import { replayableJsonBodySource } from "./replayable-json-body";
 
 /**
@@ -105,6 +106,26 @@ function messageHistoryUnits(messages: unknown[]): unknown[] {
   });
 }
 
+function isSummaryText(value: unknown): boolean {
+  return typeof value === "string" && value.startsWith(SUMMARY_PREFIX);
+}
+
+/**
+ * A compaction summary as it reaches the wire: the summary text (a Claude or
+ * Chat content block, or a Responses message whose content is that text) or
+ * a provider compaction item (remote compaction on Responses).
+ */
+function isCompactionSummaryUnit(unit: unknown): boolean {
+  if (isSummaryText(unit)) return true;
+  if (!unit || typeof unit !== "object" || Array.isArray(unit)) return false;
+  const record = unit as Record<string, unknown>;
+  if (record.type === "compaction" || record.type === "compaction_summary") return true;
+  if (isSummaryText(record.text)) return true;
+  if ("block" in record) return isCompactionSummaryUnit(record.block);
+  if (isSummaryText(record.content)) return true;
+  return Array.isArray(record.content) && isCompactionSummaryUnit(record.content[0]);
+}
+
 /**
  * Fingerprint a parsed provider request body. Supports Claude Messages
  * (`system` + `messages`), Responses (`instructions` + `input`) and Chat
@@ -132,8 +153,11 @@ export function promptCacheRequestFingerprint(body: unknown): PromptCacheRequest
   const checkpoints: Array<[number, string]> = [];
   const chain = createHash("sha256");
   let next = 1;
+  let summary: string | undefined;
   history.forEach((item, index) => {
-    chain.update(createHash("sha256").update(canonical(item)).digest());
+    const text = canonical(item);
+    chain.update(createHash("sha256").update(text).digest());
+    if (isCompactionSummaryUnit(item)) summary = digest(createHash("sha256").update(text));
     const count = index + 1;
     if (count === next || count === history.length) {
       checkpoints.push([count, digest(chain.copy())]);
@@ -146,5 +170,6 @@ export function promptCacheRequestFingerprint(body: unknown): PromptCacheRequest
     system: digest(createHash("sha256").update(canonical(system))),
     items: history.length,
     history: checkpoints,
+    ...(summary ? { summary } : {}),
   };
 }
