@@ -3528,6 +3528,14 @@ pool keeps its own fixed settings.
   `opengeni_database_pool_connection_open_seconds` and
   `opengeni_database_pool_transaction_admission_seconds` show how often the
   worker opens connections and how long a transaction waits to start.
+- `OPENGENI_SCHEDULED_TASK_START_SPACING_MS` (default 2000, `0` turns it off)
+  and `OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` (default 60000, at most
+  120000) pace an organization's clock-scheduled starts so schedules due at
+  the same instant do not all open connections at once. Pacing is per
+  organization, and rolling back past it is not replay-safe for starts still
+  waiting; see "Start pacing" in
+  [`scheduled-task-access.md`](scheduled-task-access.md). Set them on the
+  control worker.
 - If backends still do not fit, add memory, reduce pool sizes or replicas, or
   set `OPENGENI_DATABASE_PREPARED_STATEMENTS=false`. Most of the growth after
   the first pass is generic plans, which the server's default

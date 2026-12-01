@@ -2966,6 +2966,139 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
+  test(
+    "scheduled fires wait for their paced start slot; manual fires and pacing failures start at once",
+    async () => {
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const scope = workflowScope();
+      const reservations: unknown[] = [];
+      const dispatchedAt = new Map<string, number>();
+      let failReservation = false;
+      const worker = await testWorker(nativeConnection, taskQueue, {
+        runAgentTurn: async () => ({ status: "idle" }),
+        reserveScheduledTaskStartSlot: async (input: unknown) => {
+          reservations.push(input);
+          if (failReservation) throw new Error("pacing store unavailable");
+          return { delayMs: 1_500 };
+        },
+        dispatchScheduledTaskRun: async (input: { taskId: string }) => {
+          dispatchedAt.set(input.taskId, Date.now());
+          return { action: "blocked", reason: "test" };
+        },
+      });
+      const run = worker.run();
+      try {
+        const client = new Client({ connection });
+        const fire = async (args: Record<string, unknown>) => {
+          const taskId = crypto.randomUUID();
+          const startedAt = Date.now();
+          const handle = await client.workflow.start("scheduledTaskFireWorkflow", {
+            taskQueue,
+            workflowId: `scheduled-fire-${crypto.randomUUID()}`,
+            args: [{ ...scope, taskId, ...args }],
+          });
+          await handle.result();
+          return dispatchedAt.get(taskId)! - startedAt;
+        };
+
+        const scheduledWait = await fire({ triggerType: "scheduled" });
+        expect(reservations).toEqual([
+          {
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            taskId: expect.any(String),
+          },
+        ]);
+        expect(scheduledWait).toBeGreaterThanOrEqual(1_400);
+
+        await fire({
+          triggerType: "manual",
+          agentRunUsageIdempotencyKey: `test:paced-manual:${crypto.randomUUID()}`,
+          initiator: { kind: "subject", subjectId: crypto.randomUUID() },
+        });
+        await fire({ triggerType: "event" });
+        expect(reservations).toHaveLength(1);
+
+        failReservation = true;
+        await fire({ triggerType: "scheduled" });
+        expect(reservations.length).toBeGreaterThan(1);
+        expect(dispatchedAt.size).toBe(4);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
+    "scheduled fires from before start pacing replay on the current workflow; paced fires pin the patch",
+    async () => {
+      const legacyPath = new URL(
+        "../../apps/worker/test/fixtures/legacy-scheduled-task-fire-workflow.ts",
+        import.meta.url,
+      ).pathname;
+      const scope = workflowScope();
+      const execute = async (workflowsPath: string, label: string) => {
+        const taskQueue = `scheduled-pacing-replay-${label}-${crypto.randomUUID()}`;
+        const workflowId = `scheduled-pacing-replay-${label}-${crypto.randomUUID()}`;
+        const worker = await Worker.create({
+          connection: nativeConnection,
+          namespace: "default",
+          taskQueue,
+          workflowsPath,
+          activities: {
+            reserveScheduledTaskStartSlot: async () => ({ delayMs: 50 }),
+            dispatchScheduledTaskRun: async () => ({ action: "blocked", reason: "test" }),
+            recordScheduledTaskDispatchFailure: async () => undefined,
+          },
+        });
+        const run = worker.run();
+        try {
+          const client = new Client({ connection });
+          const handle = await client.workflow.start("scheduledTaskFireWorkflow", {
+            taskQueue,
+            workflowId,
+            args: [{ ...scope, taskId: crypto.randomUUID(), triggerType: "scheduled" }],
+          });
+          await handle.result();
+          return { history: await handle.fetchHistory(), workflowId };
+        } finally {
+          worker.shutdown();
+          await run;
+        }
+      };
+
+      // A fire started by the previous release replays on this one without
+      // pacing (the patch is false while replaying its history).
+      const legacy = await execute(legacyPath, "legacy");
+      expect(patchIds(legacy.history)).not.toContain("scheduled-task-start-pacing-v1");
+      await Worker.runReplayHistory(
+        { workflowsPath: workflowDefinitionsPath },
+        legacy.history,
+        legacy.workflowId,
+      );
+
+      // A paced fire records the patch, its reservation and its wait, and
+      // replays on the current workflow.
+      const current = await execute(workflowDefinitionsPath, "current");
+      expect(patchIds(current.history)).toContain("scheduled-task-start-pacing-v1");
+      expect(current.history.events?.some((event) => !!event.timerStartedEventAttributes)).toBe(
+        true,
+      );
+      await Worker.runReplayHistory(
+        { workflowsPath: workflowDefinitionsPath },
+        current.history,
+        current.workflowId,
+      );
+      // Rolling back is not replay-safe for a fire still waiting for its slot
+      // (at most the configured cap): the previous release does not know the
+      // reservation or the wait. That direction is documented, not replayed
+      // here (the SDK replayer does not settle on that mismatch).
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
   test("exhausted scheduled and event dispatches record failed runs and notify the owner once", async () => {
     const { createControlActivities } = await import("../../apps/worker/src/activities-control");
     const { createScheduledTaskActivities } =
@@ -4826,6 +4959,7 @@ async function testWorker(
     getCodexCapacityWait: async () => null,
     reconcileCodexCapacityWait: async () => ({ action: "stale" }),
     reconcileSessionAttemptQuiescence: async () => ({ action: "stale" }),
+    reserveScheduledTaskStartSlot: async () => ({ delayMs: 0 }),
     ...activities,
   };
   const { runAgentTurn, ...controlActivities } = defaults;
