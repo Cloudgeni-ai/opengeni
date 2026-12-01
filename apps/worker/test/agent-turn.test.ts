@@ -5947,7 +5947,11 @@ describe("Codex response timeout fail-closed settlement", () => {
     const legacy = Object.assign(new Error("Request timed out."), {
       name: "APIConnectionTimeoutError",
     });
-    expect(agentRunFailurePayload(legacy).retryable).toBeUndefined();
+    // Outside a Codex turn it is an ordinary provider transport timeout.
+    expect(agentRunFailurePayload(legacy)).toMatchObject({
+      code: "provider_unavailable",
+      timeoutClass: "transport",
+    });
     expect(agentRunFailurePayload(legacy, { isCodexTurn: true })).toMatchObject({
       code: "codex_response_timeout",
       retryable: false,
