@@ -13,6 +13,7 @@ import { type Settings } from "@opengeni/config";
 import {
   requireSession,
   requireWorkspace,
+  stagedRealtimeConnectionAccountIntent,
   type Database,
   type ClaimSessionWorkForAttemptInput,
 } from "@opengeni/db";
@@ -32,7 +33,10 @@ import { workspaceSessionToolPolicyDefaultServerIdsFor } from "./session-tool-po
 
 /** Freeze the authenticated request's eligible accounts before starting voice.
  * The resulting lease snapshot, not a later participant or ambient connection,
- * supplies authority to both live delegations and automatic transcript handoff. */
+ * supplies authority to both live delegations and automatic transcript handoff.
+ * A voice-first chat's creator keeps the account picks of their create request
+ * until the chat has a turn; they are checked again here exactly as a new
+ * message's picks are, against that person's own current accounts. */
 export async function freezeSessionRealtimeConnectionAccounts(input: {
   db: Database;
   settings: Settings;
@@ -63,6 +67,23 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
       workspace.settings,
     ),
   });
+  const source = personalConnectionDelegationSourceForGrant(grant);
+  const staged =
+    source.kind === "subject"
+      ? await stagedRealtimeConnectionAccountIntent(db, {
+          workspaceId,
+          sessionId,
+          subjectId: source.subjectId,
+        })
+      : null;
+  // A pick for a connector the chat no longer uses does not apply.
+  const authoritySelections = staged?.selections.filter((selection) =>
+    selection.serverId === GOOGLE_DRIVE_PUBLICATION_SERVER_ID
+      ? false
+      : selection.serverId === PERSONAL_GITHUB_CONNECTION_SURFACE_ID
+        ? personalGitHubRepositoryResources(session.resources).length > 0
+        : tools.some((tool) => tool.kind === "mcp" && tool.id === selection.serverId),
+  );
   return await freezeConnectionAccounts({
     db,
     settings: runtimeSettings,
@@ -70,8 +91,16 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
     workspaceId,
     tools,
     resources: session.resources,
-    source: personalConnectionDelegationSourceForGrant(grant),
+    source,
     targetSessionId: sessionId,
+    ...(authoritySelections?.length
+      ? {
+          authoritySelections,
+          // As on a new message: a picked account that stopped working is
+          // left out, never replaced by another account.
+          unusableSelections: "omit" as const,
+        }
+      : {}),
   });
 }
 

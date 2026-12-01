@@ -39,7 +39,7 @@ describe("atomic personal-resource attachment contracts", () => {
     ).toEqual(["connected_machine"]);
   });
 
-  test("lets create bind the epoch server-side but rejects realtime staging", () => {
+  test("lets create, including a voice start, bind the epoch server-side", () => {
     expect(
       CreateSessionRequest.parse({
         initialMessage: "use my fixed resources",
@@ -64,7 +64,7 @@ describe("atomic personal-resource attachment contracts", () => {
           sharedOutputWarningVersion: 1,
         },
       }).success,
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test("requires the expected epoch on every established-session surface", () => {
