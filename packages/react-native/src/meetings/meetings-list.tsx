@@ -241,19 +241,23 @@ export function MeetingsList({
           }
         />
       ) : null}
-      <Text
-        accessibilityRole="header"
-        style={{
-          ...fontStyle(theme, 600),
-          fontSize: 12,
-          color: c["fg-muted"],
-          marginTop: 24,
-          marginBottom: 4,
-          paddingHorizontal: 4,
-        }}
-      >
-        {msg("native.meetings.meetingsList.recent")}
-      </Text>
+      {/* The heading names a list, so it shows only over meetings: never over the
+          loading spinner, an empty or failed list, or the host's own states. */}
+      {list.recordings.length > 0 ? (
+        <Text
+          accessibilityRole="header"
+          style={{
+            ...fontStyle(theme, 600),
+            fontSize: 12,
+            color: c["fg-muted"],
+            marginTop: 24,
+            marginBottom: 4,
+            paddingHorizontal: 4,
+          }}
+        >
+          {msg("native.meetings.meetingsList.recent")}
+        </Text>
+      ) : null}
       {list.loading && list.recordings.length === 0 ? (
         <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
       ) : list.error && list.recordings.length === 0 ? (
