@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { nkeys } from "@opengeni/events";
 import { generateSingleNodeSecretFiles } from "./generate-single-node-secrets";
 
@@ -64,6 +64,7 @@ describe("single-node secret bootstrap", () => {
         files.garageToml,
         files.runtime,
         files.migrations,
+        files.kustomization,
       ]) {
         expect((await stat(path)).mode & 0o777).toBe(0o600);
       }
@@ -72,5 +73,41 @@ describe("single-node secret bootstrap", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  test("writes a kustomization that builds every Secret the chart reads, Garage's config included", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opengeni-single-node-test-"));
+    try {
+      const files = await generateSingleNodeSecretFiles({ outDir: join(root, "secrets") });
+      const source = await readFile(files.kustomization, "utf8");
+      const generators = new Map<string, { envs: string[]; files: string[] }>();
+      let current: { envs: string[]; files: string[] } | undefined;
+      for (const line of source.split("\n")) {
+        const name = line.match(/^ {2}- name: (\S+)$/)?.[1];
+        if (name) generators.set(name, (current = { envs: [], files: [] }));
+        const list = line.match(/^ {4}(envs|files): \[(.*)\]$/);
+        if (list && current) current[list[1] as "envs" | "files"].push(...list[2]!.split(", "));
+      }
+      expect(source).toContain("disableNameSuffixHash: true");
+      expect(Object.fromEntries(generators)).toEqual({
+        "opengeni-postgres": { envs: ["postgres.env"], files: [] },
+        "opengeni-garage": { envs: ["garage.env"], files: ["garage.toml"] },
+        "opengeni-runtime": { envs: ["runtime.env"], files: [] },
+        "opengeni-migrations": { envs: ["migrations.env"], files: [] },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the deployment guide's bootstrap never mixes --from-env-file with --from-file", async () => {
+    // kubectl 1.32 rejects that combination ("from-env-file cannot be combined
+    // with from-file or from-literal"), which left Garage without its Secret.
+    const guide = await readFile(resolve(import.meta.dir, "../docs/deployment.md"), "utf8");
+    const commands = guide.replaceAll("\\\n", " ").split("\n");
+    for (const command of commands.filter((line) => line.includes("--from-env-file"))) {
+      expect(command).not.toMatch(/--from-file|--from-literal/);
+    }
+    expect(guide).toContain("kubectl -n opengeni apply -k .agent/generated/single-node/secrets");
   });
 });

@@ -963,7 +963,8 @@ Create the four Secrets before installation:
   `OPENGENI_APP_DATABASE_PASSWORD`.
 
 Generate the matched database and NATS credentials locally. The command creates
-a new mode-`0700` directory containing four mode-`0600` env files, refuses to
+a new mode-`0700` directory of mode-`0600` files (the env files, `garage.toml`,
+and a `kustomization.yaml` that turns them into the four Secrets), refuses to
 overwrite an existing directory, and prints no secret values:
 
 ```bash
@@ -972,18 +973,7 @@ bun run deployment:single-node-secrets -- \
 
 kubectl create namespace opengeni --dry-run=client -o yaml | kubectl apply -f -
 
-kubectl -n opengeni create secret generic opengeni-postgres \
-  --from-env-file=.agent/generated/single-node/secrets/postgres.env
-
-kubectl -n opengeni create secret generic opengeni-garage \
-  --from-env-file=.agent/generated/single-node/secrets/garage.env \
-  --from-file=garage.toml=.agent/generated/single-node/secrets/garage.toml
-
-kubectl -n opengeni create secret generic opengeni-runtime \
-  --from-env-file=.agent/generated/single-node/secrets/runtime.env
-
-kubectl -n opengeni create secret generic opengeni-migrations \
-  --from-env-file=.agent/generated/single-node/secrets/migrations.env
+kubectl -n opengeni apply -k .agent/generated/single-node/secrets
 ```
 
 This bootstrap does not require a model-provider API key. An organization owner or

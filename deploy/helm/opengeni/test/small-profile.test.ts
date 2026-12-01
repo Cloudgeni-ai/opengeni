@@ -146,4 +146,16 @@ describe("install profiles", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test("the self-host guide sends one-machine trials to the uncapped single-node profile", async () => {
+    // Measured on a 4 CPU / 8 GB node: the single-node and small profiles run
+    // eight agent turns at once alike, but only single-node leaves pods
+    // uncapped, so a one-machine trial can't hit a per-pod limit.
+    const guide = await Bun.file(resolve(chart, "../../../docs-site/guides/self-host.mdx")).text();
+    const oneMachine = guide.match(/^To try Opengeni on one machine[^\n]*$/mu)?.[0] ?? "";
+    expect(oneMachine).toContain("values.single-node.example.yaml");
+    expect(oneMachine).not.toContain("values.small.yaml");
+    const small = guide.match(/^[^\n]*use the small profile[^\n]*$/mu)?.[0] ?? "";
+    expect(small).not.toMatch(/trial/iu);
+  });
 });

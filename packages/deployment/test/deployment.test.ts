@@ -206,6 +206,34 @@ describe("deployment contract", () => {
     );
   });
 
+  test("single-node bootstrap commands are ones kubectl accepts", () => {
+    // kubectl rejects --from-env-file combined with --from-file or
+    // --from-literal, which left Garage (and OpenSandbox's runtime keys)
+    // without their Secret.
+    for (const backend of ["selfhosted", "opensandbox"] as const) {
+      const contract = parseDeploymentContract({
+        ...deploymentProfiles["single-node-kubernetes"],
+        sandbox: { ...deploymentProfiles["single-node-kubernetes"].sandbox, backend },
+      });
+      const commands = stackPlanFor(contract).deployCommands;
+      for (const command of commands.filter((entry) => entry.includes("--from-env-file"))) {
+        expect(command).not.toMatch(/--from-file|--from-literal/);
+      }
+      expect(commands).toContain(
+        "kubectl -n opengeni apply -k .agent/generated/single-node/secrets",
+      );
+      const patch = commands.find((entry) => entry.includes("patch secret opengeni-runtime"));
+      if (backend === "opensandbox") {
+        expect(patch).toContain("OPENGENI_OPENSANDBOX_API_KEY");
+        expect(commands.indexOf(patch ?? "")).toBeGreaterThan(
+          commands.indexOf("kubectl -n opengeni apply -k .agent/generated/single-node/secrets"),
+        );
+      } else {
+        expect(patch).toBeUndefined();
+      }
+    }
+  });
+
   test("models Azure managed profile with external Temporal/NATS and Azure Blob storage", () => {
     const contract = deploymentProfiles["azure-managed"];
 
