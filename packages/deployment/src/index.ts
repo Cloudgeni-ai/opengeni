@@ -2040,9 +2040,16 @@ function deployCommands(
     const release = contract.runtime.releaseName;
     const values = helmValuesFile ?? "deploy/helm/opengeni/values.single-node.example.yaml";
     const opensandbox = platformDependencies.find((dependency) => dependency.id === "opensandbox");
-    const sandboxSecretArgs = opensandbox
-      ? ' --from-literal=OPENGENI_OPENSANDBOX_API_KEY="$OPENGENI_OPENSANDBOX_API_KEY" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="$OPENGENI_OPENSANDBOX_IMAGE"'
-      : "";
+    // kubectl refuses to mix --from-env-file with --from-file or
+    // --from-literal, so the generated kustomization builds the Secrets and
+    // OpenSandbox's keys are merged into the runtime Secret afterwards
+    // (kubectl encodes them, so any character in a value is safe); an unset
+    // variable stops the command instead of saving an empty key.
+    const sandboxSecretCommands = opensandbox
+      ? [
+          `kubectl -n ${namespace} create secret generic opengeni-runtime --from-literal=OPENGENI_OPENSANDBOX_API_KEY="\${OPENGENI_OPENSANDBOX_API_KEY:?}" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="\${OPENGENI_OPENSANDBOX_IMAGE:?}" --dry-run=client -o yaml | kubectl -n ${namespace} patch secret opengeni-runtime --type merge --patch-file /dev/stdin`,
+        ]
+      : [];
     const sandboxValueArgs = opensandbox
       ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
       : "";
@@ -2052,10 +2059,8 @@ function deployCommands(
     return [
       `kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -`,
       "bun run deployment:single-node-secrets -- --out-dir .agent/generated/single-node/secrets",
-      `kubectl -n ${namespace} create secret generic opengeni-postgres --from-env-file=.agent/generated/single-node/secrets/postgres.env --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-garage --from-env-file=.agent/generated/single-node/secrets/garage.env --from-file=garage.toml=.agent/generated/single-node/secrets/garage.toml --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-runtime --from-env-file=.agent/generated/single-node/secrets/runtime.env${sandboxSecretArgs} --dry-run=client -o yaml | kubectl apply -f -`,
-      `kubectl -n ${namespace} create secret generic opengeni-migrations --from-env-file=.agent/generated/single-node/secrets/migrations.env --dry-run=client -o yaml | kubectl apply -f -`,
+      `kubectl -n ${namespace} apply -k .agent/generated/single-node/secrets`,
+      ...sandboxSecretCommands,
       ...platformDependencies.flatMap((dependency) => dependency.installCommands),
       ...helmApplicationDrainCommands({
         contract,

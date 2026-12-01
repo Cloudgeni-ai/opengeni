@@ -1,5 +1,6 @@
 # Small-install profile: one replica of every Opengeni process, sized for a
-# team or trial cluster with light use. Pass it first; your own values
+# small team's cluster with light use (to try Opengeni on one machine, use
+# values.single-node.example.yaml instead). Pass it first; your own values
 # override it (values that set replicas, disruption budgets or autoscaling
 # bring those back):
 #

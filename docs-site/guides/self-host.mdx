@@ -64,9 +64,11 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
   --set secret.existingSecret=opengeni-runtime
 ```
 
-The chart defaults are highly available: two or more replicas of each process, disruption budgets, and spreading across nodes. Keep them for production clusters.
+The chart defaults are highly available: two or more replicas of each process, disruption budgets, and spreading across nodes. Keep them for production clusters. They don't fit on one small machine: on a 4 CPU, 8 GB node they request almost all of it before Postgres and Temporal start, and agents stall under load.
 
-For a trial or a small team, use the small profile instead. It runs one replica of each Opengeni process; together they request about 0.5 CPU and 1.75 GiB, against 3.2 CPU and 7.5 GiB for the defaults (Postgres, Temporal, NATS and object storage not included). A restart or node drain briefly interrupts the API and console, and queued turns wait until the turn worker is back. The profile ships inside the chart, so take it from the same chart version you install:
+To try Opengeni on one machine, start from `values.single-node.example.yaml` in the same chart. It runs Postgres, Temporal, NATS, and object storage beside one replica of each Opengeni process, with no per-pod CPU or memory caps, so agents can use the whole machine. Follow [Single-machine Kubernetes](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#single-machine-kubernetes): it needs a checkout of the repository and Bun to generate the Secrets, then installs in two steps.
+
+For a small team on a cluster, or with managed Postgres, Temporal, NATS, and object storage, use the small profile. It runs one replica of each Opengeni process; together they request about 0.5 CPU and 1.75 GiB, against 3.2 CPU and 7.5 GiB for the defaults (Postgres, Temporal, NATS and object storage not included). A restart or node drain briefly interrupts the API and console, and queued turns wait until the turn worker is back. The profile ships inside the chart, so take it from the same chart version you install:
 
 ```bash
 helm pull "$OPENGENI_CHART_OCI" --version "$OPENGENI_VERSION" \
@@ -81,8 +83,6 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
 ```
 
 Pass the profile on every upgrade, first, before your own values files; anything your values set (replicas, disruption budgets, autoscaling) overrides it.
-
-To run everything on one machine, including Postgres, Temporal, NATS, and object storage, start from `values.single-node.example.yaml` in the same chart.
 
 ## Reference infrastructure
 
