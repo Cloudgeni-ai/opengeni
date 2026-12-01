@@ -7,6 +7,7 @@ import { useState } from "react";
 
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
+import { DelayedSkeleton } from "@opengeni/react/ui/content-swap";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Field, FieldStack, TextArea, TextInput } from "@opengeni/react/ui/field";
 import { FlushFormPage } from "@opengeni/react/ui/flush-form-page";
@@ -19,15 +20,17 @@ import { ORG_AGENT_KEY_PATTERN } from "@opengeni/contracts";
 import { agentKeyFromName } from "@/lib/organization-agents";
 import {
   ConsoleForbidden,
-  ConsoleLoadError,
   ConsolePage,
+  ConsoleQueryState,
   formatMicros,
   useConsole,
   useConsoleCan,
-  useConsoleQuery,
+  useConsoleRead,
+  useInvalidateConsoleReads,
   useOrgAgentsApi,
   useOrgAgentsEnabled,
 } from "./console-shared";
+import { AGENT_USAGE_STALE_MS } from "./agent-sessions";
 
 /** Without the flag: the page that was here before Console agents. */
 function AgentsComing() {
@@ -48,7 +51,9 @@ function AgentsLoading() {
   return (
     <ConsolePage>
       <PageHeader title="Agents" icon={<BotIcon />} />
-      <ListRowSkeleton count={3} />
+      <DelayedSkeleton>
+        <ListRowSkeleton count={3} />
+      </DelayedSkeleton>
     </ConsolePage>
   );
 }
@@ -76,12 +81,15 @@ function AgentsList() {
   const { search } = useConsole();
   const api = useOrgAgentsApi();
   const navigate = useNavigate();
-  const agents = useConsoleQuery((signal) => api.listAgents(signal), [api]);
+  const agents = useConsoleRead("agents", [], (signal) => api.listAgents(signal));
   const canEdit = useConsoleCan("editor");
   const rows = (agents.data?.agents ?? []).filter((agent) => agent.archivedAt === null);
   const ids = rows.map((agent) => agent.id).join(",");
-  // Chats and cost per agent, the last 30 days (one usage read each).
-  const usage = useConsoleQuery(
+  // Chats and cost per agent, the last 30 days (one usage read each). A
+  // 30-day total barely moves, so it is rechecked at most every five minutes.
+  const usage = useConsoleRead(
+    "agent-usage-by-id",
+    [ids],
     async (signal) => {
       const entries = await Promise.all(
         (ids ? ids.split(",") : []).map(async (id) => {
@@ -95,7 +103,7 @@ function AgentsList() {
       );
       return new Map(entries);
     },
-    [api, ids],
+    { staleTimeMs: AGENT_USAGE_STALE_MS },
   );
   const create = () => void navigate({ to: "/console/agents/new", search });
   const open = (agent: OrgAgentSummary) =>
@@ -120,26 +128,28 @@ function AgentsList() {
           ) : undefined
         }
       />
-      {agents.error ? (
-        <ConsoleLoadError error={agents.error} onRetry={agents.reload} />
-      ) : agents.loading && rows.length === 0 ? (
-        <ListRowSkeleton count={3} />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          variant="page"
-          icon={<BotIcon />}
-          title="No agents yet"
-          description="Set up an agent once and start every chat with it, or deploy one from code."
-          action={
-            canEdit ? (
-              <Button onClick={create}>
-                <PlusIcon aria-hidden="true" />
-                New agent
-              </Button>
-            ) : undefined
-          }
-        />
-      ) : (
+      <ConsoleQueryState
+        query={agents}
+        skeleton={<ListRowSkeleton count={3} />}
+        empty={
+          rows.length === 0 ? (
+            <EmptyState
+              variant="page"
+              icon={<BotIcon />}
+              title="No agents yet"
+              description="Set up an agent once and start every chat with it, or deploy one from code."
+              action={
+                canEdit ? (
+                  <Button onClick={create}>
+                    <PlusIcon aria-hidden="true" />
+                    New agent
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : null
+        }
+      >
         <RowList
           variant="table"
           label="Agents"
@@ -193,7 +203,7 @@ function AgentsList() {
             );
           })}
         </RowList>
-      )}
+      </ConsoleQueryState>
     </ConsolePage>
   );
 }
@@ -210,6 +220,7 @@ export function ConsoleNewAgentRoute() {
 function NewAgentForm() {
   const { search } = useConsole();
   const api = useOrgAgentsApi();
+  const invalidate = useInvalidateConsoleReads();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
@@ -240,6 +251,7 @@ function NewAgentForm() {
             name: name.trim(),
             ...(description.trim() ? { description: description.trim() } : {}),
           });
+          invalidate("agents");
           void navigate({
             to: "/console/agents/$agentId",
             params: { agentId: created.id },

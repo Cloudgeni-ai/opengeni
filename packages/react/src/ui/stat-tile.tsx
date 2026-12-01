@@ -147,11 +147,11 @@ export function StatTile({
           <span className="sr-only">Loading {label}</span>
           <span
             aria-hidden="true"
-            className="mt-2 block h-5 w-24 rounded-md bg-surface-3 motion-safe:animate-pulse"
+            className="mt-2 block h-5 w-24 rounded-md bg-surface-3 animate-og-skeleton"
           />
           <span
             aria-hidden="true"
-            className="mt-2.5 block h-2.5 w-32 rounded-full bg-surface-2 motion-safe:animate-pulse"
+            className="mt-2.5 block h-2.5 w-32 rounded-full bg-surface-2 animate-og-skeleton"
           />
         </>
       ) : isEmpty ? (

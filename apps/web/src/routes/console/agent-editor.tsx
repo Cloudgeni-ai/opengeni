@@ -59,7 +59,7 @@ import {
   withToolOn,
   type OrgAgentsApi,
 } from "@/lib/organization-agents";
-import { useConsole, useConsoleCan, useConsoleQuery, type ConsoleQuery } from "./console-shared";
+import { useConsole, useConsoleCan, useConsoleRead, type ConsoleQuery } from "./console-shared";
 
 /** The newest version (draft or published): what the editor starts from. */
 export function newestVersion(agent: OrgAgent) {
@@ -174,14 +174,12 @@ export function AgentEditor({
           : requestFromDraft(draft, availability),
     });
 
-  const compute = useConsoleQuery((signal) => api.listCompute(signal), [api]);
+  const compute = useConsoleRead("compute", [], (signal) => api.listCompute(signal));
 
-  const teamWorkspaces = useConsoleQuery(
-    (signal) =>
-      client
-        .listConsoleWorkspaces(organizationId, { kind: "team", signal })
-        .then((response) => response.workspaces.map(({ id, name }) => ({ id, name }))),
-    [client, organizationId],
+  const teamWorkspaces = useConsoleRead("team-workspace-names", [], (signal) =>
+    client
+      .listConsoleWorkspaces(organizationId, { kind: "team", signal })
+      .then((response) => response.workspaces.map(({ id, name }) => ({ id, name }))),
   );
 
   const definitionChanged = !sameDefinition(definition, base);

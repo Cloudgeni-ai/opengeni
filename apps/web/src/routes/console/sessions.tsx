@@ -1,4 +1,4 @@
-import type { ConsoleReviewLevel, ConsoleSessionSummary, ConsoleWorkspace } from "@opengeni/sdk";
+import type { ConsoleSessionSummary, ConsoleWorkspace } from "@opengeni/sdk";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { LockIcon, MessagesSquareIcon, ThumbsDownIcon, ThumbsUpIcon } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -17,13 +17,15 @@ import { parseConsoleSessionsSearch } from "@/lib/console-route";
 import {
   ConsoleLoadError,
   ConsolePage,
+  ConsoleQueryState,
   EndUserName,
   WorkspaceName,
   formatCount,
   formatMicros,
   isReviewOff,
   useConsole,
-  useConsoleQuery,
+  useConsolePagedRead,
+  useConsoleRead,
 } from "./console-shared";
 
 const PAGE_SIZE = 50;
@@ -34,15 +36,6 @@ const SESSIONS_LIST_PARAMS = ["q", "workspace"] as const;
 export function consoleSessionsListKey(organizationId: string): string {
   return listSearchKey("console-sessions", organizationId);
 }
-
-type SessionsState = {
-  key: string;
-  reviewLevel: ConsoleReviewLevel | null;
-  sessions: ConsoleSessionSummary[];
-  nextCursor: string | null;
-  loading: boolean;
-  error: unknown;
-};
 
 /** Words for a session's state, only when it needs a look ("Idle" and "Completed" say nothing). */
 export function sessionStatus(status: string) {
@@ -110,89 +103,25 @@ export function ConsoleSessionsRoute() {
     return () => clearTimeout(timer);
   }, [query]);
 
-  const workspaces = useConsoleQuery(
-    (signal) => client.listConsoleWorkspaces(organizationId, { kind: "managed", signal }),
-    [client, organizationId],
+  const workspaces = useConsoleRead("workspaces", [null, "managed"], (signal) =>
+    client.listConsoleWorkspaces(organizationId, { kind: "managed", signal }),
   );
   const managed: ConsoleWorkspace[] = workspaces.data?.workspaces ?? [];
 
-  const key = `${organizationId}|${workspaceFilter ?? ""}|${debounced}`;
-  const [state, setState] = useState<SessionsState>({
-    key: "",
-    reviewLevel: null,
-    sessions: [],
-    nextCursor: null,
-    loading: true,
-    error: null,
-  });
-  const [revision, setRevision] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setState((current) => ({
-      ...current,
-      key,
-      sessions: [],
-      nextCursor: null,
-      loading: true,
-      error: null,
-    }));
-    client
-      .listConsoleSessions(organizationId, {
+  const sessions = useConsolePagedRead(
+    "sessions",
+    [workspaceFilter ?? null, debounced],
+    (cursor, signal) =>
+      client.listConsoleSessions(organizationId, {
         limit: PAGE_SIZE,
+        ...(cursor ? { cursor } : {}),
         ...(workspaceFilter ? { workspaceId: workspaceFilter } : {}),
         ...(debounced ? { q: debounced } : {}),
-        signal: controller.signal,
-      })
-      .then(
-        (page) => {
-          if (controller.signal.aborted) return;
-          setState({
-            key,
-            reviewLevel: page.reviewLevel,
-            sessions: page.sessions,
-            nextCursor: page.nextCursor,
-            loading: false,
-            error: null,
-          });
-        },
-        (error: unknown) => {
-          if (controller.signal.aborted) return;
-          setState((current) => ({ ...current, key, loading: false, error }));
-        },
-      );
-    return () => controller.abort();
-    // `key` names every input of the first page.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, revision]);
-
-  async function loadMore() {
-    if (!state.nextCursor) return;
-    const cursor = state.nextCursor;
-    setState((current) => ({ ...current, loading: true, error: null }));
-    try {
-      const page = await client.listConsoleSessions(organizationId, {
-        limit: PAGE_SIZE,
-        cursor,
-        ...(workspaceFilter ? { workspaceId: workspaceFilter } : {}),
-        ...(debounced ? { q: debounced } : {}),
-      });
-      setState((current) =>
-        current.key === key
-          ? {
-              ...current,
-              sessions: [...current.sessions, ...page.sessions],
-              nextCursor: page.nextCursor,
-              loading: false,
-            }
-          : current,
-      );
-    } catch (error) {
-      setState((current) =>
-        current.key === key ? { ...current, loading: false, error } : current,
-      );
-    }
-  }
+        ...(signal ? { signal } : {}),
+      }),
+    { items: (page) => page.sessions, next: (page) => page.nextCursor },
+  );
+  const first = sessions.first;
 
   const header = (
     <PageHeader
@@ -202,7 +131,7 @@ export function ConsoleSessionsRoute() {
     />
   );
 
-  if (state.error && isReviewOff(state.error)) {
+  if (first.error && isReviewOff(first.error)) {
     return (
       <ConsolePage>
         {header}
@@ -230,9 +159,10 @@ export function ConsoleSessionsRoute() {
   }
 
   // People and workspace names are searchable at every review level; questions only with full review.
-  const searchable = state.reviewLevel !== null;
+  const reviewLevel = first.data?.reviewLevel ?? null;
+  const searchable = reviewLevel !== null;
   const searchPlaceholder =
-    state.reviewLevel === "full"
+    reviewLevel === "full"
       ? "Search questions, people and workspaces"
       : "Search people and workspaces";
   const filtered = Boolean(workspaceFilter || debounced);
@@ -267,79 +197,84 @@ export function ConsoleSessionsRoute() {
           ) : null}
         </Toolbar>
       ) : null}
-      {state.error && state.sessions.length === 0 ? (
-        <ConsoleLoadError error={state.error} onRetry={() => setRevision((value) => value + 1)} />
-      ) : state.loading && state.sessions.length === 0 ? (
-        <ListRowSkeleton count={6} />
-      ) : state.sessions.length === 0 ? (
-        <EmptyState
-          variant="page"
-          icon={<MessagesSquareIcon />}
-          title={filtered ? "No sessions match" : "No sessions yet"}
-          description={
-            filtered
-              ? "Try another search or workspace."
-              : "Sessions appear here once your end users chat in a managed workspace."
-          }
-        />
-      ) : (
-        <>
-          <RowList
-            variant="table"
-            label="Sessions"
-            nameLabel="Session"
-            columns={[
-              { id: "workspace", label: "Workspace", width: 160 },
-              { id: "user", label: "End user", width: 176 },
-              { id: "feedback", label: "Feedback", width: 60 },
-              { id: "turns", label: "Turns", width: 44, align: "end" },
-              { id: "cost", label: "Cost", width: 64, align: "end", leadsWhenFolded: true },
-              { id: "updated", label: "Updated", width: 88, align: "end" },
-            ]}
-          >
-            {state.sessions.map((session) => (
-              <ListRow
-                key={session.id}
-                title={sessionTitle(session)}
-                status={sessionStatus(session.status)}
-                cells={{
-                  workspace: <WorkspaceName name={session.workspaceName} />,
-                  user: <EndUserName endUser={session.endUser} />,
-                  feedback: (
-                    <FeedbackCounts
-                      positive={session.feedback.positive}
-                      negative={session.feedback.negative}
-                    />
-                  ),
-                  turns: formatCount(session.turns),
-                  cost: formatMicros(session.costMicros),
-                  updated: <RelativeTime date={session.updatedAt} />,
-                }}
-                // A real link: the title is its target, and it opens in a new tab too.
-                href={`/console/sessions/${encodeURIComponent(session.workspaceId)}/${encodeURIComponent(session.id)}?org=${encodeURIComponent(search.org)}`}
-                onOpen={(event) => {
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  event.preventDefault();
-                  void navigate({
-                    to: "/console/sessions/$workspaceId/$sessionId",
-                    params: { workspaceId: session.workspaceId, sessionId: session.id },
-                    search,
-                  });
-                }}
-              />
-            ))}
-          </RowList>
-          {state.error ? (
-            <ConsoleLoadError error={state.error} onRetry={() => void loadMore()} />
-          ) : state.nextCursor ? (
-            <div className="flex justify-center">
-              <Button variant="outline" disabled={state.loading} onClick={() => void loadMore()}>
-                {state.loading ? "Loading…" : "Load more"}
-              </Button>
-            </div>
-          ) : null}
-        </>
-      )}
+      <ConsoleQueryState
+        query={first}
+        className="flex flex-col gap-6"
+        skeleton={<ListRowSkeleton count={6} />}
+        empty={
+          sessions.items.length === 0 ? (
+            <EmptyState
+              variant="page"
+              icon={<MessagesSquareIcon />}
+              title={filtered ? "No sessions match" : "No sessions yet"}
+              description={
+                filtered
+                  ? "Try another search or workspace."
+                  : "Sessions appear here once your end users chat in a managed workspace."
+              }
+            />
+          ) : null
+        }
+      >
+        <RowList
+          variant="table"
+          label="Sessions"
+          nameLabel="Session"
+          columns={[
+            { id: "workspace", label: "Workspace", width: 160 },
+            { id: "user", label: "End user", width: 176 },
+            { id: "feedback", label: "Feedback", width: 60 },
+            { id: "turns", label: "Turns", width: 44, align: "end" },
+            { id: "cost", label: "Cost", width: 64, align: "end", leadsWhenFolded: true },
+            { id: "updated", label: "Updated", width: 88, align: "end" },
+          ]}
+        >
+          {sessions.items.map((session) => (
+            <ListRow
+              key={session.id}
+              title={sessionTitle(session)}
+              status={sessionStatus(session.status)}
+              cells={{
+                workspace: <WorkspaceName name={session.workspaceName} />,
+                user: <EndUserName endUser={session.endUser} />,
+                feedback: (
+                  <FeedbackCounts
+                    positive={session.feedback.positive}
+                    negative={session.feedback.negative}
+                  />
+                ),
+                turns: formatCount(session.turns),
+                cost: formatMicros(session.costMicros),
+                updated: <RelativeTime date={session.updatedAt} />,
+              }}
+              // A real link: the title is its target, and it opens in a new tab too.
+              href={`/console/sessions/${encodeURIComponent(session.workspaceId)}/${encodeURIComponent(session.id)}?org=${encodeURIComponent(search.org)}`}
+              onOpen={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                void navigate({
+                  to: "/console/sessions/$workspaceId/$sessionId",
+                  params: { workspaceId: session.workspaceId, sessionId: session.id },
+                  search,
+                });
+              }}
+            />
+          ))}
+        </RowList>
+        {sessions.moreError ? (
+          <ConsoleLoadError error={sessions.moreError} onRetry={() => void sessions.loadMore()} />
+        ) : sessions.nextCursor ? (
+          <div className="flex justify-center">
+            <Button
+              variant="outline"
+              disabled={sessions.loadingMore}
+              onClick={() => void sessions.loadMore()}
+            >
+              {sessions.loadingMore ? "Loading…" : "Load more"}
+            </Button>
+          </div>
+        ) : null}
+      </ConsoleQueryState>
     </ConsolePage>
   );
 }
