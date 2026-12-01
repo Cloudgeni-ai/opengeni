@@ -580,11 +580,13 @@ export function speechToTextModelFor(
  * picking it first. A deployment-paid model with no credit price isn't usable
  * while credits are billed (`unpriced`), so the choice moves on to one that
  * can run, priced deployment models included. Past the default, a usable model
- * that places its own words in time comes before one that returns only text: placing a
- * text-only model's words runs on the worker's CPU at about half the audio's
- * length, so an hour-long meeting took over an hour where a timed model takes
- * minutes. When none is usable it is still the default, so the failure names
- * the provider to connect.
+ * that places its own words in time comes before one that returns only text,
+ * when both are paid the same way (by the deployment, or by the workspace
+ * through its subscription or key), so the payer never moves onto credits for
+ * speed: placing a text-only model's words runs on the worker's CPU at about
+ * half the audio's length, so an hour-long meeting took over half an hour
+ * where a timed model takes minutes. When none is usable it is still the
+ * default, so the failure names the provider to connect.
  */
 export async function meetingModelFor(
   deployment: SpeechToTextDeployment,
@@ -621,24 +623,41 @@ export async function meetingModelFor(
     if (spec) candidates.push({ providerId, model: spec.model });
   }
   const checked = new Map<string, Promise<boolean>>();
-  // The deployment's default first, as its operator set it; then the rest.
-  for (const timedOnly of [null, true, false]) {
-    for (const candidate of timedOnly === null ? [fallback] : candidates.slice(1)) {
-      const found = findRecordingTranscriptionModel(
-        deployment.registry,
-        candidate.providerId,
-        candidate.model,
-      );
-      if (!found) continue;
-      if (timedOnly && !found.spec.capabilities.wordTimestamps) continue;
-      if (deployment.unpriced(candidate.providerId, candidate.model, scope.accountId)) continue;
-      let available = checked.get(candidate.providerId);
-      if (!available) {
-        available = deployment.available(candidate.providerId, scope).catch(() => false);
-        checked.set(candidate.providerId, available);
-      }
-      if (await available) return candidate;
+  const usable = async (candidate: SpeechToTextModelRef) => {
+    const found = findRecordingTranscriptionModel(
+      deployment.registry,
+      candidate.providerId,
+      candidate.model,
+    );
+    if (!found) return null;
+    if (deployment.unpriced(candidate.providerId, candidate.model, scope.accountId)) return null;
+    let available = checked.get(candidate.providerId);
+    if (!available) {
+      available = deployment.available(candidate.providerId, scope).catch(() => false);
+      checked.set(candidate.providerId, available);
     }
+    return (await available) ? found : null;
+  };
+  // The deployment's default first, as its operator set it.
+  if (await usable(fallback)) return fallback;
+  // Then the first usable one in order, unless it returns only text and a
+  // model paid the same way (by the deployment, or not) times its words.
+  const rest = candidates.slice(1);
+  for (const [index, candidate] of rest.entries()) {
+    const found = await usable(candidate);
+    if (!found) continue;
+    if (found.spec.capabilities.wordTimestamps) return candidate;
+    const deploymentPaid = found.provider.funding === "deployment";
+    for (const other of rest.slice(index + 1)) {
+      const timed = await usable(other);
+      if (
+        timed?.spec.capabilities.wordTimestamps &&
+        (timed.provider.funding === "deployment") === deploymentPaid
+      ) {
+        return other;
+      }
+    }
+    return candidate;
   }
   await deployment.assertEligible?.(fallback.providerId, scope);
   return fallback;

@@ -1544,8 +1544,17 @@ function MeetingDetailPageForRecording({
     (recording.audioDeletedAt !== null ||
       (recording.state !== "capturing" &&
         !recording.tracks.some((track) => track.playable || track.chunkCount > 0)));
-  // A transcript still being made can be replaced, for example by a faster model.
-  const canRerun = !readOnly && !imported && recording.state !== "capturing" && !audioGone;
+  // A transcript still being made can be replaced, for example by a faster
+  // model, by the meeting's owner or whoever asked for it.
+  const mayReplacePending =
+    owner ||
+    meeting.versions.every(
+      (entry) =>
+        (entry.state !== "queued" && entry.state !== "processing") ||
+        entry.requestedBySubjectId === viewerSubjectId,
+    );
+  const canRerun =
+    !readOnly && !imported && recording.state !== "capturing" && !audioGone && mayReplacePending;
   // Pending before any transcript is done, it is the first one, not "again".
   const firstPending = rerunPending && shownVersionNumber === 0;
   const unnamedCount = speakerLabels.filter(
@@ -1767,7 +1776,9 @@ function MeetingDetailPageForRecording({
               {recording.state !== "capturing" && !imported ? (
                 <DropdownMenuItem disabled={!canRerun} onSelect={() => setRerunning(true)}>
                   <RefreshCwIcon aria-hidden="true" />
-                  {msg("meetings.detailPage.transcribeAgain")}
+                  {rerunPending && !firstPending && !canRerun
+                    ? msg("meetings.detailPage.transcribingAgain")
+                    : msg("meetings.detailPage.transcribeAgain")}
                 </DropdownMenuItem>
               ) : null}
               {owner ? (

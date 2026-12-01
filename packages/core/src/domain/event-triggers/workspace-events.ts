@@ -219,7 +219,8 @@ const RECORDING_TYPES: Record<RecordingEventType, CatalogEntry> = {
     summary: "Transcript ready",
   },
   "recording.transcript.failed": {
-    description: "A recording's transcript could not be made",
+    description:
+      "A recording's transcript could not be made, or a newer one replaced it first (errorCode superseded)",
     summary: "Transcript failed",
   },
   "recording.transcript.current_changed": {

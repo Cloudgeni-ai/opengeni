@@ -56,6 +56,7 @@ import {
   completeRecordingTranscriptVersion,
   failRecordingTranscriptVersion,
   recordingTranscriptVersionLeaseHeld,
+  withRecordingTranscriptFinishLock,
   fillRecordingUnrecordedStretches,
   getRecordingTrackPreparedObject,
   getRecording,
@@ -1581,14 +1582,9 @@ export function createRecordingActivities(
             trackSpeakers.push({ label, memberSubjectId: input.ownerSubjectId, displayName });
           }
         }
-        const stage = await measureRecordingStage("finish", async () => {
-          // Past the budget the version has failed: work that kept going
-          // regardless is neither charged nor saved.
-          budget.signal.throwIfAborted();
-          // Nor is a version a newer one replaced meanwhile.
-          if (replaced.signal.aborted || !(await leaseHeld())) {
-            return { outcome: "skipped" } as const;
-          }
+        /** Charges and saves the version, unless a newer one has taken its lease. */
+        const finish = async (): Promise<{ outcome: "complete" | "skipped" }> => {
+          if (!(await leaseHeld())) return { outcome: "skipped" };
           finishing = true;
           const creditCostMicros = charge
             ? await settleMeetingCredits({
@@ -1622,7 +1618,28 @@ export function createRecordingActivities(
             voices,
           });
           telemetry.credits = creditCostMicros === null ? null : creditCostMicros / 1_000_000;
-          return completed ? ({ outcome: "complete" } as const) : ({ outcome: "skipped" } as const);
+          return completed ? { outcome: "complete" } : { outcome: "skipped" };
+        };
+        const stage = await measureRecordingStage("finish", async () => {
+          // Past the budget the version has failed: work that kept going
+          // regardless is neither charged nor saved.
+          budget.signal.throwIfAborted();
+          if (replaced.signal.aborted) return { outcome: "skipped" } as const;
+          // The lease check, charge and save run under the version's finish
+          // lock, which a replace never supersedes, so a version charged here
+          // is also saved. A replace that came first has taken the lease.
+          let saved: { outcome: "complete" | "skipped" } | undefined;
+          try {
+            return await withRecordingTranscriptFinishLock(
+              db,
+              { ...actor, versionId: input.versionId },
+              async () => (saved = await finish()),
+            );
+          } catch (error) {
+            // Charged and saved already: only releasing the lock failed.
+            if (saved) return saved;
+            throw error;
+          }
         });
         if (stage.outcome === "complete") {
           // The scan made while recording has served its purpose; kept, it

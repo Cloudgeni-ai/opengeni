@@ -623,6 +623,21 @@ describe("recording routes", () => {
       3: { state: "queued" },
     });
     expect(scope.started.at(-1)).toMatchObject({ kind: "transcript", versionId: third.body.id });
+    // Shared with the workspace, another member sees it but can't replace
+    // the owner's transcript while it is being made.
+    expect(
+      (await scope.owner.call("PATCH", `/recordings/${recordingId}`, { visibility: "workspace" }))
+        .status,
+    ).toBe(200);
+    expect(
+      await scope.other.call("POST", `/recordings/${recordingId}/transcripts`, {}),
+    ).toMatchObject({ status: 409, body: { error: { details: { code: "transcript_pending" } } } });
+    expect(
+      (
+        (await scope.owner.call("GET", `/recordings/${recordingId}/transcripts`)).body
+          .versions as Array<{ versionNumber: number; state: string }>
+      ).find((entry) => entry.versionNumber === 3),
+    ).toMatchObject({ state: "queued" });
   });
 
   test("an app's own user's Only me meetings stay in the workspace that stores them", async () => {
