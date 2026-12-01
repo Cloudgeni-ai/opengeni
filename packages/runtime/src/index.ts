@@ -968,6 +968,7 @@ export {
   resolveTurnModel,
   vercelGatewayRoutingFetch,
   warmCodexResponsesWebSocket,
+  warmOpenAIResponsesWebSocket,
 } from "./model-provider";
 export {
   InferenceRegionRestrictedError,

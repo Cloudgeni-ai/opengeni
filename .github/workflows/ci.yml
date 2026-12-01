@@ -1365,7 +1365,10 @@ jobs:
         run: cd packages/react && bun run demo:build
 
       - name: Web bundle budget
-        run: bun run --cwd apps/web build
+        run: |
+          set -euo pipefail
+          bun run --cwd apps/web build
+          bun run check:web-bundle-budget
 
       - name: Upload package-build resource profile
         if: ${{ failure() }}

@@ -50,7 +50,6 @@ describe("web management chunk boundary", () => {
         "components/organization-api-keys-section.tsx",
         "routes/workspace-api-keys.tsx",
         "lib/api-key-presets.ts",
-        "lib/api-key-status.ts",
       ]) {
         expect(settingsTest.test(moduleId(module))).toBe(true);
       }
@@ -64,6 +63,12 @@ describe("web management chunk boundary", () => {
     }
     const sessionPriority = config.match(/name: "session",[\s\S]*?priority: (\d+),/u)?.[1];
     expect(Number(group?.[1])).toBeGreaterThan(Number(sessionPriority));
+    // The status label the Console's API keys page reads has its own small
+    // group, so that page does not download the settings pages.
+    const status = config.match(/name: "api-key-status",[\s\S]*?priority: (\d+),/u);
+    const statusTest = new RegExp(status?.[0].match(/test: \/(.+)\/,/u)?.[1] ?? "$^");
+    expect(statusTest.test("/repo/apps/web/src/lib/api-key-status.ts")).toBe(true);
+    expect(Number(status?.[1])).toBeGreaterThan(Number(sessionPriority));
 
     const source = await readFile(new URL("./routes/org-settings.tsx", import.meta.url), "utf8");
     const { program, errors } = parseSync("org-settings.tsx", source);

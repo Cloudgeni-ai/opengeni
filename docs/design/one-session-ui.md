@@ -225,7 +225,7 @@ session-proxy components wait on the decision above.
 ### Bundle
 
 Part 1 keeps the web app's code splitting. Measured with
-`scripts/check-web-bundle-budget.ts` against `main` on the same machine: the
+`scripts/web-bundle-budget.ts` against `main` on the same machine: the
 initial graph grows by about 7 KB gzip (1.6%, the host seams and two small
 leaf chunks); the direct session-route graph is unchanged.
 

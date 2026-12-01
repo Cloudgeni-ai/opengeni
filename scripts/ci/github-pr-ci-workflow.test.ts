@@ -149,6 +149,11 @@ test("PR fast checks build the production web bundle whenever the plan selects i
   expect(pr.if).toBe("${{ needs.plan.outputs.web_bundle == 'true' }}");
   expect(pr.env).toEqual({ NODE_ENV: "production" });
   expect(pr.run).toContain("bun run --cwd apps/web build");
+  expect(pr.run).toContain("bun run check:web-bundle-budget");
+  const batch = workflow("ci").jobs["package-contracts"].steps.find(
+    (step: any) => step.name === "Web bundle budget",
+  );
+  expect(batch.run).toContain("bun run check:web-bundle-budget");
   expect(pr["continue-on-error"]).toBeUndefined();
   expect(steps.indexOf(pr)).toBeLessThan(
     steps.findIndex((step) => step.name === "Test every selected unit file"),
