@@ -44138,6 +44138,7 @@
       "automationDraftFromTemplate": "value",
       "AutomationDraftIssues": "type",
       "AutomationEventServer": "type",
+      "automationEventsPatch": "value",
       "AutomationForm": "value",
       "AutomationFormProps": "type",
       "automationListensForEvents": "value",
