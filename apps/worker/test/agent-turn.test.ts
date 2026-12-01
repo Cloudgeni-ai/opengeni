@@ -5947,7 +5947,11 @@ describe("Codex response timeout fail-closed settlement", () => {
     const legacy = Object.assign(new Error("Request timed out."), {
       name: "APIConnectionTimeoutError",
     });
-    expect(agentRunFailurePayload(legacy).retryable).toBeUndefined();
+    // Outside a Codex turn it is an ordinary provider transport timeout.
+    expect(agentRunFailurePayload(legacy)).toMatchObject({
+      code: "provider_unavailable",
+      timeoutClass: "transport",
+    });
     expect(agentRunFailurePayload(legacy, { isCodexTurn: true })).toMatchObject({
       code: "codex_response_timeout",
       retryable: false,
@@ -6975,6 +6979,14 @@ describe("transient provider error classifier", () => {
         detail: wrapped.message,
       });
     }
+    // A Codex turn's checkpoint keeps the same replay-safe recovery.
+    expect(
+      agentRunFailurePayload(wrap(new APIConnectionTimeoutError()), { isCodexTurn: true }),
+    ).toMatchObject({
+      error: "The context checkpoint request did not finish. The same turn will retry it.",
+      code: "provider_unavailable",
+      retryable: true,
+    });
     // An answered refusal stays terminal.
     const rejected = wrap(
       Object.assign(new Error("Invalid request"), { status: 400, code: "invalid_request_error" }),

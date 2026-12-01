@@ -1,6 +1,7 @@
 import { ClaudeSubscriptionReconnectRequired } from "@opengeni/db";
 import type { ProviderAccountRefusal } from "@opengeni/observability";
 import { DrizzleQueryError } from "drizzle-orm";
+import { APIConnectionTimeoutError } from "openai";
 import { SandboxCapabilitiesChangedError } from "./provider-dispatch-barrier";
 import { findPersonalMachineAccessRequiredError } from "./machine-access";
 import {
@@ -1973,9 +1974,18 @@ function providerHttpStatus(error: unknown): number | undefined {
 /**
  * A fetch-layer timeout: the runtime's DOMException `TimeoutError` (message
  * "The operation timed out."), possibly wrapped by SDK/runner `cause` chains.
+ * The OpenAI SDK replaces that fetch timeout with its own statusless
+ * `APIConnectionTimeoutError` ("Request timed out.") and drops the original as
+ * `cause`, so the SDK class is matched too (by class, never by its bare text,
+ * which has no provider provenance). Confirmed Codex turns opt out of that
+ * match: their SDK timeouts keep the Codex fail-closed policy however wrapped.
  * Explicit cancellation (`AbortError`) is deliberately not matched.
  */
-export function isTransportTimeoutError(error: unknown): boolean {
+export function isTransportTimeoutError(
+  error: unknown,
+  options: { matchSdkRequestTimeout?: boolean } = {},
+): boolean {
+  const matchSdkRequestTimeout = options.matchSdkRequestTimeout !== false;
   let current: unknown = error;
   const seen = new Set<unknown>();
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {
@@ -1983,6 +1993,12 @@ export function isTransportTimeoutError(error: unknown): boolean {
     seen.add(current);
     const value = current as { name?: unknown; message?: unknown; cause?: unknown };
     if (value.name === "TimeoutError" || value.message === "The operation timed out.") {
+      return true;
+    }
+    if (
+      matchSdkRequestTimeout &&
+      (current instanceof APIConnectionTimeoutError || value.name === "APIConnectionTimeoutError")
+    ) {
       return true;
     }
     current = value.cause;
@@ -2675,17 +2691,19 @@ function classifyAgentRunFailurePayload(
   // proved nothing about the history: a dropped connection, a fetch that
   // never left, a pre-dispatch check. The next request may pass, so retry the
   // same turn under the bounded provider recovery policy rather than failing
-  // it and holding the session. Only the unclassified fallback is replaced;
-  // every typed failure above keeps its own classification.
+  // it and holding the session. Only the unclassified fallback and the
+  // generic transport timeout are replaced; every other typed failure above
+  // keeps its own classification.
   if (
-    failure.code === undefined &&
-    failure.retryable === undefined &&
+    ((failure.code === undefined && failure.retryable === undefined) ||
+      (failure.code === "provider_unavailable" && failure.timeoutClass === "transport")) &&
     isUnansweredCompactionProviderFailure(error)
   ) {
     return {
       error: "The context checkpoint request did not finish. The same turn will retry it.",
       code: "provider_unavailable",
       retryable: true,
+      ...(failure.timeoutClass === "transport" ? { timeoutClass: "transport" as const } : {}),
       detail: error.message,
     };
   }
@@ -3131,7 +3149,8 @@ function baseAgentRunFailurePayload(
   }
   // A generic model stream that went silent mid-response (typed idle bound) or
   // a transport timeout ("The operation timed out." DOMException TimeoutError
-  // from the fetch layer) is a dead upstream connection, not a request fault:
+  // from the fetch layer, or the OpenAI SDK's APIConnectionTimeoutError that
+  // replaces it) is a dead upstream connection, not a request fault:
   // checkpoint durable truth and recover the same turn within the finite
   // provider recovery budget. Codex/SuperGrok typed timeouts are classified
   // above under their own transport policy.
@@ -3152,7 +3171,10 @@ function baseAgentRunFailurePayload(
       detail: streamIdle.message,
     };
   }
-  if (status === undefined && isTransportTimeoutError(error)) {
+  if (
+    status === undefined &&
+    isTransportTimeoutError(error, { matchSdkRequestTimeout: options.isCodexTurn !== true })
+  ) {
     return {
       error:
         "The model provider connection timed out. The same turn will retry after a short delay.",
