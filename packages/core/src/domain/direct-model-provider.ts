@@ -16,7 +16,6 @@ import {
   allowsPrivateNetworkTargets,
   DestinationPolicyError,
   isNonPublicAddress,
-  privateNetworkTargetAllowed,
   type OutboundNetworkSettings,
 } from "@opengeni/network";
 import {
@@ -39,9 +38,9 @@ const COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL =
 /**
  * Why this deployment refuses an OpenAI-compatible endpoint's base URL, or
  * null when it accepts it. Where the operator allows private network targets
- * (self-host), http and private, LAN and localhost addresses are accepted; an
- * operator-approved private host is accepted over https, as for other
- * integrations; everywhere else only a public HTTPS hostname is.
+ * (self-host), http and private, LAN and localhost addresses are accepted;
+ * everywhere else only a public HTTPS hostname is (an operator-approved
+ * private host only relaxes the DNS-answer check at call time).
  * Requests are still DNS-pinned by the same setting at call time, so a
  * public name that resolves to a private address is refused there.
  */
@@ -56,8 +55,6 @@ export function compatibleModelBaseUrlRefusal(
     return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
   }
   if (allowsPrivateNetworkTargets(settings)) return null;
-  if (privateNetworkTargetAllowed(url, settings))
-    return url.protocol === "https:" ? null : COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
   const hostname = url.hostname
     .replace(/^\[|\]$/g, "")
     .replace(/\.$/, "")

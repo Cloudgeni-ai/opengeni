@@ -303,6 +303,11 @@ describe.skipIf(!realDb)("workspace model key prices", () => {
     expect(created.status).toBe(201);
     const empty = await keyless("https://open-models.example.com/v1", { apiKey: "" });
     expect(empty.status).toBe(201);
+    // The reserved no-key marker is not a key.
+    const marker = await keyless("https://open-models.example.com/v1", {
+      apiKey: " opengeni:no-api-key ",
+    });
+    expect(marker.status).toBe(422);
     // The setup checks and model listing reads carry no Authorization header.
     expect(checks.filter((check) => check.url.endsWith("/chat/completions"))).toHaveLength(2);
     expect(checks.every((check) => check.authorization === null)).toBe(true);

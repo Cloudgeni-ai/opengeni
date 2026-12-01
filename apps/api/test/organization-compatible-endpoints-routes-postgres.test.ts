@@ -575,6 +575,31 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
     );
     expect(another.status).toBe(201);
     expect(checks.at(-1)).toMatchObject({ authorization: "Bearer sk-added-later", model: "phi4" });
+    // An empty key makes it keyless again; the reserved no-key marker is not a key.
+    const marker = await asDeployment(true, () =>
+      call(admin, "PUT", `${endpointPath}/key`, {
+        operationId: crypto.randomUUID(),
+        expectedVersion: keyed.json.version,
+        apiKey: " opengeni:no-api-key ",
+      }),
+    );
+    expect(marker.status).toBe(422);
+    const unkeyed = await asDeployment(true, () =>
+      call(admin, "PUT", `${endpointPath}/key`, {
+        operationId: crypto.randomUUID(),
+        expectedVersion: keyed.json.version,
+        apiKey: "",
+      }),
+    );
+    expect(unkeyed.status).toBe(200);
+    expect(checks.at(-1)).toMatchObject({ authorization: null });
+    await asDeployment(true, () =>
+      call(admin, "POST", `${endpointPath}/models`, {
+        operationId: crypto.randomUUID(),
+        upstreamModelId: "gemma3",
+      }),
+    );
+    expect(checks.at(-1)).toMatchObject({ authorization: null, model: "gemma3" });
   });
 
   test("a hosted endpoint can be connected without a key too", async () => {

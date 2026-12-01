@@ -45,7 +45,7 @@ import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { cn } from "@opengeni/react/app/lib/utils";
 
 /* ----------------------------------------------------------------------------
-   The organization's own OpenAI-compatible endpoints: a base URL, a key and
+   The organization's own OpenAI-compatible endpoints: a base URL, an optional key and
    the model IDs it serves. Each is an organization model account like its
    OpenAI key, connected from Connect provider with the same "Available in"
    step, and an organization can connect several. Every endpoint returns the
