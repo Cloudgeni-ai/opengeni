@@ -107,16 +107,28 @@ registerDom();
 
 const { MeetingsList } = await import("../src/meetings/meetings-list");
 
-/** A client whose meetings list answers from `answers`, one per read, the last one repeating. */
-function client(answers: ("empty" | "fail" | "one")[]) {
+/**
+ * A client whose meetings list answers from `answers`, one per read, the last
+ * one repeating. A "pending" read waits until `release()` is called.
+ */
+function client(answers: ("empty" | "fail" | "one" | "pending")[]) {
   let reads = 0;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   return {
     get reads() {
       return reads;
     },
+    release: () => release(),
     requestJson: async () => {
       const answer = answers[Math.min(reads, answers.length - 1)];
       reads += 1;
+      if (answer === "pending") {
+        await held;
+        return { recordings: [] };
+      }
       if (answer === "fail") throw new Error("The network is offline");
       if (answer === "empty") return { recordings: [] };
       return {
@@ -158,11 +170,17 @@ function list(sdk: object, props: Record<string, unknown> = {}) {
   );
 }
 
+/** Whether the "Recent" section heading is drawn. */
+function hasHeading(root: HTMLElement) {
+  return [...root.querySelectorAll("span")].some((node) => node.textContent === "Recent");
+}
+
 describe("MeetingsList empty and error states", () => {
   test("without overrides it shows its own empty line", async () => {
     const view = await renderComponent(list(client(["empty"])));
     try {
       await waitFor(() => (view.container.textContent ?? "").includes("No meetings yet."));
+      expect(hasHeading(view.container)).toBe(false);
     } finally {
       await view.unmount();
     }
@@ -183,6 +201,7 @@ describe("MeetingsList empty and error states", () => {
       await waitFor(() => (view.container.textContent ?? "").includes("Nothing recorded here"));
       expect(view.container.textContent).not.toContain("No meetings yet");
       expect(seen.at(-1)).toEqual({ recordingOff: true });
+      expect(hasHeading(view.container)).toBe(false);
     } finally {
       await view.unmount();
     }
@@ -193,6 +212,7 @@ describe("MeetingsList empty and error states", () => {
     try {
       await waitFor(() => (view.container.textContent ?? "").includes("couldn't load"));
       expect(view.container.textContent).not.toContain("No meetings yet");
+      expect(hasHeading(view.container)).toBe(false);
     } finally {
       await view.unmount();
     }
@@ -216,6 +236,7 @@ describe("MeetingsList empty and error states", () => {
         (view.container.textContent ?? "").includes("Host error: The network is offline"),
       );
       expect(view.container.textContent).not.toContain("couldn't load");
+      expect(hasHeading(view.container)).toBe(false);
       const before = hostRefreshes;
       await act(async () => {
         await retry?.();
@@ -223,6 +244,31 @@ describe("MeetingsList empty and error states", () => {
       await waitFor(() => (view.container.textContent ?? "").includes("Weekly planning"));
       expect(view.container.textContent).not.toContain("Host error");
       expect(hostRefreshes).toBe(before + 1);
+      expect(hasHeading(view.container)).toBe(true);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("the Recent heading shows over listed meetings", async () => {
+    const view = await renderComponent(list(client(["one"])));
+    try {
+      await waitFor(() => (view.container.textContent ?? "").includes("Weekly planning"));
+      expect(hasHeading(view.container)).toBe(true);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("while the first page loads there is a spinner and no heading", async () => {
+    const sdk = client(["pending"]);
+    const view = await renderComponent(list(sdk));
+    try {
+      await waitFor(() => view.container.querySelector("progress") !== null);
+      expect(hasHeading(view.container)).toBe(false);
+      sdk.release();
+      await waitFor(() => (view.container.textContent ?? "").includes("No meetings yet."));
+      expect(hasHeading(view.container)).toBe(false);
     } finally {
       await view.unmount();
     }
