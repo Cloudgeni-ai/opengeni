@@ -336,16 +336,29 @@ describe("get.<domain> install routes — baked binary serving", () => {
   // it finds no separate runtime and installs the agent alone (which embeds the
   // helpers), instead of failing or fetching a mismatched release's helpers.
   test("install.sh installs a baked agent alone, without standalone helpers", async () => {
-    const app = appFor(testSettings({ agentStableVersion: "9.9.9" }));
     const requests: string[] = [];
+    // The release source is this server too, and it publishes valid-looking
+    // helper checksums: if the route redirected instead of answering 404, the
+    // probe would follow it, succeed and record a second request.
+    let app: ReturnType<typeof appFor> | undefined;
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: (request) => {
-        requests.push(new URL(request.url).pathname);
-        return app.fetch(request);
+        const path = new URL(request.url).pathname;
+        requests.push(path);
+        if (path.startsWith("/releases/download/")) {
+          return new Response(`${"0".repeat(64)}  ${path.split("/").pop()}\n`);
+        }
+        return app!.fetch(request);
       },
     });
+    app = appFor(
+      testSettings({
+        agentStableVersion: "9.9.9",
+        agentReleasesBaseUrl: `http://127.0.0.1:${server.port}/releases`,
+      }),
+    );
     const scratch = await mkdtemp(join(tmpdir(), "opengeni-install-companions-"));
     try {
       const script = fileURLToPath(new URL("../../../agent/install/install.sh", import.meta.url));

@@ -44,7 +44,8 @@ function isTypeOnlyPackage(name: string): boolean {
  * Development dependencies never extend the graph. Bun installs every libc
  * build of a native optional package for the matching OS and CPU; only the
  * build for the image's libc can load, so optional packages declaring another
- * libc stay out, as do declaration-only type packages. */
+ * libc stay out, as do declaration-only type packages. libc only exists on
+ * Linux; elsewhere (a macOS or Windows checkout) no package is filtered. */
 export async function copyRuntimeDependencies(
   root: string,
   destination: string,
@@ -54,7 +55,7 @@ export async function copyRuntimeDependencies(
 ): Promise<string[]> {
   root = resolve(root);
   destination = resolve(destination);
-  const libc = options.libc ?? detectRuntimeLibc();
+  const libc = options.libc ?? (process.platform === "linux" ? detectRuntimeLibc() : undefined);
   const copied = new Set<string>();
   const aliases = new Set<string>();
   const outputPath = (source: string) => {
@@ -94,7 +95,9 @@ export async function copyRuntimeDependencies(
       const manifest = JSON.parse(
         await readFile(join(physical, "package.json"), "utf8"),
       ) as PackageManifest;
-      if (optional && Array.isArray(manifest.libc) && !manifest.libc.includes(libc)) return;
+      if (optional && libc && Array.isArray(manifest.libc) && !manifest.libc.includes(libc)) {
+        return;
+      }
       copied.add(physical);
       // The bridge archive contains every supported platform plus its Rust
       // build tree. Use its own loader's target selection, not a second ABI
