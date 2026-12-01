@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "b40ce22e8d76796b860478a3bfd942a9ed511a15b9353b1497873f5b80f9ace2"
+      "sha256": "795cd31fa1c166aa1623e8b9d1edfe2cd1349bdfd03d573a4ae7ee02d8813555"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -791,7 +791,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "api-image",
       "step": "Require complete exact-SHA canary agent bake",
-      "sha256": "304658cc9fca82a63ac9dfc4e93ed82aa55f305ac93e0c578fb64fd46476759a"
+      "sha256": "c2731c8b5cb6a47a8717a91682ab46bbdf82a84d36a25a88b88b84e5d1ca8dd1"
     },
     {
       "workflow": ".github/workflows/ci.yml",

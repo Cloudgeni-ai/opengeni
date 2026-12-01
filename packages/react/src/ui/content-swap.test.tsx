@@ -8,7 +8,7 @@ GlobalRegistrator.register({ url: "https://example.test" });
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { ContentSwap, useHeldWhileLoading } = await import("./content-swap");
+const { ContentSwap, LoadState, useHeldWhileLoading } = await import("./content-swap");
 
 afterAll(() => GlobalRegistrator.unregister());
 
@@ -86,5 +86,73 @@ describe("ContentSwap", () => {
     await act(async () => root.render(<Scoped items={undefined} scope="workspace-b" />));
     expect(host.querySelector("[data-skeleton]")).not.toBeNull();
     expect(host.querySelector("ul")).toBeNull();
+  });
+});
+
+describe("LoadState", () => {
+  const wait = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    });
+  const show = (props: { pending: boolean; stale?: boolean; empty?: boolean; error?: boolean }) =>
+    act(async () =>
+      root.render(
+        <LoadState
+          pending={props.pending}
+          stale={props.stale}
+          error={props.error ? <p data-error="">Failed</p> : null}
+          empty={props.empty ? <p data-empty="">Nothing here</p> : null}
+          skeleton={<p data-skeleton="">Loading</p>}
+        >
+          <ul data-list="" />
+        </LoadState>,
+      ),
+    );
+  const state = () => ({
+    skeleton: host.querySelector("[data-skeleton]") !== null,
+    empty: host.querySelector("[data-empty]") !== null,
+    list: host.querySelector("[data-list]") !== null,
+    error: host.querySelector("[data-error]") !== null,
+    dimmed: host.querySelector("[data-load-state]")?.className.includes("opacity-60") ?? false,
+    inert: host.querySelector("[data-load-state]")?.hasAttribute("inert") ?? false,
+  });
+
+  test("a first load shows nothing, then the skeleton only once it is slow", async () => {
+    await show({ pending: true });
+    expect(state()).toMatchObject({ skeleton: false, empty: false, list: false });
+    await wait(300);
+    expect(state().skeleton).toBe(true);
+    await show({ pending: false });
+    expect(state()).toMatchObject({ skeleton: false, list: true });
+  });
+
+  test("a fast load never shows the skeleton", async () => {
+    await show({ pending: true });
+    await wait(50);
+    await show({ pending: false });
+    await wait(300);
+    expect(state()).toMatchObject({ skeleton: false, list: true });
+  });
+
+  test("stale content stays inert, and dims only when the load is slow", async () => {
+    await show({ pending: false, stale: true });
+    expect(state()).toMatchObject({ list: true, inert: true, dimmed: false, skeleton: false });
+    await wait(300);
+    expect(state()).toMatchObject({ list: true, dimmed: true });
+    await show({ pending: false });
+    expect(state()).toMatchObject({ list: true, inert: false, dimmed: false });
+  });
+
+  test("the empty state shows only once this view is known to be empty", async () => {
+    // An earlier view's emptiness standing in is not this view's empty state.
+    await show({ pending: false, stale: true, empty: true });
+    expect(state()).toMatchObject({ empty: false, skeleton: false });
+    await show({ pending: false, empty: true });
+    expect(state()).toMatchObject({ empty: true, skeleton: false });
+  });
+
+  test("an error wins over everything else", async () => {
+    await show({ pending: true, error: true });
+    expect(state()).toMatchObject({ error: true, skeleton: false });
   });
 });

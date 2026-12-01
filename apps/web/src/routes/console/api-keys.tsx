@@ -21,12 +21,13 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { SecretOnce } from "@/components/ui/secret-field";
 import { apiKeyStatus } from "@/lib/api-key-status";
 import {
-  ConsoleLoadError,
   ConsolePage,
+  ConsoleQueryState,
   formatCount,
   formatMicros,
   useConsole,
-  useConsoleQuery,
+  useConsoleRead,
+  useInvalidateConsoleReads,
 } from "./console-shared";
 
 function accessLabel(apiKey: Pick<ApiKey, "access">): string {
@@ -45,9 +46,8 @@ function accessLabel(apiKey: Pick<ApiKey, "access">): string {
 /** Member names by subject, for "Created by". */
 function useMemberNames() {
   const { client, organizationId } = useConsole();
-  const members = useConsoleQuery(
-    () => client.listOrganizationAdministrationMembers(organizationId),
-    [client, organizationId],
+  const members = useConsoleRead("members", [], () =>
+    client.listOrganizationAdministrationMembers(organizationId),
   );
   return useMemo(
     () =>
@@ -113,17 +113,19 @@ function scopeLabel({ apiKey, workspace }: ConsoleKey): string {
     : `${formatCount(scope.workspaceIds.length)} workspaces`;
 }
 
+/** The Console reads that list keys (Workspaces names the key that created each). */
+const API_KEY_READS = ["console-keys", "organization-api-keys", "api-key-usage"];
+
 export function ConsoleApiKeysRoute() {
   const { client, organizationId, search } = useConsole();
+  const invalidate = useInvalidateConsoleReads();
   const navigate = useNavigate();
   const [revoking, setRevoking] = useState<ConsoleKey | null>(null);
-  const keys = useConsoleQuery(
-    (signal) => loadConsoleKeys(client, organizationId, signal),
-    [client, organizationId],
+  const keys = useConsoleRead("console-keys", [], (signal) =>
+    loadConsoleKeys(client, organizationId, signal),
   );
-  const usage = useConsoleQuery(
-    (signal) => client.getConsoleApiKeyUsage(organizationId, { range: "30d", signal }),
-    [client, organizationId],
+  const usage = useConsoleRead("api-key-usage", ["30d"], (signal) =>
+    client.getConsoleApiKeyUsage(organizationId, { range: "30d", signal }),
   );
   const names = useMemberNames();
   const usageByKey = useMemo(
@@ -151,24 +153,26 @@ export function ConsoleApiKeysRoute() {
           ) : undefined
         }
       />
-      {keys.error ? (
-        <ConsoleLoadError error={keys.error} onRetry={keys.reload} />
-      ) : keys.loading && rows.length === 0 ? (
-        <ListRowSkeleton count={3} />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          variant="page"
-          icon={<KeyRoundIcon />}
-          title="No API keys yet"
-          description="Your server uses a key to create managed workspaces and sessions."
-          action={
-            <Button onClick={create}>
-              <PlusIcon aria-hidden="true" />
-              Create key
-            </Button>
-          }
-        />
-      ) : (
+      <ConsoleQueryState
+        query={keys}
+        skeleton={<ListRowSkeleton count={3} />}
+        empty={
+          rows.length === 0 ? (
+            <EmptyState
+              variant="page"
+              icon={<KeyRoundIcon />}
+              title="No API keys yet"
+              description="Your server uses a key to create managed workspaces and sessions."
+              action={
+                <Button onClick={create}>
+                  <PlusIcon aria-hidden="true" />
+                  Create key
+                </Button>
+              }
+            />
+          ) : null
+        }
+      >
         <RowList
           variant="table"
           label="API keys"
@@ -236,7 +240,7 @@ export function ConsoleApiKeysRoute() {
             );
           })}
         </RowList>
-      )}
+      </ConsoleQueryState>
       <DestructiveConfirm
         open={revoking !== null}
         onOpenChange={(open) => {
@@ -268,7 +272,7 @@ export function ConsoleApiKeysRoute() {
           toast.success(`Revoked ${apiKey.name}`, {
             description: "Requests using it are refused from now on.",
           });
-          keys.reload();
+          invalidate(...API_KEY_READS);
         }}
       />
     </ConsolePage>
@@ -292,6 +296,7 @@ export function expiryDate(expiry: Expiry, now: number = Date.now()): string | u
 /** Create key: name, access and expiry, then the token once on the same page. */
 export function ConsoleNewApiKeyRoute() {
   const { client, organizationId, search } = useConsole();
+  const invalidate = useInvalidateConsoleReads();
   const navigate = useNavigate();
   const [name, setName] = useState("Production server");
   const [nameError, setNameError] = useState<string | null>(null);
@@ -349,6 +354,7 @@ export function ConsoleNewApiKeyRoute() {
             ...(expiresAt ? { expiresAt } : {}),
           });
           setToken(created.token);
+          invalidate(...API_KEY_READS);
           return false;
         } catch (error) {
           throw new Error(`The key wasn't created. ${userErrorText(error)}`, { cause: error });

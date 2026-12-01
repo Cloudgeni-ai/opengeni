@@ -28,7 +28,9 @@ const workspaceRouteContracts = {
   workspaceRigsRoute: { kind: "page", source: "routes/rigs.tsx" },
   workspaceRigDetailRoute: { kind: "page", source: "routes/rig-detail.tsx" },
   workspaceMachinesRoute: { kind: "page", source: "routes/machines.tsx" },
-  workspaceComputerUseRoute: { kind: "page", source: "routes/computer-use.tsx" },
+  // Computer use moved to This computer; the old URL redirects.
+  workspaceComputerUseRoute: { kind: "redirect" },
+  workspaceThisComputerRoute: { kind: "page", source: "routes/this-computer.tsx" },
   workspaceReadOnlyChatsRoute: { kind: "page", source: "routes/read-only-chats.tsx" },
   workspaceLegacyReadOnlyChatsRoute: { kind: "redirect" },
   workspaceInboxRoute: { kind: "page", source: "routes/inbox.tsx" },

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { cp, mkdir, readFile, realpath, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -7,24 +7,55 @@ import { isPublishedPackageName } from "./publishable-workspaces";
 type PackageManifest = {
   name: string;
   files?: string[];
+  libc?: string[];
   dependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 };
 
+export type RuntimeLibc = "glibc" | "musl";
+
+/** The C library of the machine assembling the closure. Server images assemble
+ * their closure in a stage of the same Debian family and CPU they ship, so the
+ * builder's libc is the image's libc. Each libc is detected positively: a
+ * wrong guess would silently drop every native build the image needs. */
+export function detectRuntimeLibc(): RuntimeLibc {
+  const report = process.report?.getReport?.() as
+    | { header?: { glibcVersionRuntime?: string } }
+    | undefined;
+  if (report?.header?.glibcVersionRuntime) return "glibc";
+  let lib: string[] = [];
+  try {
+    lib = readdirSync("/lib");
+  } catch {}
+  if (lib.some((name) => name.startsWith("ld-musl-"))) return "musl";
+  throw new Error("Cannot detect the C library of this runtime; pass options.libc");
+}
+
+/** Declarations only: no JavaScript in these packages ever loads at run time. */
+function isTypeOnlyPackage(name: string): boolean {
+  return name.startsWith("@types/") || name === "bun-types";
+}
+
 /** Copy the frozen install's runtime graph, not a freshly resolved install.
  * Retain real package locations and rebuild relative aliases so native loaders,
  * package-local assets and distinct versions resolve exactly as in the builder.
- * Development dependencies never extend the graph. */
+ * Development dependencies never extend the graph. Bun installs every libc
+ * build of a native optional package for the matching OS and CPU; only the
+ * build for the image's libc can load, so optional packages declaring another
+ * libc stay out, as do declaration-only type packages. libc only exists on
+ * Linux; elsewhere (a macOS or Windows checkout) no package is filtered. */
 export async function copyRuntimeDependencies(
   root: string,
   destination: string,
   importer: string,
   packages: readonly string[],
+  options: { libc?: RuntimeLibc } = {},
 ): Promise<string[]> {
   root = resolve(root);
   destination = resolve(destination);
+  const libc = options.libc ?? (process.platform === "linux" ? detectRuntimeLibc() : undefined);
   const copied = new Set<string>();
   const aliases = new Set<string>();
   const outputPath = (source: string) => {
@@ -52,6 +83,7 @@ export async function copyRuntimeDependencies(
   }
 
   async function visit(name: string, from: string, optional = false): Promise<void> {
+    if (isTypeOnlyPackage(name)) return;
     const alias = locate(name, from);
     if (!alias) {
       if (optional) return;
@@ -60,10 +92,13 @@ export async function copyRuntimeDependencies(
     const physical = await realpath(alias);
     const target = outputPath(physical);
     if (!copied.has(physical)) {
-      copied.add(physical);
       const manifest = JSON.parse(
         await readFile(join(physical, "package.json"), "utf8"),
       ) as PackageManifest;
+      if (optional && libc && Array.isArray(manifest.libc) && !manifest.libc.includes(libc)) {
+        return;
+      }
+      copied.add(physical);
       // The bridge archive contains every supported platform plus its Rust
       // build tree. Use its own loader's target selection, not a second ABI
       // mapping, and retain all other package assets without guessing at them.

@@ -190,7 +190,7 @@ describe("App data change facts as events", () => {
     expect(event).toMatchObject({
       type: "app.record.added",
       subject: "ada@example.com",
-      summary: "Record added in Leads / contacts",
+      summary: "App record added in Leads / contacts",
       actor: { kind: "person", name: "Ada" },
       chainDepth: 0,
       data: {

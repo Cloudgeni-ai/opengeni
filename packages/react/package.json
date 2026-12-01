@@ -309,7 +309,6 @@
     "check:css": "bun scripts/build-compiled-css.ts --check",
     "demo": "vite dev demo --port 3100",
     "demo:build": "vite build demo",
-    "demo:build:deployed": "OPENGENI_REACT_DEMO_BASE=/react-demo/ OPENGENI_REACT_DEMO_OUT_DIR=../../../apps/web/dist/react-demo vite build demo",
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {

@@ -5,128 +5,118 @@ import { useState } from "react";
 import { ListRow, ListRowSkeleton, RowList } from "@opengeni/react/ui/list-row";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { Section } from "@opengeni/react/ui/section";
-import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { StatGroup, StatTile } from "@opengeni/react/ui/stat-tile";
 
 import {
-  CONSOLE_RANGES,
-  ConsoleLoadError,
   ConsolePage,
+  ConsoleQueryState,
   formatCount,
   formatMicros,
   formatTokens,
+  RangeControl,
   rangeLabel,
   useConsole,
-  useConsoleQuery,
+  useConsoleRead,
 } from "./console-shared";
-
-export function RangeControl({
-  value,
-  onChange,
-}: {
-  value: ConsoleRange;
-  onChange: (range: ConsoleRange) => void;
-}) {
-  return (
-    <SegmentedControl
-      aria-label="Range"
-      size="sm"
-      options={CONSOLE_RANGES.map((range) => ({ value: range.value, label: range.label }))}
-      value={value}
-      onValueChange={onChange}
-    />
-  );
-}
 
 export function useConsoleSummary(range: ConsoleRange) {
   const { client, organizationId } = useConsole();
-  return useConsoleQuery<ConsoleSummary>(
-    (signal) => client.getConsoleSummary(organizationId, { range, signal }),
-    [client, organizationId, range],
+  return useConsoleRead<ConsoleSummary>("summary", [range], (signal) =>
+    client.getConsoleSummary(organizationId, { range, signal }),
   );
 }
 
 export function ConsoleOverviewRoute() {
   const [range, setRange] = useState<ConsoleRange>("30d");
   const summary = useConsoleSummary(range);
-  const data = summary.data;
   return (
     <ConsolePage>
       <PageHeader
         title="Overview"
         icon={<LayoutDashboardIcon />}
-        description={rangeLabel(range)}
+        description="Spend and activity across this organization"
         actions={<RangeControl value={range} onChange={setRange} />}
       />
-      {summary.error ? (
-        <ConsoleLoadError error={summary.error} onRetry={summary.reload} />
-      ) : (
-        <>
-          <StatGroup label={rangeLabel(range)}>
-            <StatTile
-              label="Spend"
-              loading={!data}
-              value={data ? formatMicros(data.spend.totalMicros) : undefined}
-              caption={data ? `${formatMicros(data.spend.managedMicros)} in managed` : undefined}
-              sparkline={
-                data && data.spend.byDay.length > 1 ? sparkline(data.spend.byDay) : undefined
-              }
-            />
-            <StatTile
-              label="Managed sessions"
-              loading={!data}
-              value={data ? formatCount(data.managedSessions) : undefined}
-              caption={data?.countsTruncated ? "At least this many" : undefined}
-            />
-            <StatTile
-              label="End users"
-              loading={!data}
-              value={data ? formatCount(data.endUsers) : undefined}
-            />
-            <StatTile
-              label="Workspaces"
-              loading={!data}
-              value={data ? formatCount(data.workspaces.managed) : undefined}
-              unit={data ? "managed" : undefined}
-              caption={data ? `${formatCount(data.workspaces.team)} team` : undefined}
-            />
-          </StatGroup>
-          <Section title="Spend by day">
-            {data ? <SpendBars points={data.spend.byDay} /> : <ListRowSkeleton count={1} />}
-          </Section>
-          <Section title="Top models">
-            {!data ? (
-              <ListRowSkeleton count={3} />
-            ) : data.spend.byModel.length === 0 ? (
-              <p className="text-sm text-fg-muted">No model use in this range.</p>
-            ) : (
-              <RowList
-                variant="table"
-                label="Top models"
-                nameLabel="Model"
-                columns={[
-                  { id: "calls", label: "Calls", width: 88, align: "end" },
-                  { id: "tokens", label: "Tokens", width: 96, align: "end" },
-                  { id: "spend", label: "Spend", width: 96, align: "end", leadsWhenFolded: true },
-                ]}
-              >
-                {data.spend.byModel.map((model) => (
-                  <ListRow
-                    key={model.model}
-                    title={model.model}
-                    cells={{
-                      calls: formatCount(model.calls),
-                      tokens: formatTokens(model.inputTokens + model.outputTokens),
-                      spend: formatMicros(model.spendMicros),
-                    }}
-                  />
-                ))}
-              </RowList>
-            )}
-          </Section>
-        </>
-      )}
+      <ConsoleQueryState
+        query={summary}
+        className="flex flex-col gap-6"
+        skeleton={
+          <div className="flex flex-col gap-6">
+            <OverviewBody data={null} range={range} />
+          </div>
+        }
+      >
+        <OverviewBody data={summary.data} range={range} />
+      </ConsoleQueryState>
     </ConsolePage>
+  );
+}
+
+/** The summary's tiles, chart and models; loading tiles without `data`. */
+function OverviewBody({ data, range }: { data: ConsoleSummary | null; range: ConsoleRange }) {
+  return (
+    <>
+      <StatGroup label={rangeLabel(data?.range ?? range)}>
+        <StatTile
+          label="Spend"
+          loading={!data}
+          value={data ? formatMicros(data.spend.totalMicros) : undefined}
+          caption={data ? `${formatMicros(data.spend.managedMicros)} in managed` : undefined}
+          sparkline={data && data.spend.byDay.length > 1 ? sparkline(data.spend.byDay) : undefined}
+        />
+        <StatTile
+          label="Managed sessions"
+          loading={!data}
+          value={data ? formatCount(data.managedSessions) : undefined}
+          caption={data?.countsTruncated ? "At least this many" : undefined}
+        />
+        <StatTile
+          label="End users"
+          loading={!data}
+          value={data ? formatCount(data.endUsers) : undefined}
+        />
+        <StatTile
+          label="Workspaces"
+          loading={!data}
+          value={data ? formatCount(data.workspaces.managed) : undefined}
+          unit={data ? "managed" : undefined}
+          caption={data ? `${formatCount(data.workspaces.team)} team` : undefined}
+        />
+      </StatGroup>
+      <Section title="Spend by day">
+        {data ? <SpendBars points={data.spend.byDay} /> : <ListRowSkeleton count={1} />}
+      </Section>
+      <Section title="Top models">
+        {!data ? (
+          <ListRowSkeleton count={3} />
+        ) : data.spend.byModel.length === 0 ? (
+          <p className="text-sm text-fg-muted">No model use in this range.</p>
+        ) : (
+          <RowList
+            variant="table"
+            label="Top models"
+            nameLabel="Model"
+            columns={[
+              { id: "calls", label: "Calls", width: 88, align: "end" },
+              { id: "tokens", label: "Tokens", width: 96, align: "end" },
+              { id: "spend", label: "Spend", width: 96, align: "end", leadsWhenFolded: true },
+            ]}
+          >
+            {data.spend.byModel.map((model) => (
+              <ListRow
+                key={model.model}
+                title={model.model}
+                cells={{
+                  calls: formatCount(model.calls),
+                  tokens: formatTokens(model.inputTokens + model.outputTokens),
+                  spend: formatMicros(model.spendMicros),
+                }}
+              />
+            ))}
+          </RowList>
+        )}
+      </Section>
+    </>
   );
 }
 

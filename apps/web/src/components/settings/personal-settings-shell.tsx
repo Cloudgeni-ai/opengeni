@@ -1,16 +1,25 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { ShieldCheckIcon } from "lucide-react";
+import { MonitorIcon, PaletteIcon, ShieldCheckIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { PrivacyPreferencesSection } from "./privacy-preferences";
 import { SettingsShell, settingsHomeLink } from "./settings-sidebar";
 import { parseReturnTo, returnToOf, returnToSearch } from "@opengeni/react/app/lib/return-to";
+import { useOptionalAppContext } from "@opengeni/react/app/app-context";
 import { usePersonalSecurityContext } from "@/lib/personal-security-context";
+import { thisComputerSettingsAvailable } from "@/lib/this-computer-page";
+
+/** The workspace a return path is in ("/workspaces/w1/settings?…" → "w1"). */
+export function workspaceIdOfPath(path: string | undefined): string | null {
+  const match = /^\/workspaces\/([^/?#]+)/.exec(path ?? "");
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
 
 /**
- * Personal settings: the settings rail's Your account section. Personal
- * security works without any workspace access, so it renders before workspace
- * access loads and lists only the account's own pages. Opened from workspace or
+ * Personal settings: the settings rail's You section. Account works without
+ * any workspace access, so it renders before workspace access loads and lists
+ * only the person's own pages: Account, and, when opened from a workspace,
+ * that workspace's Preferences and This computer. Opened from workspace or
  * organization settings, its back link returns to the page it came from.
  */
 export function PersonalSettingsShell({
@@ -30,6 +39,17 @@ export function PersonalSettingsShell({
   const back = returnTo
     ? { label: returnTo.label, link: returnLink(returnTo.path) }
     : { label: "Back to Opengeni", link: <Link to="/" /> };
+  // Preferences and This computer open through the workspace Account was opened
+  // from, when it is one the person can open (not one they manage without access).
+  const workspaces = useOptionalAppContext()?.workspaces;
+  const returnWorkspaceId = workspaceIdOfPath(returnTo?.path);
+  // Without the app's workspace list (managed sign-in renders Account before
+  // it), the links stay; the workspace's own page checks access.
+  const workspaceId =
+    returnWorkspaceId &&
+    (!workspaces || workspaces.some((workspace) => workspace.id === returnWorkspaceId))
+      ? returnWorkspaceId
+      : null;
   return (
     <SettingsShell
       label="Settings"
@@ -39,25 +59,56 @@ export function PersonalSettingsShell({
       sections={[
         {
           id: "account",
-          label: "Your account",
+          label: "You",
           meta: email,
           groups: [
             {
               items: [
                 {
                   id: "account:security",
-                  label: "Security",
+                  label: "Account",
                   icon: ShieldCheckIcon,
                   link: <Link to="/settings/security" search={returnToSearch(returnTo)} />,
                 },
+                ...(workspaceId
+                  ? [
+                      {
+                        id: "account:preferences",
+                        label: "Preferences",
+                        icon: PaletteIcon,
+                        link: (
+                          <Link
+                            to="/workspaces/$workspaceId/settings"
+                            params={{ workspaceId }}
+                            search={{ section: "preferences" }}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
+                ...(workspaceId && thisComputerSettingsAvailable()
+                  ? [
+                      {
+                        id: "account:this-computer",
+                        label: "This computer",
+                        icon: MonitorIcon,
+                        link: (
+                          <Link
+                            to="/workspaces/$workspaceId/this-computer"
+                            params={{ workspaceId }}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
               ],
             },
           ],
         },
       ]}
       activeId="account:security"
-      currentPage="Security"
-      currentScope={`Your account · ${email}`}
+      currentPage="Account"
+      currentScope={`You · ${email}`}
       // The Security page draws its own heading (it is the focus fallback after a dialog).
       page={null}
     >

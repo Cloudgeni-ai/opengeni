@@ -14,7 +14,9 @@
 # receives the key.
 # It builds both complete Linux target cohorts with one exact source identity:
 # a portable musl agent embedding browserd, the pinned browser driver, and the
-# native computer helper. All four assets receive checksums and signatures in
+# native computer helper. Only the agent is baked: it carries both helpers, so
+# standalone copies beside it would only double the API image (about 238 MB for
+# both targets). The agent receives its checksum and signature in
 # agent/install/baked/ before the Dockerfile's existing `COPY . .`.
 #
 # WHY a pre-build CI step (not the Dockerfile): the minisign signing key
@@ -53,7 +55,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BAKED_DIR="$REPO_ROOT/agent/install/baked"
 AGENT_DIR="$REPO_ROOT/agent"
 TOOLS="$REPO_ROOT/scripts/install-agent-build-tools.sh"
-COMPONENTS="opengeni-agent opengeni-browserd opengeni-computer-native"
+# Baked (served) components. browserd and computer-native are built only to be
+# embedded in the agent.
+COMPONENTS="opengeni-agent"
 
 TARGETS="${OGE_BAKE_TARGETS:-x86_64-unknown-linux-musl aarch64-unknown-linux-musl}"
 MODE="${1:-build}"

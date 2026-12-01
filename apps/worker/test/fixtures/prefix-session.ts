@@ -56,6 +56,10 @@ import { requestBodyText } from "../../../../packages/runtime/src/replayable-jso
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
 import { acceptsPromptCacheKeyForTurn } from "../../src/activities/agent-turn/codex";
 import {
+  historyImagesToOmitForTurn,
+  omitOlderHistoryImages,
+} from "../../src/activities/retained-screenshots";
+import {
   prepareTurnToolPolicy,
   prepareTurnToolRuntime,
   type PrepareTurnToolRuntimeDeps,
@@ -477,13 +481,25 @@ export function prefixChat(wire: Wire) {
   let builtAgentInstructions: string | undefined;
   /** The history and channels as the latest turn found them, for an attempt restart. */
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };
+  /** The stored row of each history item: its turn and when it was written. */
+  const rows = new WeakMap<object, { turnId: string; createdAt: Date }>();
+  let clock = Date.parse("2026-12-01T10:00:00.000Z");
+  const turnIdOf = (turnNumber: number) =>
+    `44444444-4444-4444-8444-${String(turnNumber).padStart(12, "0")}`;
+  const store = (turnId: string, ...items: AgentInputItem[]) => {
+    for (const item of items) {
+      rows.set(item, { turnId, createdAt: new Date(clock) });
+      clock += 1_000;
+      history.push(item);
+    }
+  };
 
   async function turn(state: SessionState, trigger: TurnTrigger) {
     turnStart = { history: [...history], channels: new Map(channels) };
     builtAgentInstructions ??= state.agentInstructions;
     const turnNumber = ++turns;
     const suffix = String(turnNumber).padStart(12, "0");
-    const turnId = `44444444-4444-4444-8444-${suffix}`;
+    const turnId = turnIdOf(turnNumber);
     const attemptId = `55555555-5555-4555-8555-${suffix}`;
     const mcp = startTestMcpServer({
       toolsForAuthorization: () => [...FIRST_PARTY_MCP_TOOL_NAMES],
@@ -784,9 +800,9 @@ export function prefixChat(wire: Wire) {
       for (const [channel, value] of channelWrites) {
         if (channels.get(channel) === value) continue;
         channels.set(channel, value);
-        history.push(channelItem(channel, value));
+        store(turnId, channelItem(channel, value));
       }
-      history.push(triggerItem(trigger, state));
+      store(turnId, triggerItem(trigger, state));
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -794,10 +810,18 @@ export function prefixChat(wire: Wire) {
           : resolvedModel.provider.api === "chat"
             ? "chat"
             : "responses";
+      // Older tool-result images are omitted as the worker does, from the rows.
+      const omit = historyImagesToOmitForTurn(
+        history.map((item) => ({
+          turnId: rows.get(item)?.turnId ?? null,
+          createdAt: rows.get(item)?.createdAt ?? null,
+          item: item as Record<string, unknown>,
+        })),
+      );
       const prepared = await prepareRunInput(built.agent, {
         kind: "message",
         historyItems: projectHistoryForProvider(
-          history as Array<Record<string, unknown>>,
+          omitOlderHistoryImages(history as Array<Record<string, unknown>>, { omit }),
           api,
         ) as AgentInputItem[],
         modelInputAlreadyProjected: true,
@@ -830,7 +854,8 @@ export function prefixChat(wire: Wire) {
       if (requests.length === first)
         throw new Error(`${wire.name}: turn ${turnNumber} sent no request`);
       for (const item of result.history.slice(prepared.persistedHistoryCount))
-        history.push(
+        store(
+          turnId,
           JSON.parse(
             JSON.stringify(canonicalizePersistedHistoryItem(item as never)),
           ) as AgentInputItem,
@@ -857,7 +882,8 @@ export function prefixChat(wire: Wire) {
      * them, for example a result too large to show whole, as its view.
      */
     addToolResult(callId: string, name: string, output: string) {
-      history.push(
+      store(
+        turnIdOf(turns),
         {
           type: "function_call",
           callId,
@@ -873,6 +899,30 @@ export function prefixChat(wire: Wire) {
           output: { type: "text", text: output },
         } as AgentInputItem,
       );
+    },
+    /** The latest turn took a screenshot: a tool result that is one inline image. */
+    addToolImage(callId: string) {
+      store(
+        turnIdOf(turns),
+        {
+          type: "function_call",
+          callId,
+          name: "read_screen",
+          arguments: "{}",
+          status: "completed",
+        } as AgentInputItem,
+        {
+          type: "function_call_result",
+          callId,
+          name: "read_screen",
+          status: "completed",
+          output: `data:image/png;base64,${Buffer.from(callId).toString("base64")}`,
+        } as AgentInputItem,
+      );
+    },
+    /** Time passes before the next turn. */
+    wait(ms: number) {
+      clock += ms;
     },
     /**
      * The latest turn's attempt restarts: its items are dropped and the next

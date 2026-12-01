@@ -1,11 +1,4 @@
-import {
-  CircleAlertIcon,
-  FolderIcon,
-  Loader2Icon,
-  RefreshCwIcon,
-  SearchIcon,
-  UnplugIcon,
-} from "lucide-react";
+import { CircleAlertIcon, FolderIcon, Loader2Icon, RefreshCwIcon, UnplugIcon } from "lucide-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 
 import {
@@ -34,7 +27,7 @@ import { Disclosure } from "@opengeni/react/ui/disclosure";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
-import { Input } from "@opengeni/react/ui/input";
+import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { Notice } from "@opengeni/react/ui/notice";
 import { Select } from "@opengeni/react/ui/select";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
@@ -665,21 +658,14 @@ function AccessSection({ access }: { access: IntegrationAccess }) {
           summary={accessSummary(access.items)}
           contentClassName="pl-0"
         >
-          <div className="relative mb-3">
-            <SearchIcon
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-fg-subtle"
-            />
-            <Input
-              type="search"
-              suppressAutofill
+          <Toolbar className="mb-3">
+            <ToolbarSearch
               aria-label={collapsed.searchLabel}
               placeholder={collapsed.searchLabel}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              className="h-9 rounded-[10px] bg-surface pl-9"
+              onValueChange={setQuery}
             />
-          </div>
+          </Toolbar>
           {shown.length === 0 ? (
             <p className="m-0 text-sm leading-5 text-fg-muted">
               {collapsed.noMatchesMessage ?? "Nothing matches."}

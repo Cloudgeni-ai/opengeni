@@ -1,7 +1,7 @@
 // In the desktop app, once: a quiet line above Meetings offering to connect a
 // calendar, so a minute before each meeting a card can offer to join it and
 // start recording. Connecting, or closing the line, ends the offer for good on
-// this computer; the switch under Computer use > Voice stays for later.
+// this computer; the switch under This computer > Microphone and calls stays for later.
 import { CalendarIcon } from "lucide-react";
 import { useState } from "react";
 

@@ -519,13 +519,13 @@ export function availableGroups(
   return groups.filter((group) => group.things.length > 0);
 }
 
-/** "Couldn't load machines and vaults." */
+/** "Couldn't load machines and secrets." */
 export function failedSentence(failed: readonly AvailableKind[]): string {
   const words: Record<AvailableKind, string> = {
     connector: "connectors",
     machine: "machines",
-    rig: "rigs",
-    vault: "vaults",
+    rig: "sandbox environments",
+    vault: "secrets",
     skills: "Skills",
     knowledge: "Knowledge",
   };

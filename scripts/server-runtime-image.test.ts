@@ -8,7 +8,7 @@ const root = resolve(import.meta.dir, "..");
 test("API and worker final images ship assembled runtime closures, never the source install", async () => {
   const source = await readFile(join(root, "docker/opengeni.Dockerfile"), "utf8");
   for (const role of ["api", "worker"]) {
-    const marker = `FROM oven/bun:\${BUN_VERSION}-slim AS ${role}\n`;
+    const marker = `FROM server-runtime-base AS ${role}\n`;
     const runtime = source.split(marker)[1]?.split(/^FROM /m)[0];
     expect(runtime).toBeDefined();
     expect(runtime).toContain(`/app/.release/server-runtime/${role}/ /app/`);

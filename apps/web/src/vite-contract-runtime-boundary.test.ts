@@ -16,7 +16,6 @@ describe("web contract runtime chunk boundary", () => {
         path.posix.join("/repo/apps/web/src", relative).replaceAll("/", separator);
       for (const relative of [
         "lib/api-key-presets.ts",
-        "lib/api-key-status.ts",
         "lib/organization-access.ts",
         "components/organization-access/organization-access-fields.tsx",
         "components/organization-api-keys-section.tsx",
@@ -37,6 +36,30 @@ describe("web contract runtime chunk boundary", () => {
       /name: "workspace-members",[\s\S]*?priority: (\d+),/u,
     )?.[1];
     expect(Number(group?.[1])).toBeGreaterThan(Number(membersPriority));
+
+    // The Console's API keys page reads only the status label, so it has its
+    // own group. It stays a dependency-free leaf, so it cannot join a cycle.
+    const statusGroup = config.match(/name: "api-key-status",[\s\S]*?priority: (\d+),/u);
+    const statusPattern = statusGroup?.[0].match(/test: \/(.+)\/,/u)?.[1];
+    expect(statusPattern).toBeDefined();
+    expect(statusGroup?.[0]).toContain("includeDependenciesRecursively: false");
+    expect(Number(statusGroup?.[1])).toBeGreaterThan(Number(membersPriority));
+    const statusTest = new RegExp(statusPattern!);
+    for (const separator of ["/", "\\"]) {
+      const moduleId = (relative: string) =>
+        path.posix.join("/repo/apps/web/src", relative).replaceAll("/", separator);
+      expect(statusTest.test(moduleId("lib/api-key-status.ts"))).toBe(true);
+      expect(settingsTest.test(moduleId("lib/api-key-status.ts"))).toBe(false);
+    }
+    const status = parseSync(
+      "api-key-status.ts",
+      await readFile(new URL("./lib/api-key-status.ts", import.meta.url), "utf8"),
+    );
+    expect(
+      status.program.body.some(
+        (node) => node.type === "ImportDeclaration" && node.importKind !== "type",
+      ),
+    ).toBe(false);
   });
 
   test("initializes Permission before eager organization-access consumers", async () => {

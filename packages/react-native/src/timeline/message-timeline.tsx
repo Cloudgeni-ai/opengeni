@@ -205,6 +205,10 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
   onCopy?: ((text: string) => void) | undefined;
   /** Rendered after the last group (pending questions, approvals, errors). */
   trailing?: ReactNode;
+  /**
+   * Drawn when the conversation has nothing in it. `NativeSessionScreen` draws
+   * a built-in "Start a conversation" when this is left out; pass `null` for none.
+   */
   emptyState?: ReactNode;
   header?: ReactNode;
   /**

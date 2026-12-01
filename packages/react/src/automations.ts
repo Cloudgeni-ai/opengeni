@@ -80,6 +80,7 @@ export {
   automationUpdateRequest,
   automationWhenSentence,
   automationWhenWords,
+  automationEventsPatch,
   defaultAutomationCadence,
   deriveAutomationName,
   hasAutomationDraftIssues,

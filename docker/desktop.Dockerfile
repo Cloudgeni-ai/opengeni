@@ -490,9 +490,12 @@ ARG OPENGENI_BROWSER_BIN_ARM64=/usr/lib/chromium/chromium
 COPY docker/desktop/opengeni-browser.sh            /usr/local/bin/opengeni-browser
 COPY docker/desktop/opengeni-browser.helper.desktop /usr/share/xfce4/helpers/opengeni-browser.desktop
 COPY docker/desktop/opengeni-browser.app.desktop    /usr/share/applications/opengeni-browser.desktop
-COPY --from=chrome-assets /google-chrome-stable.deb /tmp/google-chrome-stable.deb
 
-RUN set -eux; \
+# Bind-mount the pinned Chrome package for its install instead of copying it:
+# a COPY keeps the 146 MB .deb in its own image layer even after the RUN
+# below deletes it.
+RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target=/tmp/google-chrome-stable.deb \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     if [ "${arch}" = "amd64" ]; then \
@@ -513,7 +516,6 @@ RUN set -eux; \
         done; \
         BROWSER_BIN="${OPENGENI_BROWSER_BIN_ARM64}"; \
     fi; \
-    rm -f /tmp/google-chrome-stable.deb; \
     rm -rf /var/lib/apt/lists/*; \
     # Persist the resolved per-architecture engine. Docker ENV cannot retain a shell
     # variable chosen inside this RUN layer, so both launchers read this immutable file.

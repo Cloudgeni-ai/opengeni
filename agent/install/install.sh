@@ -1026,10 +1026,11 @@ main() {
   if interaction_runtime="$(stage_interaction_companions "$asset")"; then
     log "verified the complete version-coherent browser/computer runtime"
   else
-    # Compatibility with releases predating the interaction runtime. A future
-    # release that publishes one helper publishes both or fails above.
+    # No separate helpers: a deployment's baked agent embeds them (and writes
+    # them out on first use), and releases before the interaction runtime have
+    # none. A source that publishes one helper publishes both or fails above.
     interaction_runtime=""
-    log "this release predates the packaged browser/computer runtime"
+    log "no separate browser/computer runtime to install for this agent"
   fi
 
   install_dir="$(resolve_install_dir)"

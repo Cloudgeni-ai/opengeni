@@ -24,6 +24,7 @@ import { Notice } from "@opengeni/react/ui/notice";
 import { MoreMenu } from "@opengeni/react/ui/page-actions";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
+import { DelayedSkeleton } from "@opengeni/react/ui/content-swap";
 
 import type { ConsoleAgentSearch, ConsoleAgentTab } from "@/lib/console-route";
 import {
@@ -40,6 +41,8 @@ import {
   useConsole,
   useConsoleCan,
   useConsoleQuery,
+  useConsoleRead,
+  useInvalidateConsoleReads,
   useOrgAgentsApi,
   useOrgAgentsEnabled,
 } from "./console-shared";
@@ -82,11 +85,13 @@ function AgentUnavailable({ loading }: { loading: boolean }) {
   return (
     <DetailPage back={back} className="px-0 pt-0 max-sm:px-0">
       {loading ? (
-        <div className="flex flex-col gap-3" aria-busy="true">
-          <Skeleton className="h-7 w-72" />
-          <Skeleton className="h-4 w-56" />
-          <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
-        </div>
+        <DelayedSkeleton>
+          <div className="flex flex-col gap-3" aria-busy="true">
+            <Skeleton className="h-7 w-72" />
+            <Skeleton className="h-4 w-56" />
+            <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
+          </div>
+        </DelayedSkeleton>
       ) : (
         <Notice>Console agents aren't on for this organization.</Notice>
       )}
@@ -107,8 +112,17 @@ function AgentDetail() {
   const tabs = canEdit ? TABS : TABS.filter((entry) => entry.id !== "test");
   const shownTab = tabs.some((entry) => entry.id === tab) ? tab : "settings";
   const loaded = useConsoleQuery((signal) => api.getAgent(agentId, signal), [api, agentId]);
-  const toolServers = useConsoleQuery((signal) => api.listToolServers(signal), [api]);
+  const toolServers = useConsoleRead("tool-servers", [], (signal) => api.listToolServers(signal));
   const [agent, setAgent] = useState<OrgAgent | null>(null);
+  const invalidate = useInvalidateConsoleReads();
+  // A change here shows on the Agents list too.
+  const changed = useCallback(
+    (next: OrgAgent) => {
+      setAgent(next);
+      invalidate("agents");
+    },
+    [invalidate],
+  );
   useEffect(() => {
     if (loaded.data) setAgent(loaded.data);
   }, [loaded.data]);
@@ -143,11 +157,13 @@ function AgentDetail() {
   if (!agent) {
     return (
       <DetailPage back={back} className="px-0 pt-0 max-sm:px-0">
-        <div className="flex flex-col gap-3" aria-busy="true">
-          <Skeleton className="h-7 w-72" />
-          <Skeleton className="h-4 w-56" />
-          <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
-        </div>
+        <DelayedSkeleton>
+          <div className="flex flex-col gap-3" aria-busy="true">
+            <Skeleton className="h-7 w-72" />
+            <Skeleton className="h-4 w-56" />
+            <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
+          </div>
+        </DelayedSkeleton>
       </DetailPage>
     );
   }
@@ -255,7 +271,7 @@ function AgentDetail() {
           agent={agent}
           api={api}
           toolServers={toolServers.data?.toolServers ?? null}
-          onSaved={setAgent}
+          onSaved={changed}
           onDirtyChange={setDirty}
         />
       ) : shownTab === "test" ? (
@@ -292,7 +308,7 @@ function AgentDetail() {
           if (!open) setPublishing(null);
         }}
         onPublished={(next, started) => {
-          setAgent(next);
+          changed(next);
           setStartedOperation(started);
           setPublishing(null);
         }}
@@ -320,7 +336,7 @@ function AgentDetail() {
               managedBy: management,
               expectedVersion: agent.rowVersion,
             });
-            setAgent(next);
+            changed(next);
             toast.success(
               management === "console" ? "Managed in Console" : `${MANAGED_BY_CODE} now`,
             );
@@ -346,6 +362,7 @@ function AgentDetail() {
             });
           }
           toast.success(`Archived ${agent.name}`);
+          invalidate("agents");
           void navigate({ to: "/console/agents", search });
         }}
       />

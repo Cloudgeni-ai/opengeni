@@ -1725,6 +1725,7 @@ export type {
   SessionListChangeSource,
   SessionListDatabaseChange,
   SessionListNotification,
+  WorkspaceFactsNotification,
 } from "./session-list-notifications";
 export { notifyActorDraftChanged } from "./session-list-notifications";
 export {

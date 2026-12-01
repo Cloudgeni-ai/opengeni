@@ -157,17 +157,22 @@ function bakedContentType(asset: string): string {
 // signal to fall through to the GitHub-Releases redirect). The asset name is
 // already validated against ASSET_NAME by the caller (no traversal possible), and
 // BAKED_DIR is a fixed sibling, so the resolved path cannot escape the dir.
+//
+// Only the agent is baked. It embeds browserd and computer-native, so a target
+// whose agent is baked has no standalone helpers: asking for one is a 404, never
+// a redirect to a release whose helpers would not match the baked agent.
+// install.sh treats that 404 as "no separate runtime" and installs the agent
+// alone, which materializes its embedded helpers on first use.
 async function readBaked(asset: string): Promise<ArrayBuffer | null> {
   const url = new URL(asset, BAKED_DIR);
   const runtime =
-    /^(?:opengeni-computer-native|opengeni-browserd|opengeni-agent)-(.+?)(?:\.(?:sha256|minisig))?$/.exec(
+    /^(opengeni-computer-native|opengeni-browserd|opengeni-agent)-(.+?)(?:\.(?:sha256|minisig))?$/.exec(
       asset,
     );
   if (runtime) {
-    const target = runtime[1]!;
-    const cohort = ["opengeni-agent", "opengeni-browserd", "opengeni-computer-native"].flatMap(
-      (component) => ["", ".sha256", ".minisig"].map((suffix) => `${component}-${target}${suffix}`),
-    );
+    const component = runtime[1]!;
+    const target = runtime[2]!;
+    const cohort = ["", ".sha256", ".minisig"].map((suffix) => `opengeni-agent-${target}${suffix}`);
     const members = await Promise.all(
       cohort.map(async (name) => {
         try {
@@ -180,10 +185,15 @@ async function readBaked(asset: string): Promise<ArrayBuffer | null> {
       }),
     );
     // A target is either wholly absent or wholly baked. A partial image cannot
-    // combine its agent with helpers or verification sidecars from an archive.
+    // combine its agent with verification sidecars from an archive.
     if (members.every((member) => member === "absent")) return null;
     if (members.some((member) => member !== "complete")) {
       throw new HTTPException(503, { message: "baked interaction runtime is incomplete" });
+    }
+    if (component !== "opengeni-agent") {
+      throw new HTTPException(404, {
+        message: "this deployment's agent embeds its browser and computer runtime",
+      });
     }
   } else {
     try {

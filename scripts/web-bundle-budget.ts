@@ -47,14 +47,17 @@ export type PageGraph = Readonly<{
  * Linux/x64, Bun 1.4.5, NODE_ENV=production, 1 Dec 2026 (GK round 19). The
  * Console figures were 4.66 MB / 1.35 MB / 106 files before the
  * barrel-shared-helpers leaf; the first load was 2.39 MB / 637 KB / 53 before
- * YAML left it.
+ * YAML left it. Re-measured after #8366 (no-blink Console loading): the Console
+ * shell's shared module now imports shared-query, content-swap and
+ * segmented-control and the shell imports rail-surface, +24 KB raw / +8.8 KB
+ * gzip / +3 files on both Console pages.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_270_275, gzip: 599_987, files: 52 } },
+  { name: "first load", routes: [], measured: { raw: 2_278_502, gzip: 602_957, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_089_228, gzip: 1_493_154, files: 144 },
+    measured: { raw: 5_085_010, gzip: 1_490_771, files: 144 },
   },
   {
     name: "new chat in a workspace",
@@ -63,31 +66,31 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_363_641, gzip: 1_583_442, files: 163 },
+    measured: { raw: 5_363_233, gzip: 1_582_377, files: 163 },
   },
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_292_417, gzip: 608_901, files: 59 },
+    measured: { raw: 2_300_662, gzip: 611_865, files: 60 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_777_370, gzip: 771_685, files: 81 },
+    measured: { raw: 2_800_944, gzip: 780_473, files: 84 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_776_901, gzip: 771_481, files: 80 },
+    measured: { raw: 2_800_571, gzip: 780_363, files: 83 },
   },
 ];
 
 /** Single files: the largest first-load file, lazy chunk and stylesheet. */
 export const FILE_MEASUREMENTS = {
-  firstLoadFileGzip: 98_115,
+  firstLoadFileGzip: 98_510,
   lazyChunkRaw: 833_296,
   lazyChunkGzip: 302_402,
-  cssGzip: 54_757,
+  cssGzip: 54_854,
 } as const;
 
 /** Manifest keys a page loads: the entry and its routes, with their static imports. */

@@ -198,6 +198,12 @@ describe("template sources", () => {
     expect(
       automationTemplateSourceId({ kind: "github" }, [{ ...github, status: "disabled" }]),
     ).toBe("");
+    // A source blocked only through its automations still takes the template's trigger.
+    expect(
+      automationTemplateSourceId({ kind: "github" }, [
+        { ...github, status: "blocked", triggersBlocked: true },
+      ]),
+    ).toBe(github.id);
   });
 
   test("a template's draft waits for sources, then fills its triggers once", () => {

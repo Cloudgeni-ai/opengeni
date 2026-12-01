@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
+import type {
+  CodexRealtimeMicrophoneErrorCode,
+  SessionRealtimeControllerSnapshot,
+} from "@opengeni/sdk/realtime";
 import { sessionRealtimeTransportKind } from "@opengeni/sdk/realtime";
 import type { SessionRealtimeModel } from "@opengeni/sdk";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { realtimeErrorText } from "@opengeni/react/session-realtime";
+import {
+  realtimeErrorText,
+  realtimeMicrophoneFailureCode,
+  realtimeStartFailureText,
+} from "@opengeni/react/session-realtime";
 
 /** System events from the platform call service (CallKit on iOS). */
 export type NativeCallEvent =
@@ -207,7 +214,18 @@ export type NativeCallRealtime = {
   setInputMuted(muted: boolean): void;
 };
 
-export type NativeCallPhase = "idle" | "connecting" | "active" | "reconnecting" | "ending";
+/**
+ * Where the call is. `failed` is a call that ended because voice failed (the
+ * microphone, the connection): it stays until the person closes it or starts
+ * again, with `error` saying why. `idle` is no call at all.
+ */
+export type NativeCallPhase =
+  | "idle"
+  | "connecting"
+  | "active"
+  | "reconnecting"
+  | "ending"
+  | "failed";
 
 export type NativeRealtimeCall = {
   phase: NativeCallPhase;
@@ -215,6 +233,11 @@ export type NativeRealtimeCall = {
   speaker: boolean;
   route: NativeCallAudioRoute | null;
   error: string | null;
+  /**
+   * The microphone's failure code when a failed call failed on it, for
+   * example `permission_denied`, where the way out is the app's settings.
+   */
+  microphoneFailure?: CodexRealtimeMicrophoneErrorCode | null | undefined;
   /**
    * When voice first went live on this call (epoch milliseconds), null before
    * that and after it ends. The call's elapsed time counts from here, so every
@@ -276,6 +299,8 @@ export function useNativeRealtimeCall(options: {
   const [speaker, setSpeakerState] = useState(false);
   const [route, setRoute] = useState<NativeCallAudioRoute | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [microphoneFailure, setMicrophoneFailure] =
+    useState<CodexRealtimeMicrophoneErrorCode | null>(null);
   const [systemCall, setSystemCall] = useState(false);
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
   const callIdRef = useRef<string | null>(null);
@@ -352,19 +377,32 @@ export function useNativeRealtimeCall(options: {
   }, [call, status, callId]);
 
   // Voice ending or failing ends the call; a reconnect keeps it.
-  const { error: snapshotError, microphone: snapshotMicrophone } = realtime.snapshot;
+  const {
+    error: snapshotError,
+    microphone: snapshotMicrophone,
+    failureCode: snapshotFailureCode,
+  } = realtime.snapshot;
   useEffect(() => {
     if (!callIdRef.current) return;
     if (status === "error" || status === "lost_owner") {
       setError(
-        realtimeErrorText(t, { error: snapshotError, microphone: snapshotMicrophone }, "app") ??
-          t("native.realtime.nativeCall.voiceDisconnected"),
+        realtimeErrorText(
+          t,
+          {
+            error: snapshotError,
+            microphone: snapshotMicrophone,
+            failureCode: snapshotFailureCode,
+            status,
+          },
+          "app",
+        ) ?? t("native.realtime.nativeCall.voiceDisconnected"),
       );
+      setMicrophoneFailure(realtimeMicrophoneFailureCode(snapshotMicrophone));
       void finish("failed");
     } else if (status === "idle" && connectedRef.current === callIdRef.current) {
       void finish("ended");
     }
-  }, [finish, snapshotError, snapshotMicrophone, status, t]);
+  }, [finish, snapshotError, snapshotFailureCode, snapshotMicrophone, status, t]);
 
   const start = useCallback(async () => {
     if (callIdRef.current) return;
@@ -379,6 +417,7 @@ export function useNativeRealtimeCall(options: {
     callIdRef.current = id;
     setCallId(id);
     setError(null);
+    setMicrophoneFailure(null);
     if (call) {
       // Every call starts on the loudspeaker (the system call configures it so).
       setSpeakerState(true);
@@ -405,10 +444,10 @@ export function useNativeRealtimeCall(options: {
       await current.start();
     } catch (cause) {
       setError(
-        cause instanceof Error
-          ? cause.message
-          : t("native.realtime.nativeCall.couldNotStartTheCall"),
+        realtimeStartFailureText(t, cause, "app") ??
+          t("native.realtime.nativeCall.couldNotStartTheCall"),
       );
+      setMicrophoneFailure(realtimeMicrophoneFailureCode(cause));
       await finish("failed");
       throw cause;
     }
@@ -438,8 +477,12 @@ export function useNativeRealtimeCall(options: {
     [call],
   );
 
+  // A call that ended on a failure is a failed call, not a new one about to
+  // connect: it keeps its reason on screen until the person closes it.
   const phase: NativeCallPhase = !callId
-    ? "idle"
+    ? error
+      ? "failed"
+      : "idle"
     : ending || status === "stopping"
       ? "ending"
       : status === "active"
@@ -454,6 +497,7 @@ export function useNativeRealtimeCall(options: {
     speaker,
     route,
     error,
+    microphoneFailure,
     connectedAt,
     notice,
     systemCall,

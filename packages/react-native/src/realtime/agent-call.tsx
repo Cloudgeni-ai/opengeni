@@ -46,6 +46,8 @@ export type NativeAgentCallMessages = {
   onCall: string;
   muted: string;
   connecting: string;
+  /** The pill's status for a call that failed while minimized. */
+  failed: string;
   returnToCall(status: string, title: string): string;
   call: Partial<OpenGeniNativeCallLabels>;
 };
@@ -57,6 +59,7 @@ export const DEFAULT_NATIVE_AGENT_CALL_MESSAGES = (t: OpenGeniText): NativeAgent
   onCall: t("native.realtime.agentCall.onCall"),
   muted: t("native.realtime.agentCall.muted"),
   connecting: t("native.realtime.agentCall.connecting"),
+  failed: t("native.realtime.agentCall.callFailed"),
   returnToCall: (status, title) =>
     t("native.realtime.agentCall.statusTitleReturnToCall", { status, title }),
   call: DEFAULT_OPENGENI_NATIVE_CALL_LABELS(t),
@@ -556,7 +559,8 @@ function ActiveAgentCall(
     startedRef.current = true;
     onCallStartingRef.current?.();
     void start().catch((error: unknown) => {
-      // A microphone failure reads in the host's words; others keep their own text.
+      // Every failure reads in the host's words (microphone, coded or generic);
+      // the server's own text stays on the error for logs.
       onError(messages.couldNotStart, realtimeStartFailureText(t, error, "app"));
       onFinished();
     });
@@ -605,6 +609,7 @@ function ActiveAgentCall(
             title={title}
             labels={messages.call}
             onMinimize={call.error ? onFinished : props.onMinimize}
+            onClose={onFinished}
           />,
         )}
       </CallSurfaceLayer>
@@ -619,8 +624,11 @@ function ActiveAgentCall(
                   ? call.muted
                     ? messages.muted
                     : messages.onCall
-                  : messages.connecting
+                  : call.phase === "failed"
+                    ? messages.failed
+                    : messages.connecting
               }
+              failed={call.phase === "failed"}
               accessibilityLabel={messages.returnToCall}
               onPress={props.onExpand}
             />,
@@ -635,6 +643,7 @@ function CallScreen(props: {
   title: string;
   labels: Partial<OpenGeniNativeCallLabels>;
   onMinimize(): void;
+  onClose(): void;
 }) {
   const insets = useSafeAreaInsets();
   const theme = useNativeTimelineTheme();
@@ -652,6 +661,7 @@ function CallScreen(props: {
         title={props.title}
         labels={props.labels}
         onMinimize={props.onMinimize}
+        onClose={props.onClose}
       />
     </View>
   );
@@ -662,6 +672,7 @@ function OnCallPill(props: {
   call: ReturnType<typeof useNativeRealtimeCall>;
   title: string;
   status: string;
+  failed: boolean;
   topOffset: number;
   accessibilityLabel(status: string, title: string): string;
   onPress(): void;
@@ -686,7 +697,19 @@ function OnCallPill(props: {
           { backgroundColor: theme.colors.fg, opacity: pressed ? 0.85 : 1 },
         ]}
       >
-        <View style={[styles.pillDot, { backgroundColor: "#34C759" }]} />
+        {/* Green while the call runs; the system red once it failed. */}
+        <View
+          style={[
+            styles.pillDot,
+            {
+              backgroundColor: props.failed
+                ? theme.scheme === "dark"
+                  ? "#FF453A"
+                  : "#FF3B30"
+                : "#34C759",
+            },
+          ]}
+        />
         <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.bg }]}>
           {props.status}
           {time} · {props.title}

@@ -17,8 +17,10 @@ export type WorkspaceSettingsSection =
   | "learning"
   /** Available here: what agents in this workspace can use, by owner. */
   | "available"
-  /** My things: your own logins, plans and machines in the organization. Listed under Your account. */
-  | "mine";
+  /** Your logins and plans: your own logins, plans and machines in the organization. Listed under You. */
+  | "mine"
+  /** Preferences: your appearance, interface, sidebar and private-chat learning. Listed under You. */
+  | "preferences";
 
 /**
  * Older `?section=` values. They keep working: Members is now Access, Danger
@@ -36,6 +38,7 @@ export const WORKSPACE_SETTINGS_SECTIONS: readonly WorkspaceSettingsSection[] = 
   "learning",
   "available",
   "mine",
+  "preferences",
 ];
 
 const WORKSPACE_PAGE_TARGETS = [
@@ -43,6 +46,8 @@ const WORKSPACE_PAGE_TARGETS = [
   "/workspaces/$workspaceId/secrets",
   "/workspaces/$workspaceId/rigs",
   "/workspaces/$workspaceId/machines",
+  "/workspaces/$workspaceId/this-computer",
+  /** @deprecated The older name of This computer, kept for hosts that still route it. */
   "/workspaces/$workspaceId/computer-use",
 ] as const;
 export type WorkspacePageTarget = (typeof WORKSPACE_PAGE_TARGETS)[number];

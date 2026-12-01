@@ -64,6 +64,26 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
   --set secret.existingSecret=opengeni-runtime
 ```
 
+The chart defaults are highly available: two or more replicas of each process, disruption budgets, and spreading across nodes. Keep them for production clusters.
+
+For a trial or a small team, use the small profile instead. It runs one replica of each Opengeni process; together they request about 0.5 CPU and 1.75 GiB, against 3.2 CPU and 7.5 GiB for the defaults (Postgres, Temporal, NATS and object storage not included). A restart or node drain briefly interrupts the API and console, and queued turns wait until the turn worker is back. The profile ships inside the chart, so take it from the same chart version you install:
+
+```bash
+helm pull "$OPENGENI_CHART_OCI" --version "$OPENGENI_VERSION" \
+  --untar --untardir "opengeni-$OPENGENI_VERSION"
+
+helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
+  --namespace opengeni \
+  --create-namespace \
+  --version "$OPENGENI_VERSION" \
+  -f "opengeni-$OPENGENI_VERSION/opengeni/values.small.yaml" \
+  --set secret.existingSecret=opengeni-runtime
+```
+
+Pass the profile on every upgrade, first, before your own values files; anything your values set (replicas, disruption budgets, autoscaling) overrides it.
+
+To run everything on one machine, including Postgres, Temporal, NATS, and object storage, start from `values.single-node.example.yaml` in the same chart.
+
 ## Reference infrastructure
 
 Terraform for Azure, AWS, and GCP lives under `deploy/terraform`. List the deployment profiles and plan one:
