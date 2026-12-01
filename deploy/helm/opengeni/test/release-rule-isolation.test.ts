@@ -259,6 +259,25 @@ function inputs(manifests: Manifest[], broken: number, missingDomain = false): I
         }),
         values: "2+0x40",
       },
+      // At max only alerts while a scaling metric is at or above its target.
+      {
+        series: series("kube_horizontalpodautoscaler_spec_target_metric", {
+          namespace: scope.namespace,
+          horizontalpodautoscaler: `${fullname}-worker-turns`,
+          metric_name: "cpu",
+          metric_target_type: "utilization",
+        }),
+        values: "70+0x40",
+      },
+      {
+        series: series("kube_horizontalpodautoscaler_status_target_metric", {
+          namespace: scope.namespace,
+          horizontalpodautoscaler: `${fullname}-worker-turns`,
+          metric_name: "cpu",
+          metric_target_type: "utilization",
+        }),
+        values: "150+0x40",
+      },
     ];
     for (const domain of [
       "leases",
