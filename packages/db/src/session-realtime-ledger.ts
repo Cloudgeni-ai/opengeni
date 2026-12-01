@@ -31,7 +31,6 @@ import {
   lockWorkspaceInferenceControlForAdmission,
 } from "./session-control";
 import { submitHumanPromptInTransaction } from "./session-queue-commands";
-import { stagedRealtimePersonalResourceAttachment } from "./session-realtime-staging";
 import { endSessionUnattendedDefaultInTransaction } from "./session-unattended";
 import { mirrorSessionRealtimeContextInTransaction } from "./session-realtime-mirror";
 
@@ -1215,16 +1214,6 @@ async function admitRealtimeDelegationInTransaction(
     typeof rawInputTranscript === "string" && rawInputTranscript.trim().length > 0
       ? rawInputTranscript
       : "Voice request";
-  // A voice-first chat's first turn takes the creator's personal-resource
-  // attachment, as a typed first message would have.
-  const personalResourceAttachment = await stagedRealtimePersonalResourceAttachment(
-    db as unknown as Database,
-    {
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      ownerSubjectId: input.ownerSubjectId,
-    },
-  );
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId,
     workspaceId: input.workspaceId,
@@ -1260,7 +1249,6 @@ async function admitRealtimeDelegationInTransaction(
     ),
     mcpAccountBindings: parseAcceptedMcpAccountBindings(mode.mcpAccountBindings),
     connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
-    ...(personalResourceAttachment ? { personalResourceAttachment } : {}),
   });
   // The call's owner is talking: an automation's unattended default ends, as
   // when a person writes in the chat; an explicit choice stays. After the

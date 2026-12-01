@@ -35,7 +35,6 @@ import {
   resolvePersonalMachineRouteForAttempt,
   revokeSelfUserResourceGrant,
   setActiveSandbox,
-  stagedRealtimePersonalResourceAttachment,
   steerAgentSessionInTransaction,
   steerQueuedTurnInTransaction,
   submitHumanPromptInTransaction,
@@ -1609,94 +1608,5 @@ describe("messages from other people on a personal machine", () => {
     } finally {
       await grantDeferredRuntimeAccess(shared.admin);
     }
-  }, 120_000);
-});
-
-describe("a voice-first chat on the owner's machine", () => {
-  test("its first voice turn takes the owner's attachment from the create, once and only for the owner", async () => {
-    const f = await fixture();
-    // The machine needs an explicit approval here, so only the attachment the
-    // owner chose in the composer lets their voice turn run on it.
-    await turnOffHere(f, f.enrollmentId);
-    const session = await createSession(client.db, {
-      accountId: f.accountId,
-      workspaceId: f.workspaceId,
-      initialMessage: "",
-      resources: [],
-      metadata: {},
-      createdBy: { kind: "subject", subjectId: f.owner },
-      model: "test-model",
-      reasoningEffort: "medium",
-      latencyMode: "standard",
-      sandboxBackend: "none",
-      initialPersonalResourceAttachmentIntent: {
-        mode: "session",
-        workspaceSharedAcknowledged: true,
-        sharedOutputWarningVersion: 1,
-      },
-    });
-    expect(
-      await setActiveSandbox(client.db, {
-        accountId: f.accountId,
-        workspaceId: f.workspaceId,
-        sessionId: session.id,
-        subjectId: f.owner,
-        expectedEpoch: session.activeEpoch,
-        targetSandboxId: f.sandboxId,
-      }),
-    ).toMatchObject({ swapped: true });
-    const staged = (ownerSubjectId: string) =>
-      withWorkspaceSessionActivityRls(client.db, f.workspaceId, (db) =>
-        stagedRealtimePersonalResourceAttachment(db as never, {
-          workspaceId: f.workspaceId,
-          sessionId: session.id,
-          ownerSubjectId,
-        }),
-      );
-    // Another member's voice call never takes the owner's attachment.
-    expect(await staged(f.member)).toBeNull();
-    const [authority] =
-      await shared.admin`select authority_epoch from sessions where id = ${session.id}`;
-    const attachment = await staged(f.owner);
-    expect(attachment).toEqual({
-      mode: "session",
-      workspaceSharedAcknowledged: true,
-      sharedOutputWarningVersion: 1,
-      expectedAuthorityEpoch: Number(authority!.authority_epoch),
-    });
-
-    // The voice turn, admitted as the realtime ledger admits it.
-    const sent = await withWorkspaceSubjectSessionActivityRls(
-      client.db,
-      f.workspaceId,
-      f.owner,
-      (db) =>
-        db.transaction((tx) =>
-          submitHumanPromptInTransaction(tx as unknown as typeof db, {
-            accountId: f.accountId,
-            workspaceId: f.workspaceId,
-            sessionId: session.id,
-            subjectId: f.owner,
-            actor: { type: "human", subjectId: f.owner },
-            operationKey: crypto.randomUUID(),
-            delivery: "steer",
-            text: "Check the build on my machine",
-            resources: [],
-            reasoningEffortFallback: "medium",
-            source: "api",
-            surface: "voice",
-            personalResourceAttachment: attachment!,
-          }),
-        ),
-    );
-    const [attached] = await shared.admin`select personal_resource_attachment_summary as summary
-      from session_turns where id = ${sent.turnId}`;
-    expect(attached!.summary).toMatchObject({
-      mode: "session",
-      resourceKinds: ["connected_machine"],
-    });
-    expect((await claim(f.workspaceId, session.id)).turnId).toBe(sent.turnId);
-    // Later voice work does not take it again.
-    expect(await staged(f.owner)).toBeNull();
   }, 120_000);
 });

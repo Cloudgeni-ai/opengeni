@@ -21776,10 +21776,18 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
               "modelContext requires an initialMessage; attach it to a realtime entry instead",
           });
         }
-        // A realtime create keeps its connectionAccounts and
-        // personalResourceAttachment: the server checks them exactly as for a
-        // typed create, the creator's voice call carries the picks, and the
-        // first voice turn accepts the attachment.
+        // A realtime create keeps its connectionAccounts: the server checks
+        // them exactly as for a typed create, and the creator's first voice
+        // call carries them. A personal-resource attachment still needs a
+        // typed first turn, which accepts it with the person's fresh consent.
+        if (value.startMode === "realtime" && value.personalResourceAttachment !== undefined) {
+          context.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["personalResourceAttachment"],
+            message:
+              "personalResourceAttachment requires an accepted initial turn and is not supported by realtime session staging",
+          });
+        }
         if (value.personalResourceAttachment?.expectedAuthorityEpoch !== undefined) {
           context.addIssue({
             code: z.ZodIssueCode.custom,

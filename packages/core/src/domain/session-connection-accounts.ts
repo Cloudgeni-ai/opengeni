@@ -36,7 +36,9 @@ import { workspaceSessionToolPolicyDefaultServerIdsFor } from "./session-tool-po
  * supplies authority to both live delegations and automatic transcript handoff.
  * A voice-first chat's creator keeps the account picks of their create request
  * until the chat has a turn; they are checked again here exactly as a new
- * message's picks are, against that person's own current accounts. */
+ * message's picks are, against that person's own current accounts. Picks that
+ * can no longer be used never stop the call: it starts as it would without
+ * them. */
 export async function freezeSessionRealtimeConnectionAccounts(input: {
   db: Database;
   settings: Settings;
@@ -84,24 +86,32 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
         ? personalGitHubRepositoryResources(session.resources).length > 0
         : tools.some((tool) => tool.kind === "mcp" && tool.id === selection.serverId),
   );
-  return await freezeConnectionAccounts({
-    db,
-    settings: runtimeSettings,
-    accountId: grant.accountId,
-    workspaceId,
-    tools,
-    resources: session.resources,
-    source,
-    targetSessionId: sessionId,
-    ...(authoritySelections?.length
-      ? {
-          authoritySelections,
-          // As on a new message: a picked account that stopped working is
-          // left out, never replaced by another account.
-          unusableSelections: "omit" as const,
-        }
-      : {}),
-  });
+  const freeze = async (selections: typeof authoritySelections) =>
+    await freezeConnectionAccounts({
+      db,
+      settings: runtimeSettings,
+      accountId: grant.accountId,
+      workspaceId,
+      tools,
+      resources: session.resources,
+      source,
+      targetSessionId: sessionId,
+      ...(selections?.length
+        ? {
+            authoritySelections: selections,
+            // As on a new message: a picked account that stopped working is
+            // left out, never replaced by another account.
+            unusableSelections: "omit" as const,
+          }
+        : {}),
+    });
+  if (!authoritySelections?.length) return await freeze(undefined);
+  try {
+    return await freeze(authoritySelections);
+  } catch (error) {
+    if (!(error instanceof ConnectionAccountSelectionError)) throw error;
+    return await freeze(undefined);
+  }
 }
 
 /** One connector a continued turn runs without, and why. */

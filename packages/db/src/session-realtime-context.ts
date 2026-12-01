@@ -11,7 +11,6 @@ import type { Database, SessionActivityDatabase } from "./database";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import * as schema from "./schema";
 import { submitHumanPromptInTransaction } from "./session-queue-commands";
-import { stagedRealtimePersonalResourceAttachment } from "./session-realtime-staging";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";
@@ -297,16 +296,6 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     .limit(1);
   if (!session) throw new Error(`Realtime tail session ${input.sessionId} disappeared`);
   const reasoningEffort = ReasoningEffort.parse(session.reasoningEffort);
-  // A voice-first chat whose call ended before any delegation gets its first
-  // turn here; it takes the creator's personal-resource attachment.
-  const personalResourceAttachment = await stagedRealtimePersonalResourceAttachment(
-    db as unknown as Database,
-    {
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      ownerSubjectId: input.ownerSubjectId,
-    },
-  );
   const admitted = await submitHumanPromptInTransaction(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -343,7 +332,6 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
     ),
     mcpAccountBindings: parseAcceptedMcpAccountBindings(mode.mcpAccountBindings),
     connectionAccountIntent: parseConnectionAccountIntent(mode.connectionAccountIntent),
-    ...(personalResourceAttachment ? { personalResourceAttachment } : {}),
   });
   const now = input.now ?? new Date();
   const [projection] = await db

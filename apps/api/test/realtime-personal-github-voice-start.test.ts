@@ -344,4 +344,42 @@ describe("voice start from the composer with Your GitHub (real PostgreSQL)", () 
       await shared.admin`select id from sessions where workspace_id = ${person.workspaceId}`,
     ).toHaveLength(0);
   });
+
+  test("a pick that can no longer be used never stops the voice call", async () => {
+    const person = await personWithYourGitHub();
+    const created = await person.request("/sessions", {
+      startMode: "realtime",
+      visibility: "private",
+      idempotencyKey: crypto.randomUUID(),
+      resources: [person.repository],
+      connectionAccounts: [{ serverId: "github:personal", connectionId: person.connection.id }],
+    });
+    expect([201, 202]).toContain(created.status);
+    const session = (await created.json()) as { id: string };
+    // The picked account went away after the chat was created.
+    const gone = crypto.randomUUID();
+    await shared.admin`
+      update sessions
+      set initial_connection_account_intent = jsonb_set(
+        initial_connection_account_intent,
+        '{selections}',
+        jsonb_build_array(
+          jsonb_build_object('serverId', 'github:personal', 'connectionId', ${gone}::text)
+        )
+      )
+      where id = ${session.id}
+    `;
+    const begun = await person.request(`/sessions/${session.id}/realtime`, {
+      operationId: crypto.randomUUID(),
+      browserInstanceId: "browser-voice-start",
+      ownerKey: `owner-${crypto.randomUUID()}-${crypto.randomUUID()}`,
+      model: "gpt-live-1-boulder-alpha",
+    });
+    expect(begun.status).toBe(201);
+    const [mode] = await shared.admin<Array<{ intent: { selections: unknown[] } }>>`
+      select connection_account_intent as intent
+      from session_realtime_modes where session_id = ${session.id}
+    `;
+    expect(JSON.stringify(mode?.intent ?? null)).not.toContain(gone);
+  });
 });

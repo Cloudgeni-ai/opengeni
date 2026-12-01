@@ -1063,21 +1063,15 @@ describe("contracts", () => {
       connectionAccounts: [
         { serverId: "github:personal", connectionId: "00000000-0000-4000-8000-000000000001" },
       ],
-      personalResourceAttachment: { mode: "session", sharedOutputWarningVersion: 1 },
     });
     expect(parsed.connectionAccounts).toEqual([
       { serverId: "github:personal", connectionId: "00000000-0000-4000-8000-000000000001" },
     ]);
-    expect(parsed.personalResourceAttachment).toMatchObject({ mode: "session" });
-    // The server still derives the attachment epoch.
+    // A personal-resource attachment still needs a typed first turn.
     expect(
       CreateSessionRequest.safeParse({
         startMode: "realtime",
-        personalResourceAttachment: {
-          mode: "session",
-          expectedAuthorityEpoch: 1,
-          sharedOutputWarningVersion: 1,
-        },
+        personalResourceAttachment: { mode: "session", sharedOutputWarningVersion: 1 },
       }).success,
     ).toBe(false);
   });

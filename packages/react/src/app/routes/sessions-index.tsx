@@ -1414,8 +1414,6 @@ function SessionsIndexRouteContent({
                   reasoningEffort,
                   latencyMode,
                   ...submission.extras,
-                  // The voice call uses the accounts picked here, as Send does.
-                  connectionAccounts: connectionAccounts.selections,
                 },
                 {
                   targetSandboxId: submission.options.targetSandboxId,
