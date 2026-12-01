@@ -123,10 +123,14 @@ export function AgentSessions({
   );
 }
 
+/** 30-day usage totals change slowly: a return to the tab rechecks them at most every 5 minutes. */
+export const AGENT_USAGE_STALE_MS = 5 * 60_000;
+
 /** The agent's chats and cost in the last 30 days, in total and per version. */
 export function AgentUsage({ agent, api }: { agent: Pick<OrgAgent, "id">; api: OrgAgentsApi }) {
   const usage = useConsoleRead("agent-usage", [], (signal) => api.usage(agent.id, { signal }), {
     scope: agent.id,
+    staleTimeMs: AGENT_USAGE_STALE_MS,
   });
   return (
     <ConsoleQueryState query={usage} skeleton={<AgentUsageBody data={null} />}>

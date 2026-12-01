@@ -42,14 +42,6 @@ import {
   type UsageResponse,
   type UsageScope,
 } from "./usage-contract";
-
-/** The periods one click away in the Period control; the others sit in "More". */
-const PRESET_LABELS: Partial<Record<UsageRange, string>> = {
-  "24h": "24 hours",
-  week: "7 days",
-  "30d": "30 days",
-  "90d": "90 days",
-};
 import {
   DRILL_NEXT,
   FILTER_FIELD_OF,
@@ -115,6 +107,21 @@ export interface UsageDashboardProps {
 }
 
 const PANEL = "min-w-0 rounded-lg border border-border";
+
+/** Short labels for the periods in the Period control. */
+const PRESET_LABELS: Partial<Record<UsageRange, string>> = {
+  "24h": "24 hours",
+  week: "7 days",
+  "30d": "30 days",
+  "90d": "90 days",
+  today: "Today",
+  month: "This month",
+  ytd: "Year to date",
+};
+/** The periods one click away when there are many; the others sit in "More". */
+const PRESET_RANGES: ReadonlySet<UsageRange> = new Set(["24h", "week", "30d", "90d"]);
+/** Up to this many periods all fit in the Period control, with no "More" menu. */
+const MAX_SEGMENTED_PERIODS = 5;
 const PANEL_TITLE = "text-sm leading-5 font-semibold text-fg";
 
 /**
@@ -485,9 +492,11 @@ function FilterBar(props: {
     });
   const ranges = RANGES.filter((range) => capabilities.ranges.includes(range.id));
   const custom = props.query.range === "custom";
-  // The common periods are one click away; the rest (hours, calendar, custom) sit in "More".
-  const presetRanges = ranges.filter((range) => range.id in PRESET_LABELS);
-  const moreRanges = ranges.filter((range) => !(range.id in PRESET_LABELS));
+  // A few periods are all one click away. Otherwise the common ones are, and
+  // the rest (hours, calendar, custom) sit in "More".
+  const fewRanges = ranges.length <= MAX_SEGMENTED_PERIODS;
+  const presetRanges = fewRanges ? ranges : ranges.filter((range) => PRESET_RANGES.has(range.id));
+  const moreRanges = fewRanges ? [] : ranges.filter((range) => !PRESET_RANGES.has(range.id));
   const selectedRange: UsageRange = custom ? "custom" : props.usage.range;
   const presetSelected = presetRanges.some((range) => range.id === selectedRange);
   const choosePeriod = (range: UsageRange) =>
@@ -522,7 +531,7 @@ function FilterBar(props: {
         <SegmentedControl<UsageRange>
           aria-label="Period"
           size="sm"
-          value={presetSelected ? selectedRange : undefined}
+          value={presetSelected ? selectedRange : null}
           onValueChange={choosePeriod}
           options={presetRanges.map((range) => ({
             value: range.id,

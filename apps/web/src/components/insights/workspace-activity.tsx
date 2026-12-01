@@ -85,6 +85,8 @@ export function WorkspaceActivity(props: {
 }) {
   const { client } = useAppContext();
   const [snap, setSnap] = useState<WorkspaceInsightsSnapshot | null>(null);
+  // The period the numbers on screen are for: it lags `props.range` while a switch loads.
+  const [snapRange, setSnapRange] = useState<InsightsRange>(props.range);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -92,13 +94,15 @@ export function WorkspaceActivity(props: {
 
   useEffect(() => {
     const controller = new AbortController();
+    const range = props.range;
     setLoading(true);
     setError(null);
     client
-      .getWorkspaceInsights(props.workspaceId, { range: props.range, signal: controller.signal })
+      .getWorkspaceInsights(props.workspaceId, { range, signal: controller.signal })
       .then((response) => {
         if (controller.signal.aborted) return;
         setSnap(response.snapshot);
+        setSnapRange(range);
         setLoading(false);
       })
       .catch((caught: unknown) => {
@@ -159,7 +163,7 @@ export function WorkspaceActivity(props: {
     );
   }
 
-  const comparison = `vs ${priorLabel(props.range)}`;
+  const comparison = `vs ${priorLabel(snapRange)}`;
   const floor = snap.floor.filter((row) =>
     floorFilter === "active"
       ? row.state === "running" || row.state === "compacting" || row.state === "waiting"

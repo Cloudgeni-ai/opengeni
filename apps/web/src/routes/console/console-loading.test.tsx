@@ -454,4 +454,37 @@ describe("Console reads keep what is right to keep", () => {
     expect(latest!.data).toBeNull();
     expect(latest!.stale).toBe(false);
   });
+
+  test("an access refusal forgets loaded pages, so a later recheck never brings them back", async () => {
+    clearSharedQueries(readClient);
+    let phase: "open" | "denied" | "reopened" = "open";
+    let latest: { items: string[]; loadMore: () => Promise<void> } | null = null;
+    function List() {
+      const paged = useConsolePagedRead(
+        "refused-pages",
+        [],
+        async (cursor) => {
+          if (phase === "denied") throw Object.assign(new Error("Forbidden"), { status: 403 });
+          if (phase === "reopened") return { rows: ["z"], next: null };
+          return cursor === null
+            ? { rows: ["a", "b"], next: "c1" }
+            : { rows: ["c", "d"], next: null };
+        },
+        { items: (response) => response.rows, next: (response) => response.next },
+      );
+      latest = { items: paged.items, loadMore: paged.loadMore };
+      return null;
+    }
+    await render(createElement(List));
+    await act(async () => latest!.loadMore());
+    expect(latest!.items).toEqual(["a", "b", "c", "d"]);
+    phase = "denied";
+    await act(async () => invalidateConsoleReads(readClient, organizationId, "refused-pages"));
+    await wait(0);
+    expect(latest!.items).toEqual([]);
+    phase = "reopened";
+    await act(async () => invalidateConsoleReads(readClient, organizationId, "refused-pages"));
+    await wait(0);
+    expect(latest!.items).toEqual(["z"]);
+  });
 });

@@ -319,6 +319,11 @@ export function useConsolePagedRead<P, R>(
   const pending = useRef<AbortController | null>(null);
   // Another view: its pages start over (adjusted while rendering).
   if (more !== null && more.key !== key) setMore(null);
+  // An access refusal forgets the loaded pages, so a later recheck never brings them back.
+  if (more !== null && first.error !== null && isSharedQueryAccessRefusal(first.error)) {
+    pending.current?.abort();
+    setMore(null);
+  }
   useEffect(() => () => pending.current?.abort(), [key]);
   const extra = more?.key === key && first.error === null ? more : null;
   const base = extra ? extra.base : first.stale ? null : first.data;

@@ -26,9 +26,9 @@ import { apiErrorFacts } from "@opengeni/react/ui/api-error";
 
 type SortBy = "archivedAt" | "updatedAt" | "createdAt" | "name";
 const SORT_OPTIONS: Array<{ value: SortBy; label: string }> = [
-  { value: "archivedAt", label: "Archived" },
+  { value: "archivedAt", label: "Date archived" },
   { value: "updatedAt", label: "Last active" },
-  { value: "createdAt", label: "Created" },
+  { value: "createdAt", label: "Date created" },
   { value: "name", label: "Name" },
 ];
 const ALL_PROJECTS = "all";

@@ -30,6 +30,7 @@ import {
   useOrgAgentsApi,
   useOrgAgentsEnabled,
 } from "./console-shared";
+import { AGENT_USAGE_STALE_MS } from "./agent-sessions";
 
 /** Without the flag: the page that was here before Console agents. */
 function AgentsComing() {
@@ -67,8 +68,6 @@ export function agentVersionText(
       : null;
   return { published: agent.publishedVersion, draft };
 }
-
-const AGENT_USAGE_STALE_MS = 5 * 60_000;
 
 export function ConsoleAgentsRoute() {
   const enabled = useOrgAgentsEnabled();
