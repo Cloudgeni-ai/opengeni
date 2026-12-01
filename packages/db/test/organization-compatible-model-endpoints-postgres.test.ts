@@ -302,14 +302,15 @@ test("other organization keys stay one per kind, and the catalog ignores endpoin
       values (${two.accountId}, 'openrouter', 'x', ${crypto.randomUUID()}, ${"a".repeat(64)},
         ${two.owner})`,
   ).rejects.toThrow();
-  // An endpoint without a public HTTPS base URL, or a model without its endpoint, is refused.
+  // An endpoint without an http(s) base URL, or a model without its endpoint, is refused.
+  // (Which hosts and schemes a deployment accepts is the API's decision.)
   await expect(
     shared!.admin`
       insert into organization_model_provider_connections
         (account_id, provider_kind, credential_encrypted, operation_id, request_hash,
          updated_by_subject_id, endpoint, compatible_api)
       values (${two.accountId}, 'openai_compatible', 'x', ${crypto.randomUUID()},
-        ${"a".repeat(64)}, ${two.owner}, 'http://insecure.example/v1', 'chat')`,
+        ${"a".repeat(64)}, ${two.owner}, 'ftp://files.example/v1', 'chat')`,
   ).rejects.toThrow();
   await expect(
     shared!.admin`

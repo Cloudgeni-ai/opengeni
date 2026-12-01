@@ -36,6 +36,7 @@ import {
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
 import { pinnedFetch } from "@opengeni/network";
+import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
 import {
   XAI_RESPONSE_SDK_OUTER_TIMEOUT_MS,
   xaiSubscriptionFetch,
@@ -278,15 +279,29 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
  * The transport for a workspace's own OpenAI-compatible endpoint. Its URL is
  * customer-chosen, so each request resolves the host once, refuses private
  * and special-use addresses (unless the operator allows private integration
- * targets), pins the connection to the vetted addresses and never follows a
- * redirect.
+ * targets), requires https (under the same exception, so a self-hosted
+ * deployment can reach a local http server), pins the connection to the
+ * vetted addresses and never follows a redirect.
  */
 export function compatibleModelEndpointFetch(settings: Settings): typeof globalThis.fetch {
   return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
     pinnedFetch(input as string | URL | Request, init, settings, {
       label: "Model endpoint",
-      requireHttpsOutsideLocalTest: true,
+      requireHttpsUnlessPrivateNetworkAllowed: true,
     })) as typeof globalThis.fetch;
+}
+
+/**
+ * An OpenAI-compatible endpoint connected without a key: the SDK's bearer
+ * (the no-key marker) never reaches the wire.
+ */
+function withoutAuthorizationHeader(inner: typeof fetch): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
+    headers.delete("authorization");
+    return await inner(input, { ...init, headers });
+  }) as typeof fetch;
 }
 
 /**
@@ -819,7 +834,9 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                         : compatibleEndpoint
                           ? instrumentedModelFetch(
                               provider.id,
-                              compatibleModelEndpointFetch(settings),
+                              provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
+                                ? withoutAuthorizationHeader(compatibleModelEndpointFetch(settings))
+                                : compatibleModelEndpointFetch(settings),
                               false,
                               residency,
                             )

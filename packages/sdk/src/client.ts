@@ -6993,7 +6993,10 @@ export class OpenGeniClient {
     );
   }
 
-  /** Connect an OpenAI-compatible endpoint with its first model. */
+  /**
+   * Connect an OpenAI-compatible endpoint with its first model. `apiKey` is
+   * optional: omit it for a server that needs none (Ollama, LM Studio).
+   */
   async createOrganizationCompatibleEndpoint(
     organizationId: string,
     request: CreateOrganizationCompatibleEndpointRequest,
@@ -7005,7 +7008,7 @@ export class OpenGeniClient {
     );
   }
 
-  /** Replace an OpenAI-compatible endpoint's API key. */
+  /** Replace an OpenAI-compatible endpoint's API key, or add one to a keyless endpoint. */
   async replaceOrganizationCompatibleEndpointKey(
     organizationId: string,
     connectionId: string,

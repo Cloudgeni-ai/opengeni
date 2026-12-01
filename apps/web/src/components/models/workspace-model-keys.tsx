@@ -69,7 +69,11 @@ function modelKeyTitle(connection: ConnectionMetadata): string {
   return typeof label === "string" && label ? label : connection.providerDomain;
 }
 
-/** Save a workspace key after the API's short test request; returns the connection. */
+/**
+ * Save a workspace key after the API's short test request; returns the
+ * connection. An OpenAI-compatible endpoint's key can be empty: the API then
+ * saves it as an endpoint that needs none.
+ */
 async function createWorkspaceModelKey(
   client: ChatClient<OpenGeniBrowserClient>,
   workspaceId: string,
@@ -181,7 +185,7 @@ export function workspaceEndpointConnect(
       client,
       workspaceId,
       config,
-      request.apiKey,
+      request.apiKey ?? "",
       operationId,
     );
     return { id: connection.id, title: modelKeyTitle(connection) };

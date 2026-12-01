@@ -15,10 +15,34 @@ export type CompatibleModelApi = z.infer<typeof CompatibleModelApi>;
 const COMPATIBLE_OPERATION_SUFFIX = /\/(?:chat\/completions|responses|completions|models)$/i;
 
 /**
- * The HTTPS base URL of a workspace's own OpenAI-compatible API, such as
- * `https://api.example.com/v1`. Only its shape is checked here; every request
- * to it is DNS-pinned to public addresses and refuses redirects at call time.
- * A pasted operation path (`/chat/completions`, `/responses`) is trimmed off.
+ * The stored credential of an OpenAI-compatible endpoint connected without an
+ * API key (a local Ollama, LM Studio, vLLM or llama.cpp server often needs
+ * none). Requests to such an endpoint carry no Authorization header; this
+ * value itself is never sent.
+ */
+export const COMPATIBLE_MODEL_NO_API_KEY = "opengeni:no-api-key" as const;
+
+/** An OpenAI-compatible endpoint's API key, or the no-key marker when none was given. */
+export function compatibleModelStoredApiKey(apiKey: string | null | undefined): string {
+  const key = apiKey?.trim();
+  return key ? key : COMPATIBLE_MODEL_NO_API_KEY;
+}
+
+/** The Authorization header for an OpenAI-compatible endpoint's stored key, if any. */
+export function compatibleModelAuthorizationHeaders(apiKey: string): Record<string, string> {
+  return apiKey && apiKey !== COMPATIBLE_MODEL_NO_API_KEY
+    ? { authorization: `Bearer ${apiKey}` }
+    : {};
+}
+
+/**
+ * The base URL of an OpenAI-compatible API, such as
+ * `https://api.example.com/v1`. Only its shape is checked here: which hosts
+ * and schemes a deployment accepts is the server's decision (public HTTPS
+ * only, unless the operator allows private network targets; see
+ * `compatibleModelBaseUrlRefusal`), and every request to it is DNS-pinned and
+ * refuses redirects at call time. A pasted operation path
+ * (`/chat/completions`, `/responses`) is trimmed off.
  */
 export const CompatibleModelBaseUrl = /* @__PURE__ */ defineSchema(() =>
   primitives.string
@@ -33,21 +57,17 @@ export const CompatibleModelBaseUrl = /* @__PURE__ */ defineSchema(() =>
         // The preceding URL validator supplies the normal validation issue.
         return;
       }
-      const hostname = url.hostname.replace(/^\[|\]$/g, "");
       if (
-        url.protocol !== "https:" ||
+        (url.protocol !== "https:" && url.protocol !== "http:") ||
+        !url.hostname ||
         url.username ||
         url.password ||
         url.search ||
-        url.hash ||
-        !hostname.includes(".") ||
-        /^[\d.]+$/.test(hostname) ||
-        hostname.includes(":") ||
-        /\.(?:localhost|local|internal)$/i.test(hostname)
+        url.hash
       ) {
         ctx.addIssue({
           code: "custom",
-          message: "Enter your API’s public HTTPS base URL, like https://api.example.com/v1",
+          message: "Enter your API’s base URL, like https://api.example.com/v1",
         });
       }
     })

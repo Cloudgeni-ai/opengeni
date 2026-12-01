@@ -4356,15 +4356,15 @@ export type OrganizationCompatibleEndpointModel = z.infer<
 
 /**
  * An organization's own OpenAI-compatible endpoint: an organization model
- * account like its OpenAI key, of which it can connect several. Its key is
- * write-only; its base URL, API format and name are non-secret.
+ * account like its OpenAI key, of which it can connect several. Its key (if
+ * it has one) is write-only; its base URL, API format and name are non-secret.
  */
 export const OrganizationCompatibleEndpoint = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
     status: z.enum(["active", "revoked"]),
     version: primitives.positiveInteger,
-    /** The public HTTPS base URL, usually ending in `/v1`. */
+    /** The base URL, usually ending in `/v1`. */
     baseUrl: z.string().url(),
     api: CompatibleModelApi,
     label: primitives.nullableString,
@@ -4389,14 +4389,19 @@ export type OrganizationCompatibleEndpointsResponse = z.infer<
  * Connect an OpenAI-compatible endpoint with its first model. The API checks
  * the model with a short test request to the endpoint before saving. Without
  * `reasoning`, the model's reasoning levels are read from the endpoint's
- * model listing when it publishes them; `null` declares none.
+ * model listing when it publishes them; `null` declares none. Omit `apiKey`
+ * (or send it empty) for an endpoint that needs none, such as a local
+ * Ollama or LM Studio server: its requests then carry no Authorization
+ * header. `baseUrl` must be public HTTPS unless the deployment allows
+ * private network targets (self-host), where http and private, LAN and
+ * localhost addresses work too.
  */
 export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       operationId: primitives.uuid,
       baseUrl: CompatibleModelBaseUrl,
-      apiKey: primitives.string.trim().min(1).max(8192),
+      apiKey: primitives.string.trim().max(8192).optional(),
       model: CompatibleModelName,
       api: CompatibleModelApi.default("chat"),
       label: primitives.string
@@ -4412,7 +4417,10 @@ export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defin
 export type CreateOrganizationCompatibleEndpointRequest = z.input<
   typeof CreateOrganizationCompatibleEndpointRequest
 >;
-/** Replace an endpoint's key; the API checks it against one of the endpoint's models first. */
+/**
+ * Replace an endpoint's key, or add one to an endpoint connected without a
+ * key; the API checks it against one of the endpoint's models first.
+ */
 export const ReplaceOrganizationCompatibleEndpointKeyRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({

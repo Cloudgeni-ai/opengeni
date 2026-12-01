@@ -34,7 +34,7 @@ export type OrganizationCompatibleEndpoint = {
   id: string;
   status: "active" | "revoked";
   version: number;
-  /** The non-secret public HTTPS base URL, usually ending in /v1. */
+  /** The non-secret base URL, usually ending in /v1. */
   baseUrl: string;
   api: OrganizationCompatibleEndpointApi;
   label: string | null;

@@ -4,6 +4,7 @@ import {
 } from "../integrations/oauth-browser-binding";
 import { createHash, createHmac } from "node:crypto";
 import {
+  assertCompatibleModelBaseUrlAllowed,
   authorizationHoldsOrganizationAdministration,
   discoverCompatibleModelReasoning,
   verifyDirectModelAccess,
@@ -64,6 +65,7 @@ import {
 import {
   API_INTEGRATION_OAUTH_CREDENTIAL_ROLE,
   ApiIntegrationOAuthStartRequest,
+  COMPATIBLE_MODEL_NO_API_KEY,
   DirectModelProviderMetadata,
   directModelBaseUrl,
   ConnectionResponse,
@@ -314,6 +316,15 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     ) {
       const config = DirectModelProviderMetadata.safeParse(payload.metadata?.directModelProvider);
       const domain = config.success ? new URL(directModelBaseUrl(config.data)).hostname : null;
+      // An OpenAI-compatible endpoint can need no key (a local model server):
+      // it then stores the no-key marker and its requests carry no Authorization.
+      if (
+        config.success &&
+        config.data.provider === "openai_compatible" &&
+        (payload.credential.apiKey === undefined ||
+          (typeof payload.credential.apiKey === "string" && !payload.credential.apiKey.trim()))
+      )
+        payload.credential = { ...payload.credential, apiKey: COMPATIBLE_MODEL_NO_API_KEY };
       if (
         !config.success ||
         payload.subjectId !== null ||
@@ -327,9 +338,11 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       ) {
         throw new HTTPException(422, {
           message:
-            "Invalid model connection: provide a key, a model, and the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or a public HTTPS base URL for an OpenAI-compatible API)",
+            "Invalid model connection: provide a key, a model, and the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or the base URL of an OpenAI-compatible API, whose key is optional)",
         });
       }
+      if (config.data.provider === "openai_compatible")
+        assertCompatibleModelBaseUrlAllowed(directModelBaseUrl(config.data), settings);
       payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       // A direct model key is always workspace-owned: refuse before calling the provider.
       requireWorkspaceIntegrationAdministration(grant);
@@ -340,7 +353,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             ? (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
                 pinnedFetch(input as string | URL | Request, init, settings, {
                   label: "Model endpoint",
-                  requireHttpsOutsideLocalTest: true,
+                  requireHttpsUnlessPrivateNetworkAllowed: true,
                 })) as typeof fetch)
             : undefined);
         const { reportedModel } = await verifyDirectModelAccess(

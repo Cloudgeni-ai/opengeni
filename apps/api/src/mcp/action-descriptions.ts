@@ -344,13 +344,13 @@ const RULES: Rule[] = [
     method: "POST",
     pattern: /\/model-providers\/openai_compatible\/endpoints$/,
     text: () =>
-      "Connect an OpenAI-compatible endpoint for the organization: a public HTTPS base URL (usually ending in /v1), an API key and a model id. An organization can connect several. Organization admins.",
+      "Connect an OpenAI-compatible endpoint for the organization: its base URL (usually ending in /v1), a model id and, if the endpoint needs one, an API key (omit it for keyless servers such as Ollama or LM Studio). The URL must be public HTTPS, except on deployments that allow private network targets (self-hosted), where http and local or LAN addresses work too. An organization can connect several. Organization admins.",
   },
   {
     method: "PUT",
     pattern: /\/model-providers\/openai_compatible\/endpoints\/:connectionId\/key$/,
     text: () =>
-      "Replace the API key of an organization OpenAI-compatible endpoint. The key is stored encrypted and never shown again.",
+      "Replace the API key of an organization OpenAI-compatible endpoint, or add one to an endpoint connected without a key. The key is stored encrypted and never shown again.",
   },
   {
     method: "DELETE",

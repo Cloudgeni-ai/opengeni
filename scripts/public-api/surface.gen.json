@@ -18872,7 +18872,7 @@
       "shape": {
         "$": "object",
         "$.api": "enum?=[\"\\\"chat\\\"\",\"\\\"responses\\\"\"]",
-        "$.apiKey": "string!",
+        "$.apiKey": "string?",
         "$.baseUrl": "string!",
         "$.label": "string?",
         "$.model": "string!",
