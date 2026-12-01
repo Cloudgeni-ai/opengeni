@@ -3517,11 +3517,11 @@ describe("Gmail event sources", () => {
       triggersBlocked: true,
     });
     // A run-once automation that has run no longer listens, so it blocks nothing.
-    await shared.admin`update scheduled_task_event_settings set completed_at = now()
+    await shared.admin`update scheduled_task_event_settings set once = true, completed_at = now()
       where task_id = ${automation.id}`;
     expect(await sourceNow()).toMatchObject({ status: "active" });
     expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
-    await shared.admin`update scheduled_task_event_settings set completed_at = null
+    await shared.admin`update scheduled_task_event_settings set once = false, completed_at = null
       where task_id = ${automation.id}`;
     // A block a person fixes is checked again every 15 minutes, however long it lasts.
     const waitMinutes = async () =>
