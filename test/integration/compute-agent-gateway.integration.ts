@@ -279,7 +279,6 @@ beforeAll(async () => {
     computeLinkUrl: linkUrl,
     selfhostedRelayUrl: "wss://relay.test/stream",
     selfhostedRelayTokenSecret: RELAY_SECRET,
-    agentOpStreamEnabled: true,
   });
   const started = await startComputeAgentGateway({
     db,
@@ -1235,11 +1234,7 @@ describe("compute agent gateway (real NATS, Postgres and WebSocket)", () => {
         warn: () => {},
         error: (message: string) => errors.push(message),
       } as never;
-      const plane = createComputeAgentPlane({
-        db,
-        bus,
-        settings: { agentOpStreamEnabled: true },
-      });
+      const plane = createComputeAgentPlane({ db, bus });
       const resolve = () =>
         plane.resolveConnection({ workspaceId: agent.workspaceId, enrollmentId: agent.agentId });
       // Before its Hello nothing is known, and nothing is refused.

@@ -646,9 +646,7 @@ export async function withFormerConnectedMachine<T>(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
-    ...(settings.agentOpStreamEnabled === true &&
-    enrollment.opStream === true &&
-    bus.getOpStreamConnection
+    ...(enrollment.opStream === true && bus.getOpStreamConnection
       ? {
           opStream: {
             transport: new NatsOpStreamTransport(async () => bus.getOpStreamConnection?.() ?? null),
@@ -987,9 +985,7 @@ async function withChannelAOperation<T>(
           workspaceId,
           sessionId: session.id,
         }),
-        ...(settings.agentOpStreamEnabled === true &&
-        enrollment?.opStream === true &&
-        bus.getOpStreamConnection
+        ...(enrollment?.opStream === true && bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(

@@ -615,8 +615,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
           machineEnrollment.workspaceRoot,
           activeSandboxPointer!.workingDir,
         );
-        const machineOpStream =
-          settings.agentOpStreamEnabled === true && liveMachineEnrollment?.opStream === true;
+        const machineOpStream = liveMachineEnrollment?.opStream === true;
         const established = await establishSelfhostedTurnSession(
           {
             db,

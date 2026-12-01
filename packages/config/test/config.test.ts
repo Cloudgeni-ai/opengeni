@@ -520,28 +520,6 @@ describe("browser analytics configuration", () => {
     ).toBe(true);
   });
 
-  test("work discovery rollout stages have safe independent defaults", () => {
-    const defaults = withEnv({}, () => getSettings());
-    expect(defaults.workDiscoveryEnabled).toBe(true);
-    expect(defaults.workClaimMutationsEnabled).toBe(true);
-    expect(defaults.workDiscoveryHumanAdvisoriesEnabled).toBe(true);
-    expect(defaults.workDiscoveryAutomaticNudgesEnabled).toBe(false);
-
-    const disabled = withEnv(
-      {
-        OPENGENI_WORK_DISCOVERY_ENABLED: "false",
-        OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED: "false",
-        OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED: "false",
-        OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED: "true",
-      },
-      () => getSettings(),
-    );
-    expect(disabled.workDiscoveryEnabled).toBe(false);
-    expect(disabled.workClaimMutationsEnabled).toBe(false);
-    expect(disabled.workDiscoveryHumanAdvisoriesEnabled).toBe(false);
-    expect(disabled.workDiscoveryAutomaticNudgesEnabled).toBe(true);
-  });
-
   test("parses public provider identifiers without treating them as credentials", () => {
     const settings = withEnv(
       {
@@ -1197,6 +1175,16 @@ describe("retired deployment switches", () => {
       "organizationTenancyCanonicalActivationEnabled",
     ],
     ["OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED", "integrationsOauthShortStateEnabled"],
+    ["OPENGENI_AGENT_OP_STREAM_ENABLED", "agentOpStreamEnabled"],
+    ["OPENGENI_VOICE_INPUT_RESUMABLE_ENABLED", "voiceInputResumableEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_ENABLED", "workDiscoveryEnabled"],
+    ["OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED", "workClaimMutationsEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED", "workDiscoveryHumanAdvisoriesEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED", "workDiscoveryAutomaticNudgesEnabled"],
+    ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED", "subscriptionCoreShadowEnabled"],
+    ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS", "subscriptionCoreShadowTimeoutMs"],
+    ["OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED", "codexFleetPolicyShadowEnabled"],
+    ["OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL", "voiceInputCodexExperimentalEnabled"],
   ])(
     "%s is accepted and ignored for any value so existing deployments keep booting",
     (name, key) => {
@@ -1680,14 +1668,6 @@ describe("sandbox preparation profiles", () => {
       withEnv({ OPENGENI_STREAM_CONTROL_ENABLED: "true" }, () => getSettings())
         .streamControlEnabled,
     ).toBe(true);
-  });
-
-  test("agent op-stream transport defaults on and can be explicitly disabled", () => {
-    expect(withEnv({}, () => getSettings()).agentOpStreamEnabled).toBe(true);
-    expect(
-      withEnv({ OPENGENI_AGENT_OP_STREAM_ENABLED: "false" }, () => getSettings())
-        .agentOpStreamEnabled,
-    ).toBe(false);
   });
 
   test("embedded app-action changes stay off unless a deployment turns them on", () => {

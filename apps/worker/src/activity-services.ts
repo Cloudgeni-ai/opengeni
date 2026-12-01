@@ -84,7 +84,7 @@ export function createSharedActivityServices(
           observabilityEventBusOptions(observability),
         ));
       // Compute sandboxes reach their agent over this process's bus and database.
-      installComputeAgentPlane({ db, bus, settings });
+      installComputeAgentPlane({ db, bus });
       return {
         settings: resolvedSettings,
         catalogSourceSettings: settings,

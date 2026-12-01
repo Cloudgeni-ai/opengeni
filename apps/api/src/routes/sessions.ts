@@ -1422,22 +1422,6 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const startedAtMs = performance.now();
     const mode = query.subject ? "subject" : query.query ? "query" : "browse";
     const metricAuthorizationScope = authorizationScope?.kind === "scoped" ? "scoped" : "workspace";
-    if ((query.query || query.subject) && !settings.workDiscoveryEnabled) {
-      observeWorkDiscovery(deps.observability, {
-        surface: "agent_topology",
-        mode,
-        outcome: "disabled",
-        authorizationScope: metricAuthorizationScope,
-        durationMs: performance.now() - startedAtMs,
-        responseBytes: 0,
-        resultCount: 0,
-        overlapCount: 0,
-        matchCounts: {},
-      });
-      throw new HTTPException(503, {
-        message: "Agent work discovery is disabled by the operator.",
-      });
-    }
     try {
       const orderBy: SessionDiscoveryOrderBy =
         query.query || query.subject ? "relevance" : "updatedAt";
@@ -1454,7 +1438,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         ...(query.recentHours !== undefined ? { recentHours: query.recentHours } : {}),
         ...(query.subject ? { subject: query.subject } : {}),
         ...(query.claimLimit !== undefined ? { claimLimit: query.claimLimit } : {}),
-        includeWorkDiscovery: settings.workDiscoveryEnabled,
+        includeWorkDiscovery: true,
         ...(authorizationScope ? { authorizationScope } : {}),
       });
       const ancestorPaths =
@@ -1517,8 +1501,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         sessions,
         total: page.total,
         hasMore: page.hasMore,
-        humanAdvisoriesEnabled:
-          settings.workDiscoveryEnabled && settings.workDiscoveryHumanAdvisoriesEnabled,
+        humanAdvisoriesEnabled: true,
         nextCursor: page.nextCursor
           ? encodeAgentTopologyCursor({
               cursor: page.nextCursor,

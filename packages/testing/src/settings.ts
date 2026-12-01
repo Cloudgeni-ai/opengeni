@@ -201,10 +201,6 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     automationMaxChainDepth: 3,
     streamTokenSecret: undefined,
     streamControlEnabled: false,
-    workDiscoveryEnabled: true,
-    workClaimMutationsEnabled: true,
-    workDiscoveryHumanAdvisoriesEnabled: true,
-    workDiscoveryAutomaticNudgesEnabled: false,
     environmentsEncryptionKey: undefined,
     onePasswordFakeTokens: false,
     googleConnectorSetupEnabled: true,
@@ -272,7 +268,6 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     openaiAllowedModels: "scripted-model,gpt-5.6-sol,gpt-5.6-terra,gpt-5.6-luna",
     voiceInputMaxDurationSeconds: 60,
     voiceInputMaxSizeBytes: 25 * 1024 * 1024,
-    voiceInputResumableEnabled: true,
     voiceInputResumableMaxDurationSeconds: 2 * 60 * 60,
     voiceInputResumableMaxSizeBytes: 512 * 1024 * 1024,
     voiceInputResumableMaxChunkSizeBytes: 8 * 1024 * 1024,
@@ -294,7 +289,6 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     azureLiveDeployment: "gpt-live-1",
     azureLiveVoice: "marin",
     voiceInputMaiModel: "MAI-Transcribe-2",
-    voiceInputCodexExperimentalEnabled: false,
     modelPricingJson: JSON.stringify({
       "scripted-model": {
         inputMicrosPerMillionTokens: 0,
@@ -348,12 +342,9 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     codexResponsesWebSocketEnabled: false,
     openaiResponsesWebSocketEnabled: false,
     lazyToolSearchEnabled: false,
-    codexFleetPolicyShadowEnabled: false,
     // Off by default in tests so existing suites keep their exact database
     // work; the shadow's own tests enable it.
-    subscriptionCoreShadowEnabled: false,
     subscriptionCrossProviderFailoverEnabled: false,
-    subscriptionCoreShadowTimeoutMs: 250,
     codexProductSku: undefined,
     codexRotationNearExhaustionPct: 90,
     reasoningConfigurationUpdatesEnabled: false,
@@ -488,7 +479,6 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     rigVerificationLeaseOwnershipEnabled: false,
     sandboxLazyProvisionEnabled: false,
     sandboxSelfhostedEnabled: false,
-    agentOpStreamEnabled: true,
     delegatedSignInAppActionChangesEnabled: false,
     // Mirror production: command duration is unbounded; control probes remain short.
     sandboxSelfhostedExecTimeoutMs: 0,
