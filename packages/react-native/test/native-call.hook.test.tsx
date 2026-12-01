@@ -194,13 +194,47 @@ describe("native realtime call", () => {
     expect(system.log.filter((entry) => entry.startsWith("call.end"))).toEqual([]);
   });
 
-  test("voice failing ends the system call as failed and surfaces the error", async () => {
+  test("voice failing ends the system call and leaves a failed call with its error", async () => {
     const { system, hook, status } = await setup();
     await act(async () => await hook.result.current.start());
     await status("error");
     expect(system.log).toContain("call.end:failed");
-    expect(hook.result.current.phase).toBe("idle");
+    // Failed, not idle: the screen must not read as a call still connecting.
+    expect(hook.result.current.phase).toBe("failed");
     expect(hook.result.current.error).toBe("Voice failed");
+    expect(hook.result.current.microphoneFailure).toBeNull();
+  });
+
+  test("starting again after a failure clears it", async () => {
+    const { hook, status } = await setup();
+    await act(async () => await hook.result.current.start());
+    await status("error");
+    expect(hook.result.current.phase).toBe("failed");
+    await status("idle");
+    await act(async () => await hook.result.current.start());
+    expect(hook.result.current.phase).toBe("connecting");
+    expect(hook.result.current.error).toBeNull();
+  });
+
+  test("a start that rejects on the microphone fails the call in the app's words", async () => {
+    const { voice, system, hook } = await setup();
+    const denied = Object.assign(new Error("Microphone access is blocked."), {
+      name: "CodexRealtimeMicrophoneError",
+      code: "permission_denied",
+    });
+    voice.realtime.start = async () => {
+      throw denied;
+    };
+    await hook.rerender({ ...voice.realtime });
+    await act(async () => {
+      await expect(hook.result.current.start()).rejects.toBe(denied);
+    });
+    expect(system.log).toContain("call.end:failed");
+    expect(hook.result.current.phase).toBe("failed");
+    expect(hook.result.current.microphoneFailure).toBe("permission_denied");
+    expect(hook.result.current.error).toBe(
+      "Microphone access is off for this app. Allow it in Settings, then try again.",
+    );
   });
 
   test("a microphone that can't start reads in the app's words, not the SDK's", async () => {
@@ -215,6 +249,8 @@ describe("native realtime call", () => {
       },
     });
     expect(system.log).toContain("call.end:failed");
+    expect(hook.result.current.phase).toBe("failed");
+    expect(hook.result.current.microphoneFailure).toBe("permission_denied");
     expect(hook.result.current.error).toBe(
       "Microphone access is off for this app. Allow it in Settings, then try again.",
     );
