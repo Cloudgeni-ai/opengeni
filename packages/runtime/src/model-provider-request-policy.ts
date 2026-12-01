@@ -401,14 +401,22 @@ function withoutCacheControl(part: unknown): unknown {
   return rest;
 }
 
+/** The request as it was before the markers: a lone marked text part becomes text again. */
 function messagesWithoutCacheControl(body: Record<string, unknown>): Record<string, unknown> {
   return {
     ...body,
     messages: (body.messages as unknown[]).map((message) => {
       const content = (message as { content?: unknown } | null)?.content;
-      return Array.isArray(content)
-        ? { ...(message as Record<string, unknown>), content: content.map(withoutCacheControl) }
-        : message;
+      if (!Array.isArray(content)) return message;
+      const only = content.length === 1 ? (content[0] as Record<string, unknown> | null) : null;
+      const restored =
+        only?.type === "text" &&
+        typeof only.text === "string" &&
+        Object.hasOwn(only, "cache_control") &&
+        Object.keys(only).length === 3
+          ? only.text
+          : content.map(withoutCacheControl);
+      return { ...(message as Record<string, unknown>), content: restored };
     }),
   };
 }
@@ -438,12 +446,9 @@ export function compatibleCacheControlFallbackFetch(
       .clone()
       .text()
       .catch(() => "");
-    if (
-      !/cache.?control|unknown|unrecognized|unexpected|extra|additional|not permitted|not allowed|unsupported|invalid/iu.test(
-        text,
-      )
-    )
-      return response;
+    // Only a refusal that names the marker: removing it cannot fix anything else.
+    if (!/cache.?control/iu.test(text)) return response;
+    await response.body?.cancel().catch(() => undefined);
     const headers = new Headers(init?.headers);
     headers.delete("content-length");
     const retried = await inner(input, {

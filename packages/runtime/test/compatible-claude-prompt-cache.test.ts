@@ -184,7 +184,10 @@ describe("a compatible server that refuses cache markers", () => {
 
   for (const rejection of [
     { status: 400, message: "Unknown parameter: 'messages[0].content[0].cache_control'." },
-    { status: 422, message: "Extra inputs are not permitted" },
+    {
+      status: 422,
+      message: "body.messages.0.content.0.cache_control: Extra inputs are not permitted",
+    },
   ])
     test(`${rejection.status}: the request is sent again without markers, and later ones skip them`, async () => {
       resetCacheControlRefusingEndpoints();
@@ -197,17 +200,28 @@ describe("a compatible server that refuses cache markers", () => {
       expect(bodies[1].messages.map((m: any) => m.role)).toEqual(
         bodies[0].messages.map((m: any) => m.role),
       );
+      // The retry is the request as it was before the markers.
+      expect(bodies[1].messages.at(-1).content).toBe("Hello");
       await getOrCreateTrace(() => model.getResponse(request));
       expect(bodies).toHaveLength(3);
       expect(JSON.stringify(bodies[2])).not.toContain("cache_control");
     });
 
-  test("an unrelated rejection is not retried", async () => {
-    resetCacheControlRefusingEndpoints();
-    const { bodies, model } = strictServer({ status: 400, message: "Context window exceeded" });
-    await expect(getOrCreateTrace(() => model.getResponse(request))).rejects.toThrow();
-    expect(bodies).toHaveLength(1);
-  });
+  for (const rejection of [
+    { status: 400, message: "Context window exceeded" },
+    { status: 400, message: "Invalid temperature: this model only supports temperature=1" },
+    { status: 422, message: "Unknown field 'foo': extra inputs are not permitted" },
+    { status: 400, message: "Unsupported parameter: 'reasoning_effort'" },
+  ])
+    test(`an unrelated ${rejection.status} is not retried: ${rejection.message}`, async () => {
+      resetCacheControlRefusingEndpoints();
+      const { bodies, model } = strictServer(rejection);
+      await expect(getOrCreateTrace(() => model.getResponse(request))).rejects.toThrow();
+      expect(bodies).toHaveLength(1);
+      // The endpoint keeps its markers.
+      await expect(getOrCreateTrace(() => model.getResponse(request))).rejects.toThrow();
+      expect(JSON.stringify(bodies[1])).toContain("cache_control");
+    });
 });
 
 describe("cache usage a compatible server reports in its native fields", () => {
