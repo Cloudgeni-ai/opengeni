@@ -85,6 +85,18 @@ describe("integration classes", () => {
 });
 
 describe("connect journey", () => {
+  test("keeps the PostHog event names and properties dashboards read", () => {
+    // The saved PostHog insight "Connector connects" and the usage analytics
+    // app read these names and properties. Renaming them breaks those
+    // dashboards without any error, so add a new event instead.
+    const { events, capture } = recorder();
+    beginIntegrationConnect("google", "oauth", { capture }).finish("connected");
+    expect(events.map(([name, properties]) => [name, Object.keys(properties).sort()])).toEqual([
+      ["integration_connect_started", ["integration_class", "method"]],
+      ["integration_connect_finished", ["integration_class", "method", "outcome"]],
+    ]);
+  });
+
   test("reports started and only the first outcome", () => {
     const { events, capture } = recorder();
     const journey = beginIntegrationConnect("slack", "oauth", { capture });
