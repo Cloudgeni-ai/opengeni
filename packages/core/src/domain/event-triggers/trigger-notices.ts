@@ -23,6 +23,22 @@ function triggerNoticeKey(taskId: string): string {
   return `automation-trigger-${taskId}`;
 }
 
+/** A blocked stream is first checked again after this long. */
+export const BLOCKED_RETRY_MIN_MS = 15 * 60_000;
+/** ...and never less often than this. */
+export const BLOCKED_RETRY_MAX_MS = 6 * 60 * 60_000;
+
+/**
+ * When to check a blocked stream again: after as long as it has been failing,
+ * so the wait roughly doubles each time, from 15 minutes up to 6 hours. A
+ * person who fixes it and saves the automation wakes it at once.
+ */
+export function blockedRetryAt(failingSince: Date | null, now: Date): Date {
+  const failingFor = failingSince ? now.getTime() - failingSince.getTime() : 0;
+  const wait = Math.min(BLOCKED_RETRY_MAX_MS, Math.max(BLOCKED_RETRY_MIN_MS, failingFor));
+  return new Date(now.getTime() + wait);
+}
+
 function clip(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
@@ -43,7 +59,7 @@ export async function postTriggerNotices(
             key,
             title: "Automation stopped receiving events",
             subtitle: clip(notice.taskName.trim() || "Automation", NOTIFICATION_SUBTITLE_MAX_CHARS),
-            body: `${change.reason}. Opengeni keeps trying every 15 minutes and the automation picks up again once this is fixed.`,
+            body: `${change.reason}. Opengeni keeps checking, less often the longer it lasts, and the automation picks up again once this is fixed. Saving the automation checks again at once.`,
             urgency: "normal",
             replaced: false,
           }),

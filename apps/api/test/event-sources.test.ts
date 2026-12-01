@@ -1807,13 +1807,13 @@ describe("MCP event sources", () => {
       {
         type: "ticket.created",
         description: "A ticket was created in a queue.",
-        fields: [{ field: "data.queue" }, { field: "data.title" }],
+        fields: ["data.queue", "data.title"],
         argumentsSchema: TICKET_CREATED.inputSchema,
       },
       {
         type: "ticket.closed",
         description: "A ticket was closed.",
-        fields: [{ field: "data.title" }],
+        fields: ["data.title"],
         argumentsSchema: TICKET_CLOSED.inputSchema,
       },
     ]);
@@ -1918,6 +1918,10 @@ describe("MCP event sources", () => {
       statusReasonCode: "forbidden",
       statusReasonDetail: "Queue is private",
     });
+    // A refusal of one trigger's settings is not about the source: it stays active.
+    expect(
+      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers })),
+    ).toMatchObject({ status: "active" });
 
     await f.pump();
     expect((await f.task(automation.id)).events.triggers[0]).toMatchObject({
@@ -3487,6 +3491,27 @@ describe("Gmail event sources", () => {
       statusReason: "Reconnect Gmail to keep its mail coming",
       statusReasonCode: "reconnect",
     });
+    // The source reads as blocked too: nothing listening on it receives mail.
+    const sourceNow = async () =>
+      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers }));
+    expect(await sourceNow()).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
+    const listed = (
+      await f.json(await f.app.request(f.sources, { headers: f.owner.headers }))
+    ).sources.find((entry: { id: string }) => entry.id === source.id);
+    expect(listed).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
+    // It is checked again less often the longer it stays blocked.
+    const waitMinutes = async () =>
+      Number(
+        (
+          await shared.admin`select extract(epoch from next_action_at - now()) / 60 as minutes
+            from event_source_feeds where workspace_id = ${f.workspace.id}`
+        )[0]!.minutes,
+      );
+    expect(await waitMinutes()).toBeGreaterThan(14);
+    await shared.admin`update event_source_feeds set failing_since = now() - interval '2 hours'
+      where workspace_id = ${f.workspace.id}`;
+    await f.pump();
+    expect(await waitMinutes()).toBeGreaterThan(110);
 
     f.gmail.revoke(false);
     await f.pump();
@@ -3495,6 +3520,7 @@ describe("Gmail event sources", () => {
       statusReason: null,
       statusReasonCode: null,
     });
+    expect(await sourceNow()).toMatchObject({ status: "active", statusReason: null });
 
     const paused = await f.app.request(`${f.tasks}/${automation.id}`, {
       method: "PATCH",

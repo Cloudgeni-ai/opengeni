@@ -54,7 +54,7 @@ import {
 import { fundedBillingOrigin } from "../../billing-origin";
 import { eventMatchesTrigger } from "./matching";
 import { boundEvent, firstText, parseEventTime, type NormalizedEventInput } from "./normalize";
-import { postTriggerNotices } from "./trigger-notices";
+import { BLOCKED_RETRY_MIN_MS, blockedRetryAt, postTriggerNotices } from "./trigger-notices";
 import { generateStandardWebhookSecret, verifyStandardWebhook } from "./webhook-signatures";
 import { eventSourceWebhookUrl } from "./webhook-url";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -69,7 +69,8 @@ import { errorMessage } from "@opengeni/contracts/values";
  * When the server refuses a stream for a reason a person has to fix (a
  * sign-in, changed arguments, an event type that went away), the triggers on
  * it are blocked with a plain reason, the automation's owner is told once,
- * and the step retries every 15 minutes. The first success unblocks them.
+ * and the step retries less often the longer it stays blocked (15 minutes up
+ * to 6 hours). The first success unblocks them.
  */
 
 export type McpEventSubscriptionPumpDeps = McpEventSourceClientDeps & {
@@ -88,7 +89,6 @@ const POLL_MIN_MS = 15_000;
 const POLL_MAX_MS = 60 * 60_000;
 const WEBHOOK_TTL_MS = 24 * 60 * 60_000;
 const WEBHOOK_MIN_REFRESH_MS = 60_000;
-const BLOCKED_RETRY_MS = 15 * 60_000;
 const TRANSIENT_FIRST_RETRY_MS = 30_000;
 const BLOCK_AFTER_FAILING_MS = 60 * 60_000;
 
@@ -472,7 +472,7 @@ function blockedReason(
 function transientRetryAt(subscription: McpEventSubscriptionRecord, now: Date): Date {
   const backoff = Math.min(
     TRANSIENT_FIRST_RETRY_MS * 2 ** Math.min(subscription.failures, 10),
-    BLOCKED_RETRY_MS,
+    BLOCKED_RETRY_MIN_MS,
   );
   return new Date(now.getTime() + backoff);
 }
@@ -616,7 +616,7 @@ async function handleStepFailure(
       reason = eventStatusReason("not_answering", `${serverName} hasn't answered for over an hour`);
     }
   }
-  await finish(new Date(now.getTime() + BLOCKED_RETRY_MS));
+  await finish(blockedRetryAt(subscription.failingSince, now));
   await block(deps, subscription, reason);
 }
 

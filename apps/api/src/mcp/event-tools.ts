@@ -33,6 +33,7 @@ import {
   scheduledTaskViewerForGrant,
   updateEventSourceForViewer,
   withSlackSourceSharing,
+  withTriggerHealth,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
@@ -101,29 +102,78 @@ function eventTypeDetails(type: EventTypeDescriptor) {
 }
 
 /** What a trigger can name on a source, with its details unless they are given once for every type. */
-function eventTypeForModel(type: EventTypeDescriptor, withDetails: boolean) {
+function eventTypeForModel(
+  type: EventTypeDescriptor,
+  withDetails: boolean,
+  fieldDescriptions?: ReadonlyMap<string, string>,
+) {
+  const details = eventTypeDetails(type);
   return {
     type: type.type,
     description: type.description,
-    ...(withDetails ? eventTypeDetails(type) : {}),
+    ...(withDetails && fieldDescriptions && details.fields
+      ? {
+          ...details,
+          // A field described in fieldDescriptions is named; one this type
+          // describes differently keeps its own description.
+          fields: details.fields.map((field) =>
+            fieldDescriptions.get(field.field) === field.description ||
+            (field.description === undefined && !fieldDescriptions.has(field.field))
+              ? field.field
+              : field,
+          ),
+        }
+      : withDetails
+        ? details
+        : {}),
     ...(type.available ? {} : { unavailable: type.unavailableReason ?? "Not available" }),
   };
+}
+
+/** Each field's description shared by more than one type: the one most of them use. */
+function sharedFieldDescriptions(types: EventTypeDescriptor[]): Map<string, string> {
+  const counts = new Map<string, Map<string, number>>();
+  for (const type of types) {
+    for (const { field, description } of type.fields) {
+      if (!description) continue;
+      const seen = counts.get(field) ?? new Map<string, number>();
+      seen.set(description, (seen.get(description) ?? 0) + 1);
+      counts.set(field, seen);
+    }
+  }
+  const shared = new Map<string, string>();
+  for (const [field, seen] of counts) {
+    const [description, uses] = [...seen].sort((a, b) => b[1] - a[1])[0]!;
+    if (uses > 1) shared.set(field, description);
+  }
+  return shared;
 }
 
 /**
  * A source's event types. When every type has the same fields and arguments
  * schema, as on a server whose events share one shape, they are given once
  * in `everyEventType` instead of repeated for each of possibly hundreds of
- * types.
+ * types. Otherwise a field description several types share is given once in
+ * `fieldDescriptions` and the types name the field.
  */
-function eventTypesForModel(types: EventTypeDescriptor[]) {
+export function eventTypesForModel(types: EventTypeDescriptor[]) {
   const [first, ...rest] = types.map(eventTypeDetails);
   const shared =
     first && rest.length > 0 && Object.keys(first).length > 0 ? stableJson(first) : null;
   const same = shared !== null && rest.every((details) => stableJson(details) === shared);
-  return same
-    ? { everyEventType: first, eventTypes: types.map((type) => eventTypeForModel(type, false)) }
-    : { eventTypes: types.map((type) => eventTypeForModel(type, true)) };
+  if (same) {
+    return {
+      everyEventType: first,
+      eventTypes: types.map((type) => eventTypeForModel(type, false)),
+    };
+  }
+  const fieldDescriptions = sharedFieldDescriptions(types);
+  return {
+    ...(fieldDescriptions.size > 0
+      ? { fieldDescriptions: Object.fromEntries(fieldDescriptions) }
+      : {}),
+    eventTypes: types.map((type) => eventTypeForModel(type, true, fieldDescriptions)),
+  };
 }
 
 function sourceForModel(
@@ -267,9 +317,10 @@ export function registerEventTools(
                 })
               ).deliveries
             : [];
+        const [shown] = await withTriggerHealth(deps.db, grant.workspaceId, [source]);
         return json({
           source: {
-            ...sourceForModel(source, webhookBaseUrl),
+            ...sourceForModel(shown!, webhookBaseUrl),
             ...(manages && source.format ? { format: source.format } : {}),
           },
           ...eventTypesForModel(eventTypes),
@@ -294,6 +345,7 @@ export function registerEventTools(
               all,
             ),
           )
+          .then((all) => withTriggerHealth(deps.db, grant.workspaceId, all))
           .then((all) =>
             all
               .filter((source) => eventSourceAccess(reader, source) !== "none")
