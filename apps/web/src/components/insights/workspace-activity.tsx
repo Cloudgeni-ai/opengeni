@@ -40,8 +40,8 @@ const PROMPT_SOURCE_LABELS = {
 const ACTIVITY_RANGES: ReadonlyArray<{ value: InsightsRange; label: string }> = [
   { value: "today", label: "Today" },
   { value: "week", label: "7 days" },
-  { value: "month", label: "This month" },
-  { value: "ytd", label: "Year to date" },
+  { value: "month", label: "Month" },
+  { value: "ytd", label: "Year" },
 ];
 
 const FLOOR_COLUMNS: RowListColumn[] = [

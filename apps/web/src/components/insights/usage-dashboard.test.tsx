@@ -457,12 +457,12 @@ describe("Insights usage dashboard", () => {
       )!;
       const options = [...period.querySelectorAll('[role="radio"]')];
       expect(options.map((option) => option.textContent)).toEqual([
-        "7 days",
         "Today",
-        "This month",
-        "Year to date",
+        "7 days",
+        "Month",
+        "Year",
       ]);
-      expect(options[1]!.getAttribute("aria-checked")).toBe("true");
+      expect(options[0]!.getAttribute("aria-checked")).toBe("true");
       expect(view.container.querySelector('[aria-label="More periods"]')).toBeNull();
     } finally {
       await view.unmount();

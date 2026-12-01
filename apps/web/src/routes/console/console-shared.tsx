@@ -319,8 +319,11 @@ export function useConsolePagedRead<P, R>(
   const pending = useRef<AbortController | null>(null);
   // Another view: its pages start over (adjusted while rendering).
   if (more !== null && more.key !== key) setMore(null);
-  // An access refusal forgets the loaded pages, so a later recheck never brings them back.
-  if (more !== null && first.error !== null && isSharedQueryAccessRefusal(first.error)) {
+  // An access refusal forgets the loaded pages and drops a page still loading,
+  // so neither comes back once access returns.
+  const [refused, setRefused] = useState<unknown>(null);
+  if (first.error !== null && isSharedQueryAccessRefusal(first.error) && refused !== first.error) {
+    setRefused(first.error);
     pending.current?.abort();
     setMore(null);
   }

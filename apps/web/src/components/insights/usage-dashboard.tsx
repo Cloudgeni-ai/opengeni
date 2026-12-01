@@ -115,13 +115,29 @@ const PRESET_LABELS: Partial<Record<UsageRange, string>> = {
   "30d": "30 days",
   "90d": "90 days",
   today: "Today",
-  month: "This month",
-  ytd: "Year to date",
+  month: "Month",
+  ytd: "Year",
 };
 /** The periods one click away when there are many; the others sit in "More". */
 const PRESET_RANGES: ReadonlySet<UsageRange> = new Set(["24h", "week", "30d", "90d"]);
 /** Up to this many periods all fit in the Period control, with no "More" menu. */
 const MAX_SEGMENTED_PERIODS = 5;
+/** Order of a short Period control, shortest first, as in Insights activity. */
+const SHORT_ORDER: readonly UsageRange[] = [
+  "1h",
+  "3h",
+  "today",
+  "24h",
+  "week",
+  "30d",
+  "month",
+  "90d",
+  "ytd",
+];
+const shortRank = (range: UsageRange) => {
+  const index = SHORT_ORDER.indexOf(range);
+  return index === -1 ? SHORT_ORDER.length : index;
+};
 const PANEL_TITLE = "text-sm leading-5 font-semibold text-fg";
 
 /**
@@ -495,9 +511,14 @@ function FilterBar(props: {
   // A few periods are all one click away. Otherwise the common ones are, and
   // the rest (hours, calendar, custom) sit in "More".
   const fewRanges = ranges.length <= MAX_SEGMENTED_PERIODS;
-  const presetRanges = fewRanges ? ranges : ranges.filter((range) => PRESET_RANGES.has(range.id));
+  const presetRanges = fewRanges
+    ? [...ranges].sort((a, b) => shortRank(a.id) - shortRank(b.id))
+    : ranges.filter((range) => PRESET_RANGES.has(range.id));
   const moreRanges = fewRanges ? [] : ranges.filter((range) => !PRESET_RANGES.has(range.id));
-  const selectedRange: UsageRange = custom ? "custom" : props.usage.range;
+  // The period just picked shows at once; the loaded one only if the server swapped it.
+  const selectedRange: UsageRange = ranges.some((range) => range.id === props.query.range)
+    ? props.query.range
+    : props.usage.range;
   const presetSelected = presetRanges.some((range) => range.id === selectedRange);
   const choosePeriod = (range: UsageRange) =>
     range === "custom"

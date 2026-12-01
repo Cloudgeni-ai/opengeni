@@ -487,4 +487,44 @@ describe("Console reads keep what is right to keep", () => {
     await wait(0);
     expect(latest!.items).toEqual(["z"]);
   });
+
+  test("an access refusal drops a Load more still loading, so it never returns with access", async () => {
+    clearSharedQueries(readClient);
+    let phase: "open" | "denied" | "reopened" = "open";
+    let releaseMore: (() => void) | null = null;
+    let latest: { items: string[]; loadMore: () => Promise<void> } | null = null;
+    function List() {
+      const paged = useConsolePagedRead(
+        "refused-in-flight",
+        [],
+        async (cursor) => {
+          if (phase === "denied") throw Object.assign(new Error("Unauthorized"), { status: 401 });
+          if (phase === "reopened") return { rows: ["z"], next: null };
+          if (cursor === null) return { rows: ["a", "b"], next: "c1" };
+          await new Promise<void>((resolve) => (releaseMore = resolve));
+          return { rows: ["c", "d"], next: null };
+        },
+        { items: (response) => response.rows, next: (response) => response.next },
+      );
+      latest = { items: paged.items, loadMore: paged.loadMore };
+      return null;
+    }
+    await render(createElement(List));
+    let more: Promise<void> | null = null;
+    await act(async () => {
+      more = latest!.loadMore();
+    });
+    phase = "denied";
+    await act(async () => invalidateConsoleReads(readClient, organizationId, "refused-in-flight"));
+    await wait(0);
+    phase = "reopened";
+    await act(async () => invalidateConsoleReads(readClient, organizationId, "refused-in-flight"));
+    await wait(0);
+    await act(async () => {
+      releaseMore!();
+      await more;
+    });
+    await wait(0);
+    expect(latest!.items).toEqual(["z"]);
+  });
 });
