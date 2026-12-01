@@ -113,7 +113,7 @@ describe("organization administration surface", () => {
     expect(providerPageSource).toContain("<ConfirmDialog");
   });
 
-  test("routes accessible general, people, workspaces, identity, security, developer, and billing sections", () => {
+  test("routes accessible general (with the identity), people, workspaces, security, developer, and billing sections", () => {
     // The route renders inside the shared settings shell, under its Organization section.
     expect(routeSource).not.toContain("SettingsShell");
     expect(routeSource).toContain("<PageHeader");
@@ -130,7 +130,6 @@ describe("organization administration surface", () => {
       "workspaces",
       "models",
       "integrations",
-      "identity",
       "billing",
       "developer",
       "security",
@@ -138,8 +137,11 @@ describe("organization administration surface", () => {
       expect(shellSource).toContain(`id: "${section}"`);
     }
     // Pages this person can't use are hidden from the nav.
-    expect(shellSource).toContain("visibleSections.has(item.id)");
-    expect(routeSource).toContain('section === "identity"');
+    expect(shellSource).toContain("access?.visibleSections.has(section)");
+    // The organization identity is part of General: no page of its own.
+    expect(shellSource).not.toContain('"organization:identity"');
+    expect(routeSource).toContain('section === "general"');
+    expect(routeSource).not.toContain('section === "identity"');
     expect(routeSource).toContain("<OrganizationIdentityPage");
     expect(routeSource).toContain('section === "integrations"');
     expect(routeSource).toContain("<OrganizationIntegrationsSection");
@@ -172,11 +174,11 @@ describe("organization administration surface", () => {
     expect(routeSource).toContain("canManageOrganizationKnowledge");
     expect(accessSource).toContain('accountGrant?.role === "owner"');
     expect(accessSource).toContain("canAdministerOrganization(input)");
-    // Identity shows its agent policy as one row; owners and admins change it on Agent learning,
-    // in the same words as the workspace's modes.
-    expect(identitySource).toContain(".getCompanyProfileAgentPolicy(workspaceId)");
+    // Identity sets its agent policy right there, with the same row and the same
+    // modes as Agent learning used to show (one shared hook, no second copy).
+    expect(identitySource).toContain("useIdentityLearningPolicy(workspaceId, true)");
+    expect(identitySource).toContain("<IdentityRow policy={policy} />");
     expect(identitySource).not.toContain("updateCompanyProfileAgentPolicy(");
-    expect(identitySource).toContain("LEARNING_MODE_LABEL[IDENTITY_POLICY_MODE[policy.mode]]");
     expect(identitySource).toContain("Organization identity is read-only for you");
     expect(recoverySource).toContain("overview.eligibleMembers");
     expect(recoverySource).not.toContain("listOrganizationAdministrationMembers");

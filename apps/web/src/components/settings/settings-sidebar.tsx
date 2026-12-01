@@ -117,7 +117,11 @@ export interface SettingsRailSection {
    * Pages outside settings that settings search also finds ("Sidebar"), with
    * the words people type for them. The rail doesn't list them.
    */
-  searchOnly?: (SettingsRailItem & { keywords?: readonly string[] })[];
+  searchOnly?: (SettingsRailItem & {
+    keywords?: readonly string[];
+    /** Where search says it lives, when not the section itself: "Workspace · Usage". */
+    location?: string;
+  })[];
   /** Folded under its label until opened (the Advanced section); open while it holds the current page. */
   collapsible?: boolean;
   /** Every page went under Advanced: kept for search only, not shown in the rail. */
@@ -127,6 +131,8 @@ export interface SettingsRailSection {
 export interface SettingsShellPage {
   title: string;
   description?: ReactNode;
+  /** The tabs of the place the page belongs to (`settings-places.tsx`). */
+  tabs?: ReactNode;
   /** The page's one primary action. Pages can also portal it in with SettingsHeaderActions. */
   actions?: ReactNode;
 }
@@ -597,7 +603,8 @@ export function SettingsShell({
   // With the title in the window bar, a page with nothing else in its header
   // starts with its content; actions a page sends to the header's slot still
   // get a row.
-  const titleOnly = titleInWindowBar && page != null && !page.description && !page.actions;
+  const titleOnly =
+    titleInWindowBar && page != null && !page.description && !page.actions && !page.tabs;
   const body = (
     <>
       {page && titleOnly ? (
@@ -611,6 +618,7 @@ export function SettingsShell({
         <PageHeader
           title={page.title}
           description={page.description}
+          tabs={page.tabs}
           actions={
             <>
               {page.actions}

@@ -122,9 +122,10 @@ export function organizationSettingsAccess(input: {
     )
     .map((grant) => grant.workspaceId);
 
-  const visible = new Set<OrganizationAdminSection>();
+  // General holds the organization identity every agent knows, so everyone
+  // sees it; owners and admins also rename the organization there.
+  const visible = new Set<OrganizationAdminSection>(["general"]);
   if (administrator) {
-    visible.add("general");
     if (managedHumanSession && !singleUser) visible.add("people");
     visible.add("workspaces");
     visible.add("shared");
@@ -152,7 +153,6 @@ export function organizationSettingsAccess(input: {
   ) {
     visible.add("models");
   }
-  visible.add("identity");
   if (canReadBilling) {
     visible.add("insights");
     visible.add("billing");
@@ -193,12 +193,17 @@ export function organizationSettingsAccess(input: {
   };
 }
 
-/** The page a request lands on: the one asked for when visible, else the first visible page. */
+/**
+ * The page a request lands on: the one asked for when visible, else the first
+ * visible page. The organization identity is part of General, so its older
+ * address opens General.
+ */
 export function resolveOrganizationSettingsSection(
   requested: OrganizationAdminSection | null | undefined,
   visibleSections: ReadonlySet<OrganizationAdminSection>,
 ): OrganizationAdminSection {
-  return requested && visibleSections.has(requested)
-    ? requested
-    : (ORGANIZATION_ADMIN_SECTIONS.find((each) => visibleSections.has(each)) ?? "identity");
+  const asked = requested === "identity" ? "general" : requested;
+  return asked && visibleSections.has(asked)
+    ? asked
+    : (ORGANIZATION_ADMIN_SECTIONS.find((each) => visibleSections.has(each)) ?? "general");
 }

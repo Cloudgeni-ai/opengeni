@@ -124,7 +124,9 @@ describe("Insights route", () => {
     canRead = false;
     const rendered = await renderRoute();
     try {
-      expect(rendered.container.textContent).toContain("Only workspace admins can see Insights");
+      expect(rendered.container.textContent).toContain(
+        "Only workspace admins can see spend and activity",
+      );
       expect(requestJson).not.toHaveBeenCalled();
     } finally {
       await rendered.unmount();

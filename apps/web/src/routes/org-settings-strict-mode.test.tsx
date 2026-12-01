@@ -603,7 +603,7 @@ describe("organization billing StrictMode ownership", () => {
     container.remove();
   });
 
-  test("shows the identity agent policy as one Agent learning row that opens Agent learning", async () => {
+  test("General holds the identity and sets its agent policy in place; old identity links land there", async () => {
     getCompanyProfileAgentPolicy.mockClear();
     updateCompanyProfileAgentPolicy.mockClear();
     navigate.mockClear();
@@ -621,6 +621,7 @@ describe("organization billing StrictMode ownership", () => {
     await flush();
 
     expect(getCompanyProfileAgentPolicy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(container.querySelector("h1")?.textContent).toBe("General");
     expect(
       Array.from(container.querySelectorAll("h2")).map((heading) => heading.textContent?.trim()),
     ).toEqual(expect.arrayContaining(["Identity and mission", "Agent changes", "Documents"]));
@@ -629,22 +630,23 @@ describe("organization billing StrictMode ownership", () => {
     // One vocabulary: `suggest` reads as Review first, never "Require approval".
     expect(container.textContent).toContain("Review first");
     expect(container.textContent).not.toContain("Require approval");
-    // No second control here: the mode changes on Agent learning.
-    expect(container.querySelector('button[role="radio"][value="automatic"]')).toBeNull();
-    const row = [
-      ...container.querySelectorAll<HTMLElement>("[data-slot=setting-nav-row] > *"),
-    ].find((element) => element.textContent?.includes("Agent learning"));
-    if (!row) throw new Error("Missing Agent learning row");
+    // The mode changes right here, with no detour through Agent learning.
+    const off = [...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+      (element) => element.textContent?.trim() === "Off",
+    );
+    if (!off) throw new Error("Missing Off mode");
     await act(async () => {
-      row.click();
+      off.click();
       await Promise.resolve();
     });
-    expect(navigate).toHaveBeenCalledWith({
-      to: "/workspaces/$workspaceId/settings",
-      params: { workspaceId },
-      search: { section: "learning" },
-    });
-    expect(updateCompanyProfileAgentPolicy).not.toHaveBeenCalled();
+    await flush();
+    expect(updateCompanyProfileAgentPolicy).toHaveBeenCalledWith(
+      workspaceId,
+      expect.objectContaining({ mode: "off", expectedVersion: 0 }),
+    );
+    expect(navigate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ search: { section: "learning" } }),
+    );
 
     await act(async () => root.unmount());
     container.remove();
@@ -720,9 +722,9 @@ describe("organization billing StrictMode ownership", () => {
       await flush();
 
       const shownMode = () =>
-        [...container.querySelectorAll<HTMLElement>("[data-slot=setting-nav-row]")]
-          .find((row) => row.textContent?.includes("Agent learning"))
-          ?.textContent?.match(/Automatic|Review first|Off/)?.[0];
+        container
+          .querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')
+          ?.textContent?.trim();
       expect(shownMode()).toBe("Automatic");
 
       await act(async () =>
@@ -766,10 +768,10 @@ describe("organization billing StrictMode ownership", () => {
 
         if (role === "admin") {
           expect(getCompanyProfileAgentPolicy).toHaveBeenCalled();
-          expect(container.textContent).toContain("Agent learning");
+          expect(container.textContent).toContain("Agent changes");
         } else {
           expect(getCompanyProfileAgentPolicy).not.toHaveBeenCalled();
-          expect(container.textContent).not.toContain("Agent learning");
+          expect(container.textContent).not.toContain("Agent changes");
           expect(container.textContent).toContain("Organization identity is read-only for you.");
         }
       } finally {
