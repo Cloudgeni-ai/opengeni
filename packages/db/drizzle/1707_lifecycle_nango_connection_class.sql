@@ -4,8 +4,11 @@
 -- key>` provider domain (for example `nango:gmail`, `nango:x`), which matched
 -- no host rule, so `connection.created` and `connection.revoked` facts for
 -- Gmail, Google Calendar, Google Drive and X were recorded as `other`. The key
--- names the service, so its first word maps to the same closed class as the
--- native connector; an unknown key stays `other`. Host rules are unchanged.
+-- names the service, so its first `-`-separated word (or a known multi-word
+-- prefix) maps to the same closed class as the native connector; an unknown
+-- key stays `other`. This mirrors `nangoConnectionClass` in
+-- @opengeni/contracts, which the browser uses for PostHog, and a PostgreSQL
+-- test keeps the two identical. Host rules are unchanged.
 -- The function is pure and only called by the capture triggers, so old and
 -- new binaries share it. Facts already exported keep their class: the export
 -- is append-only and deduplicated by fact id.
@@ -15,14 +18,15 @@ CREATE OR REPLACE FUNCTION opengeni_private.product_lifecycle_connection_class(p
     AS $$
   SELECT CASE
     WHEN host LIKE 'nango:%' THEN CASE
+      WHEN nango_key = 'azure-devops' OR nango_key LIKE 'azure-devops-%' THEN 'azure_devops'
+      WHEN nango_key = 'one-drive' OR nango_key LIKE 'one-drive-%' THEN 'microsoft'
       WHEN nango_word IN ('gmail', 'google', 'youtube') THEN 'google'
       WHEN nango_word = 'slack' THEN 'slack'
       WHEN nango_word = 'github' THEN 'github'
       WHEN nango_word = 'gitlab' THEN 'gitlab'
-      WHEN nango_key = 'azure-devops' OR nango_key LIKE 'azure-devops-%' THEN 'azure_devops'
       WHEN nango_word = 'bitbucket' THEN 'bitbucket'
-      WHEN nango_word IN ('microsoft', 'outlook', 'teams', 'sharepoint', 'onedrive')
-        THEN 'microsoft'
+      WHEN nango_word IN ('microsoft', 'ms', 'office365', 'outlook', 'teams', 'sharepoint',
+        'onedrive') THEN 'microsoft'
       WHEN nango_word = 'linear' THEN 'linear'
       WHEN nango_word IN ('atlassian', 'jira', 'confluence') THEN 'atlassian'
       WHEN nango_word = 'notion' THEN 'notion'

@@ -54,6 +54,9 @@ describe("integration classes", () => {
     expect(integrationClassFromDomain("gmailmcp.googleapis.com")).toBe("google");
     expect(integrationClassFromDomain("dev.azure.com")).toBe("azure_devops");
     expect(integrationClassFromDomain("evil-slack.com")).toBe("other");
+    expect(integrationClassFromDomain("nango:gmail")).toBe("google");
+    expect(integrationClassFromDomain("nango:microsoft-teams")).toBe("microsoft");
+    expect(integrationClassFromDomain("nango:customer-crm")).toBe("other");
     expect(integrationClassFromDomain(null)).toBe("other");
     expect(integrationClassFromConnectProvider("slack-bot")).toBe("slack");
     expect(integrationClassFromConnectProvider("github-personal")).toBe("github");

@@ -5,6 +5,7 @@ import {
   CREDIT_GRANT_CLASSES,
   NANGO_REPLACEABLE_NATIVE_SOCIAL_PROVIDERS,
   NATIVE_NANGO_INTEGRATIONS,
+  nangoConnectionClass,
   nangoProviderDomain,
   PRODUCT_LIFECYCLE_FACT_ATTRIBUTES,
   PRODUCT_LIFECYCLE_FACT_TYPES,
@@ -275,27 +276,39 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
         as domains(nango_domain, native_domain)`;
     expect(nangoClasses.map((row) => row.nango)).toEqual(nangoClasses.map((row) => row.native));
     expect(nangoClasses.every((row) => row.native !== "other")).toBe(true);
-    const operatorNango = await owned.admin<{ domain: string; class: string }[]>`
+    // Operator-defined keys: the database matches the browser's
+    // `nangoConnectionClass` (PostHog `integration_class`) key for key.
+    const operatorKeys = [
+      "slack",
+      "github-app",
+      "microsoft-teams",
+      "ms-teams",
+      "office365",
+      "one-drive",
+      "one-password",
+      "azure-devops",
+      "azure-blob",
+      "jira",
+      "google-sheets",
+      "twitter-v2",
+      "xero",
+      "customer-crm",
+      "constructor",
+      "",
+    ];
+    const operatorNango = await owned.admin<{ key: string; class: string }[]>`
+      select key, opengeni_private.product_lifecycle_connection_class('nango:' || key) as class
+      from unnest(${operatorKeys}::text[]) as key`;
+    expect(Object.fromEntries(operatorNango.map((row) => [row.key, row.class]))).toEqual(
+      Object.fromEntries(operatorKeys.map((key) => [key, nangoConnectionClass(key)])),
+    );
+    const normalized = await owned.admin<{ domain: string; class: string }[]>`
       select domain, opengeni_private.product_lifecycle_connection_class(domain) as class
-      from unnest(${[
-        "nango:slack",
-        "nango:github-app",
-        "nango:microsoft-teams",
-        "nango:azure-devops",
-        "nango:jira",
-        "nango:customer-crm",
-        "nango:",
-        "nango-like.example",
-      ]}::text[]) as domain`;
-    expect(Object.fromEntries(operatorNango.map((row) => [row.domain, row.class]))).toEqual({
-      "nango:slack": "slack",
-      "nango:github-app": "github",
-      "nango:microsoft-teams": "microsoft",
-      "nango:azure-devops": "azure_devops",
-      "nango:jira": "atlassian",
-      "nango:customer-crm": "other",
-      "nango:": "other",
+      from unnest(${[" NANGO:Gmail ", "nango-like.example", "slack.com.nango:x"]}::text[]) as domain`;
+    expect(Object.fromEntries(normalized.map((row) => [row.domain, row.class]))).toEqual({
+      " NANGO:Gmail ": "google",
       "nango-like.example": "other",
+      "slack.com.nango:x": "other",
     });
     const grantClasses = await owned.admin<
       { type: string; source: string | null; class: string }[]
@@ -830,9 +843,11 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
       });
     const linear = await connect("linear.app");
     const custom = await connect(remember(`mcp.${crypto.randomUUID()}.customer-internal.example`));
+    const nangoDrive = await connect(nangoProviderDomain("google-drive"));
     const revoked = await revokeConnection(client.db, target.workspaceId, linear.id, person);
     expect(revoked?.status).toBe("revoked");
     await revokeConnection(client.db, target.workspaceId, linear.id, person);
+    await revokeConnection(client.db, target.workspaceId, nangoDrive.id, person);
     await owned.admin`delete from connections where id = ${linear.id}`;
     await owned.admin`delete from connections where id = ${custom.id}`;
     const revocations = await factsFor({
@@ -844,6 +859,7 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
         .map((row) => [row.payload.attribute, row.workspace_id, row.initiator?.subjectId ?? null])
         .sort(),
     ).toEqual([
+      ["google", target.workspaceId, person],
       ["linear", target.workspaceId, person],
       ["other", target.workspaceId, null],
     ]);

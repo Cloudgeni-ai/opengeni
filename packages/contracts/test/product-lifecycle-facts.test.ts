@@ -1,15 +1,19 @@
 import { describe, expect, test } from "bun:test";
 
-import { PRODUCT_LIFECYCLE_FACT_ATTRIBUTES } from "../src/product-lifecycle-facts";
+import {
+  nangoConnectionClass,
+  PRODUCT_LIFECYCLE_FACT_ATTRIBUTES,
+} from "../src/product-lifecycle-facts";
 
-// The managed analytics database (opengeni-ops
+// The managed analytics ingester (opengeni-ops
 // `observability/managed-analytics/lifecycle.ts`) keeps its own copy of these
 // lists and skips any fact whose type or attribute it does not know, so a
-// value added here and not there silently never reaches analytics. Changing
-// this snapshot is a contract change: update that ops list in the same
-// release, before facts with the new value are written.
+// value added here and not there silently never reaches analytics. This
+// snapshot cannot see that copy; it makes every change deliberate. When you
+// change it, update the ops list in the same release, before facts with the
+// new value are written.
 describe("product lifecycle fact contract", () => {
-  test("fact types and attributes stay pinned to the analytics sink's list", () => {
+  test("fact types and attributes change only deliberately", () => {
     expect(PRODUCT_LIFECYCLE_FACT_ATTRIBUTES).toEqual({
       "auth.sign_up": ["email", "google", "github", "apple", "microsoft", "other"],
       "auth.email_verified": [],
@@ -75,10 +79,16 @@ describe("product lifecycle fact contract", () => {
     });
   });
 
-  test("every closed list a connection can produce keeps an `other` fallback", () => {
-    // A provider the class function does not know is recorded as `other`;
-    // without it the fact would be rejected and the connection not counted.
-    expect(PRODUCT_LIFECYCLE_FACT_ATTRIBUTES["connection.created"]).toContain("other");
-    expect(PRODUCT_LIFECYCLE_FACT_ATTRIBUTES["connection.revoked"]).toContain("other");
+  test("Nango integration keys map to the native connector's class", () => {
+    expect(nangoConnectionClass("gmail")).toBe("google");
+    expect(nangoConnectionClass("google-calendar")).toBe("google");
+    expect(nangoConnectionClass("x")).toBe("x");
+    expect(nangoConnectionClass("microsoft-teams")).toBe("microsoft");
+    expect(nangoConnectionClass("one-drive")).toBe("microsoft");
+    expect(nangoConnectionClass("one-password")).toBe("other");
+    expect(nangoConnectionClass("azure-devops")).toBe("azure_devops");
+    expect(nangoConnectionClass("xero")).toBe("other");
+    expect(nangoConnectionClass("constructor")).toBe("other");
+    expect(nangoConnectionClass(null)).toBe("other");
   });
 });
