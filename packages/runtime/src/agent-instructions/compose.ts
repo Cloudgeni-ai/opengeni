@@ -88,9 +88,9 @@ export type ComposeModularAgentInstructionsInput = {
   workspaceMemory?: string | undefined;
   sessionInstructions?: string | undefined;
   /**
-   * Experiment (OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT): render the
-   * workspace- and turn-specific contract modules last and return the
-   * session-independent `stablePrefix` so a provider can cache it on its own.
+   * Render the workspace- and turn-specific contract modules last and return
+   * the session-independent `stablePrefix` so a provider can cache it on its
+   * own. The runtime always sets it.
    */
   stablePrefix?: boolean | undefined;
 };

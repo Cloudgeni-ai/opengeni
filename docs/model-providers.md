@@ -2820,8 +2820,7 @@ Registry providers can set `anthropic.auth` (`api-key` or `oauth`), `cacheTtl`
 Up to four cache breakpoints cover tools, instructions, the prefix before the
 latest assistant reply, and current history. The previous prefix remains directly
 addressable when a large tool batch exceeds the server's 20-block lookback.
-With the opt-in experiment `OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT`, the
-instructions split into a session-independent prefix block (identity, the
+The instructions split into a session-independent prefix block (identity, the
 contract's non-workspace modules, Codemode/code-search directives) and a
 workspace/session tail; the prefix gets its own breakpoint so a cold session
 reuses it, and the tools breakpoint yields when all five would apply. The

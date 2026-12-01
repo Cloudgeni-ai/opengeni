@@ -1185,6 +1185,9 @@ describe("retired deployment switches", () => {
     ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS", "subscriptionCoreShadowTimeoutMs"],
     ["OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED", "codexFleetPolicyShadowEnabled"],
     ["OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL", "voiceInputCodexExperimentalEnabled"],
+    ["OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT", "experimentSystemPromptCacheSplit"],
+    ["OPENGENI_EXPERIMENT_CUT_POLLING", "experimentCutPolling"],
+    ["OPENGENI_EXPERIMENT_OUTPUT_COST", "experimentOutputCost"],
   ])(
     "%s is accepted and ignored for any value so existing deployments keep booting",
     (name, key) => {

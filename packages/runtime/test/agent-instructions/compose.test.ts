@@ -261,11 +261,7 @@ describe("modular composer: module selection (AC12)", () => {
       agentPromptResourcesFor(testSettings({ sandboxBackend: "docker" }), [], {}),
     ).toHaveProperty("commandCompletionDelivery", true);
     expect(
-      agentPromptResourcesFor(
-        testSettings({ sandboxBackend: "docker", experimentCutPolling: false }),
-        [],
-        {},
-      ),
+      agentPromptResourcesFor(testSettings({ sandboxBackend: "none" }), [], {}),
     ).not.toHaveProperty("commandCompletionDelivery");
   });
 

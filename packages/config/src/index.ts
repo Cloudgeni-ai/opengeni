@@ -1451,16 +1451,6 @@ const SettingsSchema = z.object({
   // subscription is injected as a synthetic "codex-subscription" registry
   // provider whose models route through the ChatGPT backend (@opengeni/codex).
   codexSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_CODEX_SUBSCRIPTION_ENABLED
-  // Cache the session-independent system-prompt prefix (on by default after an A/B
-  // comparison; set false to disable) separately on Anthropic Messages requests.
-  experimentSystemPromptCacheSplit: EnvBoolean.default(true), // OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT
-  // Honor a model-requested foreground shell wait up to 4 minutes instead of 30
-  // seconds, returning early for quiet servers and input prompts (on by default
-  // after an A/B halved command polls; set false to disable).
-  experimentCutPolling: EnvBoolean.default(true), // OPENGENI_EXPERIMENT_CUT_POLLING
-  // Lean non-strict `exec_command` schema: only `cmd` and `max_output_tokens`
-  // are required (on by default after an A/B; set false to disable).
-  experimentOutputCost: EnvBoolean.default(true), // OPENGENI_EXPERIMENT_OUTPUT_COST
   // The function `apply_patch` package (on by default; set false to restore the
   // plain tool): an optional `then` command run once after the patch applies,
   // through exec_command, with its result in the same tool output; one prompt
@@ -6749,9 +6739,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     builtinModelResidencyJson: optional("OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON"),
     sideFeatureResidencyJson: optional("OPENGENI_SIDE_FEATURE_RESIDENCY_JSON"),
     codexSubscriptionEnabled: optional("OPENGENI_CODEX_SUBSCRIPTION_ENABLED"),
-    experimentSystemPromptCacheSplit: optional("OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT"),
-    experimentCutPolling: optional("OPENGENI_EXPERIMENT_CUT_POLLING"),
-    experimentOutputCost: optional("OPENGENI_EXPERIMENT_OUTPUT_COST"),
     experimentApplyPatchThen: optional("OPENGENI_EXPERIMENT_APPLY_PATCH_THEN"),
     supergrokSubscriptionEnabled: optional("OPENGENI_SUPERGROK_SUBSCRIPTION_ENABLED"),
     claudeSubscriptionEnabled: optional("OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED"),
@@ -7374,6 +7361,18 @@ const RETIRED_DEPLOYMENT_SWITCHES: ReadonlyArray<{ name: string; reason: string 
   {
     name: "OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL",
     reason: "Codex voice input follows OPENGENI_CODEX_SUBSCRIPTION_ENABLED",
+  },
+  {
+    name: "OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT",
+    reason: "the session-independent system-prompt prefix is always cached separately",
+  },
+  {
+    name: "OPENGENI_EXPERIMENT_CUT_POLLING",
+    reason: "long model-requested shell waits are always honored",
+  },
+  {
+    name: "OPENGENI_EXPERIMENT_OUTPUT_COST",
+    reason: "exec_command always uses the lean schema",
   },
 ];
 
