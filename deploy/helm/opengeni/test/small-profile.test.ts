@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
-type Container = { name: string; resources?: { requests?: { cpu?: string; memory?: string } } };
+type Quantities = { cpu?: string; memory?: string };
+type Container = { name: string; resources?: { requests?: Quantities; limits?: Quantities } };
 type Manifest = {
   kind: string;
   metadata: { name: string };
@@ -66,6 +69,16 @@ function footprint(manifests: Manifest[]) {
 const kinds = (manifests: Manifest[], kind: string) =>
   manifests.filter((m) => m.kind === kind).map((m) => m.metadata.name);
 
+const limits = (manifests: Manifest[]) =>
+  Object.fromEntries(
+    manifests
+      .filter((m) => m.kind === "Deployment")
+      .map((m) => [
+        m.metadata.name,
+        m.spec?.template?.spec?.containers?.map((c) => c.resources?.limits),
+      ]),
+  );
+
 describe("install profiles", () => {
   test("chart defaults stay highly available", async () => {
     const manifests = await render([]);
@@ -92,6 +105,8 @@ describe("install profiles", () => {
     expect(kinds(manifests, "PodDisruptionBudget")).toEqual([]);
     expect(kinds(manifests, "HorizontalPodAutoscaler")).toEqual([]);
     expect({ pods, cpu, memory }).toEqual({ pods: 4, cpu: 500, memory: 1792 });
+    // Only requests shrink: a lone replica keeps the defaults' burst room.
+    expect(limits(manifests)).toEqual(limits(await render([])));
   });
 
   test("the small profile keeps working when the relay is enabled", async () => {
@@ -104,5 +119,31 @@ describe("install profiles", () => {
     const { replicas } = footprint(manifests);
     expect(replicas["profile-test-opengeni-relay"]).toBe(1);
     expect(kinds(manifests, "PodDisruptionBudget")).toEqual([]);
+  });
+
+  test("the small profile runs one compute control replica when it is enabled", async () => {
+    const computeControl = {
+      enabled: true,
+      image: { tag: "sha-0123456789abcdef0123456789abcdef01234567" },
+      database: { existingSecret: "compute-db" },
+      keys: { existingSecret: "compute-keys" },
+      hostsTls: { secretName: "compute-hosts-tls" },
+      hostUrl: "https://compute-control.example.com:8443",
+      archive: "gs://example-archive/archive",
+      storedImages: { opengeni: "0123abcd" },
+      imageSources: { opengeni: `registry.example/opengeni-sandbox@sha256:${"a".repeat(64)}` },
+    };
+    const root = await mkdtemp(join(tmpdir(), "opengeni-small-profile-"));
+    const valuesPath = join(root, "values.json");
+    await Bun.write(valuesPath, JSON.stringify({ postgres: { enabled: true }, computeControl }));
+    try {
+      const name = "profile-test-opengeni-compute-control";
+      const defaults = await render(["-f", valuesPath]);
+      const small = await render(["-f", resolve(chart, "values.small.yaml"), "-f", valuesPath]);
+      expect(footprint(defaults).replicas[name]).toBe(2);
+      expect(footprint(small).replicas[name]).toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

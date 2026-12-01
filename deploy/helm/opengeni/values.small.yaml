@@ -1,5 +1,7 @@
 # Small-install profile: one replica of every Opengeni process, sized for a
-# team or trial cluster with light use. Layer it over your own values:
+# team or trial cluster with light use. Pass it first; your own values
+# override it (values that set replicas, disruption budgets or autoscaling
+# bring those back):
 #
 #   helm upgrade --install opengeni <chart> -f values.small.yaml -f my-values.yaml
 #
@@ -8,7 +10,9 @@
 # This profile trades that for footprint: a pod restart or node drain briefly
 # interrupts the API and console, and queued turns wait in Temporal until the
 # turn worker is back. Requests follow measured idle use (API about 350 MB, a
-# worker about 315 MB resident); limits leave room for bursts.
+# worker about 315 MB resident); limits stay at the chart defaults, so bursts
+# have the same room. The totals cover the Opengeni processes only, not
+# Postgres, Temporal, NATS or object storage.
 
 api:
   replicaCount: 1
@@ -16,9 +20,6 @@ api:
     requests:
       cpu: 100m
       memory: 512Mi
-    limits:
-      cpu: "1"
-      memory: 1536Mi
   topologySpreadConstraints:
     enabled: false
   podDisruptionBudget:
@@ -35,10 +36,6 @@ worker:
       requests:
         cpu: 100m
         memory: 384Mi
-      # The meeting word aligner uses as many threads as this limit allows.
-      limits:
-        cpu: "4"
-        memory: 1Gi
     podDisruptionBudget:
       enabled: false
     autoscaling:
@@ -49,9 +46,6 @@ worker:
       requests:
         cpu: 250m
         memory: 768Mi
-      limits:
-        cpu: "2"
-        memory: 4Gi
     podDisruptionBudget:
       enabled: false
     autoscaling:
@@ -63,9 +57,6 @@ web:
     requests:
       cpu: 50m
       memory: 128Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
   topologySpreadConstraints:
     enabled: false
   podDisruptionBudget:
@@ -80,9 +71,6 @@ relay:
     requests:
       cpu: 25m
       memory: 64Mi
-    limits:
-      cpu: "1"
-      memory: 512Mi
   topologySpreadConstraints:
     enabled: false
   podDisruptionBudget:

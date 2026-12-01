@@ -848,12 +848,13 @@ topology spreading. Container resource requests and limits are omitted, so a
 busy role may use otherwise-idle CPU and memory on the machine.
 
 For a small cluster with more than one node, or with managed Postgres,
-Temporal, NATS, and object storage, layer
-`deploy/helm/opengeni/values.small.yaml` over your values instead. It keeps the
-chart's services and requests but runs one replica of each process with
-right-sized requests (about 0.5 CPU and 1.75 GiB in total, against 3.2 CPU and
-7.5 GiB for the highly available defaults). The defaults remain the
-recommendation for production clusters.
+Temporal, NATS, and object storage, pass
+`deploy/helm/opengeni/values.small.yaml` first, before your own values, which
+override it. It keeps the chart's services and limits but runs one replica of
+each Opengeni process with right-sized requests (about 0.5 CPU and 1.75 GiB in
+total for those processes, against 3.2 CPU and 7.5 GiB for the highly
+available defaults; Postgres, Temporal, NATS and object storage are extra). The
+defaults remain the recommendation for production clusters.
 
 The profile creates four non-preempting Pod priority tiers. Under
 kubelet-managed node pressure, presentation (web and relay) is evicted before
