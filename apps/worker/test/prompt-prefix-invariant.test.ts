@@ -267,6 +267,29 @@ for (const wire of WIRES) {
       expect(next.prefix.items.join("\n")).toContain(before);
       expect(next.prefix.items.join("\n")).toContain(after);
     }, 60_000);
+    test("older screenshots stay in place while turns follow closely", async () => {
+      const chat = prefixChat(wire);
+      const screenshots = (turn: number) => {
+        for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-${turn}-${index}`);
+      };
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the page." });
+      screenshots(1);
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      screenshots(2);
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [previous, next] = chat.requests.slice(-2);
+      // Twelve images: the next turn would omit a batch, which must wait.
+      expect(prefixBreaks(previous!, next!)).toEqual([]);
+      expect(next!.prefix.items.join("\n")).not.toContain("An earlier image was omitted");
+      // After an idle gap the cache may be gone, so the omission catches up.
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(chat.requests.at(-1)!.prefix.items.join("\n")).toContain(
+        "An earlier image was omitted",
+      );
+    }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {
         const chat = prefixChat(wire);
