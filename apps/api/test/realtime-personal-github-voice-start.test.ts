@@ -376,10 +376,16 @@ describe("voice start from the composer with Your GitHub (real PostgreSQL)", () 
       model: "gpt-live-1-boulder-alpha",
     });
     expect(begun.status).toBe(201);
-    const [mode] = await shared.admin<Array<{ intent: { selections: unknown[] } }>>`
-      select connection_account_intent as intent
+    const [mode] = await shared.admin<
+      Array<{ intent: { selections: unknown[] }; delegations: Array<Record<string, any>> }>
+    >`
+      select connection_account_intent as intent,
+        personal_connection_delegations as delegations
       from session_realtime_modes where session_id = ${session.id}
     `;
-    expect(JSON.stringify(mode?.intent ?? null)).not.toContain(gone);
+    // Left out, as on a follow-up turn: never replaced by another account of
+    // the person's, and the pick stays so later turns narrow to it too.
+    expect(mode?.delegations.filter((entry) => entry.serverId === "github:personal")).toEqual([]);
+    expect(mode?.intent.selections).toEqual([{ serverId: "github:personal", connectionId: gone }]);
   });
 });

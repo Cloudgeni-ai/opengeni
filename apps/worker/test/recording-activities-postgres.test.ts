@@ -903,6 +903,15 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       recordingId: recording.input.recordingId,
     });
     expect(version?.state).not.toBe("failed");
+    // Waiting for that retry, it may already be charged, so it can't be replaced.
+    await expect(
+      createRecordingTranscriptVersion(client.db, {
+        ...recording.actor,
+        recordingId: recording.input.recordingId,
+        versionId: crypto.randomUUID(),
+        transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
+      }),
+    ).rejects.toMatchObject({ name: "RecordingConflictError", code: "transcript_pending" });
   }, 60_000);
 
   test("prepares each track, diarizes every track and names the microphone's one voice after the person recording", async () => {

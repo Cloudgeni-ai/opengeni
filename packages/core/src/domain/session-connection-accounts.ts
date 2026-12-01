@@ -35,10 +35,10 @@ import { workspaceSessionToolPolicyDefaultServerIdsFor } from "./session-tool-po
  * The resulting lease snapshot, not a later participant or ambient connection,
  * supplies authority to both live delegations and automatic transcript handoff.
  * A voice-first chat's creator keeps the account picks of their create request
- * until the chat has a turn; they are checked again here exactly as a new
- * message's picks are, against that person's own current accounts. Picks that
- * can no longer be used never stop the call: it starts as it would without
- * them. */
+ * until the chat has a turn; they are checked again here exactly as a
+ * follow-up turn's are, against that person's own current accounts. A pick
+ * that can no longer be used is left out with its connector, as on that turn,
+ * and never stops the call. */
 export async function freezeSessionRealtimeConnectionAccounts(input: {
   db: Database;
   settings: Settings;
@@ -78,15 +78,7 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
           subjectId: source.subjectId,
         })
       : null;
-  // A pick for a connector the chat no longer uses does not apply.
-  const authoritySelections = staged?.selections.filter((selection) =>
-    selection.serverId === GOOGLE_DRIVE_PUBLICATION_SERVER_ID
-      ? false
-      : selection.serverId === PERSONAL_GITHUB_CONNECTION_SURFACE_ID
-        ? personalGitHubRepositoryResources(session.resources).length > 0
-        : tools.some((tool) => tool.kind === "mcp" && tool.id === selection.serverId),
-  );
-  const freeze = async (selections: typeof authoritySelections) =>
+  const freeze = async () =>
     await freezeConnectionAccounts({
       db,
       settings: runtimeSettings,
@@ -96,22 +88,27 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
       resources: session.resources,
       source,
       targetSessionId: sessionId,
-      ...(selections?.length
-        ? {
-            authoritySelections: selections,
-            // As on a new message: a picked account that stopped working is
-            // left out, never replaced by another account.
-            unusableSelections: "omit" as const,
-          }
-        : {}),
     });
-  if (!authoritySelections?.length) return await freeze(undefined);
-  try {
-    return await freeze(authoritySelections);
-  } catch (error) {
-    if (!(error instanceof ConnectionAccountSelectionError)) throw error;
-    return await freeze(undefined);
-  }
+  if (!staged) return await freeze();
+  // The picks resolve exactly as on the creator's follow-up turn: a pick for a
+  // connector the chat no longer uses doesn't apply, and a pick that can no
+  // longer be used is left out with its connector, never replaced by another
+  // account, while every other pick still applies.
+  const resolved = await resolveContinuedConnectionAccounts({
+    db,
+    settings,
+    accountId: grant.accountId,
+    workspaceId,
+    sessionId,
+    intent: staged,
+  });
+  return {
+    mcpAccountBindings: resolved.mcpAccountBindings,
+    personalConnectionDelegations: resolved.personalConnectionDelegations,
+    // Every pick, including any left out: the call's turns re-resolve it and
+    // narrow to the same accounts, never widen to the connector's defaults.
+    connectionAccountIntent: staged,
+  };
 }
 
 /** One connector a continued turn runs without, and why. */

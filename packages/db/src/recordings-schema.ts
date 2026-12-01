@@ -258,6 +258,8 @@ export const recordingTranscriptVersions = pgTable(
     attemptCount: integer("attempt_count").notNull().default(0),
     processingOwner: uuid("processing_owner"),
     processingStartedAt: timestamp("processing_started_at", { withTimezone: true }),
+    // Migration 1704. Set by the worker right before it charges and saves; such a version is never replaced.
+    finishingAt: timestamp("finishing_at", { withTimezone: true }),
     errorCode: text("error_code"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     completedAt: timestamp("completed_at", { withTimezone: true }),

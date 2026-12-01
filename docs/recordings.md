@@ -764,7 +764,8 @@ while it is still being made, for example with a faster model: the pending
 version fails as `superseded` at once and its worker stops at its next lease
 check (every 15 seconds), saving and charging nothing. Anyone else gets
 `409 transcript_pending`, as does a replace that lands while the version is
-being charged and saved (the worker holds the version's finish lock then).
+being charged and saved (the worker marks the version `finishing_at` right
+before it charges, so a charged version is always kept).
 A transcript that is already made and being charged and saved when the
 budget runs out is still saved, and a brief database error while saving it
 is retried at once.

@@ -56,7 +56,7 @@ import {
   completeRecordingTranscriptVersion,
   failRecordingTranscriptVersion,
   recordingTranscriptVersionLeaseHeld,
-  withRecordingTranscriptFinishLock,
+  beginRecordingTranscriptFinish,
   fillRecordingUnrecordedStretches,
   getRecordingTrackPreparedObject,
   getRecording,
@@ -1003,8 +1003,9 @@ export function createRecordingActivities(
           if (budget.signal.aborted) timedOut();
           else budget.signal.addEventListener("abort", timedOut, { once: true });
         });
-        // Replaced, it ends at once; work already being charged and saved
-        // finds the version gone and saves nothing.
+        // Replaced, it ends at once. A replace refuses a version marked as
+        // finishing, so work that had begun finishing only finds its lease
+        // gone and charges and saves nothing.
         const superseded = new Promise<RecordingTranscriptOutcome>((resolve, reject) => {
           const stop = () =>
             (finishing ? work : Promise.resolve({ outcome: "skipped" } as const)).then(
@@ -1584,8 +1585,17 @@ export function createRecordingActivities(
         }
         /** Charges and saves the version, unless a newer one has taken its lease. */
         const finish = async (): Promise<{ outcome: "complete" | "skipped" }> => {
-          if (!(await leaseHeld())) return { outcome: "skipped" };
+          // From here the budget waits for this to end rather than failing
+          // the version under a charge.
           finishing = true;
+          // Marked as finishing, it is never replaced, so once charged it is
+          // also saved; a newer version that came first has taken the lease.
+          const marked = await beginRecordingTranscriptFinish(db, {
+            ...actor,
+            versionId: input.versionId,
+            processingOwner: input.processingOwner,
+          });
+          if (!marked) return { outcome: "skipped" };
           const creditCostMicros = charge
             ? await settleMeetingCredits({
                 billing: billingFor(settings, db),
@@ -1625,21 +1635,7 @@ export function createRecordingActivities(
           // regardless is neither charged nor saved.
           budget.signal.throwIfAborted();
           if (replaced.signal.aborted) return { outcome: "skipped" } as const;
-          // The lease check, charge and save run under the version's finish
-          // lock, which a replace never supersedes, so a version charged here
-          // is also saved. A replace that came first has taken the lease.
-          let saved: { outcome: "complete" | "skipped" } | undefined;
-          try {
-            return await withRecordingTranscriptFinishLock(
-              db,
-              { ...actor, versionId: input.versionId },
-              async () => (saved = await finish()),
-            );
-          } catch (error) {
-            // Charged and saved already: only releasing the lock failed.
-            if (saved) return saved;
-            throw error;
-          }
+          return await finish();
         });
         if (stage.outcome === "complete") {
           // The scan made while recording has served its purpose; kept, it

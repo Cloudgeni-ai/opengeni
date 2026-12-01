@@ -39,6 +39,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { rawRows, withWorkspaceSubjectRls, type Database } from "./database";
+import { nestedPostgresSqlState } from "./persistence-errors";
 import { managedPersonalWorkspacePermissions } from "./personal-workspace-permissions";
 import { namedSubjectPersonalWorkspaceId } from "./slack-routing-personal-workspace";
 import { joinedWorkspaceIsNotPersonal } from "./personal-workspace-membership";
@@ -2408,37 +2409,15 @@ export async function finalizeRecording(
 /** The error code of a version a newer one replaced before it finished. */
 export const RECORDING_TRANSCRIPT_SUPERSEDED = "superseded";
 
-/** The advisory lock a worker holds while it charges and saves a version. */
-function recordingTranscriptFinishLockKey(versionId: string): string {
-  return `recording-transcript-finish:${versionId}`;
-}
-
-/**
- * Runs a version's finish (its lease check, charge and save) while holding
- * its finish lock. A replace never supersedes a version holding it, so a
- * version charged here is never thrown away by a replace afterwards.
- */
-export async function withRecordingTranscriptFinishLock<T>(
-  db: Database,
-  input: RecordingActor & { versionId: string },
-  work: () => Promise<T>,
-): Promise<T> {
-  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${recordingTranscriptFinishLockKey(input.versionId)}, 0))`,
-    );
-    return await work();
-  });
-}
-
 /**
  * Queue another transcript version over the same audio, for example with a
  * newer model. A version still being made is replaced when the recording's
  * owner or the person who asked for that version asks: it fails as
  * `superseded` in the same transaction, so its worker can neither save nor
  * keep anything more (both need its lease) and stops at its next lease check.
- * Anyone else, or a version already being charged and saved, gets
- * `transcript_pending`.
+ * Anyone else gets `transcript_pending`, and so does everyone while the
+ * version is being charged and saved (`finishingAt`, set by
+ * `beginRecordingTranscriptFinish`) or its row is locked by its worker.
  */
 export async function createRecordingTranscriptVersion(
   db: Database,
@@ -2466,10 +2445,13 @@ export async function createRecordingTranscriptVersion(
         "audio_deleted",
       );
     }
+    // NOWAIT: a worker updating its version (finishing, saving, failing)
+    // locks the row and then the recording, so waiting here could deadlock.
     const pending = await tx
       .select({
         id: schema.recordingTranscriptVersions.id,
         requestedBySubjectId: schema.recordingTranscriptVersions.requestedBySubjectId,
+        finishingAt: schema.recordingTranscriptVersions.finishingAt,
       })
       .from(schema.recordingTranscriptVersions)
       .where(
@@ -2478,7 +2460,12 @@ export async function createRecordingTranscriptVersion(
           eq(schema.recordingTranscriptVersions.recordingId, input.recordingId),
           inArray(schema.recordingTranscriptVersions.state, ["queued", "processing"]),
         ),
-      );
+      )
+      .for("update", { noWait: true })
+      .catch((error: unknown) => {
+        if (nestedPostgresSqlState(error) !== "55P03") throw error;
+        throw transcriptBeingSavedError();
+      });
     for (const version of pending) {
       if (
         input.subjectId !== recording.ownerSubjectId &&
@@ -2489,16 +2476,8 @@ export async function createRecordingTranscriptVersion(
           "transcript_pending",
         );
       }
-      // Never blocks: a worker holding it is charging and saving right now.
-      const [lock] = await tx.execute<{ acquired: boolean }>(
-        sql`select pg_try_advisory_xact_lock(hashtextextended(${recordingTranscriptFinishLockKey(version.id)}, 0)) as acquired`,
-      );
-      if (!lock?.acquired) {
-        throw new RecordingConflictError(
-          "The transcript being made is just being saved; try again in a moment",
-          "transcript_pending",
-        );
-      }
+      // Charged or about to be: replacing it would throw a paid transcript away.
+      if (version.finishingAt) throw transcriptBeingSavedError();
     }
     const superseded = await tx
       .update(schema.recordingTranscriptVersions)
@@ -2565,6 +2544,40 @@ export async function createRecordingTranscriptVersion(
         );
     }
     return recordingTranscriptVersionView(version!);
+  });
+}
+
+/** A transcript is just being charged and saved, so it can't be replaced. */
+function transcriptBeingSavedError(): RecordingConflictError {
+  return new RecordingConflictError(
+    "The transcript being made is just being saved; try again in a moment",
+    "transcript_pending",
+  );
+}
+
+/**
+ * Marks a version as being charged and saved, if this owner still holds its
+ * lease; false when a newer version replaced it. From then on it is never
+ * replaced, so a version that is charged is also kept.
+ */
+export async function beginRecordingTranscriptFinish(
+  db: Database,
+  input: RecordingActor & { versionId: string; processingOwner: string },
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const marked = await tx
+      .update(schema.recordingTranscriptVersions)
+      .set({ finishingAt: sql`clock_timestamp()` })
+      .where(
+        and(
+          eq(schema.recordingTranscriptVersions.workspaceId, input.workspaceId),
+          eq(schema.recordingTranscriptVersions.id, input.versionId),
+          eq(schema.recordingTranscriptVersions.state, "processing"),
+          eq(schema.recordingTranscriptVersions.processingOwner, input.processingOwner),
+        ),
+      )
+      .returning({ id: schema.recordingTranscriptVersions.id });
+    return marked.length > 0;
   });
 }
 
