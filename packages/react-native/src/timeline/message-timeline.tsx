@@ -297,6 +297,10 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     (group) => group.kind === "item" && group.item.kind === "user-message",
   );
   latestPrompt.current = latestPromptGroup ? groupKey(latestPromptGroup) : null;
+  // An empty timeline (its empty state, if any) reads from its top: there is
+  // nothing to follow, and nothing newer to jump to.
+  const empty = useRef(true);
+  empty.current = groups.length === 0;
   // Only reader gestures change follow intent; layout-driven scroll events
   // (content growing before the first scroll-to-end) must not unstick it.
   const readerScrolling = useRef(false);
@@ -522,6 +526,13 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   const followAnswer = useCallback(
     (animated = false) => {
       if (!following.current) return;
+      if (empty.current) {
+        scrollY.current = 0;
+        readerScrolling.current = false;
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+        setShowJump(false);
+        return;
+      }
       const prompt = latestPrompt.current ? promptFrames.get(latestPrompt.current) : undefined;
       // A durable prompt replacing its pending row lays out just after content
       // size changes. Keep the current position until its frame is known.
@@ -580,7 +591,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       const distance = measure(event);
       // Mid-drag only releases follow; the drag's end decides whether to resume it.
       if (readerScrolling.current && distance >= 48) following.current = false;
-      setShowJump(distance > 240 && (!following.current || !followTail.current));
+      setShowJump(!empty.current && distance > 240 && (!following.current || !followTail.current));
       const { contentOffset, layoutMeasurement } = event.nativeEvent;
       scrollY.current = contentOffset.y;
       // The reader is approaching the oldest loaded row: fetch the window before it.

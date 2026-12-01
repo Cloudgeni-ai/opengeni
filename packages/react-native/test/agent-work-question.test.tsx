@@ -683,6 +683,37 @@ test("layout and programmatic momentum keep the answer start; a reader's scroll 
 
 const INSTRUCTIONS = "Continue this conversation when a ticket is assigned to the signed-in user.";
 
+// An empty chat at the largest text size (1 Dec 2026): a host's tall empty
+// state opened scrolled to its end, with Jump to latest showing.
+test("an empty timeline opens at its top, with no jump to latest", async () => {
+  scrollOffsets.length = 0;
+  fontScale = 3.12;
+  const view = await renderComponent(
+    <MessageTimeline events={[]} emptyState={<div aria-label="empty-state" />} />,
+  );
+  const atTop: Scroll = {
+    nativeEvent: {
+      contentOffset: { y: 0 },
+      contentSize: { height: 1600 },
+      layoutMeasurement: { height: 420 },
+    },
+  };
+  try {
+    await act(async () => {
+      scrollProps.onLayout({ nativeEvent: { layout: { y: 0, height: 420 } } });
+      scrollProps.onContentSizeChange(375, 1600);
+      scrollProps.onScroll(atTop);
+    });
+    expect(view.container.querySelector('[aria-label="empty-state"]')).not.toBeNull();
+    expect(scrollOffsets.length).toBeGreaterThan(0);
+    expect(scrollOffsets.every((offset) => offset === 0)).toBe(true);
+    expect(view.container.querySelector('[aria-label="Jump to latest"]')).toBeNull();
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
 function automationRun(member: Record<string, unknown>, answer: string): SessionEvent[] {
   sequence = 0;
   return [
