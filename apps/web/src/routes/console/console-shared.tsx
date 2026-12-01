@@ -168,7 +168,9 @@ function clientId(client: object): number {
  * request. Switching `parts` (a filter or period) keeps the previous view's
  * data as `stale` until the new view's arrives. `reload()` rereads this
  * read's mounted views and forgets its other cached views. An error (such as
- * an access refusal) never shows the previous view's data. `staleTimeMs`
+ * an access refusal) never shows the previous view's data; a failed quiet
+ * recheck keeps this view's own rows (the shared layer drops them only on
+ * an access refusal) and the next recheck tries again. `staleTimeMs`
  * sets how old cached data may be before a revisit or a return to the tab
  * rechecks it (default: the shared layer's).
  */
@@ -195,7 +197,10 @@ export function useConsoleRead<T>(
     [client, organizationId, name],
   );
   if (read.error !== null) {
-    return { data: read.data, error: read.error, loading: false, stale: false, reload };
+    // This view's own rows, still valid: a recheck failed, not the view.
+    if (read.data !== null)
+      return { data: read.data, error: null, loading: false, stale: false, reload };
+    return { data: null, error: read.error, loading: false, stale: false, reload };
   }
   return {
     data: held.value ?? null,

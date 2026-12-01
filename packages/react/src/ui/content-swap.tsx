@@ -35,7 +35,9 @@ export function useDelayedFlag(active: boolean, delayMs = LOADING_SHOW_DELAY_MS)
 /**
  * Renders `children` (a skeleton) only once it has been needed for `delayMs`.
  * Placeholders inside (`animate-og-skeleton`) then show at once, so the delay
- * applies once, not twice.
+ * applies once, not twice. The children sit in a `display: contents` div:
+ * lay them out with flex or grid gaps rather than `space-*`/`divide-*` on
+ * the parent, and don't render it directly inside a list element.
  */
 export function DelayedSkeleton({
   delayMs = LOADING_SHOW_DELAY_MS,

@@ -383,4 +383,26 @@ describe("Console reads keep what is right to keep", () => {
     expect(latest!.error).not.toBeNull();
     expect(latest!.data).toBeNull();
   });
+
+  test("a failed quiet recheck keeps this view's own rows", async () => {
+    clearSharedQueries(readClient);
+    let reads = 0;
+    let latest: { data: string | null; error: unknown } | null = null;
+    function Panel() {
+      const read = useConsoleRead("blip", [], async () => {
+        reads += 1;
+        if (reads > 1) throw new Error("network blip");
+        return "rows";
+      });
+      latest = { data: read.data, error: read.error };
+      return null;
+    }
+    await render(createElement(Panel));
+    expect(latest!.data).toBe("rows");
+    await act(async () => invalidateConsoleReads(readClient, organizationId, "blip"));
+    await wait(0);
+    expect(reads).toBe(2);
+    expect(latest!.data).toBe("rows");
+    expect(latest!.error).toBeNull();
+  });
 });
