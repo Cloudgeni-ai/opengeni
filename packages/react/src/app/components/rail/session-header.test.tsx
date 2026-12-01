@@ -268,7 +268,7 @@ test("reuses the compact Schedule button without requiring creation metadata", a
       'button[data-automation-wait="event"]',
     );
     expect(detailed?.getAttribute("aria-label")).toBe(
-      "Waiting for all checks finished from GitHub. Open this chat's automations.",
+      "Waiting for “All checks finished” from GitHub. Open this chat's automations.",
     );
     expect(detailed?.textContent?.trim()).toBe("Waiting on GitHub");
     // Two automations on two apps: the pill names both, not only the first.
@@ -309,7 +309,7 @@ test("reuses the compact Schedule button without requiring creation metadata", a
     );
     const both = container.querySelector<HTMLButtonElement>('button[data-automation-wait="event"]');
     expect(both?.getAttribute("aria-label")).toBe(
-      "Waiting for all checks finished from GitHub or email received from Gmail. Open this chat's automations.",
+      "Waiting for “All checks finished” from GitHub or “Email received” from Gmail. Open this chat's automations.",
     );
     expect(both?.textContent?.trim()).toBe("Waiting on GitHub and Gmail");
   } finally {
