@@ -2966,6 +2966,71 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
+  test(
+    "scheduled fires wait for their paced start slot; manual fires and pacing failures start at once",
+    async () => {
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const scope = workflowScope();
+      const reservations: unknown[] = [];
+      const dispatchedAt = new Map<string, number>();
+      let failReservation = false;
+      const worker = await testWorker(nativeConnection, taskQueue, {
+        runAgentTurn: async () => ({ status: "idle" }),
+        reserveScheduledTaskStartSlot: async (input: unknown) => {
+          reservations.push(input);
+          if (failReservation) throw new Error("pacing store unavailable");
+          return { delayMs: 1_500 };
+        },
+        dispatchScheduledTaskRun: async (input: { taskId: string }) => {
+          dispatchedAt.set(input.taskId, Date.now());
+          return { action: "blocked", reason: "test" };
+        },
+      });
+      const run = worker.run();
+      try {
+        const client = new Client({ connection });
+        const fire = async (args: Record<string, unknown>) => {
+          const taskId = crypto.randomUUID();
+          const startedAt = Date.now();
+          const handle = await client.workflow.start("scheduledTaskFireWorkflow", {
+            taskQueue,
+            workflowId: `scheduled-fire-${crypto.randomUUID()}`,
+            args: [{ ...scope, taskId, ...args }],
+          });
+          await handle.result();
+          return dispatchedAt.get(taskId)! - startedAt;
+        };
+
+        const scheduledWait = await fire({ triggerType: "scheduled" });
+        expect(reservations).toEqual([
+          {
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            taskId: expect.any(String),
+          },
+        ]);
+        expect(scheduledWait).toBeGreaterThanOrEqual(1_400);
+
+        await fire({
+          triggerType: "manual",
+          agentRunUsageIdempotencyKey: `test:paced-manual:${crypto.randomUUID()}`,
+          initiator: { kind: "subject", subjectId: crypto.randomUUID() },
+        });
+        await fire({ triggerType: "event" });
+        expect(reservations).toHaveLength(1);
+
+        failReservation = true;
+        await fire({ triggerType: "scheduled" });
+        expect(reservations.length).toBeGreaterThan(1);
+        expect(dispatchedAt.size).toBe(4);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
   test("exhausted scheduled and event dispatches record failed runs and notify the owner once", async () => {
     const { createControlActivities } = await import("../../apps/worker/src/activities-control");
     const { createScheduledTaskActivities } =
@@ -4826,6 +4891,7 @@ async function testWorker(
     getCodexCapacityWait: async () => null,
     reconcileCodexCapacityWait: async () => ({ action: "stale" }),
     reconcileSessionAttemptQuiescence: async () => ({ action: "stale" }),
+    reserveScheduledTaskStartSlot: async () => ({ delayMs: 0 }),
     ...activities,
   };
   const { runAgentTurn, ...controlActivities } = defaults;

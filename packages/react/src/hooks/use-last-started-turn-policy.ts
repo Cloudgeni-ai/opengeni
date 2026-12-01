@@ -89,6 +89,31 @@ export function eventAlreadyShown(
 }
 
 /**
+ * Reads the newest admitted turn's policy and, when asked, the serving model.
+ * A cancelled read (session switch, unmount, superseded refresh) never issues
+ * or returns the model-account read: its answer belongs to a query nobody
+ * shows any more.
+ */
+export async function loadLastStartedTurnPolicy(
+  client: Pick<ChatClient, "listTurns"> & Partial<Pick<ChatClient, "getSessionModelAccount">>,
+  workspaceId: string,
+  sessionId: string,
+  includeServingModel: boolean,
+  signal?: AbortSignal,
+): Promise<LastStartedTurnPolicy | null> {
+  const turns = await client.listTurns(workspaceId, sessionId, {
+    latestStarted: true,
+    signal,
+  });
+  const policy = policyFromTurn(turns[0]);
+  if (!includeServingModel || !policy || !client.getSessionModelAccount) return policy;
+  signal?.throwIfAborted();
+  const choice = await client.getSessionModelAccount(workspaceId, sessionId);
+  signal?.throwIfAborted();
+  return withServingModel(policy, choice.serving);
+}
+
+/**
  * Model·effort·latency of the newest admitted turn (`turn.started`). This is
  * historical runtime truth for the session header — not the composer next-turn
  * picker and not the frozen session creation defaults.
@@ -115,15 +140,14 @@ export function useLastStartedTurnPolicy(
       const reads = readsRef.current;
       reads.inFlight += 1;
       try {
-        const turns = await client.listTurns(workspaceId, sessionId, {
-          latestStarted: true,
+        // A cancelled read throws here and is never recorded as the last result.
+        const policy = await loadLastStartedTurnPolicy(
+          client,
+          workspaceId,
+          sessionId,
+          includeServingModel,
           signal,
-        });
-        let policy = policyFromTurn(turns[0]);
-        if (includeServingModel && policy && client.getSessionModelAccount) {
-          const choice = await client.getSessionModelAccount(workspaceId, sessionId);
-          policy = withServingModel(policy, choice.serving);
-        }
+        );
         reads.last = { query, policy };
         return policy;
       } finally {

@@ -1,7 +1,17 @@
-import { ActivityFailure, deprecatePatch, patched, workflowInfo } from "@temporalio/workflow";
+import {
+  ActivityFailure,
+  deprecatePatch,
+  patched,
+  sleep,
+  workflowInfo,
+} from "@temporalio/workflow";
 import type { TurnInitiator } from "@opengeni/contracts";
 import type { DispatchScheduledTaskRunInput } from "../activities/types";
-import { scheduledTaskActivity, scheduledTaskFailureActivity } from "./activities";
+import {
+  scheduledTaskActivity,
+  scheduledTaskFailureActivity,
+  scheduledTaskPacingActivity,
+} from "./activities";
 
 type ScheduledTaskFireWorkflowBase = {
   accountId: string;
@@ -66,6 +76,22 @@ export async function scheduledTaskFireWorkflow(
   // the non-deprecated marker.
   deprecatePatch("scheduled-task-manual-initiator-v1");
   const dispatch = scheduledTaskDispatchInput(input, workflowInfo().workflowId);
+  // Clock schedules due at the same instant start a couple of seconds apart
+  // per organization, never more than a minute late (docs/scheduled-task-
+  // access.md, "Start pacing"). Event and manual starts are not paced.
+  if (input.triggerType === "scheduled" && patched("scheduled-task-start-pacing-v1")) {
+    let delayMs = 0;
+    try {
+      ({ delayMs } = await scheduledTaskPacingActivity.reserveScheduledTaskStartSlot({
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        taskId: input.taskId,
+      }));
+    } catch (error) {
+      if (!(error instanceof ActivityFailure)) throw error;
+    }
+    if (delayMs > 0) await sleep(Math.min(delayMs, 120_000));
+  }
   try {
     await scheduledTaskActivity.dispatchScheduledTaskRun(dispatch);
   } catch (error) {

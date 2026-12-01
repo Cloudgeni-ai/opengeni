@@ -687,6 +687,10 @@ export { pinSubscriptionCoreSessionCodexAccount } from "./subscription-core-code
 export * from "./scheduled-task-access";
 export { buildSlackApiRateLimiter } from "./slack-api-rate-limits";
 export { admitMcpConnectionRateLimit } from "./mcp-connection-rate-limits";
+export {
+  reserveScheduledTaskStartSlot,
+  type ScheduledTaskStartPacing,
+} from "./scheduled-task-start-pacing";
 export * from "./scheduled-human-wait";
 import {
   CODEX_CAPACITY_RECOVERY_KEY,

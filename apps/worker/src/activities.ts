@@ -114,6 +114,7 @@ export const expireSessionInteractionIntervention =
 export const expireScheduledRunHumanWait = defaultControlActivities.expireScheduledRunHumanWait;
 export const markSessionIdle = defaultControlActivities.markSessionIdle;
 export const dispatchScheduledTaskRun = defaultControlActivities.dispatchScheduledTaskRun;
+export const reserveScheduledTaskStartSlot = defaultControlActivities.reserveScheduledTaskStartSlot;
 export const recordScheduledTaskDispatchFailure =
   defaultControlActivities.recordScheduledTaskDispatchFailure;
 export const enqueueGoalRetryWake = defaultControlActivities.enqueueGoalRetryWake;

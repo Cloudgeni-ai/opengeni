@@ -465,6 +465,27 @@ in-app:
 A proactive channel (email or a Slack message from the bot) would need its own
 durable delivery outbox and is not part of this change.
 
+## Start pacing
+
+Schedules of one organization that are due at the same instant start one
+after another, 2 seconds apart, instead of all at once: each start of a
+clock schedule reserves the organization's next free slot in
+`scheduled_task_start_pacing` (one row per organization, FORCE RLS, holding
+only the next slot time) and waits for it. The first start after a quiet spell
+goes at once, so a single schedule is never delayed. No start waits more than
+60 seconds: once the queue reaches that bound, further starts share the last
+slot. Later occurrences of each schedule keep their own times. Event triggers,
+manual runs and retries are not paced. Reserving is best effort: if it fails, the run
+starts at once.
+
+Why: 30 or more runs starting in the same second each open fresh database
+connections and plan their first statements against cold caches, which made
+one minute a day use most of the production database's CPU. Spreading them
+keeps that minute's concurrency, and with it the connection and planning
+cost, to a fraction. Operators tune or disable it with
+`OPENGENI_SCHEDULED_TASK_START_SPACING_MS` and
+`OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` ([`deployment.md`](deployment.md)).
+
 ## Runs waiting on a person
 
 A chat that a scheduled task or event trigger starts is unattended by default

@@ -91,6 +91,15 @@ export const scheduledTaskFailureActivity = proxyActivities<
   Pick<typeof activities, "recordScheduledTaskDispatchFailure">
 >({ startToCloseTimeout: "2 minutes" });
 
+/** Start pacing is best effort: the activity itself never throws, and a
+ * timeout just starts the run now. */
+export const scheduledTaskPacingActivity = proxyActivities<
+  Pick<typeof activities, "reserveScheduledTaskStartSlot">
+>({
+  startToCloseTimeout: "10 seconds",
+  retry: { initialInterval: "1 second", maximumAttempts: 2 },
+});
+
 /** Goal continuation evaluates a durable Postgres obligation at an idle
  * boundary. A transient failure gets a short retry window, then records an
  * explicit delayed outbox wake instead of relying on an unrelated mutation or

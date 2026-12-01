@@ -3,6 +3,7 @@ import {
   getScheduledTaskClaudeProviderAccountAuthoritySnapshot,
   readScheduledTaskBillingOrigin,
   canonicalSecretPermissions,
+  reserveScheduledTaskStartSlot,
 } from "@opengeni/db";
 import { retryScheduledTaskAdmission } from "./scheduled-task-admission";
 import { commentOnRefusedPullRequests } from "../scheduled-refusal-pr-comments";
@@ -2546,6 +2547,35 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
     },
   };
   return {
+    /**
+     * Paces an organization's scheduled starts (docs/scheduled-task-access.md,
+     * "Start pacing"): schedules due at the same instant start a couple of
+     * seconds apart instead of all opening connections and planning their
+     * first statements together. Best effort: a failure returns 0 so pacing
+     * never blocks a run.
+     */
+    reserveScheduledTaskStartSlot: async (input: {
+      accountId: string;
+      workspaceId: string;
+      taskId: string;
+    }): Promise<{ delayMs: number }> => {
+      try {
+        const { db, settings } = await services();
+        const delayMs = await reserveScheduledTaskStartSlot(db, {
+          accountId: input.accountId,
+          spacingMs: settings.scheduledTaskStartSpacingMs ?? 2_000,
+          maxDelayMs: settings.scheduledTaskStartMaxDelayMs ?? 60_000,
+        });
+        return { delayMs };
+      } catch (error) {
+        console.warn("scheduled task start pacing failed; starting now", {
+          workspaceId: input.workspaceId,
+          taskId: input.taskId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { delayMs: 0 };
+      }
+    },
     recordScheduledTaskDispatchFailure: async (
       input: Extract<DispatchScheduledTaskRunInput, { triggerType: "scheduled" | "event" }>,
     ): Promise<void> => {

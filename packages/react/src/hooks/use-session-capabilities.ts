@@ -304,6 +304,9 @@ export function useSessionCapabilities(
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
     let localViewerId: string | null = null;
+    // Named before the attach is sent, so cleanup can release this exact holder
+    // even when the attach is still waiting or its answer is lost.
+    let requestedViewerId: string | null = null;
     const requestAbort = new AbortController();
     const startedAt = Date.now();
 
@@ -458,10 +461,12 @@ export function useSessionCapabilities(
             // pty-ws terminal cell WITHOUT tripping the desktop consent 409.
             // Switching chats or closing the panel aborts the attach, so an
             // attach still waiting on a starting box frees its viewer at once.
+            requestedViewerId = crypto.randomUUID();
             const holder = await client.attachViewer(
               workspaceId,
               sessionId,
               {
+                viewerId: requestedViewerId,
                 desktop: wantDesktopAttach,
                 terminal: wantTerminalAttach,
                 files: wantFilesAttach,
@@ -469,6 +474,8 @@ export function useSessionCapabilities(
               },
               { signal: requestAbort.signal },
             );
+            // The answered holder is tracked (or released) below from here on.
+            requestedViewerId = null;
             if (cancelled) {
               // The attach crossed an identity/unmount boundary after the server
               // had already minted a holder. It is too late to publish the result,
@@ -534,6 +541,9 @@ export function useSessionCapabilities(
                 : prev,
             );
           } catch (cause) {
+            // A refusal (4xx) created no holder; anything else (aborted, lost,
+            // 5xx) may have, so cleanup still releases the requested id.
+            if (cause instanceof OpenGeniApiError && cause.status < 500) requestedViewerId = null;
             if (cancelled) return;
             if (cause instanceof OpenGeniApiError) {
               if (cause.status === 409) {
@@ -654,8 +664,14 @@ export function useSessionCapabilities(
       clearTimers();
       // Fire-and-forget detach (idempotent delete-my-row). Capture the id so a
       // re-render/unmount race still releases the right holder.
-      const releaseId = localViewerId ?? viewerIdRef.current;
-      if (releaseId) {
+      // The id named before the attach is released too, even if the attach
+      // never answered; the server's release of an aborted attach is a backstop.
+      const releaseIds = new Set(
+        [localViewerId ?? viewerIdRef.current, requestedViewerId].filter((id): id is string =>
+          Boolean(id),
+        ),
+      );
+      for (const releaseId of releaseIds) {
         void client.detachViewer(workspaceId, sessionId, releaseId).catch(() => {});
       }
     };
