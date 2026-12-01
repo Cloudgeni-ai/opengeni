@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import type { ModelRequest } from "@openai/agents";
 import { getOrCreateTrace } from "@openai/agents-core";
-import { modelRequestPolicyForProvider } from "../src/model-provider-request-policy";
+import {
+  compatibleCacheControlFallbackFetch,
+  modelRequestPolicyForProvider,
+  resetCacheControlRefusingEndpoints,
+} from "../src/model-provider-request-policy";
 import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
 import { ReplayableJsonOpenAI, requestBodyText } from "../src/replayable-json-body";
 import { modelResponseUsageFromResponse } from "../src/run-events";
@@ -142,6 +146,69 @@ const request: ModelRequest = {
   outputType: "text",
   tracing: false,
 };
+
+describe("a compatible server that refuses cache markers", () => {
+  function strictServer(rejection: { status: number; message: string }) {
+    const bodies: any[] = [];
+    const fetch = (async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(await requestBodyText(init?.body));
+      bodies.push(body);
+      if (JSON.stringify(body).includes("cache_control"))
+        return Response.json(
+          { error: { message: rejection.message } },
+          { status: rejection.status },
+        );
+      return Response.json({
+        id: "chatcmpl-strict",
+        model: claude,
+        created: 1,
+        object: "chat.completion",
+        usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 },
+        choices: [
+          { index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" },
+        ],
+      });
+    }) as typeof globalThis.fetch;
+    const selected = { ...provider, id: `strict-${rejection.status}` };
+    const client = new ReplayableJsonOpenAI(
+      {
+        apiKey: "fixture",
+        baseURL: "https://llm.example.test/v1",
+        maxRetries: 0,
+        fetch: compatibleCacheControlFallbackFetch(selected.id, fetch),
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(selected) },
+    );
+    return { bodies, model: new OpenGeniChatCompletionsModel(client, claude) };
+  }
+
+  for (const rejection of [
+    { status: 400, message: "Unknown parameter: 'messages[0].content[0].cache_control'." },
+    { status: 422, message: "Extra inputs are not permitted" },
+  ])
+    test(`${rejection.status}: the request is sent again without markers, and later ones skip them`, async () => {
+      resetCacheControlRefusingEndpoints();
+      const { bodies, model } = strictServer(rejection);
+      const first = await getOrCreateTrace(() => model.getResponse(request));
+      expect(first.output.length).toBeGreaterThan(0);
+      expect(bodies).toHaveLength(2);
+      expect(JSON.stringify(bodies[0])).toContain("cache_control");
+      expect(JSON.stringify(bodies[1])).not.toContain("cache_control");
+      expect(bodies[1].messages.map((m: any) => m.role)).toEqual(
+        bodies[0].messages.map((m: any) => m.role),
+      );
+      await getOrCreateTrace(() => model.getResponse(request));
+      expect(bodies).toHaveLength(3);
+      expect(JSON.stringify(bodies[2])).not.toContain("cache_control");
+    });
+
+  test("an unrelated rejection is not retried", async () => {
+    resetCacheControlRefusingEndpoints();
+    const { bodies, model } = strictServer({ status: 400, message: "Context window exceeded" });
+    await expect(getOrCreateTrace(() => model.getResponse(request))).rejects.toThrow();
+    expect(bodies).toHaveLength(1);
+  });
+});
 
 describe("cache usage a compatible server reports in its native fields", () => {
   const base = { prompt_tokens: 5200, completion_tokens: 4, total_tokens: 5204 };

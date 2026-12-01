@@ -30,7 +30,7 @@ import {
   CodexSubscriptionUnavailableError,
   XaiSubscriptionUnavailableError,
 } from "./model-provider-errors";
-import type { ModelJsonRequestPolicy } from "./replayable-json-body";
+import { replayableJsonBodySource, type ModelJsonRequestPolicy } from "./replayable-json-body";
 import { geminiFunctionResponseRefPolicy } from "./gemini-function-response";
 import {
   cacheableSystemPromptBody,
@@ -391,6 +391,76 @@ export function withClaudeChatCacheBreakpoints(
   });
 }
 
+/** Compatible endpoints (by provider id) that refused content-part `cache_control`. */
+const cacheControlRefusingEndpoints = new Set<string>();
+
+function withoutCacheControl(part: unknown): unknown {
+  if (part === null || typeof part !== "object" || !Object.hasOwn(part, "cache_control"))
+    return part;
+  const { cache_control: _cache, ...rest } = part as Record<string, unknown>;
+  return rest;
+}
+
+function messagesWithoutCacheControl(body: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...body,
+    messages: (body.messages as unknown[]).map((message) => {
+      const content = (message as { content?: unknown } | null)?.content;
+      return Array.isArray(content)
+        ? { ...(message as Record<string, unknown>), content: content.map(withoutCacheControl) }
+        : message;
+    }),
+  };
+}
+
+/**
+ * A strict compatible server may reject the cache markers Opengeni adds for
+ * Claude. Retry that request once without them; when the retry succeeds, the
+ * endpoint gets no markers again in this process. Never fails a turn that
+ * would have worked without caching.
+ */
+export function compatibleCacheControlFallbackFetch(
+  providerId: string,
+  inner: typeof fetch,
+): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const response = await inner(input, init);
+    if (response.status !== 400 && response.status !== 422) return response;
+    const source = replayableJsonBodySource(init?.body)?.source;
+    if (
+      source === null ||
+      typeof source !== "object" ||
+      !Array.isArray((source as { messages?: unknown }).messages) ||
+      !JSON.stringify((source as { messages: unknown }).messages).includes('"cache_control"')
+    )
+      return response;
+    const text = await response
+      .clone()
+      .text()
+      .catch(() => "");
+    if (
+      !/cache.?control|unknown|unrecognized|unexpected|extra|additional|not permitted|not allowed|unsupported|invalid/iu.test(
+        text,
+      )
+    )
+      return response;
+    const headers = new Headers(init?.headers);
+    headers.delete("content-length");
+    const retried = await inner(input, {
+      ...init,
+      headers,
+      body: JSON.stringify(messagesWithoutCacheControl(source as Record<string, unknown>)),
+    });
+    if (retried.ok) cacheControlRefusingEndpoints.add(providerId);
+    return retried;
+  }) as typeof fetch;
+}
+
+/** Test seam: forget which endpoints refused cache markers. */
+export function resetCacheControlRefusingEndpoints(): void {
+  cacheControlRefusingEndpoints.clear();
+}
+
 /**
  * One object-stage request policy for both Responses and Chat Completions.
  * Transport wrappers only authenticate, route, observe, and translate errors;
@@ -470,7 +540,8 @@ export function modelRequestPolicyForProvider(
       typeof body.model === "string" &&
       /claude/iu.test(body.model) &&
       Array.isArray(body.messages) &&
-      !hasExplicitChatCacheControl(body)
+      !hasExplicitChatCacheControl(body) &&
+      !cacheControlRefusingEndpoints.has(provider.id)
     ) {
       const messages = withClaudeChatCacheBreakpoints(body.messages);
       return messages ? { body: { ...body, messages } } : undefined;
