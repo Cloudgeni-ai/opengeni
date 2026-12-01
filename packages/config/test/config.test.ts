@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import {
@@ -30,6 +31,7 @@ import {
   configuredAllowedReasoningEfforts,
   environmentsEncryptionKeyBytes,
   getSettings,
+  retiredDeploymentSwitchNames,
   interactionViewerOriginEntries,
   calculateVoiceInputCost,
   defaultVoiceInputPricing,
@@ -1197,6 +1199,50 @@ describe("retired deployment switches", () => {
       }
     },
   );
+
+  test("each retired name warns exactly once across repeated getSettings calls", () => {
+    // A fresh process: the one-time warning state is per module instance.
+    const names = retiredDeploymentSwitchNames();
+    const script = [
+      `const { getSettings } = await import(${JSON.stringify(fileURLToPath(new URL("../src/index.ts", import.meta.url)))});`,
+      "const warnings = [];",
+      "console.warn = (...args) => warnings.push(args.join(' '));",
+      "getSettings();",
+      "getSettings();",
+      "process.stdout.write(JSON.stringify(warnings));",
+    ].join("\n");
+    const result = spawnSync(process.execPath, ["-e", script], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        ...Object.fromEntries(names.map((name) => [name, "true"])),
+      },
+    });
+    expect(result.status).toBe(0);
+    const warnings = (JSON.parse(result.stdout) as string[]).filter((line) =>
+      line.includes("is retired and ignored"),
+    );
+    for (const name of names) {
+      expect(warnings.filter((line) => line.includes(`${name} is retired`))).toHaveLength(1);
+    }
+    expect(warnings).toHaveLength(names.length);
+  });
+
+  test("no retired name is still read as a setting", () => {
+    const sourceDirectory = fileURLToPath(new URL("../src/", import.meta.url));
+    const listStart = "const RETIRED_DEPLOYMENT_SWITCHES";
+    const names = retiredDeploymentSwitchNames();
+    expect(new Set(names).size).toBe(names.length);
+    for (const file of readdirSync(sourceDirectory, { recursive: true })) {
+      const path = String(file);
+      if (!path.endsWith(".ts")) continue;
+      let text = readFileSync(`${sourceDirectory}${path}`, "utf8");
+      const start = text.indexOf(listStart);
+      if (start >= 0) text = text.slice(0, start) + text.slice(text.indexOf("\n];\n", start));
+      for (const name of names)
+        expect(`${path}: ${text.includes(`"${name}"`)}`).toBe(`${path}: false`);
+    }
+  });
 });
 
 describe("Temporal connection security", () => {

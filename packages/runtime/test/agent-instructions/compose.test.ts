@@ -119,11 +119,12 @@ describe("modular composer: module selection (AC12)", () => {
       secretReferences: true,
       unattended: true,
     });
-    expect(moduleIds(result)).toEqual(
-      AGENT_PROMPT_MODULE_IDS.filter(
-        (id) => id !== "renderer_markdown" && !RETIRED_MODULE_IDS.includes(id),
-      ),
+    // The rig module is workspace-specific, so it renders after the
+    // session-independent modules.
+    const expected = AGENT_PROMPT_MODULE_IDS.filter(
+      (id) => id !== "renderer_markdown" && !RETIRED_MODULE_IDS.includes(id),
     );
+    expect(moduleIds(result)).toEqual([...expected.filter((id) => id !== "rig"), "rig"]);
     for (const marker of Object.values(MARKERS)) expect(result.composed).toMatch(marker);
   });
 

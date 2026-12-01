@@ -339,8 +339,6 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     codexResponsesWebSocketEnabled: false,
     openaiResponsesWebSocketEnabled: false,
     lazyToolSearchEnabled: false,
-    // Off by default in tests so existing suites keep their exact database
-    // work; the shadow's own tests enable it.
     subscriptionCrossProviderFailoverEnabled: false,
     codexProductSku: undefined,
     codexRotationNearExhaustionPct: 90,

@@ -3606,7 +3606,6 @@ function inspectModularAgentInstructions(
     workspaceGovernance: options.workspaceGovernance,
     workspaceMemory: options.workspaceMemory,
     sessionInstructions: options.sessionInstructions,
-    stablePrefix: true,
   });
   recordStableSystemPromptPrefix(composed.stablePrefix);
   return { layers: composed.layers, composed: composed.composed };
@@ -6291,9 +6290,6 @@ function buildAgentCapabilitiesFromComposition(
     options.secretResolver ||
     options.credentials
       ? createTurnToolCancellationController(options.turnCancellationSignal, {
-          cutPolling: true,
-          // The floor needs the lean schema, which offers `background`.
-          finishFloor: true,
           sandboxTemporaryDirectory:
             (options.sandboxEnvironment ?? collectSandboxEnvironment(settings)).TMPDIR || "/tmp",
           ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),

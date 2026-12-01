@@ -504,7 +504,7 @@ test("supervised cancellation uncertainty retains intent, writer and partial hel
   try {
     const initial = await exec!.invoke(
       {},
-      JSON.stringify({ cmd: "user-work", tty: false, yield_time_ms: 0 }),
+      JSON.stringify({ cmd: "user-work", tty: false, background: true, yield_time_ms: 0 }),
     );
     expect(initial).toContain("Process running with session ID 73");
     expect(adoptions).toBe(0);
