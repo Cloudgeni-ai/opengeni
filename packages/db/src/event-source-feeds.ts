@@ -151,6 +151,12 @@ export type EventSourceFeedStepResult = {
   gapPending?: boolean;
   nextActionAt: Date;
   outcome: { kind: "success" } | { kind: "failure"; error: string };
+  /**
+   * The feed's next read time when this step claimed it. A wake during the
+   * step moves it later than this; a successful step then stays due, so a
+   * fact written while the feed was being read is read at once.
+   */
+  claimedNextActionAt?: Date;
 };
 
 /** Store a read's result and release the lease. */
@@ -161,13 +167,18 @@ export async function finishEventSourceFeedStep(
   result: EventSourceFeedStepResult,
 ): Promise<EventSourceFeedRecord | null> {
   const success = result.outcome.kind === "success";
+  const woken = success ? result.claimedNextActionAt : undefined;
   return await withWorkspaceRls(db, workspaceId, async (scoped) => {
     const [row] = await scoped
       .update(schema.eventSourceFeeds)
       .set({
         ...(result.cursor !== undefined ? { cursor: result.cursor } : {}),
         ...(result.gapPending !== undefined ? { gapPending: result.gapPending } : {}),
-        nextActionAt: result.nextActionAt,
+        nextActionAt: woken
+          ? sql`case when ${schema.eventSourceFeeds.nextActionAt} > ${woken.toISOString()}::timestamptz
+              then least(${result.nextActionAt.toISOString()}::timestamptz, now())
+              else ${result.nextActionAt.toISOString()}::timestamptz end`
+          : result.nextActionAt,
         leaseUntil: null,
         ...(success
           ? { failures: 0, failingSince: null, lastError: null, lastSuccessAt: sql`now()` }
@@ -184,6 +195,32 @@ export async function finishEventSourceFeedStep(
       .where(feedIs(workspaceId, sourceId))
       .returning();
     return row ? mapFeed(row) : null;
+  });
+}
+
+/**
+ * A workspace's facts were committed: make its "This workspace" feeds that an
+ * automation listens to due now, including one being read (see
+ * claimedNextActionAt). A failing feed keeps its retry wait. Returns the
+ * sources to read.
+ */
+export async function wakeWorkspaceEventSourceFeeds(
+  db: Database,
+  workspaceId: string,
+): Promise<string[]> {
+  return await withWorkspaceRls(db, workspaceId, async (scoped) => {
+    const rows = await rawRows<{ source_id: string }>(
+      scoped,
+      sql`update event_source_feeds feed set next_action_at = now(), updated_at = now()
+        from event_sources source
+        where feed.workspace_id = ${workspaceId}
+          and source.workspace_id = feed.workspace_id and source.id = feed.source_id
+          and source.kind = 'workspace' and source.status = 'active'
+          and feed.failures = 0
+          and ${automationsListenTo(workspaceId, sql`feed.source_id`)}
+        returning feed.source_id`,
+    );
+    return rows.map((row) => row.source_id);
   });
 }
 
