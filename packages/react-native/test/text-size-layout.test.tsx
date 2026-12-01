@@ -253,7 +253,10 @@ test("the hold hint floats above the strip instead of widening the toolbar", asy
   }
 });
 
-function workRow(registered: Array<string | null>) {
+function workRow(
+  registered: Array<string | null>,
+  { failureText = "1 step failed", open = true }: { failureText?: string; open?: boolean } = {},
+) {
   return createElement(
     OpenGeniMessagesProvider,
     { messages: { "timeline.turnSummaryModel.seconds": "{count} s" } },
@@ -269,9 +272,9 @@ function workRow(registered: Array<string | null>) {
         items={[]}
         status={{ kind: "worked", durationMs: 40_000 }}
         outcome="failed"
-        failureText="1 step failed"
+        failureText={failureText}
         foldKey="work-1"
-        defaultOpen
+        defaultOpen={open}
       >
         <p>Steps</p>
       </TurnSummary>,
@@ -286,8 +289,9 @@ test("at the largest text sizes the work header wraps whole and scrolls away", a
   await flush(10);
   try {
     const words = view.container.querySelector('[data-testid="turn-summary-words"]');
-    // One wrapping line of words: the duration keeps its unit, the failure is whole.
-    expect(words?.getAttribute("data-lines")).toBe("none");
+    // One line of words that wraps, to at most three lines when the turn
+    // failed: the duration keeps its unit, and the failure is in the words.
+    expect(words?.getAttribute("data-lines")).toBe("3");
     expect(words?.textContent).toContain("40\u00a0s");
     expect(words?.textContent).toContain("1 step failed");
     // Never pinned: no header is registered for the pinned copy.
@@ -309,6 +313,83 @@ test("at the default size the work header keeps one line and stays pinned", asyn
     );
     expect(failure?.getAttribute("data-lines")).toBe("1");
     expect(registered).toContain("work-1");
+  } finally {
+    await view.unmount();
+  }
+});
+
+const LONG_FAILURE =
+  "The model provider refused the request because the account has run out of credit for this month";
+
+test("on a small phone at the largest text size a failed row is three lines, and opening it shows the whole reason", async () => {
+  fontScale = AX5;
+  const closed = await renderComponent(workRow([], { failureText: LONG_FAILURE, open: false }));
+  await flush(10);
+  try {
+    // Collapsed, the header stops at three lines (it took about seven) and
+    // nothing else of the reason shows.
+    const words = closed.container.querySelector('[data-testid="turn-summary-words"]');
+    expect(words?.getAttribute("data-lines")).toBe("3");
+    expect(closed.container.querySelector('[data-testid="turn-failure-text"]')).toBeNull();
+  } finally {
+    await closed.unmount();
+  }
+  const opened = await renderComponent(workRow([], { failureText: LONG_FAILURE }));
+  await flush(10);
+  try {
+    const whole = opened.container.querySelector('[data-testid="turn-failure-text"]');
+    expect(whole?.textContent).toBe(LONG_FAILURE);
+    expect(whole?.getAttribute("data-lines")).toBe("none");
+  } finally {
+    await opened.unmount();
+    fontScale = 1;
+  }
+});
+
+test("at the default size a failed row keeps its one-line header, and opening it shows the whole reason", async () => {
+  const closed = await renderComponent(workRow([], { failureText: LONG_FAILURE, open: false }));
+  await flush(10);
+  try {
+    const header = [...closed.container.querySelectorAll("span[data-lines]")].find((span) =>
+      span.textContent?.includes(LONG_FAILURE),
+    );
+    expect(header?.getAttribute("data-lines")).toBe("1");
+    expect(closed.container.querySelector('[data-testid="turn-failure-text"]')).toBeNull();
+  } finally {
+    await closed.unmount();
+  }
+  const opened = await renderComponent(workRow([], { failureText: LONG_FAILURE }));
+  await flush(10);
+  try {
+    expect(opened.container.querySelector('[data-testid="turn-failure-text"]')?.textContent).toBe(
+      LONG_FAILURE,
+    );
+    // The header itself is unchanged.
+    const header = [...opened.container.querySelectorAll("span[data-lines]")].find(
+      (span) =>
+        span.getAttribute("data-testid") !== "turn-failure-text" &&
+        span.textContent?.includes(LONG_FAILURE),
+    );
+    expect(header?.getAttribute("data-lines")).toBe("1");
+  } finally {
+    await opened.unmount();
+  }
+});
+
+test("an interrupted turn says so in the host's language", async () => {
+  const view = await renderComponent(
+    createElement(
+      OpenGeniMessagesProvider,
+      { messages: { "timeline.turnSummary.interrupted": "· stopped early" } },
+      <TurnSummary items={[]} outcome="cancelled">
+        <p>Steps</p>
+      </TurnSummary>,
+    ),
+  );
+  await flush(10);
+  try {
+    expect(view.container.textContent).toContain("stopped early");
+    expect(view.container.textContent).not.toContain("interrupted");
   } finally {
     await view.unmount();
   }
