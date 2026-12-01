@@ -55,6 +55,8 @@ import {
 import * as schema from "@opengeni/db/schema";
 import { appendAndPublishEvents } from "@opengeni/events";
 import {
+  OPENGENI_API_CONTRACT_HEADER,
+  OPENGENI_API_CONTRACT_REVISION,
   signDelegatedAccessToken,
   type AccessContext,
   type McpMutationReceiptType,
@@ -358,17 +360,22 @@ describe("API component integration", () => {
       integrationsAllowPrivateNetworkTargets: false,
     });
     try {
-      for (const [providerDomain, baseUrl] of [
-        ["10.0.0.8", "https://10.0.0.8/v1"],
-        ["localhost", "https://localhost/v1"],
-        ["models.customer.test", "http://models.customer.test/v1"],
+      for (const [providerDomain, baseUrl, reason] of [
+        ["10.0.0.8", "https://10.0.0.8/v1", "localhost and private addresses mean our network"],
+        ["localhost", "https://localhost/v1", "localhost and private addresses mean our network"],
+        ["models.customer.test", "http://models.customer.test/v1", "public HTTPS base URL"],
         // The key is bound to the base URL's own host.
-        ["models.customer.test", "https://elsewhere.test/v1"],
+        ["models.customer.test", "https://elsewhere.test/v1", "Invalid model connection"],
       ]) {
         const before = probeUrls.length;
+        const listed = listingUrls.length;
         const refused = await app.request(workspacePath(workspaceId, "/connections"), {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          // Outside the test environment a state change names the API contract.
+          headers: {
+            "content-type": "application/json",
+            [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+          },
           body: JSON.stringify({
             providerDomain,
             kind: "api_key",
@@ -384,7 +391,9 @@ describe("API component integration", () => {
           }),
         });
         expect(refused.status).toBe(422);
+        expect(await refused.text()).toContain(reason);
         expect(probeUrls.length).toBe(before);
+        expect(listingUrls.length).toBe(listed);
       }
     } finally {
       Object.assign(settings, deployment);
