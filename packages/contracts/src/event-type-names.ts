@@ -184,13 +184,13 @@ export function eventTypeFamily(
     case "github_personal":
       return "github";
     case "webhook": {
-      // A template names its wanted preset; a saved source reads its adapter and format.
+      // A template names its wanted preset (with or without an adapter); a saved source reads its adapter and format.
       const preset =
         source.adapter === null || source.adapter === undefined
           ? (source.preset ?? null)
           : webhookPresetOf({
               adapter: source.adapter as WebhookEventAdapter,
-              preset: source.format?.preset,
+              preset: source.format?.preset ?? source.preset,
             }).preset;
       return preset === "linear" || preset === "sentry" || preset === "tailscale" ? preset : null;
     }

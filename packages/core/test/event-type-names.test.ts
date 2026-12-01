@@ -35,6 +35,10 @@ describe("event type names", () => {
         preset as EventTypeFamily,
       );
     }
+    // A template's wanted source names its preset beside an adapter.
+    expect(eventTypeFamily({ kind: "webhook", adapter: "custom", preset: "linear" })).toBe(
+      "linear",
+    );
     // A standard webhook's leftover preset names nothing, as in the catalog.
     expect(
       eventTypeFamily({ kind: "webhook", adapter: "standard", format: { preset: "tailscale" } }),
