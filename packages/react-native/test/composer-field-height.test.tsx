@@ -434,6 +434,86 @@ test("the composer's round send, call and dictation buttons each have a whole 44
   }
 });
 
+test("on Android every composer control's hit frame is a whole 48 dp, 8 dp from its neighbours", async () => {
+  platform = "android";
+  const { ComposerPill } = await import("../src/timeline/composer");
+  const voice = {
+    available: true,
+    status: "recording",
+    durationSeconds: 3,
+    maxDurationSeconds: null,
+    start: () => {},
+    stop: () => {},
+    cancel: () => {},
+  };
+  const cases = [
+    // Attach, dictate and send, with a model pill (the thinking level) beside them.
+    {
+      value: "Hello",
+      canSend: true,
+      onAttach: () => {},
+      voice: { available: true, status: "idle", start: () => {} },
+      options: createElement(ComposerPill, {
+        label: "Opus 5.5",
+        detail: "High",
+        onPress: () => {},
+      }),
+      labels: ["Attach files", "Dictate", "Send message"],
+    },
+    // Call, on an idle empty composer.
+    { value: "", canSend: false, call: { onPress: () => {} }, labels: ["Start a call"] },
+    // The dictation strip.
+    { value: "", canSend: false, voice, labels: ["Cancel dictation", "Stop and transcribe"] },
+  ];
+  try {
+    for (const { labels, ...props } of cases) {
+      buttons.length = 0;
+      viewStyles.length = 0;
+      fieldStyles.length = 0;
+      const rendered = await renderComponent(
+        createElement(SessionComposer, {
+          onChangeText: () => {},
+          onSend: () => {},
+          ...props,
+        } as never),
+      );
+      try {
+        for (const label of labels) {
+          const button = buttons.find((candidate) => candidate.label === label);
+          expect(button).toBeDefined();
+          // The pressable is the whole 48 dp frame, centred on its circle...
+          expect(button!.hitSlop).toBeUndefined();
+          expect(button!.style.width).toBe(48);
+          expect(button!.style.height).toBe(48);
+          // ...and takes that whole room, so the row's gaps separate the frames.
+          expect(button!.style.margin ?? 0).toBe(0);
+        }
+        // Every row between controls keeps 8 dp between their frames.
+        const rows = viewStyles.filter(
+          (view) =>
+            (view as { flexDirection?: string }).flexDirection === "row" && view.gap !== undefined,
+        );
+        if (labels.length > 1) expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) expect(row.gap).toBeGreaterThanOrEqual(8);
+        if (props.options) {
+          // The model pill (the thinking level) is a whole 48 dp tall too.
+          expect(
+            buttons.some((button) => (button.style as { minHeight?: number }).minHeight === 48),
+          ).toBe(true);
+        }
+        // The text field is a whole target as well.
+        if (fieldStyles.length > 0) {
+          expect(fieldStyles.at(-1)!.minHeight).toBeGreaterThanOrEqual(48);
+        }
+      } finally {
+        await rendered.unmount();
+      }
+    }
+  } finally {
+    platform = "ios";
+  }
+});
+
 function dock(offset = 0) {
   return createElement(SessionComposer, {
     value: "",

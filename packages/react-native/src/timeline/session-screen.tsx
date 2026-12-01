@@ -93,7 +93,12 @@ import {
   InteractiveAnswerProvider,
   type InteractiveAnswerStore,
 } from "@opengeni/react/interactive-answer-model";
-import { touchTargetSlop, TEXT_CONTROL_SLOP } from "./touch-target";
+import {
+  platformTouchGap,
+  platformTouchTarget,
+  touchTargetSlop,
+  TEXT_CONTROL_SLOP,
+} from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The web session page body at phone width: timeline (with the question card
@@ -1056,12 +1061,15 @@ export function AttachmentChips({
       ? attachments.remove(item.id)
       : onRemoveRestoredResource?.(item.restoredIndex);
   if (items.length === 0) return null;
+  // On Android a ✕'s 48 dp frame reaches 10 dp past its tile's corner; the
+  // next tile starts 8 dp beyond that (Material's spacing between targets).
+  const spaced = platformTouchGap() > 0;
   return (
     <View
       style={{
         flexDirection: "row",
         flexWrap: "wrap",
-        gap: 6,
+        gap: spaced ? REMOVE_FRAME_OVERHANG + platformTouchGap() : 6,
         paddingHorizontal: 12,
         paddingTop: 10,
       }}
@@ -1255,11 +1263,21 @@ export function AttachmentChips({
 
 /** The remove control's round mark, the same on a picture's corner and in a file's chip. */
 const REMOVE_MARK = 20;
+/** Where a picture's remove mark sits on Android: just inside its corner. */
+const REMOVE_CORNER_INSET = 4;
+/**
+ * How far a picture's 48 dp remove frame reaches past its tile on Android:
+ * half the frame, less the mark's half and its inset.
+ */
+const REMOVE_FRAME_OVERHANG = 48 / 2 - REMOVE_MARK / 2 - REMOVE_CORNER_INSET;
 
 /**
  * Removes one draft attachment. One look for every kind: a small round mark
  * on the surface colour with the border and a muted ×, sitting on a picture's
- * corner or at the end of a file's chip, with a whole 44 pt touch target.
+ * corner or at the end of a file's chip, with a whole touch target centred on
+ * the mark (44 pt on iOS, 48 dp on Android). On iOS a picture's mark sits on
+ * its corner; on Android just inside it, so the larger frame stays clear of
+ * the next tile.
  */
 function RemoveAttachmentButton({
   placement,
@@ -1273,19 +1291,21 @@ function RemoveAttachmentButton({
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const frame = placement === "corner" ? REMOVE_MARK : 28;
+  const spaced = platformTouchGap() > 0;
+  const corner = spaced ? REMOVE_CORNER_INSET : -6;
   return (
     <Pressable
       testID="remove-attachment"
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       onPress={onPress}
-      hitSlop={touchTargetSlop(frame)}
+      hitSlop={touchTargetSlop(frame, frame, platformTouchTarget())}
       style={{
         width: frame,
         height: frame,
         alignItems: "center",
         justifyContent: "center",
-        ...(placement === "corner" ? { position: "absolute", top: -6, right: -6 } : {}),
+        ...(placement === "corner" ? { position: "absolute", top: corner, right: corner } : {}),
       }}
     >
       <View

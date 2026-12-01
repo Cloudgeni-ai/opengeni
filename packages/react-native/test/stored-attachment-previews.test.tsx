@@ -40,6 +40,7 @@ function host(tag: string) {
   };
 }
 
+let platform: "ios" | "android" = "ios";
 mock.module("react-native", () => {
   function Pressable(props: {
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
@@ -47,7 +48,10 @@ mock.module("react-native", () => {
     disabled?: boolean;
     accessibilityLabel?: string;
     accessibilityRole?: string;
+    hitSlop?: unknown;
+    style?: unknown;
   }) {
+    const style = typeof props.style === "function" ? props.style({ pressed: false }) : props.style;
     return createElement(
       "button",
       {
@@ -56,6 +60,8 @@ mock.module("react-native", () => {
         onClick: () => props.onPress?.(),
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
+        "data-hit-slop": props.hitSlop === undefined ? undefined : JSON.stringify(props.hitSlop),
+        "data-style": style && typeof style === "object" ? JSON.stringify(style) : undefined,
       },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
@@ -88,7 +94,12 @@ mock.module("react-native", () => {
     TextInput: host("input"),
     AccessibilityInfo: { isReduceMotionEnabled: async () => false },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
-    Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
+    Platform: {
+      get OS() {
+        return platform;
+      },
+      select: (options: Record<string, unknown>) => options[platform] ?? options.default,
+    },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   };
 });
@@ -400,4 +411,51 @@ test("a picture and a file draft are removed with the same control", async () =>
     mounted.container.querySelector('button[aria-label="Remove site-photo.png"]'),
   ).not.toBeNull();
   expect(mounted.container.querySelector('button[aria-label="Remove offer.pdf"]')).not.toBeNull();
+});
+
+test("on Android a draft's remove control is a whole 48 dp frame, 8 dp clear of the next picture", async () => {
+  platform = "android";
+  try {
+    const source = fileSource();
+    const photo = (id: string): NativeAttachment => ({
+      id,
+      name: `${id}.png`,
+      contentType: "image/png",
+      sizeBytes: 2048,
+      kind: "image",
+      status: "ready",
+      previewUri: `file:///${id}.png`,
+    });
+    mounted = await renderComponent(
+      <AttachmentChips
+        attachments={attachmentsResult(source, [photo("first"), photo("second")])}
+        fileSource={source}
+      />,
+    );
+    const remove = mounted.container.querySelector('button[aria-label="Remove first.png"]')!;
+    const style = JSON.parse(remove.getAttribute("data-style")!) as {
+      width: number;
+      height: number;
+      top: number;
+      right: number;
+    };
+    const slop = JSON.parse(remove.getAttribute("data-hit-slop")!) as Record<string, number>;
+    // A 48 dp frame centred on the 20 dp mark.
+    expect(style.width + slop.left! + slop.right!).toBe(48);
+    expect(style.height + slop.top! + slop.bottom!).toBe(48);
+    expect(slop.left).toBe(slop.right!);
+    expect(slop.top).toBe(slop.bottom!);
+    // The frame reaches past the tile's corner by half the frame, less the
+    // mark's half and its inset; the next tile starts 8 dp beyond that.
+    const overhang = slop.right! - style.right;
+    const row = [...mounted.container.querySelectorAll("[data-style]")]
+      .map(
+        (node) =>
+          JSON.parse(node.getAttribute("data-style")!) as { flexWrap?: string; gap?: number },
+      )
+      .find((candidate) => candidate.flexWrap === "wrap");
+    expect((row?.gap ?? 0) - overhang).toBeGreaterThanOrEqual(8);
+  } finally {
+    platform = "ios";
+  }
 });

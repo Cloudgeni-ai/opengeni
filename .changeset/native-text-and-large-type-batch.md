@@ -17,3 +17,4 @@ Chat and meetings read in the host's language and hold together at the largest t
 - Draft attachments use one remove control on pictures and files.
 - At accessibility text sizes an approval card's title scrolls with its review, so only Allow and Deny are pinned and they stay above the composer on a small phone. The title grows like a heading and wraps between words. The default size is unchanged.
 - An empty timeline opens at its top (a host's empty state reads from its start) and never offers Jump to latest.
+- On Android the composer's controls (attach, dictate, send, call, the dictation buttons, the model pill and a draft's remove ✕) each get a whole 48 dp hit frame centred on what is drawn, with 8 dp between neighbouring frames, and the text field is at least 48 dp tall. The composer is a little taller and more spaced on Android; iOS is unchanged.
