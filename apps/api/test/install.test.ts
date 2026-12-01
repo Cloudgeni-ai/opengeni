@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "../src/app";
 import type { AppDependencies } from "../src/app";
@@ -29,12 +31,15 @@ function appFor(settings: Settings) {
 // build artifacts; the baked-path tests stage a throwaway file and clean it up.
 const BAKED_DIR = fileURLToPath(new URL("../../../agent/install/baked/", import.meta.url));
 const BAKED_TARGET = "x86_64-unknown-linux-musl-test-fixture";
-const BAKED_ASSETS = ["opengeni-agent", "opengeni-browserd", "opengeni-computer-native"].map(
-  (name) => `${name}-${BAKED_TARGET}`,
-);
+// Only the agent is baked: it embeds browserd and computer-native.
+const BAKED_ASSETS = [`opengeni-agent-${BAKED_TARGET}`];
 const BAKED_FIXTURE = BAKED_ASSETS[0]!;
 const BAKED_FILES = BAKED_ASSETS.flatMap((asset) =>
   ["", ".sha256", ".minisig"].map((suffix) => `${asset}${suffix}`),
+);
+// The standalone helpers earlier images baked beside the agent.
+const HELPER_FILES = ["opengeni-browserd", "opengeni-computer-native"].flatMap((name) =>
+  ["", ".sha256", ".minisig"].map((suffix) => `${name}-${BAKED_TARGET}${suffix}`),
 );
 
 describe("get.<domain> install routes", () => {
@@ -297,7 +302,7 @@ describe("get.<domain> install routes — baked binary serving", () => {
   });
 
   afterEach(async () => {
-    for (const file of BAKED_FILES)
+    for (const file of [...BAKED_FILES, ...HELPER_FILES])
       await rm(`${BAKED_DIR}${file}`, { recursive: true, force: true });
   });
 
@@ -311,12 +316,81 @@ describe("get.<domain> install routes — baked binary serving", () => {
     }
   });
 
-  test.each([BAKED_ASSETS[1]!, `${BAKED_FIXTURE}.sha256`, `${BAKED_ASSETS[2]}.minisig`])(
+  // install.sh probes the helper's .sha256 and, on a miss, installs the agent
+  // alone (its embedded helpers are written out on first use). Older images'
+  // release helpers must never be mixed with this image's baked agent.
+  test("a baked agent's standalone helpers are a clean 404, never a release redirect", async () => {
+    const app = appFor(testSettings({ agentStableVersion: "9.9.9" }));
+    for (const file of HELPER_FILES) {
+      const res = await app.request(`/agent/latest/${file}`);
+      expect(res.status).toBe(404);
+      expect(res.headers.get("location")).toBeNull();
+      expect(res.headers.get("x-opengeni-agent-source")).toBeNull();
+    }
+    // Even a stale helper file left in the baked directory is not served.
+    await writeFile(`${BAKED_DIR}${HELPER_FILES[0]}`, "STALE-HELPER");
+    expect((await app.request(`/agent/latest/${HELPER_FILES[0]}`)).status).toBe(404);
+  });
+
+  // The committed install.sh, against this route over HTTP: with a baked agent
+  // it finds no separate runtime and installs the agent alone (which embeds the
+  // helpers), instead of failing or fetching a mismatched release's helpers.
+  test("install.sh installs a baked agent alone, without standalone helpers", async () => {
+    const app = appFor(testSettings({ agentStableVersion: "9.9.9" }));
+    const requests: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (request) => {
+        requests.push(new URL(request.url).pathname);
+        return app.fetch(request);
+      },
+    });
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-install-companions-"));
+    try {
+      const script = fileURLToPath(new URL("../../../agent/install/install.sh", import.meta.url));
+      const child = Bun.spawn(
+        [
+          "sh",
+          "-c",
+          '. "$1" && TMPDIR_OG="$2" && if stage_interaction_companions "$3"; then exit 10; else exit 0; fi',
+          "sh",
+          script,
+          scratch,
+          BAKED_FIXTURE,
+        ],
+        {
+          env: {
+            ...process.env,
+            OPENGENI_INSTALL_LIB: "1",
+            OPENGENI_INSTALL_BASE_URL: `http://127.0.0.1:${server.port}`,
+            OPENGENI_AGENT_VERSION: "latest",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [, stderr] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect({ exit: await child.exited, stderr }).toEqual({ exit: 0, stderr: "" });
+      // One availability probe for browserd; nothing downloaded or redirected.
+      expect(requests).toEqual([`/agent/latest/opengeni-browserd-${BAKED_TARGET}.sha256`]);
+      // The agent itself still downloads from this deployment.
+      expect((await app.request(`/agent/latest/${BAKED_FIXTURE}`)).status).toBe(200);
+    } finally {
+      server.stop(true);
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test.each([BAKED_FIXTURE, `${BAKED_FIXTURE}.sha256`, `${BAKED_FIXTURE}.minisig`])(
     "refuses the whole cohort when %s is missing instead of mixing baked and archive assets",
     async (missing) => {
       await rm(`${BAKED_DIR}${missing}`);
       const app = appFor(testSettings());
-      for (const file of BAKED_FILES) {
+      for (const file of [...BAKED_FILES, ...HELPER_FILES]) {
         const res = await app.request(`/agent/latest/${file}`);
         expect(res.status).toBe(503);
         expect(res.headers.get("location")).toBeNull();
@@ -325,17 +399,14 @@ describe("get.<domain> install routes — baked binary serving", () => {
     },
   );
 
-  test("an orphan helper also prevents the absent agent from falling back", async () => {
-    for (const file of BAKED_FILES.filter(
-      (name) => name.startsWith(`${BAKED_FIXTURE}.`) || name === BAKED_FIXTURE,
-    )) {
-      await rm(`${BAKED_DIR}${file}`);
-    }
-    const app = appFor(testSettings());
-    for (const asset of [BAKED_FIXTURE, BAKED_ASSETS[1]!]) {
-      const res = await app.request(`/agent/latest/${asset}`);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("location")).toBeNull();
+  test("a leftover helper file without a baked agent is ignored, not served", async () => {
+    for (const file of BAKED_FILES) await rm(`${BAKED_DIR}${file}`);
+    for (const file of HELPER_FILES) await writeFile(`${BAKED_DIR}${file}`, "STALE-HELPER");
+    const app = appFor(testSettings({ agentStableVersion: "9.9.9" }));
+    for (const file of [...BAKED_FILES, ...HELPER_FILES]) {
+      const res = await app.request(`/agent/latest/${file}`);
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toEndWith(`/download/agent-v9.9.9/${file}`);
     }
   });
 
@@ -355,7 +426,7 @@ describe("get.<domain> install routes — baked binary serving", () => {
   test("an entirely absent target redirects the whole runtime to one immutable release", async () => {
     for (const file of BAKED_FILES) await rm(`${BAKED_DIR}${file}`);
     const app = appFor(testSettings({ agentStableVersion: "9.9.9" }));
-    for (const file of BAKED_FILES) {
+    for (const file of [...BAKED_FILES, ...HELPER_FILES]) {
       const res = await app.request(`/agent/latest/${file}`);
       expect(res.status).toBe(302);
       expect(res.headers.get("location")).toEndWith(`/download/agent-v9.9.9/${file}`);

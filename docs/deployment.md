@@ -4149,10 +4149,13 @@ run `scripts/bake-agent.sh build` without the signing key, and give
 step, which runs nothing but the pinned signer over the already-built,
 checksummed assets. The signed agent embeds matching browserd, the
 pinned browser driver, and the native computer helper; adjacent helpers from
-another download are not its default runtime. The image gate requires all four
-assets plus checksums and signatures for each architecture. The API serves a
+another download are not its default runtime. Only the agent is baked, so the
+image carries no standalone helper copies. The image gate requires the agent
+plus its checksum and signature for each architecture. The API serves a
 complete baked target or falls back when that whole target is absent; a partial
-baked target returns 503 rather than combining image and archive assets.
+baked target returns 503 rather than combining image and archive assets. For a
+baked target, standalone helper requests return 404, and `install.sh` then
+installs the agent alone, which writes out its embedded helpers on first use.
 The same deployment serves signed `/agent/stable/manifest.json` and
 `manifest.json.minisig` routes so an enrolled agent updates through a control
 plane it already trusts instead of depending on public DNS. Beta is independent

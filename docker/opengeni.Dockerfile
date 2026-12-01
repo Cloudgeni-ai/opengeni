@@ -1,4 +1,8 @@
 ARG BUN_VERSION=1.4.5
+# The Debian release of the server runtime base. It must match the release the
+# oven/bun builder images use (checked in source-base), so native modules built
+# or selected there find the same glibc at run time.
+ARG DEBIAN_RELEASE=trixie
 # Share the frozen-install inputs without tying them to a CPU architecture.
 FROM scratch AS workspace-manifests
 
@@ -73,7 +77,10 @@ RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
 # This reproduces the oven/bun layout (bun user 1000, bunx, the node fallback,
 # its entrypoint and environment) from files assembled on the build machine, so
 # no stage built from it, including web, needs a target-architecture step.
-FROM --platform=$BUILDPLATFORM debian:trixie-slim AS server-runtime-files
+# The account files are copied whole over the target base. They come from the
+# same Debian release (base-passwd is identical on every architecture), so the
+# target loses no user or group.
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-runtime-files
 RUN groupadd bun --gid 1000 \
   && useradd bun --uid 1000 --gid bun --shell /bin/sh --create-home \
   && install -d /out/etc /out/usr/local/bin /out/usr/local/bun-node-fallback-bin \
@@ -82,7 +89,7 @@ RUN groupadd bun --gid 1000 \
   && ln -s /usr/local/bin/bun /out/usr/local/bun-node-fallback-bin/node
 COPY --from=bun-target /usr/local/bin/docker-entrypoint.sh /out/usr/local/bin/docker-entrypoint.sh
 
-FROM debian:trixie-slim AS server-runtime-base
+FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base
 COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
 COPY --from=server-runtime-files /out/ /
 COPY --from=server-runtime-files --chown=1000:1000 /home/bun /home/bun
@@ -99,8 +106,7 @@ ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 # server-runtime-base, which has no /etc/ssl/certs store, and copy this current
 # store instead, built natively from the same Debian release (the package is
 # architecture-independent), pointing OpenSSL-style lookups at it.
-FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-slim AS trust-store
-USER root
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
@@ -108,6 +114,10 @@ RUN apt-get update \
 
 FROM oven/bun:${BUN_VERSION} AS source-base
 COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
+ARG DEBIAN_RELEASE
+RUN . /etc/os-release \
+  && test "$VERSION_CODENAME" = "$DEBIAN_RELEASE" \
+  || { echo "oven/bun builds on Debian $VERSION_CODENAME but DEBIAN_RELEASE is $DEBIAN_RELEASE" >&2; exit 1; }
 WORKDIR /app
 ARG OPENGENI_SERVER_VERSION
 ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
@@ -248,6 +258,11 @@ ENV OPENGENI_RECORDING_SPEAKERS_BINARY_PATH=/opt/opengeni/speakers/bin/opengeni-
   OPENGENI_RECORDING_WORD_ALIGNMENT=true
 COPY --from=worker-build --chown=bun:bun /app/.release/server-runtime/worker/ /app/
 USER bun
+# The closure keeps only natives for this image's libc: load them here, on the
+# shipped base, so a wrong or missing build fails the image instead of a turn.
+RUN bun -e "const r = require('node:module').createRequire('/app/apps/worker/dist/process/index.js'); \
+  if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp'); \
+  new (r('@llamaindex/liteparse').LiteParse)({ocrEnabled:false,numWorkers:1});"
 CMD ["bun", "apps/worker/dist/process/index.js"]
 
 FROM base AS northstar-demo-build
@@ -320,6 +335,9 @@ ENV OPENGENI_ARTIFACT_RUNTIME_MANIFEST=/app/artifact-runtime/installation.json \
   OPENGENI_ARTIFACT_TOOL_ENTRY=/app/artifact-runtime/skill-facade-entry.mjs \
   OPENGENI_RECORDING_WORD_ALIGNMENT=true
 RUN bun artifact-runtime-doctor.js doctor --json
+# Load the native image library on the shipped base (see the worker image).
+RUN bun -e "const r = require('node:module').createRequire('/app/apps/api/dist/process/index.js'); \
+  if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp');"
 # "The agent ships inside the control-plane": the SIGNED per-SHA opengeni-agent
 # Linux musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by
 # the CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image via

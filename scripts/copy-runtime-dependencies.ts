@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { cp, mkdir, readFile, realpath, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -18,12 +18,19 @@ export type RuntimeLibc = "glibc" | "musl";
 
 /** The C library of the machine assembling the closure. Server images assemble
  * their closure in a stage of the same Debian family and CPU they ship, so the
- * builder's libc is the image's libc. */
+ * builder's libc is the image's libc. Each libc is detected positively: a
+ * wrong guess would silently drop every native build the image needs. */
 export function detectRuntimeLibc(): RuntimeLibc {
   const report = process.report?.getReport?.() as
     | { header?: { glibcVersionRuntime?: string } }
     | undefined;
-  return report?.header?.glibcVersionRuntime ? "glibc" : "musl";
+  if (report?.header?.glibcVersionRuntime) return "glibc";
+  let lib: string[] = [];
+  try {
+    lib = readdirSync("/lib");
+  } catch {}
+  if (lib.some((name) => name.startsWith("ld-musl-"))) return "musl";
+  throw new Error("Cannot detect the C library of this runtime; pass options.libc");
 }
 
 /** Declarations only: no JavaScript in these packages ever loads at run time. */

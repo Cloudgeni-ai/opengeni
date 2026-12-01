@@ -174,8 +174,7 @@ test("every published server image trusts the current Debian store, not its base
     if (header) stages.set(header[2]!, { from: header[1]!, body: block });
   }
   expect(stages.get("trust-store")?.body).toContain(
-    "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-slim AS trust-store\n" +
-      "USER root\n" +
+    "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store\n" +
       "RUN apt-get update \\\n" +
       "  && apt-get install -y --no-install-recommends ca-certificates \\\n",
   );
@@ -230,9 +229,14 @@ test("every published server image trusts the current Debian store, not its base
 test("published server images ship exactly one Bun, the distrusted one", async () => {
   const dockerfile = await readFile(join(repository, "docker/opengeni.Dockerfile"), "utf8");
   expect(dockerfile).toContain(
-    "FROM debian:trixie-slim AS server-runtime-base\n" +
+    "FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base\n" +
       "COPY --from=bun-distrusted /out/bun /usr/local/bin/bun\n",
   );
+  // The runtime's Debian release is the builders' (checked in source-base).
+  expect(dockerfile).toStartWith("ARG BUN_VERSION=");
+  expect(dockerfile).toMatch(/^ARG DEBIAN_RELEASE=[a-z]+\n/mu);
+  expect(dockerfile).toContain('test "$VERSION_CODENAME" = "$DEBIAN_RELEASE"');
+  expect(dockerfile.match(/debian:trixie/gu)).toBeNull();
   for (const target of [
     "api",
     "artifact-materializer",

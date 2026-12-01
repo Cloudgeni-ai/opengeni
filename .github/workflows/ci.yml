@@ -1901,12 +1901,11 @@ jobs:
         run: |
           set -euo pipefail
           for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-            for component in opengeni-agent opengeni-browserd opengeni-computer-native; do
-              asset="agent/install/baked/$component-$target"
-              test -s "$asset"
-              test -s "$asset.sha256"
-              test -s "$asset.minisig"
-            done
+            # The agent embeds browserd and computer-native; only it is baked.
+            asset="agent/install/baked/opengeni-agent-$target"
+            test -s "$asset"
+            test -s "$asset.sha256"
+            test -s "$asset.minisig"
           done
 
       # The signed binaries are staged under agent/install/baked. The cargo

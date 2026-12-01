@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync, readdirSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -141,6 +142,20 @@ test("keeps only the image libc build of native optional packages and drops type
     expect(["glibc", "musl"]).toContain(detectRuntimeLibc());
   } finally {
     await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("refuses to guess the libc when the runtime reports neither", () => {
+  const report = process.report;
+  const getReport = report.getReport;
+  report.getReport = (() => ({ header: {} })) as typeof report.getReport;
+  try {
+    const musl =
+      existsSync("/lib") && readdirSync("/lib").some((name) => name.startsWith("ld-musl-"));
+    if (musl) expect(detectRuntimeLibc()).toBe("musl");
+    else expect(() => detectRuntimeLibc()).toThrow("Cannot detect the C library");
+  } finally {
+    report.getReport = getReport;
   }
 });
 
