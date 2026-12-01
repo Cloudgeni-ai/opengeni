@@ -7951,7 +7951,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         if (node.backendDOMNodeId !== null && !state.nodeRoute)
           state.pendingFill = { backendDOMNodeId: node.backendDOMNodeId, value: action.value };
         await this.focusNode(state, node.backendDOMNodeId);
-        await this.selectAllAndDelete(state, node.backendDOMNodeId);
+        await this.selectFieldText(state, node.backendDOMNodeId, action.value === "");
         if (action.value || this.engine === "lightpanda")
           await this.sendActionTarget(state, "Input.insertText", {
             text: action.value,
@@ -11049,9 +11049,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  private async selectAllAndDelete(
+  /** Select a focused field's text for a fill. A value replaces the selection
+   * in one edit, as typing over selected text does; deleting it first would
+   * leave the field empty for a moment, and a field that refills itself when
+   * empty (a quantity that falls back to 1) would keep that text in front of
+   * the value. Only an empty fill deletes the selection. */
+  private async selectFieldText(
     state: TargetState,
     backendDOMNodeId: number | null,
+    deleteSelection: boolean,
   ): Promise<void> {
     if (this.engine === "lightpanda") {
       // Pinned Lightpanda ignores rawKeyDown and has no select-all/backspace
@@ -11091,6 +11097,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       modifiers,
       windowsVirtualKeyCode: 65,
     });
+    if (!deleteSelection) return;
     await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
       type: "rawKeyDown",
       key: "Backspace",
