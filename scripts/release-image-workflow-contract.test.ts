@@ -638,6 +638,10 @@ describe("release image workflow contract", () => {
     expect(dockerfile).toContain(
       "curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL https://aka.ms/InstallAzureCLIDeb",
     );
+    const azureLayer = dockerfile.slice(dockerfile.indexOf("InstallAzureCLIDeb"));
+    expect(azureLayer.slice(0, azureLayer.search(/\n\n/u))).toContain(
+      "rm -rf /var/lib/apt/lists/*",
+    );
     expect(dockerfile).toContain("ARG AZURE_DEVOPS_EXTENSION_VERSION=1.0.6");
     expect(dockerfile).toContain(
       'az extension add --name azure-devops --version "$AZURE_DEVOPS_EXTENSION_VERSION"',

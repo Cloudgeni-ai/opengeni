@@ -7,24 +7,47 @@ import { isPublishedPackageName } from "./publishable-workspaces";
 type PackageManifest = {
   name: string;
   files?: string[];
+  libc?: string[];
   dependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 };
 
+export type RuntimeLibc = "glibc" | "musl";
+
+/** The C library of the machine assembling the closure. Server images assemble
+ * their closure in a stage of the same Debian family and CPU they ship, so the
+ * builder's libc is the image's libc. */
+export function detectRuntimeLibc(): RuntimeLibc {
+  const report = process.report?.getReport?.() as
+    | { header?: { glibcVersionRuntime?: string } }
+    | undefined;
+  return report?.header?.glibcVersionRuntime ? "glibc" : "musl";
+}
+
+/** Declarations only: no JavaScript in these packages ever loads at run time. */
+function isTypeOnlyPackage(name: string): boolean {
+  return name.startsWith("@types/") || name === "bun-types";
+}
+
 /** Copy the frozen install's runtime graph, not a freshly resolved install.
  * Retain real package locations and rebuild relative aliases so native loaders,
  * package-local assets and distinct versions resolve exactly as in the builder.
- * Development dependencies never extend the graph. */
+ * Development dependencies never extend the graph. Bun installs every libc
+ * build of a native optional package for the matching OS and CPU; only the
+ * build for the image's libc can load, so optional packages declaring another
+ * libc stay out, as do declaration-only type packages. */
 export async function copyRuntimeDependencies(
   root: string,
   destination: string,
   importer: string,
   packages: readonly string[],
+  options: { libc?: RuntimeLibc } = {},
 ): Promise<string[]> {
   root = resolve(root);
   destination = resolve(destination);
+  const libc = options.libc ?? detectRuntimeLibc();
   const copied = new Set<string>();
   const aliases = new Set<string>();
   const outputPath = (source: string) => {
@@ -52,6 +75,7 @@ export async function copyRuntimeDependencies(
   }
 
   async function visit(name: string, from: string, optional = false): Promise<void> {
+    if (isTypeOnlyPackage(name)) return;
     const alias = locate(name, from);
     if (!alias) {
       if (optional) return;
@@ -60,10 +84,11 @@ export async function copyRuntimeDependencies(
     const physical = await realpath(alias);
     const target = outputPath(physical);
     if (!copied.has(physical)) {
-      copied.add(physical);
       const manifest = JSON.parse(
         await readFile(join(physical, "package.json"), "utf8"),
       ) as PackageManifest;
+      if (optional && Array.isArray(manifest.libc) && !manifest.libc.includes(libc)) return;
+      copied.add(physical);
       // The bridge archive contains every supported platform plus its Rust
       // build tree. Use its own loader's target selection, not a second ABI
       // mapping, and retain all other package assets without guessing at them.

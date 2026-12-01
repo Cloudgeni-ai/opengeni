@@ -219,8 +219,33 @@ test("every published server image trusts the current Debian store, not its base
     });
   }
   for (const target of ["web", "artifact-outbox-dispatcher"]) {
-    expect(stages.get(target)!.body).toContain(
-      "COPY --from=bun-distrusted /out/bun /usr/local/bin/bun\n" + trustStore,
+    expect(stages.get(target)!.body).toStartWith(
+      `FROM server-runtime-base AS ${target}\n` + trustStore,
     );
+  }
+});
+
+// Every published server image starts from one slim base that holds the
+// distrusted Bun once. An oven/bun base would ship its own Bun underneath ours.
+test("published server images ship exactly one Bun, the distrusted one", async () => {
+  const dockerfile = await readFile(join(repository, "docker/opengeni.Dockerfile"), "utf8");
+  expect(dockerfile).toContain(
+    "FROM debian:trixie-slim AS server-runtime-base\n" +
+      "COPY --from=bun-distrusted /out/bun /usr/local/bin/bun\n",
+  );
+  for (const target of [
+    "api",
+    "artifact-materializer",
+    "artifact-outbox-dispatcher",
+    "web",
+    "worker",
+  ]) {
+    expect(dockerfile).toContain(`FROM server-runtime-base AS ${target}\n`);
+  }
+  const finalStageBodies = dockerfile
+    .split(/^(?=FROM )/mu)
+    .filter((block) => /^FROM server-runtime-base AS /u.test(block));
+  for (const body of finalStageBodies) {
+    expect(body).not.toContain("/usr/local/bin/bun\n");
   }
 });
