@@ -542,6 +542,37 @@ const config = defineConfig({
               priority: 16,
             },
             {
+              // Skill frontmatter parsing and the app-package reader it serves
+              // pull in the YAML parser (about 100 KB). Only Skill and app
+              // pages call them, but the contracts index reaches both, so
+              // entry-aware grouping put them (and YAML) beside always-loaded
+              // list helpers and every first load downloaded the parser.
+              name: "skill-frontmatter",
+              test: /(?:(?:node_modules|\.bun)[\\/]yaml(?:@|[\\/])|packages[\\/]contracts[\\/]src[\\/](?:skill-metadata|app-package)\.tsx?$)/,
+              includeDependenciesRecursively: false,
+              priority: 23,
+            },
+            {
+              // The API-key status label: the Console's API keys page reads it
+              // and nothing else of the settings pages. Inside settings-pages
+              // it made that page download every Models and settings page.
+              name: "api-key-status",
+              test: /apps[\\/]web[\\/]src[\\/]lib[\\/]api-key-status\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Small SDK and contract helpers that the package barrels reach.
+              // The Console imports the barrels but none of the chat; left to
+              // the session group's entry-aware merging these leaves join the
+              // chat's chunks, and a Console page then downloads the whole chat
+              // (3.6 MB of code it never imports).
+              name: "barrel-shared-helpers",
+              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:terminal|desktop|message-links|connected-machine-output|prepared-mcp-setup|tool-display-metadata|mcp-output)|packages[\\/]contracts[\\/]src[\\/](?:tool-review-presentation|mcp-elicitation-model)|packages[\\/]react[\\/]src[\\/](?:session-agents-model|session-admission-model|machine-swap-copy))\.tsx?$|(?:node_modules|\.bun)[\\/]entities(?:@|[\\/])/,
+              includeDependenciesRecursively: false,
+              priority: 16,
+            },
+            {
               // The recording client: the chat's dictation (eager on a direct
               // chat) and the lazy meeting recorder both use it, and the app's
               // Start recording action reaches it too. Left to entry-aware
@@ -673,7 +704,7 @@ const config = defineConfig({
               // so the lazy agent consent route cannot read uninitialized data
               // across a settings-pages/organization-access-fields chunk cycle.
               name: "settings-pages",
-              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:components[\\/](?:connection-access-settings|meetings[\\/]meeting-defaults-section|organization-api-keys-section|organization-codex-subscriptions|organization-model-provider-connection|organization-access[\\/]organization-access-fields|models[\\/][\w-]+|settings[\\/](?:agent-activity|default-sandbox-environment-row|row-select|settings-frame))\.tsx|routes[\\/](?:workspace-api-keys|workspace-managed-access)\.tsx|lib[\\/](?:api-key-(?:presets|status)|organization-access)\.tsx?)|packages[\\/]react[\\/]src[\\/]meetings[\\/]meeting-settings\.tsx)$/,
+              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:components[\\/](?:connection-access-settings|meetings[\\/]meeting-defaults-section|organization-api-keys-section|organization-codex-subscriptions|organization-model-provider-connection|organization-access[\\/]organization-access-fields|models[\\/][\w-]+|settings[\\/](?:agent-activity|default-sandbox-environment-row|row-select|settings-frame))\.tsx|routes[\\/](?:workspace-api-keys|workspace-managed-access)\.tsx|lib[\\/](?:api-key-presets|organization-access)\.tsx?)|packages[\\/]react[\\/]src[\\/]meetings[\\/]meeting-settings\.tsx)$/,
               includeDependenciesRecursively: false,
               priority: 20,
             },
@@ -895,6 +926,10 @@ const config = defineConfig({
     // icon leaf); new chat 113,728, counting the chat route it loads early on
     // purpose (see the session group) as used; a chat opened directly
     // 115,578. Both are mostly management-ui-primitives the shell loads.
+    // The Console (console.* hosts open it on every path) loaded 3.6 MB of
+    // chat code it never imports until the barrel-shared-helpers leaf; its
+    // overview now loads about 288 KB unused, mostly the management form
+    // primitives its other pages use.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -915,6 +950,16 @@ const config = defineConfig({
           name: "sign-in page",
           routes: ["src/components/signed-out-page.tsx"],
           allowanceBytes: 48 * 1024,
+        },
+        {
+          name: "Console opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
+          allowanceBytes: 304 * 1024,
+        },
+        {
+          name: "Console API keys opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
+          allowanceBytes: 304 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,
