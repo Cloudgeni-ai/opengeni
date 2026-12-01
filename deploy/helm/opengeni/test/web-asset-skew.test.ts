@@ -176,7 +176,7 @@ describe.skipIf(!helm)("previous web assets", () => {
     expect(pod.volumes).toEqual([{ name: "previous-web-assets", emptyDir: { sizeLimit: "1Gi" } }]);
   });
 
-  test("keeps the demo credential mount and env alongside the previous assets", async () => {
+  test("renders no demo API proxy env, mount or volume, even with the retired values set", async () => {
     const pod = webDeployment(
       await render({
         api: { enabled: false },
@@ -189,35 +189,25 @@ describe.skipIf(!helm)("previous web assets", () => {
       }),
     ).spec.template.spec;
     expect(pod.containers[0].volumeMounts.map((mount: { name: string }) => mount.name)).toEqual([
-      "demo-api-credentials",
       "previous-web-assets",
     ]);
     expect(pod.volumes.map((volume: { name: string }) => volume.name)).toEqual([
-      "demo-api-credentials",
       "previous-web-assets",
     ]);
     expect(pod.containers[0].env.map((entry: { name: string }) => entry.name)).toEqual([
       "OPENGENI_DEPLOYMENT_REVISION",
-      "OPENGENI_DEMO_API_URL",
-      "OPENGENI_DEMO_CREDENTIALS_DIR",
       "OPENGENI_WEB_PREVIOUS_ASSET_ROOTS",
     ]);
-    expect(pod.volumes[1]).toEqual({ name: "previous-web-assets", emptyDir: {} });
+    expect(pod.volumes[0]).toEqual({ name: "previous-web-assets", emptyDir: {} });
   });
 
   test("the web server reads its content-security sources from this release's API", async () => {
-    const env = webDeployment(
-      await render({
-        ...webImage("v2"),
-        web: { ...(webImage("v2").web as object), demoApiBaseUrl: "https://demo.example.test" },
-      }),
-    ).spec.template.spec.containers[0].env as { name: string; value: string }[];
+    const env = webDeployment(await render(webImage("v2"))).spec.template.spec.containers[0]
+      .env as { name: string; value: string }[];
     expect(
       env.find((entry) => entry.name === "OPENGENI_WEB_CONTENT_SECURITY_API_URL")?.value,
     ).toMatch(/^http:\/\/[a-z0-9-]+-api:\d+$/u);
-    expect(env.find((entry) => entry.name === "OPENGENI_DEMO_API_URL")?.value).toBe(
-      "https://demo.example.test",
-    );
+    expect(env.some((entry) => entry.name.startsWith("OPENGENI_DEMO_"))).toBe(false);
   });
 
   test("the first upgrade that ships this carries the live pre-feature web image", async () => {

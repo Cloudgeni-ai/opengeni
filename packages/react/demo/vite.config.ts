@@ -45,7 +45,6 @@ const demoInputs = {
 };
 
 export default defineConfig({
-  base: process.env.OPENGENI_REACT_DEMO_BASE ?? "/",
   // Demo-only: the permission state board renders the web app's real settings
   // component with a synthetic client in place of the app context.
   resolve: {

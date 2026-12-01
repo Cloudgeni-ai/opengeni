@@ -248,6 +248,13 @@ done
 # Nothing enters the image input directory until every requested target is
 # built. A signature from an earlier bake never outlives its binary.
 for target in $TARGETS; do
+  # Standalone helpers from older bakes are never served for a baked target;
+  # keep them out of the image input on reused checkouts.
+  rm -f "$BAKED_DIR/opengeni-browserd-$target" "$BAKED_DIR/opengeni-browserd-$target.sha256" \
+    "$BAKED_DIR/opengeni-browserd-$target.minisig" \
+    "$BAKED_DIR/opengeni-computer-native-$target" \
+    "$BAKED_DIR/opengeni-computer-native-$target.sha256" \
+    "$BAKED_DIR/opengeni-computer-native-$target.minisig"
   for component in $COMPONENTS; do
     asset="$component-$target"
     rm -f "$BAKED_DIR/$asset.minisig"
