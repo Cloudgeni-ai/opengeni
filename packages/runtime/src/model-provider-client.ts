@@ -61,6 +61,7 @@ import {
 import {
   azureModelRequestPolicy,
   chatModelRequestPolicy,
+  compatibleCacheControlFallbackFetch,
   modelRequestPolicyForProvider,
   withStorelessResponses,
 } from "./model-provider-request-policy";
@@ -819,7 +820,10 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                         : compatibleEndpoint
                           ? instrumentedModelFetch(
                               provider.id,
-                              compatibleModelEndpointFetch(settings),
+                              compatibleCacheControlFallbackFetch(
+                                provider.id,
+                                compatibleModelEndpointFetch(settings),
+                              ),
                               false,
                               residency,
                             )

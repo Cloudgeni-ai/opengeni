@@ -870,6 +870,9 @@ describe("prompt-cache prefix Prometheus alerts", () => {
     expect(history).toContain('class=~"history_rewritten|thinking_dropped"');
     expect(history).toContain("opengeni_model_cached_tokens_total");
     expect(history).toContain(") > 0.02");
+    // One busy chat must be enough: a rewrite that hits a provider with few
+    // chats still has to alert.
+    expect(history).toContain("[6h])) >= 1000000");
     const blind = alertExpression(template, "OpenGeniPromptCacheDiagnosticsBlind");
     expect(blind).toContain('class="unobserved"');
     expect(blind).toContain(") > 0.5");

@@ -2069,7 +2069,7 @@ spec:
               clamp_min(sum by (provider) (increase(opengeni_model_cached_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[6h])), 1)
             ) > 0.02
             and
-            sum by (provider) (increase(opengeni_model_cached_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[6h])) >= 10000000
+            sum by (provider) (increase(opengeni_model_cached_tokens_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[6h])) >= 1000000
           for: 1h
           labels:
             severity: warning
@@ -2079,7 +2079,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} of cached tokens'
             user_impact: 'Affected turns re-send part of their history uncached: slower replies and higher model cost.'
             next_step: 'Group the affected calls by warmMiss class and divergedWithinItems in prompt_cache_diagnostics to find which projection rewrites earlier items.'
-            description: Over 6h, prompt tokens lost to history_rewritten and thinking_dropped warm misses exceed 2% of the tokens the provider served from cache, with at least 10M cached tokens. An earlier request's items are being sent differently on a later request.
+            description: Over 6h, prompt tokens lost to history_rewritten and thinking_dropped warm misses exceed 2% of the tokens the provider served from cache, with at least 1M cached tokens. An earlier request's items are being sent differently on a later request.
         - alert: OpenGeniPromptCacheDiagnosticsBlind
           # A warm miss with no request fingerprint on either call cannot be
           # explained, so a defect that rewrites prefixes would go unseen.
