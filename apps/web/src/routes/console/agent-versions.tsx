@@ -195,8 +195,9 @@ export function AgentVersions({
 }) {
   const versions = useConsoleRead(
     "agent-versions",
-    [agent.id, agent.latestVersion, agent.publishedVersion],
+    [agent.latestVersion, agent.publishedVersion],
     (signal) => api.listVersions(agent.id, signal),
+    { scope: agent.id },
   );
   const rows = [...(versions.data?.versions ?? [])].sort((a, b) => b.version - a.version);
   const canEdit = useConsoleCan("editor");

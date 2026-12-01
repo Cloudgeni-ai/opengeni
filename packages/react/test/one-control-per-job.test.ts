@@ -6,8 +6,8 @@ import { createElement } from "react";
 import { Skeleton } from "../src/ui/skeleton";
 
 // One component per job (apps/web/DESIGN.md "Which control when"): places on a
-// page are underline tabs, 2-4 short filters a SegmentedControl, a period the
-// "Period" SelectMenu, and search a ToolbarSearch in a Toolbar. These guards
+// page are underline tabs, up to about 5 short options a SegmentedControl, a period the
+// "Period" SegmentedControl, and search a ToolbarSearch in a Toolbar. These guards
 // keep hand-built look-alikes from coming back.
 const repo = `${import.meta.dir}/../../..`;
 const ROOTS = ["apps/web/src", "packages/react/src"];
@@ -59,15 +59,22 @@ describe("one control per job", () => {
     expect(shell).toMatch(/<div\b[^>]*\sdata-canvas\b/);
   });
 
-  test("the console's period is the Period menu, not a segmented control", async () => {
+  test("the console's period is a segmented control, not a menu", async () => {
     const shared = await Bun.file(`${repo}/apps/web/src/routes/console/console-shared.tsx`).text();
     const start = shared.indexOf("export function RangeControl");
     expect(start).toBeGreaterThan(-1);
     const end = shared.indexOf("\n}\n", start);
     const control = shared.slice(start, end);
-    expect(control).toContain("<SelectMenu");
+    expect(control).toContain("<SegmentedControl");
     expect(control).toContain('aria-label="Period"');
-    expect(control).not.toContain("SegmentedControl");
+    expect(control).not.toContain("SelectMenu");
+  });
+
+  test("no period is a menu: few periods are one click away", async () => {
+    const offenders = (await productSources())
+      .filter(({ text }) => /<SelectMenu\b[^>]*aria-label="Period"/s.test(text))
+      .map(({ path }) => path);
+    expect(offenders).toEqual([]);
   });
 });
 

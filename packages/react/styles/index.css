@@ -599,7 +599,7 @@
   animation: var(--animate-og-row-enter);
 }
 
-/* Live/running indicators breathe; they do not flash. */
+/* Loading placeholders fade in after their wait (--animate-og-skeleton). */
 @keyframes og-skeleton-reveal {
   from {
     opacity: 0;
@@ -623,6 +623,7 @@
   }
 }
 
+/* Live/running indicators breathe; they do not flash. */
 @keyframes og-pulse {
   0%,
   100% {

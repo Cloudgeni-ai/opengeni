@@ -56,7 +56,7 @@ export function ConsoleOverviewRoute() {
 function OverviewBody({ data, range }: { data: ConsoleSummary | null; range: ConsoleRange }) {
   return (
     <>
-      <StatGroup label={rangeLabel(range)}>
+      <StatGroup label={rangeLabel(data?.range ?? range)}>
         <StatTile
           label="Spend"
           loading={!data}

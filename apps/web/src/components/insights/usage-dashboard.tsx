@@ -38,9 +38,18 @@ import {
   type UsageGroupBy,
   type UsageMeasures,
   type UsagePayerId,
+  type UsageRange,
   type UsageResponse,
   type UsageScope,
 } from "./usage-contract";
+
+/** The periods one click away in the Period control; the others sit in "More". */
+const PRESET_LABELS: Partial<Record<UsageRange, string>> = {
+  "24h": "24 hours",
+  week: "7 days",
+  "30d": "30 days",
+  "90d": "90 days",
+};
 import {
   DRILL_NEXT,
   FILTER_FIELD_OF,
@@ -476,6 +485,20 @@ function FilterBar(props: {
     });
   const ranges = RANGES.filter((range) => capabilities.ranges.includes(range.id));
   const custom = props.query.range === "custom";
+  // The common periods are one click away; the rest (hours, calendar, custom) sit in "More".
+  const presetRanges = ranges.filter((range) => range.id in PRESET_LABELS);
+  const moreRanges = ranges.filter((range) => !(range.id in PRESET_LABELS));
+  const selectedRange: UsageRange = custom ? "custom" : props.usage.range;
+  const presetSelected = presetRanges.some((range) => range.id === selectedRange);
+  const choosePeriod = (range: UsageRange) =>
+    range === "custom"
+      ? props.onChange({
+          range,
+          // Start from the window on screen, its end rounded up to the next minute.
+          from: minuteInstant(Date.parse(props.usage.windowStart)),
+          to: minuteInstant(Math.ceil(Date.parse(props.usage.windowEnd) / 60_000) * 60_000),
+        })
+      : props.onChange({ range });
   // Custom bounds as milliseconds, whether the link holds instants or older UTC days.
   const customStart = custom && props.query.from ? customBoundMs(props.query.from, "start") : null;
   const customEnd = custom && props.query.to ? customBoundMs(props.query.to, "end") : null;
@@ -496,27 +519,31 @@ function FilterBar(props: {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div role="group" aria-label="Filters" className="flex min-w-0 flex-wrap items-center gap-2">
-        <SelectMenu
+        <SegmentedControl<UsageRange>
           aria-label="Period"
           size="sm"
-          value={custom ? "custom" : props.usage.range}
-          onValueChange={(range) =>
-            range === "custom"
-              ? props.onChange({
-                  range,
-                  // Start from the window on screen, its end rounded up to the next minute.
-                  from: minuteInstant(Date.parse(props.usage.windowStart)),
-                  to: minuteInstant(Math.ceil(Date.parse(props.usage.windowEnd) / 60_000) * 60_000),
-                })
-              : props.onChange({ range })
-          }
-          options={ranges.map((range) => ({
+          value={presetSelected ? selectedRange : undefined}
+          onValueChange={choosePeriod}
+          options={presetRanges.map((range) => ({
             value: range.id,
-            label: range.label,
-            ...(range.group ? { group: range.group } : {}),
+            label: PRESET_LABELS[range.id] ?? range.label,
           }))}
-          className="w-40"
         />
+        {moreRanges.length > 0 ? (
+          <SelectMenu
+            aria-label="More periods"
+            size="sm"
+            placeholder="More"
+            value={presetSelected ? null : selectedRange}
+            onValueChange={choosePeriod}
+            options={moreRanges.map((range) => ({
+              value: range.id,
+              label: range.label,
+              ...(range.group ? { group: range.group } : {}),
+            }))}
+            className="w-36"
+          />
+        ) : null}
         {custom && customStart !== null && customEnd !== null ? (
           <span className="flex w-full min-w-0 flex-col gap-2 text-sm text-fg-muted sm:inline-flex sm:w-auto sm:flex-row sm:items-center sm:gap-1.5">
             <DateTimeField

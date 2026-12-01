@@ -193,7 +193,7 @@ function UsageBody({ data, range }: { data: ConsoleSummary | null; range: Consol
   const share = (micros: number) => (total > 0 ? `${Math.round((micros / total) * 100)}%` : "—");
   return (
     <>
-      <StatGroup label={rangeLabel(range)} columns={3}>
+      <StatGroup label={rangeLabel(data?.range ?? range)} columns={3}>
         <StatTile label="Spend" loading={!data} value={data ? formatMicros(total) : undefined} />
         <StatTile
           label="Managed by product"

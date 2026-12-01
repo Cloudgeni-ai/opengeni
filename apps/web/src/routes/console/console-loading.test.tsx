@@ -308,15 +308,15 @@ describe("Console view switches", () => {
 
 describe("Console reads keep what is right to keep", () => {
   const readClient = {};
-  function provide(child: ReactNode) {
+  function provide(child: ReactNode, org = organizationId) {
     return createElement(
       ConsoleContext.Provider,
       {
         value: {
           client: readClient as never,
-          organizationId,
+          organizationId: org,
           organizationLabel: "Kontali",
-          search: { org: organizationId },
+          search: { org },
           appWorkspaceId: null,
           access: "full",
         },
@@ -324,13 +324,13 @@ describe("Console reads keep what is right to keep", () => {
       child,
     );
   }
-  async function render(child: ReactNode) {
+  async function render(child: ReactNode, org = organizationId) {
     if (!root) {
       container = document.createElement("div");
       document.body.append(container);
       root = createRoot(container);
     }
-    await act(async () => root!.render(provide(child)));
+    await act(async () => root!.render(provide(child, org)));
     await wait(0);
   }
 
@@ -404,5 +404,54 @@ describe("Console reads keep what is right to keep", () => {
     expect(reads).toBe(2);
     expect(latest!.data).toBe("rows");
     expect(latest!.error).toBeNull();
+  });
+
+  test("switching organization never keeps the previous organization's loaded pages", async () => {
+    clearSharedQueries(readClient);
+    const otherOrg = "44444444-4444-4444-8444-444444444444";
+    let latest: { items: string[]; loadMore: () => Promise<void> } | null = null;
+    function List({ org }: { org: string }) {
+      const tag = org === organizationId ? "A" : "B";
+      const paged = useConsolePagedRead(
+        "org-paged",
+        [],
+        async (cursor) =>
+          cursor === null
+            ? { rows: [`${tag}-1`], next: `${tag}-c` }
+            : { rows: [`${tag}-2`], next: null },
+        { items: (response) => response.rows, next: (response) => response.next },
+      );
+      latest = { items: paged.items, loadMore: paged.loadMore };
+      return null;
+    }
+    await render(createElement(List, { org: organizationId }));
+    await act(async () => latest!.loadMore());
+    expect(latest!.items).toEqual(["A-1", "A-2"]);
+    await render(createElement(List, { org: otherOrg }), otherOrg);
+    await wait(0);
+    expect(latest!.items).toEqual(["B-1"]);
+  });
+
+  test("after an access refusal, an earlier view's data never stands in again", async () => {
+    clearSharedQueries(readClient);
+    const answers: Record<string, () => Promise<string>> = {
+      open: async () => "rows for open",
+      denied: async () => {
+        throw Object.assign(new Error("Forbidden"), { status: 403 });
+      },
+      later: () => new Promise(() => {}),
+    };
+    let latest: { data: string | null; stale: boolean } | null = null;
+    function Panel({ view }: { view: string }) {
+      const read = useConsoleRead("refused-then", [view], () => answers[view]!());
+      latest = { data: read.data, stale: read.stale };
+      return null;
+    }
+    await render(createElement(Panel, { view: "open" }));
+    await render(createElement(Panel, { view: "denied" }));
+    await wait(0);
+    await render(createElement(Panel, { view: "later" }));
+    expect(latest!.data).toBeNull();
+    expect(latest!.stale).toBe(false);
   });
 });

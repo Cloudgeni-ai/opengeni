@@ -20,7 +20,6 @@ import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni
 import { Notice } from "@opengeni/react/ui/notice";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
-import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { StatGroup, StatTile, type StatDelta } from "@opengeni/react/ui/stat-tile";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { apiErrorAdvice } from "@opengeni/react/ui/api-error";
@@ -40,7 +39,7 @@ const PROMPT_SOURCE_LABELS = {
 
 const ACTIVITY_RANGES: ReadonlyArray<{ value: InsightsRange; label: string }> = [
   { value: "today", label: "Today" },
-  { value: "week", label: "Last 7 days" },
+  { value: "week", label: "7 days" },
   { value: "month", label: "This month" },
   { value: "ytd", label: "Year to date" },
 ];
@@ -115,13 +114,12 @@ export function WorkspaceActivity(props: {
   const dimmed = useDelayedFlag(loading);
 
   const rangeControl = (
-    <SelectMenu
+    <SegmentedControl<InsightsRange>
       aria-label="Period"
       size="sm"
       value={props.range}
       onValueChange={props.onRangeChange}
       options={ACTIVITY_RANGES}
-      className="w-40"
     />
   );
 

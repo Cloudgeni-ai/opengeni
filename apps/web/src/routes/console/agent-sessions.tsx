@@ -46,9 +46,10 @@ export function AgentSessions({
 }) {
   const page = useConsolePagedRead(
     "agent-sessions",
-    [agent.id],
+    [],
     (cursor, signal) => api.listSessions(agent.id, { cursor, ...(signal ? { signal } : {}) }),
     { items: (response) => response.sessions, next: (response) => response.nextCursor },
+    { scope: agent.id },
   );
   const rows = page.items;
   const open = selected ? rows.find((session) => session.id === selected) : undefined;
@@ -124,9 +125,9 @@ export function AgentSessions({
 
 /** The agent's chats and cost in the last 30 days, in total and per version. */
 export function AgentUsage({ agent, api }: { agent: Pick<OrgAgent, "id">; api: OrgAgentsApi }) {
-  const usage = useConsoleRead("agent-usage", [agent.id], (signal) =>
-    api.usage(agent.id, { signal }),
-  );
+  const usage = useConsoleRead("agent-usage", [], (signal) => api.usage(agent.id, { signal }), {
+    scope: agent.id,
+  });
   return (
     <ConsoleQueryState query={usage} skeleton={<AgentUsageBody data={null} />}>
       <AgentUsageBody data={usage.data} />

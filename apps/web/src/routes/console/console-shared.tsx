@@ -22,6 +22,7 @@ import { useAppContext } from "@opengeni/react/app/app-context";
 import { formatMoneyMicros } from "@opengeni/react/app/lib/format";
 import {
   invalidateSharedQueries,
+  isSharedQueryAccessRefusal,
   useSharedQuery,
   type SharedQueryKey,
 } from "@opengeni/react/app/lib/shared-query";
@@ -36,7 +37,7 @@ import { LoadState, useHeldWhileLoading } from "@opengeni/react/ui/content-swap"
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
-import { SelectMenu } from "@opengeni/react/ui/select-menu";
+import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { consoleAccessCovers, type ConsoleAccessLevel } from "@/lib/console-access";
 import { onConsoleHost } from "@/lib/console-route";
 import { rememberConsoleSignedOut } from "@/lib/console-sign-in";
@@ -160,6 +161,25 @@ function clientId(client: object): number {
   return id;
 }
 
+export type ConsoleReadOptions = {
+  /** How old cached data may be before a revisit or a return to the tab rechecks it. */
+  staleTimeMs?: number;
+  /**
+   * The entity the read belongs to (an agent id): changing it never shows the
+   * previous entity's data, not even dimmed. `parts` are views within it.
+   */
+  scope?: string;
+};
+
+/**
+ * Whose data a Console read holds: the signed-in client, the organization,
+ * the read and its entity. Data is kept across view switches only within one.
+ */
+function useConsoleScope(name: string, scope: string | undefined): string {
+  const { client, organizationId } = useConsole();
+  return `${clientId(client)}\n${organizationId}\n${name}\n${scope ?? ""}`;
+}
+
 /**
  * One cached Console read through the client's shared read layer: `name`
  * names what is read (one result shape per name) and `parts` every other
@@ -167,30 +187,47 @@ function clientId(client: object): number {
  * at once and rechecks it quietly; mounted readers of one key share one
  * request. Switching `parts` (a filter or period) keeps the previous view's
  * data as `stale` until the new view's arrives. `reload()` rereads this
- * read's mounted views and forgets its other cached views. An error (such as
- * an access refusal) never shows the previous view's data; a failed quiet
- * recheck keeps this view's own rows (the shared layer drops them only on
- * an access refusal) and the next recheck tries again. `staleTimeMs`
- * sets how old cached data may be before a revisit or a return to the tab
- * rechecks it (default: the shared layer's).
+ * read's mounted views and forgets its other cached views.
+ *
+ * An error never shows the previous view's data, and an access refusal
+ * forgets it. A failed quiet recheck keeps this view's own rows (the shared
+ * layer drops them only on an access refusal) and the next recheck tries
+ * again.
  */
 export function useConsoleRead<T>(
   name: string,
   parts: SharedQueryKey,
   load: (signal: AbortSignal) => Promise<T>,
-  options: { staleTimeMs?: number } = {},
+  options: ConsoleReadOptions = {},
 ): ConsoleQuery<T> {
   const { client, organizationId } = useConsole();
+  const scope = useConsoleScope(name, options.scope);
   const read = useSharedQuery<T>(
     client,
-    consoleReadKey(organizationId, name, parts),
+    consoleReadKey(
+      organizationId,
+      name,
+      options.scope === undefined ? parts : [options.scope, ...parts],
+    ),
     load,
     options.staleTimeMs === undefined ? {} : { staleTimeMs: options.staleTimeMs },
   );
+  // Each access refusal starts a new scope, so nothing held before it shows again.
+  const [refusal, setRefusal] = useState<{ error: unknown; count: number }>({
+    error: null,
+    count: 0,
+  });
+  if (
+    read.error !== null &&
+    isSharedQueryAccessRefusal(read.error) &&
+    refusal.error !== read.error
+  ) {
+    setRefusal({ error: read.error, count: refusal.count + 1 });
+  }
   const held = useHeldWhileLoading(
     read.data ?? undefined,
     JSON.stringify(parts),
-    `${clientId(client)}\n${organizationId}\n${name}`,
+    `${scope}\n${refusal.count}`,
   );
   const reload = useCallback(
     () => void invalidateConsoleReads(client, organizationId, name),
@@ -265,9 +302,12 @@ export function useConsolePagedRead<P, R>(
   parts: SharedQueryKey,
   load: (cursor: string | null, signal?: AbortSignal) => Promise<P>,
   page: { items: (page: P) => R[]; next: (page: P) => string | null },
+  options: Pick<ConsoleReadOptions, "scope"> = {},
 ): ConsolePagedRead<P, R> {
-  const first = useConsoleRead(name, parts, (signal) => load(null, signal));
-  const key = JSON.stringify(parts);
+  const first = useConsoleRead(name, parts, (signal) => load(null, signal), options);
+  // Loaded pages belong to one client, organization, entity and view.
+  const scope = useConsoleScope(name, options.scope);
+  const key = `${scope}\n${JSON.stringify(parts)}`;
   const [more, setMore] = useState<{
     key: string;
     base: P;
@@ -482,10 +522,10 @@ export function rangeLabel(range: ConsoleRange): string {
 
 const PERIOD_OPTIONS = CONSOLE_RANGES.map((range) => ({
   value: range.value,
-  label: rangeLabel(range.value),
+  label: range.label,
 }));
 
-/** The period picker, the same "Period" menu as the app's Usage and Insights pages. */
+/** The page's period: a segmented control in the page header (one click, all options visible). */
 export function RangeControl({
   value,
   onChange,
@@ -494,13 +534,12 @@ export function RangeControl({
   onChange: (range: ConsoleRange) => void;
 }) {
   return (
-    <SelectMenu
+    <SegmentedControl<ConsoleRange>
       aria-label="Period"
       size="sm"
       options={PERIOD_OPTIONS}
       value={value}
       onValueChange={onChange}
-      className="w-36"
     />
   );
 }
