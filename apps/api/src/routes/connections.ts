@@ -317,7 +317,10 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       const config = DirectModelProviderMetadata.safeParse(payload.metadata?.directModelProvider);
       const domain = config.success ? new URL(directModelBaseUrl(config.data)).hostname : null;
       // The no-key marker is reserved: a person can't enter it as a key.
-      if (payload.credential.apiKey === COMPATIBLE_MODEL_NO_API_KEY)
+      if (
+        typeof payload.credential.apiKey === "string" &&
+        payload.credential.apiKey.trim() === COMPATIBLE_MODEL_NO_API_KEY
+      )
         throw new HTTPException(422, { message: "Enter the key your endpoint gave you" });
       // An OpenAI-compatible endpoint can need no key (a local model server):
       // it then stores the no-key marker and its requests carry no Authorization.

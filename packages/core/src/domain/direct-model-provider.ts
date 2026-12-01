@@ -39,9 +39,9 @@ const COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL =
 /**
  * Why this deployment refuses an OpenAI-compatible endpoint's base URL, or
  * null when it accepts it. Where the operator allows private network targets
- * (self-host), http and private, LAN and localhost addresses are accepted, as
- * is an operator-approved private host; everywhere else only a public HTTPS
- * hostname is.
+ * (self-host), http and private, LAN and localhost addresses are accepted; an
+ * operator-approved private host is accepted over https, as for other
+ * integrations; everywhere else only a public HTTPS hostname is.
  * Requests are still DNS-pinned by the same setting at call time, so a
  * public name that resolves to a private address is refused there.
  */
@@ -56,7 +56,8 @@ export function compatibleModelBaseUrlRefusal(
     return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
   }
   if (allowsPrivateNetworkTargets(settings)) return null;
-  if (privateNetworkTargetAllowed(url, settings)) return null;
+  if (privateNetworkTargetAllowed(url, settings))
+    return url.protocol === "https:" ? null : COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
   const hostname = url.hostname
     .replace(/^\[|\]$/g, "")
     .replace(/\.$/, "")
@@ -225,7 +226,9 @@ export async function verifyDirectModelAccess(
       message: compatible
         ? error instanceof DestinationPolicyError && error.reason === "private_or_special_use"
           ? COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL
-          : "We couldn’t reach your endpoint. Check the base URL and that the server is running, then try again."
+          : error instanceof DestinationPolicyError && error.reason === "https_required"
+            ? COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL
+            : "We couldn’t reach your endpoint. Check the base URL and that the server is running, then try again."
         : "We couldn’t reach your model provider. Check the endpoint and try again.",
     });
   }

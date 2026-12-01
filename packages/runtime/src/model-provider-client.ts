@@ -633,8 +633,8 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
     provider.kind === "opper-workspace" ||
     provider.kind === "opper-organization";
   // A workspace's or organization's own OpenAI-compatible server is an
-  // arbitrary URL: every request is DNS-pinned to public addresses and
-  // refuses redirects.
+  // arbitrary URL: every request is DNS-pinned to public addresses (unless
+  // the deployment allows private network targets) and refuses redirects.
   const compatibleEndpoint =
     provider.kind === "direct-compatible-workspace" ||
     provider.kind === "direct-compatible-organization";

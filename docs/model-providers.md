@@ -366,9 +366,9 @@ Where the operator allows private network targets
 and private, LAN and localhost base URLs are accepted and reached through the
 same pinned transport (`requireHttpsUnlessPrivateNetworkAllowed`), so a
 self-hosted deployment can use Ollama, LM Studio, vLLM or llama.cpp. An
-approved `host[:port]` in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`
-is accepted the same way (over `http` too), the narrower choice for one model
-server. Hosted deployments keep these off and stay public-HTTPS-only.
+approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS` is
+accepted over HTTPS only, as for other integrations. Hosted deployments keep
+these off and stay public-HTTPS-only.
 
 Model IDs are `workspace-compatible-<connection id>/<version>/<model>`. The key
 is sent only to that base URL and only for that workspace's turns. Usage is

@@ -7,6 +7,8 @@
 --
 -- Rolling: a wider check every existing row satisfies. The previous release
 -- refuses http when it calls an endpoint, so an http row fails closed there.
+-- It reads a keyless endpoint's no-key marker as a key and sends it as a
+-- bearer to that endpoint, which a keyless server ignores.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 

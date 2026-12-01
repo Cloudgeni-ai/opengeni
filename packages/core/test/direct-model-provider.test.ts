@@ -276,10 +276,12 @@ test("hosted deployments accept only public HTTPS base URLs; self-host also acce
     expect(compatibleModelBaseUrlRefusal(url, selfHost)).toBeNull();
   }
   expect(compatibleModelBaseUrlRefusal("https://api.example.com/v1", cloud)).toBeNull();
-  // An operator-approved private host:port is accepted, over http too; other private hosts are not.
+  // An operator-approved private host is accepted like its other integrations: over https only.
   const approved = { ...cloud, integrationsPrivateNetworkAllowedHosts: ["ollama.lan:11434"] };
-  expect(compatibleModelBaseUrlRefusal("http://ollama.lan:11434/v1", approved)).toBeNull();
-  expect(compatibleModelBaseUrlRefusal("http://ollama.lan:8080/v1", approved)).not.toBeNull();
+  expect(compatibleModelBaseUrlRefusal("https://ollama.lan:11434/v1", approved)).toBeNull();
+  expect(compatibleModelBaseUrlRefusal("http://ollama.lan:11434/v1", approved)).toContain(
+    "public HTTPS base URL",
+  );
   expect(compatibleModelBaseUrlRefusal("http://localhost:11434/v1", approved)).toBe(
     COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
   );
