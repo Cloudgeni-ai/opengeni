@@ -187,6 +187,13 @@ const TRANSCRIPT_LEASE_SECONDS = 3 * 60 * 60;
 const MINUTE_MILLISECONDS = 60_000;
 /** At most this many pieces of one meeting track are sent to the model at once. */
 const MEETING_PIECE_CONCURRENCY = 4;
+/**
+ * The longest piece of a meeting track sent in one request when its speakers
+ * don't come from the model, well under the hours a model may take: a long
+ * request is one long wait that, when it fails, is lost whole, while pieces
+ * this long are each back in seconds to a minute and heard a few at once.
+ */
+export const MEETING_PIECE_MAX_MILLISECONDS = 20 * MINUTE_MILLISECONDS;
 
 /**
  * How long one transcript may take from the moment it was asked for, waiting
@@ -451,15 +458,42 @@ export async function transcribeTrack(input: {
    * tracks whose speakers come from elsewhere.
    */
   sound?: ReadonlyArray<RecordingSoundRange> | null;
+  /**
+   * Pieces no longer than `maxMilliseconds`, cut in one of `pauses` near it
+   * where there is one. Only for tracks whose speakers don't come from the
+   * model, since its speakers don't carry across pieces.
+   */
+  pieceLimit?: {
+    maxMilliseconds: number;
+    pauses: ReadonlyArray<RecordingSoundRange>;
+  } | null;
   /** Adds the milliseconds of audio each piece sent to the model. */
   onSent?: (milliseconds: number) => void;
   /** Each provider request that failed, for the operator's log. */
   onFailedRequest?: (failure: RecordingTranscriptionRequestFailure) => void;
 }): Promise<RecordingTranscriptionResult> {
-  const { source, format, maxPieceMilliseconds } = pieceShape(input.spec, input.audio.extension);
+  const shape = pieceShape(input.spec, input.audio.extension);
+  const { source, format } = shape;
+  const maxPieceMilliseconds = input.pieceLimit
+    ? Math.min(
+        shape.maxPieceMilliseconds ?? Number.POSITIVE_INFINITY,
+        input.pieceLimit.maxMilliseconds,
+      )
+    : shape.maxPieceMilliseconds;
+  const pauses = input.pieceLimit?.pauses ?? [];
   const pieces = input.sound
-    ? planRecordingSoundPieces(input.durationMilliseconds, maxPieceMilliseconds, input.sound)
-    : planRecordingTranscriptionPieces(input.durationMilliseconds, maxPieceMilliseconds);
+    ? planRecordingSoundPieces(
+        input.durationMilliseconds,
+        maxPieceMilliseconds,
+        input.sound,
+        pauses,
+      )
+    : planRecordingTranscriptionPieces(
+        input.durationMilliseconds,
+        maxPieceMilliseconds,
+        undefined,
+        pauses,
+      );
   if (pieces.length === 0) {
     return {
       languages: [],
@@ -1397,7 +1431,7 @@ export function createRecordingActivities(
             // never sent: a silent track not at all, and the rest only when the
             // speakers come from our diarizer or nowhere, since a model's own
             // speakers don't carry across the pieces.
-            const sound = await withHeartbeat(() =>
+            const detected = await withHeartbeat(() =>
               measureRecordingStage("convert", () =>
                 detectRecordingSound({
                   audio,
@@ -1417,8 +1451,19 @@ export function createRecordingActivities(
               });
               return null;
             });
+            const sound = detected?.sound ?? null;
             const silent = sound !== null && sound.length === 0;
             const sendOnly = silent || useOurs || !diarize ? sound : null;
+            // Speakers that don't come from the model don't need it to hear
+            // the track whole, so a long track goes in pieces of a bounded
+            // length, cut in its pauses.
+            const pieceLimit =
+              useOurs || !diarize
+                ? {
+                    maxMilliseconds: MEETING_PIECE_MAX_MILLISECONDS,
+                    pauses: detected?.pauses ?? [],
+                  }
+                : null;
             const runOurs = () =>
               useOurs && !silent
                 ? measureRecordingStage("diarize", async () =>
@@ -1465,6 +1510,7 @@ export function createRecordingActivities(
                   onAligned: (aligned) => addAlignment(telemetry, aligned),
                   pieces: piecesFor(plan.trackNumber),
                   sound: sendOnly,
+                  pieceLimit,
                   onSent: (milliseconds) => {
                     sentMilliseconds += milliseconds;
                   },
@@ -1688,7 +1734,14 @@ export function createRecordingActivities(
           return await fail(error.code, error);
         }
         if (error instanceof RecordingTranscriptionError) {
-          if (!error.retryable) return await fail(`provider_${error.code}`, error);
+          // A request that times out has already been sent again on its
+          // provider's own schedule (sendRecordingTranscriptionRequest), and
+          // the same audio times out the same way, so retrying the whole job
+          // later only takes hours to reach the same answer. Other transient
+          // failures (no connection, server errors, rate limits) are retried.
+          if (!error.retryable || error.code === "timeout") {
+            return await fail(`provider_${error.code}`, error);
+          }
           throw ApplicationFailure.retryable(error.message, `provider_${error.code}`);
         }
         // A dictation's voice input refused to bill it: nothing was sent, and

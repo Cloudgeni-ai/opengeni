@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "0ad90bf89722d5ab9cdf800cd039e60dc2ca0d1ac7511207621502dfdfad7556"
+      "sha256": "795cd31fa1c166aa1623e8b9d1edfe2cd1349bdfd03d573a4ae7ee02d8813555"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -90,7 +90,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "7e975a669e4e21c1aa380d513f6a8fbccf35c9629bdf740407c08d0dfe98bed8"
+      "sha256": "97e5baa5a7d7399142157db8501808c1ab41c016241352dfcf203f5a68fd002b"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -791,7 +791,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "api-image",
       "step": "Require complete exact-SHA canary agent bake",
-      "sha256": "304658cc9fca82a63ac9dfc4e93ed82aa55f305ac93e0c578fb64fd46476759a"
+      "sha256": "c2731c8b5cb6a47a8717a91682ab46bbdf82a84d36a25a88b88b84e5d1ca8dd1"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1043,7 +1043,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "package-contracts",
       "step": "Web bundle budget",
-      "sha256": "496db0deee4830c03022abdfdc9aa5c679352d631445a9e9a2291b2dcceebff5"
+      "sha256": "f6bb4216a98dfc1f915f93340847949ae92ae268ba644f73fc87d86141bf68f1"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1565,7 +1565,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "fast",
       "step": "Production web bundle",
-      "sha256": "af182ee1514b8529711e5cec667b53efdec4899104d33c32fa6b6e40bffb4ade"
+      "sha256": "11b8c13b9215987440f470881e73ddb9dc715efacf6ea3ca843169472ca98b2a"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",

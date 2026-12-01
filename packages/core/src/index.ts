@@ -93,6 +93,7 @@ export * from "./recording-transcription";
 export * from "./recording-transcription-request";
 export * from "./xai-operation-availability";
 export * from "./recording-transcription-azure";
+export * from "./provider-request";
 export * from "./model-catalog";
 export * from "./model-provider-credentials";
 export * from "./side-feature-availability";

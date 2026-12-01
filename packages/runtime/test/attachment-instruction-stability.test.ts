@@ -3,7 +3,7 @@
 // still delivered: only the rendered instructions omit it.
 import { describe, expect, test } from "bun:test";
 import { RunContext } from "@openai/agents";
-import { Manifest, dir } from "@openai/agents/sandbox";
+import { Manifest, dir, inContainerMountStrategy, s3Mount } from "@openai/agents/sandbox";
 import {
   allAgentCapabilities,
   type ResolvedAgentConfig,
@@ -13,7 +13,6 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   agentPromptResourcesFor,
   buildOpenGeniAgent,
-  buildManifest,
   workspaceFilesystemLayout,
 } from "../src/index";
 
@@ -67,8 +66,22 @@ async function sentInstructions(
   placement: { activeSandboxBackend?: "selfhosted"; sandboxWorkspaceRoot?: string } = {},
   kind: "configured agent" | "plain chat" = "configured agent",
 ): Promise<{ text: string; runtimeManifest: Manifest }> {
+  // Files reach the box as the turn's verified downloads, as the worker passes them.
+  const fileResourceDownloads = resources.flatMap((resource) =>
+    resource.kind === "file"
+      ? [
+          {
+            fileId: resource.fileId,
+            mountPath: `.opengeni/files/${resource.fileId}`,
+            filename: "report.pdf",
+            url: `https://storage.example.test/files/${resource.fileId}?signature=fixture`,
+          },
+        ]
+      : [],
+  );
   const agent = buildOpenGeniAgent(settings, resources, {
     ...(kind === "configured agent" ? { agentConfig } : {}),
+    fileResourceDownloads,
     ...placement,
   }) as unknown as {
     defaultManifest: Manifest;
@@ -211,11 +224,15 @@ describe("file attachments and the cached instruction prefix", () => {
     const agent = buildOpenGeniAgent(settings, [REPOSITORY], { agentConfig }) as unknown as {
       defaultManifest: Manifest;
     };
-    // A file mounted from object storage at its own path on an earlier turn.
-    const earlierMount = buildManifest(settings, [
-      { kind: "file", fileId: EARLIER_FILE_ID, mountPath: "inputs/report" },
-    ]).entries["inputs/report"];
-    expect((earlierMount as { type: string }).type).toMatch(/_mount$/);
+    // A file an older release mounted from object storage at its own path on an
+    // earlier turn: a box created then may still carry the mount entry.
+    const earlierMount = s3Mount({
+      bucket: "opengeni-files",
+      prefix: `files/${EARLIER_FILE_ID}/original`,
+      endpointUrl: "http://host.docker.internal:9000",
+      readOnly: true,
+      mountStrategy: inContainerMountStrategy({ pattern: { type: "rclone", mode: "fuse" } }),
+    });
     const resumed = new Manifest({
       ...agent.defaultManifest,
       entries: {

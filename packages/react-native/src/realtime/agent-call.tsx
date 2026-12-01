@@ -559,7 +559,8 @@ function ActiveAgentCall(
     startedRef.current = true;
     onCallStartingRef.current?.();
     void start().catch((error: unknown) => {
-      // A microphone failure reads in the host's words; others keep their own text.
+      // Every failure reads in the host's words (microphone, coded or generic);
+      // the server's own text stays on the error for logs.
       onError(messages.couldNotStart, realtimeStartFailureText(t, error, "app"));
       onFinished();
     });

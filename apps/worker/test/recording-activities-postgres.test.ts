@@ -1697,6 +1697,26 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     ]);
   });
 
+  test("a provider that keeps timing out fails the version at once instead of being retried for hours", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage);
+    let asked = 0;
+    const provider = fakeProvider(async () => {
+      asked += 1;
+      throw new RecordingTranscriptionError("Fake took too long", "timeout", true);
+    });
+    expect(
+      await activities(storage, provider).activities.transcribeRecordingVersion(recording.input),
+    ).toEqual({ outcome: "failed", errorCode: "provider_timeout" });
+    expect(asked).toBeGreaterThan(0);
+    const [version] = await listRecordingTranscriptVersions(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    expect(version).toMatchObject({ state: "failed", errorCode: "provider_timeout" });
+  });
+
   test("a retry reuses each track an earlier attempt was already answered for, and pays once", async () => {
     if (!client) return;
     const storage = memoryStorage();

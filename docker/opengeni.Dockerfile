@@ -1,4 +1,8 @@
 ARG BUN_VERSION=1.4.5
+# The Debian release of the server runtime base. It must match the release the
+# oven/bun builder images use (checked in source-base), so native modules built
+# or selected there find the same glibc at run time.
+ARG DEBIAN_RELEASE=trixie
 # Share the frozen-install inputs without tying them to a CPU architecture.
 FROM scratch AS workspace-manifests
 
@@ -67,16 +71,42 @@ COPY --from=bun-target /usr/local/bin/bun /out/bun
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
   bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/bun
 
+# The runtime base of every published server image: slim Debian plus the
+# distrusted Bun, once. The oven/bun images already contain their own Bun, so
+# copying ours over it shipped Bun twice (about 50 MB compressed per image).
+# This reproduces the oven/bun layout (bun user 1000, bunx, the node fallback,
+# its entrypoint and environment) from files assembled on the build machine, so
+# no stage built from it, including web, needs a target-architecture step.
+# The account files are copied whole over the target base. They come from the
+# same Debian release (base-passwd is identical on every architecture), so the
+# target loses no user or group.
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-runtime-files
+RUN groupadd bun --gid 1000 \
+  && useradd bun --uid 1000 --gid bun --shell /bin/sh --create-home \
+  && install -d /out/etc /out/usr/local/bin /out/usr/local/bun-node-fallback-bin \
+  && cp -p /etc/passwd /etc/group /etc/shadow /etc/gshadow /out/etc/ \
+  && ln -s /usr/local/bin/bun /out/usr/local/bin/bunx \
+  && ln -s /usr/local/bin/bun /out/usr/local/bun-node-fallback-bin/node
+COPY --from=bun-target /usr/local/bin/docker-entrypoint.sh /out/usr/local/bin/docker-entrypoint.sh
+
+FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base
+COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
+COPY --from=server-runtime-files /out/ /
+COPY --from=server-runtime-files --chown=1000:1000 /home/bun /home/bun
+ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+  BUN_INSTALL_BIN=/usr/local/bin \
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bun-node-fallback-bin
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+
 # Bun (like curl and git) also trusts the OS store in /etc/ssl/certs, and the
 # oven/bun base images ship a ca-certificates older than Debian's distrust of
 # emSign ECC Root CA - G3 and Comodo AAA Services (20250419+deb13u1). Stages
 # that install system packages upgrade ca-certificates with them. Stages that
-# install none (web runs no target-architecture step at all) copy this current
+# install none (web runs no target-architecture step at all) start from
+# server-runtime-base, which has no /etc/ssl/certs store, and copy this current
 # store instead, built natively from the same Debian release (the package is
-# architecture-independent), and point OpenSSL-style lookups at it, since a
-# COPY cannot remove the stale entries in /etc/ssl/certs.
-FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}-slim AS trust-store
-USER root
+# architecture-independent), pointing OpenSSL-style lookups at it.
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
@@ -84,6 +114,10 @@ RUN apt-get update \
 
 FROM oven/bun:${BUN_VERSION} AS source-base
 COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
+ARG DEBIAN_RELEASE
+RUN . /etc/os-release \
+  && test "$VERSION_CODENAME" = "$DEBIAN_RELEASE" \
+  || { echo "oven/bun builds on Debian $VERSION_CODENAME but DEBIAN_RELEASE is $DEBIAN_RELEASE" >&2; exit 1; }
 WORKDIR /app
 ARG OPENGENI_SERVER_VERSION
 ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
@@ -190,8 +224,7 @@ RUN OPENGENI_SHELL_TOOLS_CACHE=/tmp/shell-tools-cache bun scripts/fetch-shell-to
   && OPENGENI_SHELL_TOOLS_DIR=/tmp/shell-tools bun scripts/build-runtime-processes.ts worker \
   && bun scripts/assemble-server-runtime.ts worker
 
-FROM oven/bun:${BUN_VERSION}-slim AS worker
-COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
+FROM server-runtime-base AS worker
 WORKDIR /app
 ARG OPENGENI_SERVER_VERSION
 ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
@@ -225,6 +258,11 @@ ENV OPENGENI_RECORDING_SPEAKERS_BINARY_PATH=/opt/opengeni/speakers/bin/opengeni-
   OPENGENI_RECORDING_WORD_ALIGNMENT=true
 COPY --from=worker-build --chown=bun:bun /app/.release/server-runtime/worker/ /app/
 USER bun
+# The closure keeps only natives for this image's libc: load them here, on the
+# shipped base, so a wrong or missing build fails the image instead of a turn.
+RUN bun -e "const r = require('node:module').createRequire('/app/apps/worker/dist/process/index.js'); \
+  if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp'); \
+  new (r('@llamaindex/liteparse').LiteParse)({ocrEnabled:false,numWorkers:1});"
 CMD ["bun", "apps/worker/dist/process/index.js"]
 
 FROM base AS northstar-demo-build
@@ -266,8 +304,7 @@ FROM artifact-runtime-base AS api-build
 RUN bun scripts/build-runtime-processes.ts api \
   && bun scripts/assemble-server-runtime.ts api
 
-FROM oven/bun:${BUN_VERSION}-slim AS api
-COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
+FROM server-runtime-base AS api
 WORKDIR /app
 ARG OPENGENI_SERVER_VERSION
 ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
@@ -298,6 +335,9 @@ ENV OPENGENI_ARTIFACT_RUNTIME_MANIFEST=/app/artifact-runtime/installation.json \
   OPENGENI_ARTIFACT_TOOL_ENTRY=/app/artifact-runtime/skill-facade-entry.mjs \
   OPENGENI_RECORDING_WORD_ALIGNMENT=true
 RUN bun artifact-runtime-doctor.js doctor --json
+# Load the native image library on the shipped base (see the worker image).
+RUN bun -e "const r = require('node:module').createRequire('/app/apps/api/dist/process/index.js'); \
+  if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp');"
 # "The agent ships inside the control-plane": the SIGNED per-SHA opengeni-agent
 # Linux musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by
 # the CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image via
@@ -318,8 +358,7 @@ RUN bun scripts/build-runtime-processes.ts artifact-outbox
 
 # Dedicated durable live-hint outbox dispatcher. It has no native artifact
 # runtime and authenticates with the narrow dispatcher-only PostgreSQL role.
-FROM oven/bun:${BUN_VERSION}-slim AS artifact-outbox-dispatcher
-COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
+FROM server-runtime-base AS artifact-outbox-dispatcher
 COPY --from=trust-store /out-certs /etc/ssl/opengeni-certs
 ENV SSL_CERT_DIR=/etc/ssl/opengeni-certs SSL_CERT_FILE=/etc/ssl/opengeni-certs/ca-certificates.crt
 WORKDIR /app
@@ -353,8 +392,7 @@ RUN bun scripts/build-runtime-processes.ts artifact-materializer
 
 # The runtime installation includes its own exact file closure. Preserve its
 # root-owned/read-only permissions and recheck its native ABI in the slim image.
-FROM oven/bun:${BUN_VERSION}-slim AS artifact-materializer
-COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
+FROM server-runtime-base AS artifact-materializer
 WORKDIR /app
 ARG OPENGENI_SERVER_VERSION
 ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
@@ -398,8 +436,7 @@ RUN bun run --cwd apps/web build \
   && bun build apps/web/src/server.ts --target=bun --outfile=/app/web-server/server.ts
 
 # No target-architecture RUN steps or copied native build dependencies.
-FROM oven/bun:${BUN_VERSION} AS web
-COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
+FROM server-runtime-base AS web
 COPY --from=trust-store /out-certs /etc/ssl/opengeni-certs
 ENV SSL_CERT_DIR=/etc/ssl/opengeni-certs SSL_CERT_FILE=/etc/ssl/opengeni-certs/ca-certificates.crt
 WORKDIR /app

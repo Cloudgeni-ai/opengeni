@@ -189,10 +189,25 @@ export function labelLatencyMode(t: OpenGeniText, mode: LatencyModeId): string {
 }
 
 export function labelReasoningEffort(t: OpenGeniText, effort: ReasoningEffort): string {
-  if (effort === "xhigh") {
-    return t("modelPolicy.extraHigh");
+  switch (effort) {
+    case "none":
+      return t("modelPolicy.effortNone");
+    case "minimal":
+      return t("modelPolicy.effortMinimal");
+    case "low":
+      return t("modelPolicy.effortLow");
+    case "medium":
+      return t("modelPolicy.effortMedium");
+    case "high":
+      return t("modelPolicy.effortHigh");
+    case "xhigh":
+      return t("modelPolicy.extraHigh");
+    case "max":
+      return t("modelPolicy.effortMax");
+    default:
+      // A level newer than this client still reads as a word.
+      return String(effort).slice(0, 1).toUpperCase() + String(effort).slice(1);
   }
-  return effort.slice(0, 1).toUpperCase() + effort.slice(1);
 }
 
 /** Payment prompts must use cost policy, never the presentation group. */

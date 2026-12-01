@@ -847,7 +847,7 @@ Temporal, NATS, and Garage process. It disables HPAs, disruption budgets, and
 topology spreading. Container resource requests and limits are omitted, so a
 busy role may use otherwise-idle CPU and memory on the machine.
 
-The profile creates four non-preempting Pod priority tiers. Under
+The single-node profile creates four non-preempting Pod priority tiers. Under
 kubelet-managed node pressure, presentation (web and relay) is evicted before
 turn execution, then live control (API, control worker, and NATS), while
 durable services and the migration gate are retained longest. Priority is not a
@@ -963,7 +963,8 @@ Create the four Secrets before installation:
   `OPENGENI_APP_DATABASE_PASSWORD`.
 
 Generate the matched database and NATS credentials locally. The command creates
-a new mode-`0700` directory containing four mode-`0600` env files, refuses to
+a new mode-`0700` directory of mode-`0600` files (the env files, `garage.toml`,
+and a `kustomization.yaml` that turns them into the four Secrets), refuses to
 overwrite an existing directory, and prints no secret values:
 
 ```bash
@@ -972,19 +973,13 @@ bun run deployment:single-node-secrets -- \
 
 kubectl create namespace opengeni --dry-run=client -o yaml | kubectl apply -f -
 
-kubectl -n opengeni create secret generic opengeni-postgres \
-  --from-env-file=.agent/generated/single-node/secrets/postgres.env
-
-kubectl -n opengeni create secret generic opengeni-garage \
-  --from-env-file=.agent/generated/single-node/secrets/garage.env \
-  --from-file=garage.toml=.agent/generated/single-node/secrets/garage.toml
-
-kubectl -n opengeni create secret generic opengeni-runtime \
-  --from-env-file=.agent/generated/single-node/secrets/runtime.env
-
-kubectl -n opengeni create secret generic opengeni-migrations \
-  --from-env-file=.agent/generated/single-node/secrets/migrations.env
+kubectl -n opengeni apply -k .agent/generated/single-node/secrets
 ```
+
+`apply -k` needs kubectl 1.21 or later. For a directory generated before the
+kustomization existed, add it without regenerating (which would rotate the
+database passwords):
+`bun run deployment:single-node-secrets -- --out-dir <dir> --kustomization-only`.
 
 This bootstrap does not require a model-provider API key. An organization owner or
 admin can connect a ChatGPT/Codex subscription once from Organization settings →
@@ -1053,6 +1048,20 @@ Failure behavior is intentionally uneven:
 
 This profile promises restart and persistence on one machine, not service
 continuity while that machine is down.
+
+### Small cluster profile
+
+For a small cluster with more than one node, or with managed Postgres,
+Temporal, NATS, and object storage, pass
+`deploy/helm/opengeni/values.small.yaml` first, before your own values, which
+override it. It keeps the chart's services and limits but runs one replica of
+each Opengeni process with right-sized requests (about 0.5 CPU and 1.75 GiB in
+total for those processes, against 3.2 CPU and 7.5 GiB for the highly
+available defaults; Postgres, Temporal, NATS and object storage are extra).
+Pods are scheduled by those requests, so a pod can burst to its limit only
+when the node has spare capacity, and above its request it is among the first
+evicted under memory pressure. The defaults remain the recommendation for
+production clusters.
 
 ### Database identities and runtime posture
 
@@ -3917,14 +3926,9 @@ Keep `OPENGENI_MIGRATIONS_DATABASE_URL` and
 `OPENGENI_APP_DATABASE_PASSWORD` out of the runtime Secret. Put them in a
 separate migration-only Secret referenced by `migrations.secret.existingSecret`.
 
-Opengeni's storage package intentionally exposes a small provider-neutral boundary instead of calling provider SDKs directly from routes. The current shipped backends are `s3-compatible`, `azure-blob`, `aws-s3`, and `gcs`; sandbox file resources are emitted as native storage mounts when the sandbox backend supports them, or materialized through short-lived signed downloads when a backend cannot mount that provider directly. Additional providers should be added behind the same boundary, or bridged through a library such as `files-sdk` if that becomes the lowest-maintenance adapter layer.
+Opengeni's storage package intentionally exposes a small provider-neutral boundary instead of calling provider SDKs directly from routes. The current shipped backends are `s3-compatible`, `azure-blob`, `aws-s3`, and `gcs`. Additional providers should be added behind the same boundary, or bridged through a library such as `files-sdk` if that becomes the lowest-maintenance adapter layer.
 
-Sandbox file mount support is also backend-specific:
-
-| Sandbox backend                     | S3-compatible          | Azure Blob                      | AWS S3                          | GCS                             |
-| --- | --- | --- | --- | --- |
-| Docker/local in-container sandboxes | rclone mount           | rclone mount                    | signed download materialization | signed download materialization |
-| Modal                               | SDK cloud bucket mount | signed download materialization | signed download materialization | signed download materialization |
+Attached files reach every sandbox backend, with every storage provider, as short-lived signed downloads materialized under `.opengeni/files/<file-id>/`. They are never storage mounts: a sandbox outlives the turn that created it, later turns resume or restore it, and a live sandbox cannot gain new mounts, so a file attached to a later message would otherwise never appear.
 
 ## Provider web search
 
@@ -4149,10 +4153,13 @@ run `scripts/bake-agent.sh build` without the signing key, and give
 step, which runs nothing but the pinned signer over the already-built,
 checksummed assets. The signed agent embeds matching browserd, the
 pinned browser driver, and the native computer helper; adjacent helpers from
-another download are not its default runtime. The image gate requires all four
-assets plus checksums and signatures for each architecture. The API serves a
+another download are not its default runtime. Only the agent is baked, so the
+image carries no standalone helper copies. The image gate requires the agent
+plus its checksum and signature for each architecture. The API serves a
 complete baked target or falls back when that whole target is absent; a partial
-baked target returns 503 rather than combining image and archive assets.
+baked target returns 503 rather than combining image and archive assets. For a
+baked target, standalone helper requests return 404, and `install.sh` then
+installs the agent alone, which writes out its embedded helpers on first use.
 The same deployment serves signed `/agent/stable/manifest.json` and
 `manifest.json.minisig` routes so an enrolled agent updates through a control
 plane it already trusts instead of depending on public DNS. Beta is independent

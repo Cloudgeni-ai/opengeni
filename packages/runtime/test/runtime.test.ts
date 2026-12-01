@@ -6704,98 +6704,37 @@ describe("runtime event normalization", () => {
     expect(appendGitCredentialBindingInstructions("BASE", [bindings[0]], "modal")).toBe("BASE");
   });
 
-  test("builds native S3 mount entries for file resources", () => {
+  test("never mounts object storage for a file resource", () => {
     const fileId = "00000000-0000-4000-8000-000000000010";
-    const manifest = buildManifest(
-      testSettings({
-        objectStorageEndpoint: "http://127.0.0.1:9000",
-        objectStorageSandboxEndpoint: "http://host.docker.internal:9000",
-        objectStorageAccessKeyId: "minioadmin",
-        objectStorageSecretAccessKey: "minioadmin",
-      }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("s3_mount");
-    expect(entry.bucket).toBe("opengeni-files");
-    expect(entry.prefix).toBe(`files/${fileId}/original`);
-    expect(entry.endpointUrl).toBe("http://host.docker.internal:9000");
-    expect(entry.s3Provider).toBe("Minio");
-    expect(entry.mountStrategy).toEqual({
-      type: "in_container",
-      pattern: { type: "rclone", mode: "fuse" },
-    });
-  });
-
-  test("uses Modal cloud bucket strategy for Modal S3-compatible file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000011";
-    const manifest = buildManifest(
+    const mountPath = `.opengeni/files/${fileId}`;
+    for (const settings of [
       testSettings({
         sandboxBackend: "modal",
         objectStorageEndpoint: "https://s3.example.com",
         objectStorageAccessKeyId: "access-key",
         objectStorageSecretAccessKey: "secret-key",
       }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("s3_mount");
-    expect(entry.mountStrategy).toMatchObject({ type: "modal_cloud_bucket" });
-  });
-
-  test("builds native Azure Blob mount entries for file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000020";
-    const manifest = buildManifest(
       testSettings({
+        sandboxBackend: "docker",
         objectStorageBackend: "azure-blob",
         objectStorageAzureConnectionString:
           "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://acct.blob.core.windows.net/",
       }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("azure_blob_mount");
-    expect(entry.container).toBe("opengeni-files");
-    expect(entry.prefix).toBe(`files/${fileId}/original`);
-    expect(entry.accountName).toBe("acct");
-    expect(entry.accountKey).toBe("secret");
-    expect(entry.endpointUrl).toBeUndefined();
-    expect(entry.mountStrategy).toEqual({
-      type: "in_container",
-      pattern: { type: "rclone", mode: "fuse" },
-    });
-  });
-
-  test("keeps custom Azure Blob mount endpoints for non-standard storage hosts", () => {
-    const fileId = "00000000-0000-4000-8000-000000000022";
-    const manifest = buildManifest(
-      testSettings({
-        objectStorageBackend: "azure-blob",
-        objectStorageAzureConnectionString:
-          "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://custom.blob.example.test/",
-      }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("azure_blob_mount");
-    expect(entry.endpointUrl).toBe("https://custom.blob.example.test");
-  });
-
-  test("requires signed download materialization for Modal Azure Blob file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000021";
-    expect(() =>
-      buildManifest(
-        testSettings({
-          sandboxBackend: "modal",
-          objectStorageBackend: "azure-blob",
-          objectStorageAzureConnectionString:
-            "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://acct.blob.core.windows.net/",
-        }),
-        [{ kind: "file", fileId }],
-      ),
-    ).toThrow(
-      "Modal sandbox Azure Blob file resources require pre-signed download materialization",
-    );
+    ]) {
+      const manifest = buildManifest(settings, [{ kind: "file", fileId }], undefined, [
+        {
+          fileId,
+          mountPath,
+          filename: "report.pdf",
+          url: "https://storage.example.test/files/report.pdf?signature=fixture",
+        },
+      ]);
+      expect((manifest.entries[mountPath] as any).type).toBe("dir");
+      // Without its download the file would be missing from the advertised path.
+      expect(() => buildManifest(settings, [{ kind: "file", fileId }])).toThrow(
+        `File resource ${fileId} has no verified download`,
+      );
+    }
   });
 
   test("uses inline manifest files for Modal Azure Blob file materialization when content is provided", () => {

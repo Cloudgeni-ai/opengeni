@@ -16,6 +16,7 @@ import {
 } from "@opengeni/config";
 import OpenAI from "openai";
 import { createHash } from "node:crypto";
+import { OPENAI_AGENTS_REQUEST_HEADERS } from "@openai/agents";
 import {
   CODEX_RESPONSE_SDK_OUTER_TIMEOUT_MS,
   CODEX_PROVIDER_BASE_URL,
@@ -27,8 +28,11 @@ import {
 import {
   responsesTransport,
   OPENAI_RESPONSES_WEBSOCKET_ENDPOINT,
+  isResponsesWarmup,
+  responsesWarmupResponse,
   withResponsesContinuationAdmission,
   withModelTransportObservation,
+  withResponsesWarmup,
 } from "@opengeni/network/responses-websocket";
 import {
   AzureEntraTokenError,
@@ -302,6 +306,71 @@ export async function warmCodexResponsesWebSocket(baseUrl?: string): Promise<voi
     sharedCodexWebSocketTransport(),
     baseUrl ?? CODEX_PROVIDER_BASE_URL,
   );
+}
+
+/**
+ * The headers the model SDK adds to every Responses request (its
+ * `Agents/JavaScript <version>` User-Agent). They are part of the socket
+ * handshake identity, so a warmed connection must carry the same. Exported by
+ * our agents-openai patch and bundled statically: never a runtime lookup.
+ */
+export function openAIAgentsRequestHeaders(): Record<string, string> | null {
+  const headers = OPENAI_AGENTS_REQUEST_HEADERS as Record<string, unknown> | undefined;
+  if (!headers || typeof headers["User-Agent"] !== "string") return null;
+  return headers as Record<string, string>;
+}
+
+export type OpenAIResponsesWarmupSkip =
+  | "websocket_disabled"
+  | "not_responses_api"
+  | "subscription_provider"
+  | "sdk_headers_unavailable"
+  | "failed";
+
+/**
+ * Opens the current conversation's OpenAI or Azure OpenAI Responses WebSocket
+ * ahead of its first model request, so the handshake overlaps the rest of turn
+ * preparation. The provider's own client builds the request headers (including
+ * the credential) exactly as for a model request, and the request stops at the
+ * transport: nothing is sent to the provider. Call inside the turn's
+ * conversation. Never throws; a route without a WebSocket does nothing.
+ * `onSkipped` names why no warm-up was attempted, or that it failed.
+ */
+export async function warmOpenAIResponsesWebSocket(
+  route: { provider: ResolvedModelProvider; client: OpenAI; upstreamModelId: string },
+  settings: Settings,
+  onSkipped?: (reason: OpenAIResponsesWarmupSkip, error?: unknown) => void,
+): Promise<void> {
+  const { provider, client, upstreamModelId: model } = route;
+  const skip = (reason: OpenAIResponsesWarmupSkip, error?: unknown) => {
+    try {
+      onSkipped?.(reason, error);
+    } catch {
+      // Diagnostics never affect the turn.
+    }
+  };
+  if (!settings.openaiResponsesWebSocketEnabled) return skip("websocket_disabled");
+  if (provider.api !== "responses") return skip("not_responses_api");
+  if (provider.kind === "codex-subscription" || provider.kind === "xai-subscription") {
+    return skip("subscription_provider");
+  }
+  const headers = openAIAgentsRequestHeaders();
+  if (!headers) return skip("sdk_headers_unavailable");
+  try {
+    await withResponsesWarmup(() =>
+      client
+        .post("/responses", {
+          body: { model, input: [], stream: true },
+          stream: true,
+          maxRetries: 0,
+          headers,
+        })
+        .asResponse(),
+    );
+  } catch (error) {
+    // Only an optimization: the first request opens its own connection.
+    skip("failed", error);
+  }
 }
 
 function canonicalCacheJson(value: unknown): string {
@@ -866,6 +935,18 @@ export function instrumentedModelFetch(
   residency: InferenceResidencyRequirement | null = null,
 ): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    if (isResponsesWarmup()) {
+      // Connection warm-up (warmOpenAIResponsesWebSocket): only a persistent
+      // transport below may open its socket; no request leaves this process,
+      // so there is no dispatch to checkpoint, audit or admit.
+      if (!transportReportsDispatch || !isModelCallFetch(input)) return responsesWarmupResponse();
+      try {
+        init = await assertInferenceResidencyForRequest(provider, input, init, residency);
+      } catch {
+        return responsesWarmupResponse();
+      }
+      return await inner(input, init);
+    }
     if (!isModelCallFetch(input)) {
       // Under EU-only inference, other provider endpoints that carry content
       // (images, audio, files) are refused here; reads such as model lists pass.

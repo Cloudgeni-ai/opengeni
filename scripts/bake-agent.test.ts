@@ -17,7 +17,8 @@ const root = resolve(import.meta.dir, "..");
 const sourceId = "1111111111111111111111111111111111111111";
 const signingKey = "synthetic-signing-key";
 const targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
-const components = ["opengeni-agent", "opengeni-browserd", "opengeni-computer-native"];
+// Only the agent is baked: it embeds browserd and computer-native.
+const components = ["opengeni-agent"];
 const assets = targets.flatMap((target) => components.map((component) => component + "-" + target));
 const files = assets.flatMap((asset) =>
   ["", ".sha256", ".minisig"].map((suffix) => asset + suffix),
@@ -203,6 +204,9 @@ describe("exact-source canary interaction bundle", () => {
       expect(build.exit).toBe(0);
       expect(sign.exit).toBe(0);
       expect(await value.bakedAssets()).toEqual([...files].sort());
+      expect(
+        (await value.bakedAssets()).filter((name) => !name.startsWith("opengeni-agent-")),
+      ).toEqual([]);
       const fetch = build.calls.find(
         (call) => call.tool === "bun" && call.args[0] === "scripts/fetch-shell-tools.ts",
       );

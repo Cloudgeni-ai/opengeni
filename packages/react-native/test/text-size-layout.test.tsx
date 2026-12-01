@@ -71,21 +71,28 @@ function host(tag: string) {
     );
   };
 }
+type TextLayout = (event: { nativeEvent: { lines: { text: string }[] } }) => void;
+const textLayouts = new Map<string, TextLayout>();
 function TextHost(props: {
   children?: ReactNode;
   testID?: string;
   numberOfLines?: number;
+  maxFontSizeMultiplier?: number;
   style?: unknown;
   onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
+  onTextLayout?: TextLayout;
 }) {
   useEffect(() => {
     textMounts += 1;
   }, []);
   if (props.onLayout) layouts.set(String(props.children), props.onLayout);
+  if (props.onTextLayout) textLayouts.set(String(props.children), props.onTextLayout);
   return createElement(
     "span",
     {
       "data-testid": props.testID,
+      "data-max-scale":
+        props.maxFontSizeMultiplier === undefined ? undefined : String(props.maxFontSizeMultiplier),
       "data-lines": props.numberOfLines === undefined ? "none" : String(props.numberOfLines),
       "data-style": JSON.stringify(flatten(props.style)),
     },
@@ -165,6 +172,7 @@ registerDom();
 const { ModelLevelControl } = await import("../src/timeline/model-level-control");
 const { TurnSummary, StickyWorkHeaderProvider } = await import("../src/timeline/turn");
 const { LabelText } = await import("../src/timeline/label-text");
+const { WholeWordText, lineBreaksInsideWord } = await import("../src/timeline/whole-word-text");
 const { textLayoutMode } = await import("../src/timeline/theme");
 const { OpenGeniMessagesProvider } = await import("@opengeni/react/messages");
 const { ActivityDisclosure } = await import("../src/timeline/primitives");
@@ -377,21 +385,65 @@ test("at the default size a failed row keeps its one-line header, and opening it
 });
 
 test("an interrupted turn says so in the host's language", async () => {
-  const view = await renderComponent(
+  const messages = {
+    "timeline.turnSummary.interrupted": "· stopped early",
+    "timeline.turnSummary.interruptedAlone": "Stopped early",
+    "timeline.turnSummaryModel.seconds": "{count} s",
+  };
+  const alone = await renderComponent(
     createElement(
       OpenGeniMessagesProvider,
-      { messages: { "timeline.turnSummary.interrupted": "· stopped early" } },
+      { messages },
       <TurnSummary items={[]} outcome="cancelled">
+        <p>Steps</p>
+      </TurnSummary>,
+    ),
+  );
+  const after = await renderComponent(
+    createElement(
+      OpenGeniMessagesProvider,
+      { messages },
+      <TurnSummary items={[]} outcome="cancelled" status={{ kind: "worked", durationMs: 40_000 }}>
         <p>Steps</p>
       </TurnSummary>,
     ),
   );
   await flush(10);
   try {
-    expect(view.container.textContent).toContain("stopped early");
-    expect(view.container.textContent).not.toContain("interrupted");
+    // Alone, it is a word of its own, with no separator before it.
+    expect(alone.container.textContent).toContain("Stopped early");
+    expect(alone.container.textContent).not.toContain("·");
+    expect(alone.container.textContent).not.toContain("nterrupted");
+    // After the status, the separator joins them.
+    expect(after.container.textContent).toMatch(/40\Ws · stopped early/);
   } finally {
-    await view.unmount();
+    await alone.unmount();
+    await after.unmount();
+  }
+});
+
+test("a failed turn with nothing before its reason has no stray separator", async () => {
+  for (const scale of [1, AX5]) {
+    fontScale = scale;
+    const alone = await renderComponent(
+      <TurnSummary items={[]} outcome="failed" failureText="The model stopped" defaultOpen={false}>
+        <p>Steps</p>
+      </TurnSummary>,
+    );
+    const after = await renderComponent(
+      workRow([], { failureText: "The model stopped", open: false }),
+    );
+    await flush(10);
+    try {
+      const text = alone.container.textContent ?? "";
+      expect(text).toContain("The model stopped");
+      expect(text).not.toContain("·");
+      expect(after.container.textContent).toMatch(/40\Ws · The model stopped/);
+    } finally {
+      await alone.unmount();
+      await after.unmount();
+      fontScale = 1;
+    }
   }
 });
 
@@ -777,6 +829,57 @@ test("a long sent message is clipped without squeezing its text, and re-decides 
     await layOut("user-message-content", 180);
     expect(styleOf(view.container, "user-message-clip").maxHeight).toBeUndefined();
     expect(view.container.querySelector("button")).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a break inside a word is told apart from a break between words", () => {
+  expect(lineBreaksInsideWord(["Byggem", "øte"])).toBe(true);
+  expect(lineBreaksInsideWord(["Bygge", "møte i dag"])).toBe(true);
+  expect(lineBreaksInsideWord(["Byggemøte ", "i dag"])).toBe(false);
+  expect(lineBreaksInsideWord(["Bygge-", "møte"])).toBe(false);
+  expect(lineBreaksInsideWord(["Byggemøte"])).toBe(false);
+});
+
+test("a title whose one word is wider than the line grows less with the text size instead of splitting", async () => {
+  fontScale = AX5;
+  const view = await renderComponent(createElement(WholeWordText, null, "Byggemøte"));
+  const span = () => view.container.querySelector("span")!;
+  const layout = async (lines: string[]) => {
+    await act(async () =>
+      textLayouts.get("Byggemøte")!({ nativeEvent: { lines: lines.map((text) => ({ text })) } }),
+    );
+  };
+  try {
+    // Full size first; nothing caps it.
+    expect(span().getAttribute("data-max-scale")).toBeNull();
+    // Split mid-word: one step smaller.
+    await layout(["Byggem", "øte"]);
+    const first = Number(span().getAttribute("data-max-scale"));
+    expect(first).toBeCloseTo(AX5 * 0.85, 5);
+    // Still split: another step.
+    await layout(["Byggemø", "te"]);
+    const second = Number(span().getAttribute("data-max-scale"));
+    expect(second).toBeLessThan(first);
+    // Whole: it stays there.
+    await layout(["Byggemøte"]);
+    expect(Number(span().getAttribute("data-max-scale"))).toBe(second);
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+test("at the default size a split word changes nothing", async () => {
+  const view = await renderComponent(createElement(WholeWordText, null, "Byggemøte"));
+  try {
+    await act(async () =>
+      textLayouts.get("Byggemøte")!({
+        nativeEvent: { lines: [{ text: "Byggem" }, { text: "øte" }] },
+      }),
+    );
+    expect(view.container.querySelector("span")!.getAttribute("data-max-scale")).toBeNull();
   } finally {
     await view.unmount();
   }

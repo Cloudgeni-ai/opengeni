@@ -520,7 +520,9 @@ RUN set -eux; \
 
 RUN set -eux; \
     curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL https://aka.ms/InstallAzureCLIDeb | bash; \
-    az version
+    az version; \
+    # The installer leaves its apt indexes behind (about 21 MB).
+    rm -rf /var/lib/apt/lists/*
 
 ENV AZURE_EXTENSION_DIR=/opt/az/extensions
 RUN set -eux; \

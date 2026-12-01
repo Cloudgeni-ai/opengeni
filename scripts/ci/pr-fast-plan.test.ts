@@ -150,6 +150,24 @@ test("inventory tests run whenever their area changes, beyond the cap and broad 
     "scripts/check-migration-immutability.test.ts",
     "packages/db/test/perf-budgets-postgres.test.ts",
   ]);
+  // A Dockerfile change with a workflow change (broad, deferred to Batch)
+  // still runs the image contracts that parse the Dockerfiles.
+  const image = selectPrFastPlan(
+    {
+      ...plan,
+      mode: "full",
+      changedFiles: ["docker/opengeni.Dockerfile", ".github/workflows/ci.yml"],
+      unitTests: inventory,
+    },
+    dirs,
+  );
+  expect(image.unitTests).toContain("scripts/workload-image-frozen-install.test.ts");
+  expect(image.unitTests).toContain("scripts/server-runtime-image.test.ts");
+  expect(
+    image.unitTests.filter(
+      (path) => path.startsWith("scripts/") && path !== "scripts/workflow-execution-graph.test.ts",
+    ),
+  ).toHaveLength(7);
   // Inventory tests need not be in the impact plan's list, only exist; docs
   // plans never run units.
   const web = selectPrFastPlan(
@@ -177,6 +195,13 @@ test("the production web bundle runs when the web app or its build inputs are af
   expect(web({ mode: "full", affectedPackages: [] })).toBe(true);
   expect(web({})).toBe(true);
   expect(web({ mode: "docs", affectedPackages: ["opengeni-web"] })).toBe(false);
+  // The budget script itself is a web bundle input.
+  expect(
+    selectPrFastPlan(
+      { ...plan, affectedPackages: [], changedFiles: ["scripts/web-bundle-budget.ts"] },
+      dirs,
+    ).prWebBundle,
+  ).toBe(true);
   // The real graph: packages/react and packages/sdk reach the web app.
   for (const path of ["packages/react/src/index.ts", "packages/sdk/src/index.ts"]) {
     expect(selectPrFastPlan(createImpactPlan([path]), dirs).prWebBundle).toBe(true);

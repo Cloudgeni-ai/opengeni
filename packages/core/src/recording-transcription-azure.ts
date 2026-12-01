@@ -1,5 +1,6 @@
 import type { VoiceInputPricing } from "@opengeni/config";
 import type { RecordingTranscriptionCapabilities } from "@opengeni/contracts";
+import { longProviderRequest } from "./provider-request";
 import {
   canonicalLanguageTag,
   RecordingTranscriptionError,
@@ -312,12 +313,15 @@ export function createAzureSpeechRecordingTranscriptionProvider(options: {
       const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
       let response: Response;
       try {
-        response = await request(url, {
-          method: "POST",
-          headers: azureSpeechAuthorization(auth),
-          body: form,
-          signal,
-        });
+        response = await request(
+          url,
+          longProviderRequest({
+            method: "POST",
+            headers: azureSpeechAuthorization(auth),
+            body: form,
+            signal,
+          }),
+        );
       } catch (error) {
         if (timeout.aborted) {
           throw new RecordingTranscriptionError("Azure Speech took too long", "timeout", true);

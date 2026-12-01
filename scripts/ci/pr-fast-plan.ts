@@ -107,10 +107,24 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     test: "apps/api/test/channel-a-routes.test.ts",
     areas: ["apps/api/src/sandbox/channel-a.ts"],
   },
+  // Server-image contracts parse docker/opengeni.Dockerfile by stage; a PR
+  // that also changes a workflow defers every unit to Batch, which once
+  // ejected a Dockerfile change.
+  ...[
+    "scripts/workload-image-frozen-install.test.ts",
+    "scripts/workload-image-system-packages-contract.test.ts",
+    "scripts/release-image-workflow-contract.test.ts",
+    "scripts/distrust-embedded-roots.test.ts",
+    "scripts/server-runtime-image.test.ts",
+    "scripts/workload-sidecar-runtime-image.test.ts",
+    "scripts/fetch-shell-tools.test.ts",
+  ].map((test) => ({ test, areas: ["docker/"] })),
 ];
 
 /** Workspaces whose change can break the production web bundle Batch builds. */
 export const PR_WEB_BUNDLE_PACKAGES = ["opengeni-web", "@opengeni/browser-extension"];
+/** Files outside those packages whose change the production web bundle step checks. */
+export const PR_WEB_BUNDLE_FILES = ["scripts/web-bundle-budget.ts"];
 
 type LanePlan = Pick<ImpactPlan, "mode" | "changedFiles" | "e2eTests" | "browserAcceptanceLanes">;
 type BrowserLane = ImpactPlan["browserAcceptanceLanes"][number];
@@ -401,7 +415,8 @@ export function selectPrFastPlan<T extends Input>(
     plan.mode !== "docs" &&
     (plan.mode === "full" ||
       !Array.isArray(plan.affectedPackages) ||
-      plan.affectedPackages.some((name) => PR_WEB_BUNDLE_PACKAGES.includes(name)));
+      plan.affectedPackages.some((name) => PR_WEB_BUNDLE_PACKAGES.includes(name)) ||
+      plan.changedFiles.some((path) => PR_WEB_BUNDLE_FILES.includes(path)));
   return {
     ...plan,
     unitTests,

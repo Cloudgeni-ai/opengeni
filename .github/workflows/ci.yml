@@ -1365,7 +1365,10 @@ jobs:
         run: cd packages/react && bun run demo:build
 
       - name: Web bundle budget
-        run: bun run --cwd apps/web build
+        run: |
+          set -euo pipefail
+          bun run --cwd apps/web build
+          bun run check:web-bundle-budget
 
       - name: Upload package-build resource profile
         if: ${{ failure() }}
@@ -1901,12 +1904,11 @@ jobs:
         run: |
           set -euo pipefail
           for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-            for component in opengeni-agent opengeni-browserd opengeni-computer-native; do
-              asset="agent/install/baked/$component-$target"
-              test -s "$asset"
-              test -s "$asset.sha256"
-              test -s "$asset.minisig"
-            done
+            # The agent embeds browserd and computer-native; only it is baked.
+            asset="agent/install/baked/opengeni-agent-$target"
+            test -s "$asset"
+            test -s "$asset.sha256"
+            test -s "$asset.minisig"
           done
 
       # The signed binaries are staged under agent/install/baked. The cargo

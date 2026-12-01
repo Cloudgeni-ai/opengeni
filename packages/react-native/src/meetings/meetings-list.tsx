@@ -611,7 +611,7 @@ function RecorderCard({
               backgroundColor: pressed ? withAlpha(c["danger-fill"], 0.85) : c["danger-fill"],
             })}
           >
-            <Icon name="mic" size={20} color={c["danger-fg"]} />
+            <Icon scaleWithText name="mic" size={20} color={c["danger-fg"]} />
             <Text
               style={{
                 ...fontStyle(theme, 600),

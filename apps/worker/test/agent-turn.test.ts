@@ -15,9 +15,11 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  CAPABILITY_DESCRIPTORS,
   FirstPartyMcpToolName,
   TurnExecutionPolicyV1,
   type ResourceRef,
+  type SandboxBackend,
 } from "@opengeni/contracts";
 import { z } from "zod";
 import { createObservability } from "@opengeni/observability";
@@ -5522,15 +5524,28 @@ describe("sandbox file materialization note", () => {
     ]);
   });
 
-  test("uses the active backend when deciding whether attachments need signed delivery", () => {
+  test("every box receives attachments as signed downloads", () => {
     const modalHome = testSettings({
       sandboxBackend: "modal",
       objectStorageBackend: "s3-compatible",
     });
-    expect(requiresSignedFileResourceDownloads(modalHome, "modal")).toBe(false);
+    // A Modal box with S3-compatible storage used to get a cloud bucket mount,
+    // which Modal applies only at create: a later message's file never appeared.
+    expect(requiresSignedFileResourceDownloads(modalHome, "modal")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "selfhosted")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "docker")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "none")).toBe(false);
+    for (const backend of Object.keys(CAPABILITY_DESCRIPTORS) as SandboxBackend[]) {
+      for (const objectStorageBackend of [
+        "s3-compatible",
+        "azure-blob",
+        "aws-s3",
+        "gcs",
+      ] as const) {
+        const home = testSettings({ sandboxBackend: backend, objectStorageBackend });
+        expect(requiresSignedFileResourceDownloads(home)).toBe(backend !== "none");
+      }
+    }
   });
 
   test("a backend that cannot mount object storage always gets signed downloads", () => {

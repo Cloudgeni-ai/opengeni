@@ -286,15 +286,22 @@ export function TurnSummary({
       : facetText
           .map((value, index) => (index > 0 || hasStatusText ? ` · ${value}` : value))
           .join("");
+  // A separator only joins words; a failure or interruption that opens the
+  // row reads on its own, without a stray leading dot.
+  const outcomeFollowsText = tail !== "" || statusNode !== null;
   const tailRuns = (
     <>
       {tail}
-      {outcome === "failed" && failureText ? (
-        <Text style={{ color: theme.colors["status-failed"] }}>{` · ${failureText}`}</Text>
+      {failure ? (
+        <Text style={{ color: theme.colors["status-failed"] }}>
+          {outcomeFollowsText ? ` · ${failure}` : failure}
+        </Text>
       ) : null}
       {outcome === "cancelled" ? (
         <Text style={{ color: theme.colors["fg-subtle"] }}>
-          {` ${t("timeline.turnSummary.interrupted")}`}
+          {outcomeFollowsText
+            ? ` ${t("timeline.turnSummary.interrupted")}`
+            : t("timeline.turnSummary.interruptedAlone")}
         </Text>
       ) : null}
     </>

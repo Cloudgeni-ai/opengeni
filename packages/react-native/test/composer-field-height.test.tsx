@@ -324,6 +324,47 @@ test("the composer's toolbar buttons each have a whole 44 pt touch target", asyn
   }
 });
 
+test("at the largest text size the toolbar buttons grow with the text, up to 1.5 times", async () => {
+  platform = "ios";
+  const circles = async (scale: number) => {
+    fontScale = scale;
+    buttons.length = 0;
+    viewStyles.length = 0;
+    const rendered = await renderComponent(
+      createElement(SessionComposer, {
+        value: "",
+        onChangeText: () => {},
+        onSend: () => {},
+        canSend: false,
+        onAttach: () => {},
+        voice: { available: true, status: "idle", start: () => {} } as never,
+      }),
+    );
+    try {
+      const toolbar = buttons.filter(
+        (button) => button.label === "Attach files" || button.label === "Dictate",
+      );
+      return toolbar.map(({ style }) => ({
+        target: style.width,
+        room: style.width! + 2 * style.margin!,
+      }));
+    } finally {
+      await rendered.unmount();
+      fontScale = 1;
+    }
+  };
+  // The default size is unchanged: a 44 pt target around a 36 pt circle.
+  expect(await circles(1)).toEqual([
+    { target: 44, room: 36 },
+    { target: 44, room: 36 },
+  ]);
+  // At AX5 (about 3.1×) the circle stops at 1.5 times: 54 pt, its own target.
+  expect(await circles(3.12)).toEqual([
+    { target: 54, room: 54 },
+    { target: 54, room: 54 },
+  ]);
+});
+
 test("the composer's round send, call and dictation buttons each have a whole 44 pt target", async () => {
   platform = "ios";
   const voice = {
@@ -390,6 +431,86 @@ test("the composer's round send, call and dictation buttons each have a whole 44
     } finally {
       await rendered.unmount();
     }
+  }
+});
+
+test("on Android every composer control's hit frame is a whole 48 dp, 8 dp from its neighbours", async () => {
+  platform = "android";
+  const { ComposerPill } = await import("../src/timeline/composer");
+  const voice = {
+    available: true,
+    status: "recording",
+    durationSeconds: 3,
+    maxDurationSeconds: null,
+    start: () => {},
+    stop: () => {},
+    cancel: () => {},
+  };
+  const cases = [
+    // Attach, dictate and send, with a model pill (the thinking level) beside them.
+    {
+      value: "Hello",
+      canSend: true,
+      onAttach: () => {},
+      voice: { available: true, status: "idle", start: () => {} },
+      options: createElement(ComposerPill, {
+        label: "Opus 5.5",
+        detail: "High",
+        onPress: () => {},
+      }),
+      labels: ["Attach files", "Dictate", "Send message"],
+    },
+    // Call, on an idle empty composer.
+    { value: "", canSend: false, call: { onPress: () => {} }, labels: ["Start a call"] },
+    // The dictation strip.
+    { value: "", canSend: false, voice, labels: ["Cancel dictation", "Stop and transcribe"] },
+  ];
+  try {
+    for (const { labels, ...props } of cases) {
+      buttons.length = 0;
+      viewStyles.length = 0;
+      fieldStyles.length = 0;
+      const rendered = await renderComponent(
+        createElement(SessionComposer, {
+          onChangeText: () => {},
+          onSend: () => {},
+          ...props,
+        } as never),
+      );
+      try {
+        for (const label of labels) {
+          const button = buttons.find((candidate) => candidate.label === label);
+          expect(button).toBeDefined();
+          // The pressable is the whole 48 dp frame, centred on its circle...
+          expect(button!.hitSlop).toBeUndefined();
+          expect(button!.style.width).toBe(48);
+          expect(button!.style.height).toBe(48);
+          // ...and takes that whole room, so the row's gaps separate the frames.
+          expect(button!.style.margin ?? 0).toBe(0);
+        }
+        // Every row between controls keeps 8 dp between their frames.
+        const rows = viewStyles.filter(
+          (view) =>
+            (view as { flexDirection?: string }).flexDirection === "row" && view.gap !== undefined,
+        );
+        if (labels.length > 1) expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) expect(row.gap).toBeGreaterThanOrEqual(8);
+        if (props.options) {
+          // The model pill (the thinking level) is a whole 48 dp tall too.
+          expect(
+            buttons.some((button) => (button.style as { minHeight?: number }).minHeight === 48),
+          ).toBe(true);
+        }
+        // The text field is a whole target as well.
+        if (fieldStyles.length > 0) {
+          expect(fieldStyles.at(-1)!.minHeight).toBeGreaterThanOrEqual(48);
+        }
+      } finally {
+        await rendered.unmount();
+      }
+    }
+  } finally {
+    platform = "ios";
   }
 });
 

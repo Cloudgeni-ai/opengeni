@@ -895,17 +895,10 @@ workspace's value; a language the person picks in the voice menu overrides both.
 The reference consumer is `demo/realtime.html`. Run `bun run demo` from
 `packages/react`, then open `http://localhost:3100/realtime.html?mode=mock` for
 deterministic selection/start/mute/stop/reconnect/error testing. Use
-`?mode=live&workspaceId=…&sessionId=…` against the web server's same-origin
-`/demo-api` proxy for a real local Opengeni environment. Configure
-`OPENGENI_DEMO_API_URL` and, only on the server, optional demo API/access
-credentials; the browser receives neither credential. Prefer the deployment's
-normal browser authentication. If the proxy needs a server credential, create a
-dedicated tenant-scoped, least-privilege key for the reference demo and never
-reuse a deployment-wide runtime secret. Helm deployments can mount a Secret
-containing only `api-key` and/or `access-key` with
-`web.demoApiCredentialsSecret`; those values are mounted read-only rather than
-exposed as container environment variables. Local non-Kubernetes servers may
-instead use `OPENGENI_DEMO_API_KEY` and/or `OPENGENI_DEMO_ACCESS_KEY`.
+`?mode=live&workspaceId=…&sessionId=…` against the demo server's same-origin
+`/demo-api` proxy for a real local Opengeni environment. The demo's Vite dev
+server provides that proxy; point it at a non-default API with
+`OPENGENI_REACT_DEMO_API_TARGET`.
 
 The container-responsive reference is `demo/composer-responsive.html`. It keeps
 the browser viewport wide while resizing one child composer through 280, 320,

@@ -22,6 +22,7 @@ export type {
 } from "./realtime/session-realtime";
 export {
   realtimeErrorText,
+  realtimeFailureText,
   realtimeMicrophoneFailureCode,
   realtimeMicrophoneFailureText,
   realtimeStartFailureText,

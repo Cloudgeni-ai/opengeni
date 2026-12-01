@@ -2508,6 +2508,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             code: `${provider?.errorCodePrefix ?? "REALTIME"}_${error.code.toUpperCase()}`,
             message: error.message,
             retryable: error.code === "provider_error",
+            // The provider-neutral reason, which clients word in their own language.
+            details: { reason: error.code },
           },
         },
         status,
@@ -6519,7 +6521,10 @@ function codexRealtimeHttpFailure(error: CodexRealtimeBrokerError): {
   }
 }
 
-/** Conflicts a person can hit by starting voice; the browser shows these verbatim. */
+/**
+ * Conflicts a person can hit by starting voice, in plain words. Clients word
+ * them from `details.reason` (the lowercased conflict code).
+ */
 const SESSION_REALTIME_USER_MESSAGES: Partial<Record<string, string>> = {
   REALTIME_ACTIVE:
     "Voice is already on for this session in another tab or window. End it there, or try again in a minute.",
@@ -6530,9 +6535,12 @@ const SESSION_REALTIME_USER_MESSAGES: Partial<Record<string, string>> = {
 export function sessionRealtimeHttpError(error: unknown): HTTPException {
   if (error instanceof HTTPException) return error;
   if (error instanceof SessionRealtimeConflictError) {
-    return new HTTPException(error.code === "REALTIME_NOT_FOUND" ? 404 : 409, {
+    const missing = error.code === "REALTIME_NOT_FOUND";
+    return new ApiHttpError(missing ? 404 : 409, {
+      code: missing ? "not_found" : "conflict",
       message: SESSION_REALTIME_USER_MESSAGES[error.code] ?? error.message,
-      cause: error,
+      retryable: false,
+      details: { reason: error.code.toLowerCase() },
     });
   }
   throw error;
