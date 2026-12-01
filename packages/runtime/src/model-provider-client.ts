@@ -292,19 +292,6 @@ export function compatibleModelEndpointFetch(settings: Settings): typeof globalT
 }
 
 /**
- * An OpenAI-compatible endpoint connected without a key: the SDK's bearer
- * (the no-key marker) never reaches the wire.
- */
-function withoutAuthorizationHeader(inner: typeof fetch): typeof fetch {
-  return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-    const headers = new Headers(input instanceof Request ? input.headers : undefined);
-    new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
-    headers.delete("authorization");
-    return await inner(input, { ...init, headers });
-  }) as typeof fetch;
-}
-
-/**
  * Opens the current Codex conversation's Responses WebSocket in the shared
  * pool ahead of its first model request. Call inside the turn's Codex request
  * context, only when the Codex WebSocket transport is enabled. Never throws.
@@ -834,8 +821,12 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                         : compatibleEndpoint
                           ? instrumentedModelFetch(
                               provider.id,
+                              // Connected without a key: the SDK's bearer (the
+                              // no-key marker) never reaches the wire.
                               provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
-                                ? withoutAuthorizationHeader(compatibleModelEndpointFetch(settings))
+                                ? withoutAuthenticationHeaders(
+                                    compatibleModelEndpointFetch(settings),
+                                  )
                                 : compatibleModelEndpointFetch(settings),
                               false,
                               residency,

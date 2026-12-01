@@ -120,6 +120,17 @@ export const DirectModelName = /* @__PURE__ */ defineSchema(() =>
 );
 
 /**
+ * An OpenAI-compatible endpoint's API key as a person enters it; empty means
+ * the endpoint needs none. The reserved no-key marker is not a key.
+ */
+export const CompatibleModelApiKey = /* @__PURE__ */ defineSchema(() =>
+  primitives.string
+    .trim()
+    .max(8192)
+    .refine((key) => key !== COMPATIBLE_MODEL_NO_API_KEY, "Enter the key your endpoint gave you"),
+);
+
+/**
  * A model ID exactly as an OpenAI-compatible API lists it under `/models`,
  * which can include an organization prefix or tag (`org/model:tag`).
  */

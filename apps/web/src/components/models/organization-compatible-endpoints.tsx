@@ -147,7 +147,7 @@ function presentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined)
     endpointLabel: "Base URL",
     customModelsHeading: "Models",
     customModelsDescription:
-      "Exact model IDs this endpoint serves. Each one is checked with the endpoint’s key before it is saved.",
+      "Exact model IDs this endpoint serves. Each one is checked with the endpoint before it is saved.",
     customModelsAfterConnect: "Models can be added while the endpoint is connected.",
     customModelInputAriaLabel: "Model ID",
     customModelPlaceholder: "provider/model-name",
@@ -225,10 +225,10 @@ export function useCompatibleEndpointConnection({
       );
       writeEndpoint(client, organizationId, saved);
       pendingKey.current = null;
-      toast.success(`${config.title} key replaced`);
+      toast.success(`${config.title} key saved`);
       return true;
     } catch (error) {
-      toast.error(`Couldn't replace the ${config.title} key`, {
+      toast.error(`Couldn't save the ${config.title} key`, {
         description: providerRefusalText(error),
       });
       return false;

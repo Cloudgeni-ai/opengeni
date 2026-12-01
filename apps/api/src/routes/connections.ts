@@ -316,6 +316,9 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     ) {
       const config = DirectModelProviderMetadata.safeParse(payload.metadata?.directModelProvider);
       const domain = config.success ? new URL(directModelBaseUrl(config.data)).hostname : null;
+      // The no-key marker is reserved: a person can't enter it as a key.
+      if (payload.credential.apiKey === COMPATIBLE_MODEL_NO_API_KEY)
+        throw new HTTPException(422, { message: "Enter the key your endpoint gave you" });
       // An OpenAI-compatible endpoint can need no key (a local model server):
       // it then stores the no-key marker and its requests carry no Authorization.
       if (
@@ -338,14 +341,14 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       ) {
         throw new HTTPException(422, {
           message:
-            "Invalid model connection: provide a key, a model, and the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or the base URL of an OpenAI-compatible API, whose key is optional)",
+            "Invalid model connection: provide a model, the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or the base URL of an OpenAI-compatible API) and its key (optional for an OpenAI-compatible API)",
         });
       }
+      // A direct model key is always workspace-owned: refuse before calling the provider.
+      requireWorkspaceIntegrationAdministration(grant);
       if (config.data.provider === "openai_compatible")
         assertCompatibleModelBaseUrlAllowed(directModelBaseUrl(config.data), settings);
       payload.metadata = { ...payload.metadata, directModelProvider: config.data };
-      // A direct model key is always workspace-owned: refuse before calling the provider.
-      requireWorkspaceIntegrationAdministration(grant);
       if (payload.verifyModelAccess) {
         const modelFetch =
           deps.directModelFetch ??

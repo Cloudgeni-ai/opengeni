@@ -236,18 +236,20 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
     );
     const key = requireEnvironmentEncryption(deps.settings);
     const { endpoint } = await activeEndpoint(actor, connectionId);
+    // An empty key makes the endpoint keyless: its requests then carry no Authorization.
+    const apiKey = compatibleModelStoredApiKey(payload.apiKey);
     // Check the new key with one of the endpoint's models.
     const [model] = await listOrganizationCompatibleEndpointModels(deps.db, {
       ...actor,
       connectionId,
     });
-    if (model) await verify(endpoint, model.upstreamModelId, payload.apiKey);
+    if (model) await verify(endpoint, model.upstreamModelId, apiKey);
     try {
       const updated = await replaceOrganizationCompatibleEndpointKey(deps.db, {
         ...actor,
         connectionId,
-        credentialEncrypted: encryptEnvironmentValue(key, payload.apiKey),
-        credentialDigest: organizationModelProviderCredentialDigest(payload.apiKey),
+        credentialEncrypted: encryptEnvironmentValue(key, apiKey),
+        credentialDigest: organizationModelProviderCredentialDigest(apiKey),
         operationId: payload.operationId,
         expectedVersion: payload.expectedVersion,
       });

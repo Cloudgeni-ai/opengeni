@@ -32,16 +32,16 @@ import { isIP } from "node:net";
  * person's own computer.
  */
 export const COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL =
-  "Opengeni’s servers call this URL, so localhost means our server, not your computer. Use a public HTTPS URL, for example through a tunnel.";
+  "Opengeni’s servers call this URL, so localhost and private addresses mean our network, not yours. Use a public HTTPS URL, for example through a tunnel.";
 const COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL =
   "Enter your API’s public HTTPS base URL, like https://api.example.com/v1.";
 
 /**
  * Why this deployment refuses an OpenAI-compatible endpoint's base URL, or
  * null when it accepts it. Where the operator allows private network targets
- * (self-host), http and private, LAN and localhost addresses are accepted; an
- * operator-approved private host is accepted over https; everywhere else only
- * a public HTTPS hostname is.
+ * (self-host), http and private, LAN and localhost addresses are accepted, as
+ * is an operator-approved private host; everywhere else only a public HTTPS
+ * hostname is.
  * Requests are still DNS-pinned by the same setting at call time, so a
  * public name that resolves to a private address is refused there.
  */
@@ -56,8 +56,7 @@ export function compatibleModelBaseUrlRefusal(
     return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
   }
   if (allowsPrivateNetworkTargets(settings)) return null;
-  if (privateNetworkTargetAllowed(url, settings))
-    return url.protocol === "https:" ? null : COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
+  if (privateNetworkTargetAllowed(url, settings)) return null;
   const hostname = url.hostname
     .replace(/^\[|\]$/g, "")
     .replace(/\.$/, "")

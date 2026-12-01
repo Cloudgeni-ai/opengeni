@@ -311,8 +311,11 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
     const sent = checks.length;
     await asDeployment(false, async () => {
       for (const [baseUrl, message] of [
-        ["http://localhost:11434/v1", "localhost means our server, not your computer"],
-        ["https://127.0.0.1/v1", "localhost means our server, not your computer"],
+        [
+          "http://localhost:11434/v1",
+          "localhost and private addresses mean our network, not yours",
+        ],
+        ["https://127.0.0.1/v1", "localhost and private addresses mean our network, not yours"],
         ["http://192.168.1.20:1234/v1", "Use a public HTTPS URL, for example through a tunnel"],
         ["https://models.local/v1", "Opengeni’s servers call this URL"],
         ["http://inference.example.com/v1", "public HTTPS base URL"],

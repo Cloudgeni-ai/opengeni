@@ -317,7 +317,7 @@ describe.skipIf(!realDb)("workspace model key prices", () => {
       const refused = await keyless("http://localhost:11434/v1", {});
       expect(refused.status).toBe(422);
       expect(JSON.stringify(refused.json)).toContain(
-        "localhost means our server, not your computer",
+        "localhost and private addresses mean our network, not yours",
       );
       Object.assign(settings, { integrationsAllowPrivateNetworkTargets: true });
       const selfHosted = await keyless("http://localhost:11434/v1", {});

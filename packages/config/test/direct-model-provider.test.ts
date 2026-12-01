@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   AzureOpenAIEndpoint,
+  COMPATIBLE_MODEL_NO_API_KEY,
+  CompatibleModelApiKey,
   CompatibleModelBaseUrl,
   DirectModelProviderMetadata,
   directModelConnectionSpec,
@@ -147,6 +149,13 @@ test("an OpenAI-compatible base URL is an http(s) origin and path, normalized; t
   ]) {
     expect(CompatibleModelBaseUrl.safeParse(input).success).toBe(false);
   }
+});
+
+test("an OpenAI-compatible key may be empty but never the reserved no-key marker", () => {
+  expect(CompatibleModelApiKey.parse("")).toBe("");
+  expect(CompatibleModelApiKey.parse("  sk-local  ")).toBe("sk-local");
+  expect(CompatibleModelApiKey.safeParse(COMPATIBLE_MODEL_NO_API_KEY).success).toBe(false);
+  expect(CompatibleModelApiKey.safeParse(` ${COMPATIBLE_MODEL_NO_API_KEY} `).success).toBe(false);
 });
 
 test("only an OpenAI-compatible connection names its own base URL, API and label", () => {

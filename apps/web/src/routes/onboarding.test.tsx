@@ -919,7 +919,7 @@ describe("organization onboarding UI", () => {
 
   test("an OpenAI-compatible endpoint connects without a key, and the server decides its address", async () => {
     const refusal =
-      "Opengeni’s servers call this URL, so localhost means our server, not your computer. Use a public HTTPS URL, for example through a tunnel.";
+      "Opengeni’s servers call this URL, so localhost and private addresses mean our network, not yours. Use a public HTTPS URL, for example through a tunnel.";
     let refuse = true;
     const createOrganizationCompatibleEndpoint = mock(
       async (_organization: string, request: Record<string, unknown>) => {

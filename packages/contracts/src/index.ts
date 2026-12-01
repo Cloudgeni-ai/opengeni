@@ -46,6 +46,7 @@ export * from "./turn-serving-policy";
 import {
   AzureOpenAIEndpoint,
   CompatibleModelApi,
+  CompatibleModelApiKey,
   CompatibleModelBaseUrl,
   CompatibleModelName,
   DirectModelName,
@@ -4401,7 +4402,7 @@ export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defin
     .object({
       operationId: primitives.uuid,
       baseUrl: CompatibleModelBaseUrl,
-      apiKey: primitives.string.trim().max(8192).optional(),
+      apiKey: CompatibleModelApiKey.optional(),
       model: CompatibleModelName,
       api: CompatibleModelApi.default("chat"),
       label: primitives.string
@@ -4418,15 +4419,16 @@ export type CreateOrganizationCompatibleEndpointRequest = z.input<
   typeof CreateOrganizationCompatibleEndpointRequest
 >;
 /**
- * Replace an endpoint's key, or add one to an endpoint connected without a
- * key; the API checks it against one of the endpoint's models first.
+ * Replace an endpoint's key, add one to an endpoint connected without a key,
+ * or (with an empty key) stop sending one; the API checks it against one of
+ * the endpoint's models first.
  */
 export const ReplaceOrganizationCompatibleEndpointKeyRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       operationId: primitives.uuid,
       expectedVersion: primitives.positiveInteger,
-      apiKey: primitives.string.trim().min(1).max(8192),
+      apiKey: CompatibleModelApiKey,
     })
     .strict(),
 );

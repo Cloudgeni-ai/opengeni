@@ -45,9 +45,9 @@ export type PinnedFetchOptions = {
   /**
    * Require https unless the deployment allows private network targets
    * everywhere ({@link allowsPrivateNetworkTargets}: local/test, or the
-   * operator's global setting on a self-hosted deployment), so plain http to
-   * a local server works only there. An operator-approved private host alone
-   * still needs https.
+   * operator's global setting on a self-hosted deployment) or the URL is an
+   * operator-approved private host ({@link privateNetworkTargetAllowed}), so
+   * plain http to a local server works only where the operator allowed it.
    */
   requireHttpsUnlessPrivateNetworkAllowed?: boolean;
 };
@@ -423,7 +423,7 @@ export async function resolvePinnedDestination(
   }
   if (
     options.requireHttpsUnlessPrivateNetworkAllowed &&
-    !allowsPrivateNetworkTargets(settings) &&
+    !privateNetworkTargetAllowed(url, settings) &&
     url.protocol !== "https:"
   ) {
     throw new DestinationPolicyError("https_required", `${label} must use https`);
