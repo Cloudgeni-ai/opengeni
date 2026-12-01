@@ -47,6 +47,7 @@ import {
   tryParseJson,
   type CreditRefusalKind,
 } from "../lib/format";
+import { subscriptionCapacityWaitText } from "../lib/subscription-failure-text";
 import { mcpToolLeaf, toolMatchesLeaf } from "./tool-display-name";
 import { invokedTool } from "./invoked-tool";
 import { presentTurnFailureText } from "./compaction-copy";
@@ -5049,8 +5050,10 @@ const ACTION_CAPACITY_WAIT_CODE = /_(?:allocator_disabled|relogin_required|accou
  * stays queued and resumes by itself when an account can serve it), or
  * sooner on another model. It names no time: the timeline cannot keep a
  * time current. Named rate limits and waits that a person must resolve
- * keep their recorded explanation, and so does a wait on the account the chat
- * is pinned to: another model would not help it, automatic account choice does.
+ * keep their explanation, and so does a wait on the account the chat is
+ * pinned to: another model would not help it, automatic account choice does.
+ * A known `waitReason` is worded in the host's language; any other keeps the
+ * recorded text.
  */
 function capacityWaitPresentation(
   t: OpenGeniText,
@@ -5071,7 +5074,10 @@ function capacityWaitPresentation(
         ? [payload.error, payload.detail]
         : [payload.detail, payload.error];
     const detail =
-      stringValue(first) || stringValue(second) || t("timeline.projection.waitingForAnAccount");
+      subscriptionCapacityWaitText(t, payload) ||
+      stringValue(first) ||
+      stringValue(second) ||
+      t("timeline.projection.waitingForAnAccount");
     return {
       turnId,
       label:
