@@ -41,6 +41,13 @@ export function AgentLearningSettingsPage({ workspaceId }: { workspaceId: string
             search: { view: "review" },
           }),
       }}
+      onOpenPrivateChats={() =>
+        void navigate({
+          to: "/workspaces/$workspaceId/settings",
+          params: { workspaceId },
+          search: { section: "preferences" },
+        })
+      }
     />
   );
 }

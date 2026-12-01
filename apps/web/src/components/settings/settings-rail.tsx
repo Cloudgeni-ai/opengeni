@@ -53,6 +53,7 @@ import {
   interfaceListsSettingsSection,
 } from "@/components/rail/workspace-nav-data";
 import { WorkspaceSwitcherMenu } from "@/components/rail/workspace-switcher";
+import { insightsTabSearch } from "@/lib/insights-search-keys";
 import { thisComputerSettingsAvailable } from "@/lib/this-computer-page";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
@@ -194,6 +195,14 @@ function splitIntoGroups(groups: SettingsRailSection["groups"][number]["items"][
     : [{ items: filled.flat() }];
 }
 
+/** This computer, also under its older Computer use address. */
+function isThisComputer(target: string): boolean {
+  return (
+    target === "/workspaces/$workspaceId/this-computer" ||
+    target === "/workspaces/$workspaceId/computer-use"
+  );
+}
+
 /** The rail id of a destination, unique across the three sections. */
 export function settingsRailItemId(location: SettingsLocation): string | null {
   switch (location.kind) {
@@ -204,7 +213,7 @@ export function settingsRailItemId(location: SettingsLocation): string | null {
         ? `account:${location.section}`
         : `workspace:${location.section ?? "general"}`;
     case "page":
-      return location.target === "/workspaces/$workspaceId/this-computer"
+      return isThisComputer(location.target)
         ? "account:this-computer"
         : `workspace:${location.target}`;
     case "organization":
@@ -254,7 +263,7 @@ export function settingsWindowBarSection(location: SettingsLocation): string {
     location.kind === "account" ||
     (location.kind === "settings" &&
       (location.section === "mine" || location.section === "preferences")) ||
-    (location.kind === "page" && location.target === "/workspaces/$workspaceId/this-computer")
+    (location.kind === "page" && isThisComputer(location.target))
   ) {
     return "Account settings";
   }
@@ -485,13 +494,28 @@ export function useSettingsRail(input: {
             label: "Spend",
             searchLabel: "Spend",
             icon: BarChart3Icon,
-            link: <Link to={insights} params={{ workspaceId }} />,
+            // Spend and Activity keep the period, filters and back link on screen.
+            link: (
+              <Link
+                to={insights}
+                params={{ workspaceId }}
+                search={(current: Record<string, unknown>) => insightsTabSearch(current, null)}
+              />
+            ),
           },
           listsInsights && {
             id: `workspace:${insights}?view=activity`,
             label: "Activity",
             icon: ActivityIcon,
-            link: <Link to={insights} params={{ workspaceId }} search={{ view: "activity" }} />,
+            link: (
+              <Link
+                to={insights}
+                params={{ workspaceId }}
+                search={(current: Record<string, unknown>) =>
+                  insightsTabSearch(current, "activity")
+                }
+              />
+            ),
           },
         ]),
         "Workspace",
@@ -553,11 +577,25 @@ export function useSettingsRail(input: {
           );
         }
         const item = ORGANIZATION_SETTINGS_ITEMS.find((each) => each.id === id);
-        const link = item ? organizationTab(id, item.label)?.link : null;
-        return item && link
-          ? [{ id: `organization:${id}`, label: item.label, icon: item.icon, link }]
+        // Shared on its own wears its place's name.
+        const label = id === "shared" ? WORKSPACE_SETTINGS_COPY.available.title : item?.label;
+        const link = item && label ? organizationTab(id, label)?.link : null;
+        return item && label && link
+          ? [{ id: `organization:${id}`, label, icon: item.icon, link }]
           : [];
       });
+    // Shared is a tab of the workspace's What agents can use. Without that place
+    // (a workspace managed without access) it keeps a row of its own.
+    const sharedPlaced = places.some((place) =>
+      place.tabs.some((tab) => tab.id === "organization:shared"),
+    );
+    const organizationGroups = sharedPlaced
+      ? ORGANIZATION_SETTINGS_GROUPS
+      : ORGANIZATION_SETTINGS_GROUPS.map((group) =>
+          group.flatMap((id) =>
+            id === "integrations" ? (["integrations", "shared"] as const) : [id],
+          ),
+        );
     sections.push({
       id: "organization",
       label: "Organization",
@@ -568,7 +606,7 @@ export function useSettingsRail(input: {
       // what it provides and pays for. A short list (a member's two pages)
       // stays one group rather than two lone rows.
       groups: anchor
-        ? splitIntoGroups(ORGANIZATION_SETTINGS_GROUPS.map((group) => organizationItems(group)))
+        ? splitIntoGroups(organizationGroups.map((group) => organizationItems(group)))
         : [],
       searchOnly,
     });
@@ -713,7 +751,7 @@ export function useSettingsRail(input: {
       }
       if (
         (at.kind === "settings" && at.section === "preferences") ||
-        (at.kind === "page" && at.target === "/workspaces/$workspaceId/this-computer")
+        (at.kind === "page" && isThisComputer(at.target))
       ) {
         return "You";
       }

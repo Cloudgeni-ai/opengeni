@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
 
-import { useSettingsPlaceTabs } from "@/components/settings/settings-places";
+import { useSettingsPlaceLabel, useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import { UsageDashboard } from "@/components/insights/usage-dashboard";
 import { parseUsageSearch, type UsageSearch } from "@/components/insights/usage-search";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
@@ -26,12 +26,13 @@ export function OrganizationInsightsPage(props: {
   const navigate = useNavigate();
   // Usage is a tab of Billing in the settings rail.
   const placeTabs = useSettingsPlaceTabs();
+  const placeLabel = useSettingsPlaceLabel();
   const search = useMemo(() => parseUsageSearch(props.search), [props.search]);
   const catalog = useWorkspaceModelCatalog(props.canRead ? props.anchorWorkspaceId : null);
   return (
     <ContentPage width="wide" data-insights className="gap-6">
       <PageHeader
-        title="Usage"
+        title={placeLabel ?? "Usage"}
         description={`Spend, tokens and model calls across ${props.organizationName}.`}
         tabs={placeTabs}
       />

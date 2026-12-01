@@ -154,7 +154,10 @@ export function WorkspaceManagementShell({
         )
       }
     >
-      <SettingsPlaceTabsProvider tabs={place && place.tabs.length > 1 ? placeTabs : undefined}>
+      <SettingsPlaceTabsProvider
+        tabs={place && place.tabs.length > 1 ? placeTabs : undefined}
+        label={place?.label}
+      >
         {children}
       </SettingsPlaceTabsProvider>
     </SettingsShell>

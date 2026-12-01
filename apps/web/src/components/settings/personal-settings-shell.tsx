@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { PrivacyPreferencesSection } from "./privacy-preferences";
 import { SettingsShell, settingsHomeLink } from "./settings-sidebar";
 import { parseReturnTo, returnToOf, returnToSearch } from "@opengeni/react/app/lib/return-to";
+import { useOptionalAppContext } from "@opengeni/react/app/app-context";
 import { usePersonalSecurityContext } from "@/lib/personal-security-context";
 import { thisComputerSettingsAvailable } from "@/lib/this-computer-page";
 
@@ -38,7 +39,14 @@ export function PersonalSettingsShell({
   const back = returnTo
     ? { label: returnTo.label, link: returnLink(returnTo.path) }
     : { label: "Back to Opengeni", link: <Link to="/" /> };
-  const workspaceId = workspaceIdOfPath(returnTo?.path);
+  // Preferences and This computer open through the workspace Account was opened
+  // from, only when it is one the person can open (not one they manage without access).
+  const workspaces = useOptionalAppContext()?.workspaces;
+  const returnWorkspaceId = workspaceIdOfPath(returnTo?.path);
+  const workspaceId =
+    returnWorkspaceId && workspaces?.some((workspace) => workspace.id === returnWorkspaceId)
+      ? returnWorkspaceId
+      : null;
   return (
     <SettingsShell
       label="Settings"

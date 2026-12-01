@@ -289,10 +289,11 @@ test("organization owners and admins get an Organization identity row in the sam
   }
 });
 
-test("the Agent learning page is only this workspace's chats and Review", async () => {
+test("the Agent learning page is this workspace's chats and Review, with a way to your private chats", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const openPrivateChats = mock(() => undefined);
   function PageOnly() {
     const shared = useLearningDefaults(workspaceId, "workspace");
     return (
@@ -302,6 +303,7 @@ test("the Agent learning page is only this workspace's chats and Review", async 
         canManageWorkspace
         shared={shared}
         review={{ count: 0, partial: false, failed: false, onOpen: openReview }}
+        onOpenPrivateChats={openPrivateChats}
       />
     );
   }
@@ -309,10 +311,16 @@ test("the Agent learning page is only this workspace's chats and Review", async 
     await act(async () => root.render(<PageOnly />));
     await settle();
     expect(container.textContent).toContain("Shared chats in Design preview");
-    // Private chats moved to Preferences, the identity to Organization > General.
-    expect(container.textContent).not.toContain("private chats");
+    // The private chats' modes moved to Preferences, the identity to Organization > General.
+    // Links about a refused change still land here, so one row points there.
     expect(container.textContent).not.toContain("Organization identity");
-    expect(container.querySelectorAll("section")).toHaveLength(2);
+    expect(container.querySelectorAll("section")).toHaveLength(3);
+    const row = [
+      ...container.querySelectorAll<HTMLElement>("[data-slot=setting-nav-row] > *"),
+    ].find((element) => element.textContent?.includes("Agent learning in your private chats"));
+    if (!row) throw new Error("Missing the private chats row");
+    await act(async () => row.click());
+    expect(openPrivateChats).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     container.remove();

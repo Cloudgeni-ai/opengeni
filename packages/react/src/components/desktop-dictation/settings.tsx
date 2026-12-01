@@ -196,7 +196,8 @@ export type DesktopDictationSettingsProps = {
    */
   workspaces?: DictationWorkspaces | undefined;
   /**
-   * The host lists this computer's permissions on the same page, so the
+   * The host lists this computer's permissions in one place of its own (such
+   * as a permissions section on the page that links here), so the
    * Accessibility row shows only while it is missing. Off by default: the row
    * also says when it is allowed.
    */

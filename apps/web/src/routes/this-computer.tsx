@@ -2,7 +2,7 @@
 // computer the desktop app runs on, for the person using it. Only inside the
 // desktop app; elsewhere it says where to find it. Dictation opens as its own
 // page (`?view=dictation`); the older Computer use address redirects here.
-import { useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { MonitorIcon } from "lucide-react";
 
 import { AppShotsSettings } from "@/components/desktop/app-shots-settings";
@@ -25,7 +25,7 @@ import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { Notice } from "@opengeni/react/ui/notice";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { SettingNavRow } from "@opengeni/react/ui/setting-row";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 export function ThisComputerRoute() {
   const navigate = useNavigate();
@@ -115,12 +115,6 @@ function DictationSettings() {
   const { status } = useDesktopDictation();
   const workspaces = useDictationWorkspaces();
   const workspaceId = useDictationHome(status, workspaces)?.workspaceId ?? null;
-  const hash = useLocation({ select: (location) => location.hash });
-  const anchor = useRef<HTMLDivElement>(null);
-  const shown = status !== null;
-  useEffect(() => {
-    if (hash === "dictation" && shown) anchor.current?.scrollIntoView({ block: "start" });
-  }, [hash, shown]);
   const [models, setModels] = useState<{
     workspaceId: string;
     models: readonly DictationModelChoice[];
@@ -143,13 +137,11 @@ function DictationSettings() {
   }, [client, workspaceId]);
   const current = models?.workspaceId === workspaceId ? models.models : undefined;
   return (
-    <div id="dictation" ref={anchor} className="scroll-mt-6">
-      <DesktopDictationSettings
-        workspaces={workspaces}
-        models={current}
-        modelsLoading={workspaceId !== null && current === undefined}
-        permissionsListedElsewhere
-      />
-    </div>
+    <DesktopDictationSettings
+      workspaces={workspaces}
+      models={current}
+      modelsLoading={workspaceId !== null && current === undefined}
+      permissionsListedElsewhere
+    />
   );
 }

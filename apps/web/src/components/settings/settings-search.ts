@@ -34,8 +34,10 @@ interface SettingsTopic {
  */
 const PAGE_KEYWORDS: Record<string, readonly string[]> = {
   "workspace:general": ["workspace name", "workspace id", "meetings"],
-  "workspace:access": ["people", "members", "invite", "permissions", "roles", "share"],
+  // "access" and "available here" are the pages' former names.
+  "workspace:access": ["access", "people", "members", "invite", "permissions", "roles", "share"],
   "workspace:available": [
+    "available here",
     "available",
     "shared",
     "owner",

@@ -85,6 +85,7 @@ import {
 import { PASSKEY_STEP_UP_HANDOFF_PATH } from "@opengeni/contracts/managed-sign-in-methods";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
 import { thisComputerSearchForOldLink } from "@/lib/this-computer-link";
+import { INSIGHTS_SEARCH_KEYS, type InsightsRawSearch } from "@/lib/insights-search-keys";
 import { NotFoundPanel, RootRouteErrorPanel, routerErrorOptions } from "@/components/route-error";
 import { ROUTER_PENDING_OPTIONS } from "@/components/route-pending";
 import { routePatternFromMatches, routePatternFromRoutes } from "@/lib/client-error-reporting";
@@ -998,29 +999,6 @@ const workspaceComputerUseRoute = createRoute({
     });
   },
 });
-// Mirrors the UsageSearch keys in components/insights/usage-search.ts (kept here
-// so the route table doesn't import the lazy Insights chunk).
-const INSIGHTS_SEARCH_KEYS = [
-  "view",
-  "range",
-  "group",
-  "metric",
-  "split",
-  "tab",
-  "ws",
-  "prov",
-  "model",
-  "payer",
-  "proj",
-  "who",
-  "root",
-  "sched",
-  "agent",
-  "src",
-  "start",
-  "end",
-] as const;
-type InsightsRawSearch = Partial<Record<(typeof INSIGHTS_SEARCH_KEYS)[number], string>>;
 const workspaceInsightsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "insights",

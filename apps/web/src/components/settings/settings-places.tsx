@@ -4,7 +4,14 @@
 // the organization's shared view; Billing holds the organization's usage.
 // Each tab keeps its own URL, so old links still open the same page, and the
 // rail marks the place's row as current on any of its tabs.
-import { cloneElement, createContext, useContext, type ReactElement, type ReactNode } from "react";
+import {
+  cloneElement,
+  createContext,
+  useContext,
+  useMemo,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import type { LucideIcon } from "lucide-react";
 
 import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
@@ -70,22 +77,31 @@ export function SettingsPlaceTabs({
   );
 }
 
-const SettingsPlaceTabsContext = createContext<ReactNode>(undefined);
+const SettingsPlaceTabsContext = createContext<{ tabs: ReactNode; label: string } | null>(null);
 
-/** Gives pages that draw their own header (Insights, Machines) their place's tabs. */
+/** Gives pages that draw their own header (Insights, Machines) their place's tabs and name. */
 export function SettingsPlaceTabsProvider({
   tabs,
+  label,
   children,
 }: {
   tabs: ReactNode;
+  /** The place's name, the page's heading on every tab: "Billing". */
+  label?: string | undefined;
   children: ReactNode;
 }) {
+  const value = useMemo(() => (tabs && label ? { tabs, label } : null), [tabs, label]);
   return (
-    <SettingsPlaceTabsContext.Provider value={tabs}>{children}</SettingsPlaceTabsContext.Provider>
+    <SettingsPlaceTabsContext.Provider value={value}>{children}</SettingsPlaceTabsContext.Provider>
   );
 }
 
 /** The current place's tab row, for a page header's `tabs`; undefined outside a place. */
 export function useSettingsPlaceTabs(): ReactNode {
-  return useContext(SettingsPlaceTabsContext) ?? undefined;
+  return useContext(SettingsPlaceTabsContext)?.tabs ?? undefined;
+}
+
+/** The current place's name, the heading of each of its tabs; undefined outside a place. */
+export function useSettingsPlaceLabel(): string | undefined {
+  return useContext(SettingsPlaceTabsContext)?.label;
 }

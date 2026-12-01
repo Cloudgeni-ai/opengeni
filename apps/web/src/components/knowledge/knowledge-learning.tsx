@@ -443,6 +443,7 @@ export function LearningSettings({
   canManageWorkspace,
   shared,
   review,
+  onOpenPrivateChats,
 }: {
   workspaceName: string;
   /** A Personal workspace: its chats that aren't Only me are only its owner's. */
@@ -452,6 +453,11 @@ export function LearningSettings({
   shared: LearningDefaults;
   /** Where Review first changes wait. */
   review?: LearningReviewSummary | null;
+  /**
+   * Opens You > Preferences, where your Only me chats' modes are. Links that
+   * explain a refused change still land here, so the page says where they went.
+   */
+  onOpenPrivateChats?: () => void;
 }) {
   return (
     <SectionStack>
@@ -482,6 +488,17 @@ export function LearningSettings({
               description="Approve or dismiss them there."
               value={reviewValue(review)}
               onOpen={review.onOpen}
+            />
+          </SettingRowGroup>
+        </Section>
+      ) : null}
+      {onOpenPrivateChats ? (
+        <Section title="Your private chats">
+          <SettingRowGroup>
+            <SettingNavRow
+              label="Agent learning in your private chats"
+              description="Your Only me chats, in every workspace. Set in Preferences."
+              onOpen={onOpenPrivateChats}
             />
           </SettingRowGroup>
         </Section>

@@ -119,7 +119,7 @@ const {
   workspaceManagementLocation,
   workspaceSettingsSectionFromSearch,
 } = await import("./workspace-settings-shell");
-const { useSettingsPlaceTabs } = await import("./settings-places");
+const { useSettingsPlaceLabel, useSettingsPlaceTabs } = await import("./settings-places");
 const { forgetLastSessionId, lastSessionMemoryId } =
   await import("@opengeni/react/app/lib/last-session-memory");
 
@@ -142,7 +142,11 @@ beforeEach(() => {
 
 /** A page that draws its own header, as Insights and Machines do, showing its place's tabs. */
 function PlaceTabsProbe() {
-  return createElement("div", { "data-probe": "" }, useSettingsPlaceTabs() ?? "no tabs");
+  return createElement(
+    "div",
+    { "data-probe": "", "data-place": useSettingsPlaceLabel() ?? "" },
+    useSettingsPlaceTabs() ?? "no tabs",
+  );
 }
 
 async function renderShell(
@@ -637,6 +641,8 @@ describe("settings rail", () => {
       );
       expect(rendered.rail().textContent).not.toContain("API keys");
       expect(rendered.rail().textContent).not.toContain("Secrets");
+      // Without the workspace's What agents can use, the organization's Shared keeps its own row.
+      expect(linkLabels(organizationSection)).toContain("What agents can use");
     } finally {
       await rendered.unmount();
     }
@@ -707,6 +713,8 @@ describe("settings rail", () => {
           `nav[aria-label="${row}"] [aria-current="page"]`,
         );
         expect(current?.textContent).toBe(tab);
+        // Pages that draw their own header are headed by the place on every tab.
+        expect(view.container.querySelector("[data-probe]")?.getAttribute("data-place")).toBe(row);
       } finally {
         await view.unmount();
       }
@@ -739,7 +747,9 @@ describe("settings rail", () => {
       kind: "page",
       target: "/workspaces/$workspaceId/this-computer",
     });
-    // The old URL only redirects; it is no settings page of its own.
-    expect(workspaceManagementLocation(`${base}/computer-use`, workspaceId)).toBeNull();
+    // The old URL is still recognized (hosts may route it) and is This computer in the rail.
+    const old = workspaceManagementLocation(`${base}/computer-use`, workspaceId);
+    expect(old).toEqual({ kind: "page", target: "/workspaces/$workspaceId/computer-use" });
+    expect(settingsPageId(old!, {})).toBe("account:this-computer");
   });
 });

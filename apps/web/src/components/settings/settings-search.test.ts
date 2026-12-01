@@ -259,6 +259,37 @@ describe("settings search", () => {
     ).toContain("API keys");
   });
 
+  test("renamed pages are still found by their former names", () => {
+    const renamed: SettingsRailSection[] = [
+      {
+        id: "workspace",
+        label: "Workspace",
+        groups: [
+          {
+            items: [
+              {
+                id: "workspace:access",
+                label: "People",
+                icon: SlidersHorizontalIcon,
+                link: link({ section: "access" }),
+              },
+              {
+                id: "workspace:available",
+                label: "What agents can use",
+                icon: SlidersHorizontalIcon,
+                link: link({ section: "available" }),
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const first = (query: string) =>
+      searchSettings(settingsSearchEntries(renamed), query)[0]?.label;
+    expect(first("Access")).toBe("People");
+    expect(first("Available here")).toBe("What agents can use");
+  });
+
   describe("Security & data", () => {
     const security: SettingsRailSection[] = [
       ...SECTIONS,

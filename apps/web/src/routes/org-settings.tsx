@@ -14,7 +14,7 @@ import type { ModelsView } from "@opengeni/react/app/lib/models-route";
 import { OrganizationBillingPage } from "@/components/organization/billing-page";
 import { OrganizationGeneralPage } from "@/components/organization/general-page";
 import { OrganizationIdentityPage } from "@/components/organization/identity-page";
-import { useSettingsPlaceTabs } from "@/components/settings/settings-places";
+import { useSettingsPlaceLabel, useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import {
   OrganizationDirectoryProvider,
   useOptionalOrganizationDirectory,
@@ -774,6 +774,8 @@ function OrganizationSettingsFrame({
   const nav = useOrganizationNavigation(workspaceId);
   const organizationLabel = directory?.overview.value?.organization.name ?? fallbackLabel;
   const placeTabs = useSettingsPlaceTabs();
+  // A tab of a place (Billing › Usage) is headed by the place, like workspace pages.
+  const placeLabel = useSettingsPlaceLabel();
   let actions: ReactNode = null;
   if (section === "people" && canInviteOrganizationRole(actorRole, "member")) {
     actions = (
@@ -797,7 +799,7 @@ function OrganizationSettingsFrame({
     <>
       {hideHeader ? null : (
         <PageHeader
-          title={organizationSettingsLabel(section)}
+          title={placeLabel ?? organizationSettingsLabel(section)}
           description={
             hideDescription
               ? undefined

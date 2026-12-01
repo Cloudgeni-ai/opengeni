@@ -47,6 +47,8 @@ const WORKSPACE_PAGE_TARGETS = [
   "/workspaces/$workspaceId/rigs",
   "/workspaces/$workspaceId/machines",
   "/workspaces/$workspaceId/this-computer",
+  /** @deprecated The older name of This computer, kept for hosts that still route it. */
+  "/workspaces/$workspaceId/computer-use",
 ] as const;
 export type WorkspacePageTarget = (typeof WORKSPACE_PAGE_TARGETS)[number];
 
