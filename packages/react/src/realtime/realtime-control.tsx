@@ -1353,7 +1353,9 @@ function statusContent(
           detail:
             !showPurchasePrompts && snapshot.refusal.code === "insufficient_credits"
               ? t("realtime.sessionRealtime.thisVoiceModelIsUnavailable")
-              : snapshot.refusal.message,
+              : snapshot.failureCode
+                ? (realtimeErrorText(t, snapshot, "browser") ?? snapshot.refusal.message)
+                : snapshot.refusal.message,
         };
       }
       return {

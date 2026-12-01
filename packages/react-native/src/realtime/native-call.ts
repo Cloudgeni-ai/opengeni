@@ -377,20 +377,32 @@ export function useNativeRealtimeCall(options: {
   }, [call, status, callId]);
 
   // Voice ending or failing ends the call; a reconnect keeps it.
-  const { error: snapshotError, microphone: snapshotMicrophone } = realtime.snapshot;
+  const {
+    error: snapshotError,
+    microphone: snapshotMicrophone,
+    failureCode: snapshotFailureCode,
+  } = realtime.snapshot;
   useEffect(() => {
     if (!callIdRef.current) return;
     if (status === "error" || status === "lost_owner") {
       setError(
-        realtimeErrorText(t, { error: snapshotError, microphone: snapshotMicrophone }, "app") ??
-          t("native.realtime.nativeCall.voiceDisconnected"),
+        realtimeErrorText(
+          t,
+          {
+            error: snapshotError,
+            microphone: snapshotMicrophone,
+            failureCode: snapshotFailureCode,
+            status,
+          },
+          "app",
+        ) ?? t("native.realtime.nativeCall.voiceDisconnected"),
       );
       setMicrophoneFailure(realtimeMicrophoneFailureCode(snapshotMicrophone));
       void finish("failed");
     } else if (status === "idle" && connectedRef.current === callIdRef.current) {
       void finish("ended");
     }
-  }, [finish, snapshotError, snapshotMicrophone, status, t]);
+  }, [finish, snapshotError, snapshotFailureCode, snapshotMicrophone, status, t]);
 
   const start = useCallback(async () => {
     if (callIdRef.current) return;

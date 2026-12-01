@@ -4631,6 +4631,27 @@ export const englishMessages = {
   "realtime.sessionRealtime.voiceIsAlreadyActiveFor": "Voice is already active for this session.",
   "realtime.sessionRealtime.waitForTheCurrentSession":
     "Wait for the current session transition to finish.",
+  "realtime.startFailure.accountUnavailable":
+    "This voice model's account isn't available. Check the connection in settings, or choose another voice model.",
+  "realtime.startFailure.alreadyActive":
+    "Voice is already on for this chat somewhere else. End it there, or try again in a minute.",
+  "realtime.startFailure.busy": "Voice calls are busy right now. Try again in a minute.",
+  "realtime.startFailure.chatCancelled": "This chat was cancelled, so voice can't start.",
+  "realtime.startFailure.chatPaused": "Resume this chat to start voice.",
+  "realtime.startFailure.chosenVoiceUnavailable":
+    "The chosen voice can't be used. Choose another voice in voice settings.",
+  "realtime.startFailure.generic": "The call couldn't start. Try again.",
+  "realtime.startFailure.insufficientCredits": "Voice calls need credits. Add credits to continue.",
+  "realtime.startFailure.reconnectSubscription": "Reconnect your subscription to use voice calls.",
+  "realtime.startFailure.regionRestricted":
+    "Voice calls aren't available in this workspace's region.",
+  "realtime.startFailure.serviceUnreachable": "The voice service couldn't be reached.",
+  "realtime.startFailure.subscriptionNotSupported":
+    "Your connected subscription doesn't include voice calls.",
+  "realtime.startFailure.subscriptionVoiceOff":
+    "Voice calls are turned off for your connected subscription.",
+  "realtime.startFailure.usageLimitReached": "You've reached the usage limit for voice calls.",
+  "realtime.startFailure.voiceUnavailable": "Voice calls aren't available right now.",
   "sandboxFiles.bytes": "bytes).",
   "sandboxFiles.bytesLoadedEditingIsDisabled":
     "bytes loaded). Editing is disabled to avoid corrupting the file.",

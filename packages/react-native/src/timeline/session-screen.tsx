@@ -510,8 +510,12 @@ function SessionScreenBody({
               <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
                 <ActivityIndicator color={theme.colors["fg-muted"]} />
               </View>
-            ) : (
+            ) : timelineProps.emptyState !== undefined ? (
               timelineProps.emptyState
+            ) : (
+              // Never blank: a chat with nothing said yet (one whose only call ended
+              // before anyone spoke, say) reads as an empty conversation, as on the web.
+              <EmptyConversation />
             )
           }
           trailing={
@@ -761,6 +765,42 @@ function loadFailureMessage(error: Error | null, connectionFailed: string): stri
     return connectionFailed;
   }
   return error.message;
+}
+
+/** The built-in empty state; a host replaces it by passing its own `emptyState`. */
+function EmptyConversation() {
+  const theme = useNativeTimelineTheme();
+  const m = useNativeTimelineMessages();
+  return (
+    <View
+      accessible
+      accessibilityRole="summary"
+      style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8, padding: 24 }}
+    >
+      <Icon scaleWithText name="messages-square" size={20} color={theme.colors["fg-muted"]} />
+      <Text
+        style={{
+          ...fontStyle(theme, 500),
+          fontSize: 15,
+          color: theme.colors.fg,
+          textAlign: "center",
+        }}
+      >
+        {m.emptyTitle}
+      </Text>
+      <Text
+        style={{
+          ...fontStyle(theme),
+          fontSize: 13,
+          lineHeight: 18,
+          color: theme.colors["fg-muted"],
+          textAlign: "center",
+        }}
+      >
+        {m.emptyBody}
+      </Text>
+    </View>
+  );
 }
 
 function LoadFailure({ message, onRetry }: { message?: string | undefined; onRetry: () => void }) {
