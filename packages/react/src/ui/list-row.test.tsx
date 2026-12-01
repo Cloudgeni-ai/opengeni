@@ -259,6 +259,22 @@ describe("ListRow", () => {
 });
 
 describe("RowList table", () => {
+  test("just past the fold the title keeps room and the facts give way", () => {
+    const columns = [
+      { id: "kind", label: "Kind", width: 160 },
+      { id: "key", label: "Created by key", width: 140 },
+      { id: "spend", label: "Spend" },
+    ];
+    const html = renderToStaticMarkup(
+      <RowList variant="table" label="Workspaces" nameLabel="Workspace" columns={columns}>
+        <ListRow title="Platform team" cells={{ kind: "Team", key: "—", spend: "$0.00" }} />
+      </RowList>,
+    );
+    expect(html).toContain(
+      "--row-list-template:minmax(min(10rem,100%),1fr) minmax(80px,160px) minmax(70px,140px) minmax(66px,132px) minmax(2.5rem,auto)",
+    );
+  });
+
   test("sortable headers expose aria-sort and flip the direction", async () => {
     const changes: RowListSort[] = [];
     function Sortable() {

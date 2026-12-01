@@ -116,12 +116,24 @@ const NO_CELLS: Record<string, ReactNode> = {};
 /** The row is the tab stop; times inside it show their tooltip on hover. */
 const ROW_TIME_DEFAULTS = { focusable: false };
 
-/** Wide layout: title, one track per fact column, then the trailing slot. */
-function gridTemplate(columns: RowListColumn[], variant: RowListVariant): string {
-  const facts = columns.map((column) => `${column.width ?? DEFAULT_COLUMN_WIDTH}px`);
-  return ["minmax(0,1fr)", ...facts, variant === "table" ? "minmax(2.5rem,auto)" : "auto"].join(
-    " ",
-  );
+/**
+ * Wide layout: title, one track per fact column, then the trailing slot.
+ *
+ * Just past the 640px fold a list with several facts has little room left, so
+ * the title keeps at least 10rem and each fact may give up to half its width
+ * (its value truncates). With fixed fact widths the title used to shrink to
+ * nothing: a workspace name one letter per line, or gone with a sideways scroll.
+ */
+function rowListTemplate(columns: RowListColumn[], variant: RowListVariant): string {
+  const facts = columns.map((column) => {
+    const width = column.width ?? DEFAULT_COLUMN_WIDTH;
+    return `minmax(${Math.round(width / 2)}px,${width}px)`;
+  });
+  return [
+    "minmax(min(10rem,100%),1fr)",
+    ...facts,
+    variant === "table" ? "minmax(2.5rem,auto)" : "auto",
+  ].join(" ");
 }
 
 /*
@@ -194,7 +206,7 @@ export function RowList({
   // Any other list may be its own card (catalogs by default), never inside one.
   const ownCard = !flushCard && frame !== "inside" && (card ?? variant === "catalog");
   const templateStyle = {
-    "--row-list-template": gridTemplate(columns, variant),
+    "--row-list-template": rowListTemplate(columns, variant),
   } as CSSProperties;
   const busyNote = busy ? (
     <span role="status" className="sr-only">
