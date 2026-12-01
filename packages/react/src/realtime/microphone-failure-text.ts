@@ -1,6 +1,8 @@
-import type {
-  CodexRealtimeMicrophoneErrorCode,
-  SessionRealtimeControllerSnapshot,
+import {
+  codexRealtimeFailureCode,
+  type CodexRealtimeFailureCode,
+  type CodexRealtimeMicrophoneErrorCode,
+  type SessionRealtimeControllerSnapshot,
 } from "@opengeni/sdk/realtime";
 import { type OpenGeniText } from "../messages/runtime";
 
@@ -60,29 +62,100 @@ export function realtimeMicrophoneFailureText(
 }
 
 /**
- * The text for a voice call's `error`: its microphone failure in the host's
- * words when the snapshot records one, otherwise the SDK's own text.
+ * Why a voice call failed (other than the microphone), in the host's words.
+ * Purchase wording stays out of apps.
  */
-export function realtimeErrorText(
+export function realtimeFailureText(
   t: OpenGeniText,
-  snapshot: Pick<SessionRealtimeControllerSnapshot, "error" | "microphone">,
+  code: CodexRealtimeFailureCode,
   surface: MicrophoneFailureSurface,
-): string | null {
-  if (!snapshot.error) return null;
-  const code = realtimeMicrophoneFailureCode(snapshot.microphone);
-  return code ? realtimeMicrophoneFailureText(t, code, surface) : snapshot.error;
+): string {
+  switch (code) {
+    case "insufficient_credits":
+      return surface === "app"
+        ? t("realtime.startFailure.voiceUnavailable")
+        : t("realtime.startFailure.insufficientCredits");
+    case "allowance_exhausted":
+    case "monthly_model_cost_limit":
+      return t("realtime.startFailure.usageLimitReached");
+    case "realtime_voice_unavailable":
+    case "model_unavailable":
+      return t("realtime.startFailure.voiceUnavailable");
+    case "region_restricted":
+      return t("realtime.startFailure.regionRestricted");
+    case "incompatible":
+    case "entitlement_denied":
+      return t("realtime.startFailure.subscriptionNotSupported");
+    case "subscription_disabled":
+      return t("realtime.startFailure.subscriptionVoiceOff");
+    case "reconnect_required":
+      return t("realtime.startFailure.reconnectSubscription");
+    case "credential_unavailable":
+      return t("realtime.startFailure.accountUnavailable");
+    case "voice_unavailable":
+      return t("realtime.startFailure.chosenVoiceUnavailable");
+    case "rate_limited":
+      return t("realtime.startFailure.busy");
+    case "timeout":
+    case "cancelled":
+    case "network_error":
+    case "provider_error":
+    case "invalid_provider_response":
+      return t("realtime.startFailure.serviceUnreachable");
+    case "realtime_active":
+      return t("realtime.startFailure.alreadyActive");
+    case "control_not_active":
+      return t("realtime.startFailure.chatPaused");
+    case "session_cancelled":
+      return t("realtime.startFailure.chatCancelled");
+    default:
+      return t("realtime.startFailure.generic");
+  }
 }
 
 /**
- * The detail for a voice call that could not start: a microphone failure in
- * the host's words, otherwise the error's own message.
+ * The text for a voice call's `error`, in the host's words: its microphone
+ * failure, otherwise its coded `failureCode`, otherwise (for a call that
+ * ended in `error`) a generic failure. The server's own text stays in
+ * `error` for logs. A live reconnect without a code keeps the SDK's detail.
+ */
+export function realtimeErrorText(
+  t: OpenGeniText,
+  snapshot: Pick<SessionRealtimeControllerSnapshot, "error" | "microphone"> & {
+    status?: SessionRealtimeControllerSnapshot["status"] | undefined;
+    failureCode?: CodexRealtimeFailureCode | null | undefined;
+  },
+  surface: MicrophoneFailureSurface,
+): string | null {
+  if (!snapshot.error) return null;
+  const microphone = realtimeMicrophoneFailureCode(snapshot.microphone);
+  if (microphone) return realtimeMicrophoneFailureText(t, microphone, surface);
+  if (snapshot.failureCode) return realtimeFailureText(t, snapshot.failureCode, surface);
+  return snapshot.status === "error" ? t("realtime.startFailure.generic") : snapshot.error;
+}
+
+/**
+ * The detail for a voice call that could not start, in the host's words: a
+ * microphone failure, a coded failure, or, for an uncoded server or network
+ * failure, a generic one (the error keeps the server's text for logs). A
+ * reason the host or hook already worded keeps its words.
  */
 export function realtimeStartFailureText(
   t: OpenGeniText,
   error: unknown,
   surface: MicrophoneFailureSurface,
-): string | undefined {
-  const code = realtimeMicrophoneFailureCode(error);
-  if (code) return realtimeMicrophoneFailureText(t, code, surface);
-  return error instanceof Error ? error.message : undefined;
+): string {
+  const microphone = realtimeMicrophoneFailureCode(error);
+  if (microphone) return realtimeMicrophoneFailureText(t, microphone, surface);
+  const code = codexRealtimeFailureCode(error);
+  if (code) return realtimeFailureText(t, code, surface);
+  if (
+    !(error instanceof Error) ||
+    !error.message ||
+    error.name === "OpenGeniApiError" ||
+    error.name === "TypeError"
+  ) {
+    return t("realtime.startFailure.generic");
+  }
+  return error.message;
 }

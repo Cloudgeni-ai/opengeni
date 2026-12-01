@@ -201,8 +201,26 @@ describe("native realtime call", () => {
     expect(system.log).toContain("call.end:failed");
     // Failed, not idle: the screen must not read as a call still connecting.
     expect(hook.result.current.phase).toBe("failed");
-    expect(hook.result.current.error).toBe("Voice failed");
+    // An uncoded failure reads generically; the server's text stays for logs.
+    expect(hook.result.current.error).toBe("The call couldn't start. Try again.");
     expect(hook.result.current.microphoneFailure).toBeNull();
+  });
+
+  test("a coded failure reads in the host's words", async () => {
+    const { voice, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    await hook.rerender({
+      ...voice.realtime,
+      snapshot: {
+        ...snapshot("error"),
+        error: "Connected Codex subscription is not compatible with realtime V3.",
+        failureCode: "incompatible",
+      },
+    });
+    expect(hook.result.current.phase).toBe("failed");
+    expect(hook.result.current.error).toBe(
+      "Your connected subscription doesn't include voice calls.",
+    );
   });
 
   test("starting again after a failure clears it", async () => {

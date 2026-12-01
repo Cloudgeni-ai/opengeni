@@ -149,9 +149,74 @@ export type CodexRealtimeControllerSnapshot = {
    * voice model not EU). Cleared on the next start.
    */
   refusal?: CodexRealtimeRefusal | null;
+  /**
+   * Why the call failed, as a stable code a host words in its own language,
+   * when Opengeni or the provider said: a refusal's code, the provider or
+   * subscription reason, or the session state that kept voice from starting.
+   * `error` keeps the server's own text for logs. Null for an uncoded failure
+   * (and for a microphone failure, which `microphone` records). Cleared on the
+   * next start.
+   */
+  failureCode?: CodexRealtimeFailureCode | null;
 };
 
 export type CodexRealtimeRefusal = { code: string; message: string };
+
+/**
+ * Stable reasons a voice call could not start or keep going, other than the
+ * microphone. New codes may be added; word an unknown one generically.
+ */
+export type CodexRealtimeFailureCode =
+  // Opengeni refused deployment-funded voice (see `refusal`).
+  | "insufficient_credits"
+  | "allowance_exhausted"
+  | "monthly_model_cost_limit"
+  | "realtime_voice_unavailable"
+  | "region_restricted"
+  // The connected subscription or the voice provider.
+  | "incompatible"
+  | "entitlement_denied"
+  | "subscription_disabled"
+  | "reconnect_required"
+  | "credential_unavailable"
+  | "model_unavailable"
+  | "voice_unavailable"
+  | "rate_limited"
+  | "timeout"
+  | "cancelled"
+  | "network_error"
+  | "provider_error"
+  | "invalid_provider_response"
+  | "invalid_request"
+  // The session's state.
+  | "realtime_active"
+  | "control_not_active"
+  | "session_cancelled";
+
+const REALTIME_FAILURE_CODES: ReadonlySet<string> = new Set<CodexRealtimeFailureCode>([
+  "insufficient_credits",
+  "allowance_exhausted",
+  "monthly_model_cost_limit",
+  "realtime_voice_unavailable",
+  "region_restricted",
+  "incompatible",
+  "entitlement_denied",
+  "subscription_disabled",
+  "reconnect_required",
+  "credential_unavailable",
+  "model_unavailable",
+  "voice_unavailable",
+  "rate_limited",
+  "timeout",
+  "cancelled",
+  "network_error",
+  "provider_error",
+  "invalid_provider_response",
+  "invalid_request",
+  "realtime_active",
+  "control_not_active",
+  "session_cancelled",
+]);
 
 const REALTIME_REFUSAL_CODES = new Set([
   "insufficient_credits",
@@ -174,6 +239,24 @@ export function codexRealtimeRefusal(error: unknown): CodexRealtimeRefusal | nul
         ? "Live voice needs credits. Add credits to continue."
         : "Live voice is unavailable right now."),
   };
+}
+
+/**
+ * The coded reason of a failed voice request: an Opengeni refusal's `code`,
+ * otherwise the error's `details.reason` (the provider, subscription or
+ * session-state reason). Null when the failure carries no known code.
+ */
+export function codexRealtimeFailureCode(error: unknown): CodexRealtimeFailureCode | null {
+  // By name too, so an error from another copy of this package still reads.
+  if (!(error instanceof Error) || error.name !== "OpenGeniApiError") return null;
+  const { code, details } = error as { code?: unknown; details?: Record<string, unknown> };
+  if (typeof code === "string" && REALTIME_REFUSAL_CODES.has(code)) {
+    return code as CodexRealtimeFailureCode;
+  }
+  const reason = details?.reason;
+  return typeof reason === "string" && REALTIME_FAILURE_CODES.has(reason)
+    ? (reason as CodexRealtimeFailureCode)
+    : null;
 }
 
 export type CodexRealtimeControllerClient = {
@@ -457,6 +540,7 @@ export function createCodexRealtimeController(
     diagnostic: null,
     error: null,
     refusal: null,
+    failureCode: null,
   };
   let active: ConnectionRuntime | null = null;
   let pendingAbort: AbortController | null = null;
@@ -694,6 +778,7 @@ export function createCodexRealtimeController(
       reconnectAttempt: 0,
       diagnostic: diagnostic("terminal_stop", message, false),
       error: null,
+      failureCode: null,
     });
   };
 
@@ -932,7 +1017,7 @@ export function createCodexRealtimeController(
       if (error.code !== "track_ended" && !connectedInMode) {
         // No conversation exists yet: end the call and say how to fix the
         // microphone instead of holding an empty "reconnecting" call open.
-        await endAfterFailure(microphoneFailureMessage(error), null, error.code);
+        await endAfterFailure(microphoneFailureMessage(error), { microphone: error.code });
         return;
       }
       if (error.code === "track_ended" && state.mode?.state === "active") {
@@ -974,12 +1059,13 @@ export function createCodexRealtimeController(
             status: "error",
             diagnostic: diagnostic("negotiation_failure", safeError(reconcileError), false),
             error: safeError(reconcileError),
+            failureCode: codexRealtimeFailureCode(reconcileError),
           });
           return;
         }
       }
     } else if (error instanceof OpenGeniApiError && !error.retryable && !connectedInMode) {
-      await endAfterFailure(message, null);
+      await endAfterFailure(message, { failureCode: codexRealtimeFailureCode(error) });
       return;
     } else if (error instanceof OpenGeniApiError && !error.retryable) {
       stopTimers();
@@ -989,6 +1075,7 @@ export function createCodexRealtimeController(
         status: "error",
         diagnostic: diagnostic("negotiation_failure", message, false),
         error: message,
+        failureCode: codexRealtimeFailureCode(error),
       });
       return;
     }
@@ -998,6 +1085,7 @@ export function createCodexRealtimeController(
       reconnectAttempt,
       diagnostic: diagnostic("negotiation_failure", message, true),
       error: message,
+      failureCode: codexRealtimeFailureCode(error),
     });
     scheduleRecovery(cause === "rotation" ? "reconnect" : cause, replaceMicrophone);
   };
@@ -1345,6 +1433,7 @@ export function createCodexRealtimeController(
         realtimeId: activated.mode.id,
         mode: activated.mode,
         microphone: "active",
+        failureCode: null,
         audibleOutput: connected.audibleOutputState(),
         bridge: bridge.snapshot(),
         connectionGeneration: targetGeneration,
@@ -1484,12 +1573,20 @@ export function createCodexRealtimeController(
    * terminal, non-retrying state that explains why.
    */
   const endForRefusal = async (refusal: CodexRealtimeRefusal): Promise<void> =>
-    await endAfterFailure(refusal.message, refusal);
+    await endAfterFailure(refusal.message, {
+      refusal,
+      failureCode: REALTIME_FAILURE_CODES.has(refusal.code)
+        ? (refusal.code as CodexRealtimeFailureCode)
+        : null,
+    });
 
   const endAfterFailure = async (
     message: string,
-    refusal: CodexRealtimeRefusal | null,
-    microphoneFailure?: CodexRealtimeMicrophoneErrorCode,
+    cause: {
+      refusal?: CodexRealtimeRefusal;
+      microphone?: CodexRealtimeMicrophoneErrorCode;
+      failureCode?: CodexRealtimeFailureCode | null;
+    },
   ): Promise<void> => {
     try {
       await controller.stop();
@@ -1507,10 +1604,11 @@ export function createCodexRealtimeController(
       bridge: null,
       diagnostic: diagnostic("terminal_stop", message, false),
       error: message,
-      refusal,
+      refusal: cause.refusal ?? null,
+      failureCode: cause.failureCode ?? null,
       // Stopping released the microphone; keep why it failed, so a host can
       // word the failure from its code rather than show `error`.
-      ...(microphoneFailure ? { microphone: microphoneFailure } : {}),
+      ...(cause.microphone ? { microphone: cause.microphone } : {}),
     });
   };
 
@@ -1571,7 +1669,13 @@ export function createCodexRealtimeController(
     owner = record;
     undelegatedTranscript.length = 0;
     storage?.setItem(storageKey, JSON.stringify(record));
-    publish({ status: "starting", error: null, diagnostic: null, refusal: null });
+    publish({
+      status: "starting",
+      error: null,
+      diagnostic: null,
+      refusal: null,
+      failureCode: null,
+    });
     const microphoneWarmup = new AbortController();
     // Offer creation overlaps admission and microphone permission/capture.
     void prepare().catch(() => undefined);
@@ -1604,6 +1708,7 @@ export function createCodexRealtimeController(
             (microphoneFailure ? microphoneFailureMessage(microphoneFailure) : safeError(error)),
           // The failed capture's code, which a host words in its own language.
           ...(microphoneFailure ? { microphone: microphoneFailure.code } : {}),
+          failureCode: codexRealtimeFailureCode(error),
           ...(refusal
             ? { refusal, diagnostic: diagnostic("terminal_stop", refusal.message, false) }
             : {}),

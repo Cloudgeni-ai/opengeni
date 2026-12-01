@@ -779,13 +779,14 @@ export type {
   CodexRealtimeDiagnosticKind,
   CodexRealtimeControllerSnapshot,
   CodexRealtimeControllerStatus,
+  CodexRealtimeFailureCode,
   CodexRealtimeMicrophoneState,
   CodexRealtimeOwnerStorage,
   CodexRealtimeRefusal,
   CreateCodexRealtimeControllerOptions,
   RealtimeControllerTransportStarter,
 } from "./codex-realtime-controller";
-export { codexRealtimeRefusal } from "./codex-realtime-controller";
+export { codexRealtimeFailureCode, codexRealtimeRefusal } from "./codex-realtime-controller";
 export {
   createGatewayRealtimeTransportStarter,
   createRealtimeWebsocketTransportStarter,
