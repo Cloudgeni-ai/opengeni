@@ -1690,7 +1690,7 @@ export async function listDueEventTriggerTasks(
 
 /** How the triggers of running automations on one source fare. */
 export type EventSourceTriggerHealth = {
-  /** Triggers of active automations that aren't turned off. */
+  /** Triggers of active automations that still listen (a run-once one that ran doesn't) and aren't turned off. */
   live: number;
   /** Of those, the blocked ones, newest first. */
   blocked: Array<{ statusReason: string | null; code: string | null; detail: string | null }>;
@@ -1718,8 +1718,12 @@ export async function listEventSourceTriggerHealth(
         from event_triggers trigger
         join scheduled_tasks task
           on task.id = trigger.task_id and task.workspace_id = trigger.workspace_id
+        join scheduled_task_event_settings settings
+          on settings.task_id = trigger.task_id and settings.workspace_id = trigger.workspace_id
         where trigger.workspace_id = ${workspaceId} and trigger.status <> 'disabled'
           and task.status = 'active' and task.deleted_at is null
+          -- A run-once automation that has run no longer listens.
+          and settings.completed_at is null
           and trigger.source_id in (${sql.join(
             sourceIds.map((id) => sql`${id}::uuid`),
             sql`, `,
