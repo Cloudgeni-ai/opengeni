@@ -233,4 +233,13 @@ test("the OpenAI SDK's request timeout recovers the same turn like the fetch tim
     code: "codex_response_timeout",
     retryable: false,
   });
+  // ...however the SDK error is wrapped.
+  const wrapped = new Error("model call failed", { cause: sdkTimeout });
+  expect(agentRunFailurePayload(wrapped, { isCodexTurn: true }).retryable).not.toBe(true);
+  // A Codex turn's fetch-layer timeout keeps its existing transport recovery.
+  const fetchTimeout = new DOMException("The operation timed out.", "TimeoutError");
+  expect(agentRunFailurePayload(fetchTimeout, { isCodexTurn: true })).toMatchObject({
+    code: "provider_unavailable",
+    timeoutClass: "transport",
+  });
 });

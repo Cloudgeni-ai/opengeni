@@ -1977,21 +1977,27 @@ function providerHttpStatus(error: unknown): number | undefined {
  * The OpenAI SDK replaces that fetch timeout with its own statusless
  * `APIConnectionTimeoutError` ("Request timed out.") and drops the original as
  * `cause`, so the SDK class is matched too (by class, never by its bare text,
- * which has no provider provenance).
+ * which has no provider provenance). Confirmed Codex turns opt out of that
+ * match: their SDK timeouts keep the Codex fail-closed policy however wrapped.
  * Explicit cancellation (`AbortError`) is deliberately not matched.
  */
-export function isTransportTimeoutError(error: unknown): boolean {
+export function isTransportTimeoutError(
+  error: unknown,
+  options: { matchSdkRequestTimeout?: boolean } = {},
+): boolean {
+  const matchSdkRequestTimeout = options.matchSdkRequestTimeout !== false;
   let current: unknown = error;
   const seen = new Set<unknown>();
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {
     if (seen.has(current)) break;
     seen.add(current);
-    if (current instanceof APIConnectionTimeoutError) return true;
     const value = current as { name?: unknown; message?: unknown; cause?: unknown };
+    if (value.name === "TimeoutError" || value.message === "The operation timed out.") {
+      return true;
+    }
     if (
-      value.name === "TimeoutError" ||
-      value.name === "APIConnectionTimeoutError" ||
-      value.message === "The operation timed out."
+      matchSdkRequestTimeout &&
+      (current instanceof APIConnectionTimeoutError || value.name === "APIConnectionTimeoutError")
     ) {
       return true;
     }
@@ -3165,7 +3171,10 @@ function baseAgentRunFailurePayload(
       detail: streamIdle.message,
     };
   }
-  if (status === undefined && isTransportTimeoutError(error)) {
+  if (
+    status === undefined &&
+    isTransportTimeoutError(error, { matchSdkRequestTimeout: options.isCodexTurn !== true })
+  ) {
     return {
       error:
         "The model provider connection timed out. The same turn will retry after a short delay.",

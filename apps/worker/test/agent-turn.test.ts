@@ -6979,6 +6979,14 @@ describe("transient provider error classifier", () => {
         detail: wrapped.message,
       });
     }
+    // A Codex turn's checkpoint keeps the same replay-safe recovery.
+    expect(
+      agentRunFailurePayload(wrap(new APIConnectionTimeoutError()), { isCodexTurn: true }),
+    ).toMatchObject({
+      error: "The context checkpoint request did not finish. The same turn will retry it.",
+      code: "provider_unavailable",
+      retryable: true,
+    });
     // An answered refusal stays terminal.
     const rejected = wrap(
       Object.assign(new Error("Invalid request"), { status: 400, code: "invalid_request_error" }),
