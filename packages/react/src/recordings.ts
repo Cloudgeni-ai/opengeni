@@ -73,6 +73,7 @@ export {
   trackSpeakerName,
   transcriptUnrecordedMarks,
   unrecordedMarkText,
+  uploadWait,
   versionSummary,
   withoutLiveMicrophoneEchoes,
 } from "./recordings-model";

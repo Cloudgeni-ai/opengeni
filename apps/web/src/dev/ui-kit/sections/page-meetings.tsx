@@ -27,7 +27,7 @@ const TRANSCRIBING_RECORDING_ID = "0c1d2e3f-4a5b-4c6d-8e7f-a0b1c2d3e4f5";
 /** The viewer's team workspaces beside the fixture's, for ?share=personal|shared. */
 const SALES_WORKSPACE_ID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
 const DESIGN_WORKSPACE_ID = "c3d4e5f6-a7b8-4c9d-8e0f-2a3b4c5d6e7f";
-type RecorderMode = "idle" | "recording" | "paused" | "offline" | "stopped" | "denied";
+type RecorderMode = "idle" | "recording" | "paused" | "offline" | "blocked" | "stopped" | "denied";
 type LivePreview = "off" | "on" | "reconnecting" | "unavailable";
 /** A track whose device went away mid-recording: the microphone waiting for one, or shared audio that ended. */
 type LostTrack = "none" | "microphone" | "system" | "microphone-stopped" | "both";
@@ -81,7 +81,9 @@ function fakeRecorder(
   background: BackgroundUpload = "none",
   lost: LostTrack = "none",
 ): MeetingRecorder {
-  const live = mode === "recording" || mode === "paused" || mode === "offline";
+  // Offline: nothing answers. Blocked: online, but storage refuses the upload.
+  const waiting = mode === "offline" || mode === "blocked";
+  const live = mode === "recording" || mode === "paused" || waiting;
   // Just stopped: the last few seconds of audio are on their way, so it reads Transcribing.
   const stopped = mode === "stopped";
   const held = live || stopped;
@@ -123,10 +125,16 @@ function fakeRecorder(
       ? {
           recordingId: LIVE_RECORDING_ID,
           created: mode !== "offline",
-          pendingChunks: mode === "offline" ? 7 : 1,
+          pendingChunks: waiting ? 7 : 1,
           pendingBytes: 120_000,
-          uploading: mode !== "offline",
-          retryingAfterError: mode === "offline" ? "Failed to fetch" : null,
+          uploading: !waiting,
+          retryingAfterError:
+            mode === "offline"
+              ? "Failed to fetch"
+              : mode === "blocked"
+                ? "Storage refused a chunk upload (HTTP 403)."
+                : null,
+          ...(waiting ? { retryingWhileOnline: mode === "blocked" } : {}),
           failed: null,
           finalized: false,
           discarded: false,
@@ -371,6 +379,7 @@ export default function PageMeetingsSection() {
               { value: "recording", label: "Recording" },
               { value: "paused", label: "Paused" },
               { value: "offline", label: "Offline" },
+              { value: "blocked", label: "Can't upload" },
               { value: "stopped", label: "Stopped" },
               { value: "denied", label: "Mic blocked" },
             ]}

@@ -86,6 +86,9 @@ export function meetingPhase(recording: Recording): MeetingPhase {
  * another page) is finished in the background from the audio kept here: it is
  * `uploading` until the server has it all, then `transcribing`, and
  * `upload_failed` when the server refused it, keeping the audio here for a retry.
+ * `waiting_for_connection` means the audio waits here, uploading again by
+ * itself: {@link uploadWait} says whether the device is offline or online but
+ * can't upload for now.
  */
 export type MeetingHereStatus =
   | "recording"
@@ -94,6 +97,32 @@ export type MeetingHereStatus =
   | "transcribing"
   | "waiting_for_connection"
   | "upload_failed";
+
+/**
+ * Why audio kept on this device isn't uploading right now, or null while it
+ * uploads normally or is done. `offline`: the browser says it is offline, or
+ * the last attempt reached nothing at all. `blocked`: the device is online,
+ * but the server or storage refused the upload or storage couldn't be
+ * reached, as when storage turns this page's upload away. In both cases the
+ * audio stays here and the upload keeps retrying, so only `offline` may say
+ * the connection is the problem. `online` is the browser's own word
+ * (`navigator.onLine`); a phone without one passes true.
+ */
+export function uploadWait(
+  upload:
+    | Pick<
+        RecordingUploadStatus,
+        "retryingAfterError" | "retryingWhileOnline" | "failed" | "finalized" | "discarded"
+      >
+    | null
+    | undefined,
+  online = true,
+): "offline" | "blocked" | null {
+  if (upload?.failed || upload?.finalized || upload?.discarded) return null;
+  if (!online) return "offline";
+  if (!upload?.retryingAfterError) return null;
+  return upload.retryingWhileOnline === false ? "offline" : "blocked";
+}
 
 export function meetingHereStatus(
   recorder:

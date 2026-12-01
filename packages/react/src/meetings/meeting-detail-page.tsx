@@ -58,6 +58,7 @@ import {
   transcriptErrorText,
   transcriptFixModel,
   transcriptNeedsCredits,
+  uploadWait,
   useRecording,
   useRecordingModels,
   useRecordingNotes,
@@ -766,14 +767,19 @@ function PhaseNotice({
 }) {
   const msg = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
+  const online = useOnline();
   const phase = meetingPhase(recording);
   if (phase.kind === "uploading" && recorder && (here === "recording" || here === "paused")) {
     return <RecordingBar recorder={recorder} />;
   }
   if (phase.kind === "uploading" && here === "waiting_for_connection") {
+    const upload =
+      recorder?.recordingId === recording.id ? recorder.upload : recorder?.uploads?.[recording.id];
     return (
       <Notice tone="waiting" live="polite">
-        {msg("meetings.recorderPanel.notUploadingNoConnectionThe")}
+        {uploadWait(upload, online) === "blocked"
+          ? msg("meetings.recorderPanel.cantUploadRightNowThe")
+          : msg("meetings.recorderPanel.notUploadingNoConnectionThe")}
       </Notice>
     );
   }
