@@ -263,7 +263,9 @@ describe("RowList table", () => {
     const columns = [
       { id: "kind", label: "Kind", width: 160 },
       { id: "key", label: "Created by key", width: 140 },
-      { id: "spend", label: "Spend" },
+      { id: "spend", label: "Spend", width: 88, align: "end" as const },
+      { id: "turns", label: "Turns", width: 44, align: "end" as const },
+      { id: "region", label: "Region" },
     ];
     const html = renderToStaticMarkup(
       <RowList variant="table" label="Workspaces" nameLabel="Workspace" columns={columns}>
@@ -271,7 +273,7 @@ describe("RowList table", () => {
       </RowList>,
     );
     expect(html).toContain(
-      "--row-list-template:minmax(min(10rem,100%),1fr) minmax(80px,160px) minmax(70px,140px) minmax(66px,132px) minmax(2.5rem,auto)",
+      "--row-list-template:minmax(min(10rem,100%),1fr) minmax(80px,160px) minmax(70px,140px) minmax(56px,88px) minmax(44px,44px) minmax(66px,132px) minmax(2.5rem,auto)",
     );
   });
 
