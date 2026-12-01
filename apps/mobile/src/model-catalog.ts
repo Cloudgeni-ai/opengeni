@@ -7,6 +7,8 @@ import { useAccount } from "@/account";
 import { workspacePickerRows } from "@/model-picker-rows";
 
 export type WorkspaceModelCatalog = {
+  /** The workspace's models, as the server listed them. */
+  models: WorkspaceModelCatalogModel[];
   /** Catalog rows with availability truth, in the web picker's order. */
   rows: PickerModelRow[];
   /** What a new chat in this workspace uses when the person picks nothing. */
@@ -52,5 +54,5 @@ export function useWorkspaceModelCatalog(workspaceId: string | null): WorkspaceM
     [t, models, showPurchasePrompts],
   );
   const refresh = useCallback(() => setGeneration((value) => value + 1), []);
-  return { rows, defaultSelection, loading, error, refresh };
+  return { models, rows, defaultSelection, loading, error, refresh };
 }

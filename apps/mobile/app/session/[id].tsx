@@ -8,7 +8,7 @@ import {
   endsText,
   type AdminAccessDuration,
 } from "@opengeni/react/session-admin-access-model";
-import { useOpenGeniNativeSession } from "@opengeni/react-native";
+import { useOpenGeniNativeSession, useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
   ComposerPill,
   Icon,
@@ -348,6 +348,17 @@ function LiveSession(props: {
     value: composer.value,
     setValue: composer.setValue,
     scope: props.sessionId,
+  });
+  // A chat on a model this workspace no longer offers moves its next message
+  // to the model a new turn would run on, as on web. A failed chat keeps its
+  // model until the person chooses: Retry re-runs it with the composer's.
+  useUnavailableModelReplacement({
+    composer,
+    models: catalog.models,
+    rows: catalog.rows,
+    defaultSelection: catalog.defaultSelection,
+    error: catalog.error,
+    enabled: controller.sessionStatus !== "failed",
   });
   const policy = composer.policy ?? null;
   const model = policy?.model ?? session?.model ?? null;
