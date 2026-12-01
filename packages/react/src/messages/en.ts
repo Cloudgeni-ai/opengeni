@@ -4506,6 +4506,16 @@ export const englishMessages = {
   "queueSurfaceState.retryLoadingTheQueue": "Retry loading the queue",
   "queueSurfaceState.stoppingCurrentAttempt": "Stopping current attempt…",
   "queueSurfaceState.stoppingPreviousAttempt": "Stopping previous attempt…",
+  "realtime.microphoneFailure.acquisitionFailed": "The microphone could not start. Try again.",
+  "realtime.microphoneFailure.deviceNotFound":
+    "No microphone was found. Connect one, then try again.",
+  "realtime.microphoneFailure.deviceUnavailable":
+    "Your microphone is busy or unavailable. Close other apps using it, then try again.",
+  "realtime.microphoneFailure.permissionDeniedApp":
+    "Microphone access is off for this app. Allow it in Settings, then try again.",
+  "realtime.microphoneFailure.permissionDeniedBrowser":
+    "Microphone access is blocked. Allow it in site settings, then try again.",
+  "realtime.microphoneFailure.trackEnded": "The microphone was disconnected.",
   "realtime.realtimeControl.audioMuted": "audio muted",
   "realtime.realtimeControl.audioOutputBlocked": "Audio output blocked",
   "realtime.realtimeControl.billedToYourAiGateway": "Billed to your AI Gateway",
