@@ -140,6 +140,54 @@ describe("Azure Speech recordings", () => {
     });
   });
 
+  test("turns off the runtime's own fetch timeout, so its deadline is ours and says so", async () => {
+    const audio = { bytes: new Uint8Array([1]), mimeType: "audio/flac", fileName: "a.flac" };
+    const inits: RequestInit[] = [];
+    const hanging = createAzureSpeechRecordingTranscriptionProvider({
+      endpoint: "https://speech.example.cognitiveservices.azure.com",
+      timeoutMilliseconds: 20,
+      fetch: ((_url: string, init: RequestInit) => {
+        inits.push(init);
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal!.addEventListener("abort", () => reject(init.signal!.reason), {
+            once: true,
+          });
+        });
+      }) as unknown as typeof fetch,
+    });
+    const late = await hanging
+      .transcribe({ audio, model: "MAI-Transcribe-2", diarize: false }, { apiKey: "k" })
+      .catch((error: unknown) => error as RecordingTranscriptionError);
+    expect(late).toBeInstanceOf(RecordingTranscriptionError);
+    expect([late.code, late.retryable, late.message]).toEqual([
+      "timeout",
+      true,
+      "Azure Speech took too long",
+    ]);
+    // Bun's fetch would otherwise end a quiet request after about five minutes.
+    expect((inits[0] as RequestInit & { timeout?: unknown }).timeout).toBe(false);
+
+    // A transport that gives up by itself (what Bun's own timer threw) is not
+    // our deadline: it stays a network failure, named as the runtime named it.
+    const cut = createAzureSpeechRecordingTranscriptionProvider({
+      endpoint: "https://speech.example.cognitiveservices.azure.com",
+      fetch: (async () => {
+        // What Bun's fetch throws when its own idle timer fires.
+        throw Object.assign(new Error("The operation timed out."), {
+          name: "TimeoutError",
+          code: 23,
+        });
+      }) as unknown as typeof fetch,
+    });
+    const dropped = await cut
+      .transcribe({ audio, model: "MAI-Transcribe-2", diarize: false }, { apiKey: "k" })
+      .catch((error: unknown) => error as RecordingTranscriptionError);
+    expect([dropped.code, dropped.detail.providerMessage]).toEqual([
+      "network",
+      "TimeoutError: The operation timed out.",
+    ]);
+  });
+
   test("maps Azure failures to retryable and permanent errors", async () => {
     const failing = (status: number, body: string) =>
       createAzureSpeechRecordingTranscriptionProvider({
@@ -265,6 +313,84 @@ describe("pieces of long tracks", () => {
     for (const piece of pieces) {
       expect(piece.endMilliseconds - piece.startMilliseconds).toBeLessThanOrEqual(100_000);
     }
+  });
+
+  test("splits two and a half hours of speech into pieces under a twenty-minute cap", () => {
+    const minute = 60_000;
+    const duration = 150 * minute;
+    const cap = 20 * minute;
+    // No pause anywhere: the windows are as long as they may be.
+    const plain = planRecordingSoundPieces(duration, cap, [
+      { startMilliseconds: 0, endMilliseconds: duration },
+    ]);
+    expect(plain).toHaveLength(8);
+    for (const piece of plain) {
+      expect(piece.endMilliseconds - piece.startMilliseconds).toBeLessThanOrEqual(cap);
+    }
+    expect(plain).toEqual(planRecordingTranscriptionPieces(duration, cap));
+    // Short pauses every 100 s, every other one longer: each cut falls in
+    // the middle of a longer pause near the end of its window.
+    const pauses = Array.from({ length: 89 }, (_, index) => ({
+      startMilliseconds: (index + 1) * 100_000,
+      endMilliseconds: (index + 1) * 100_000 + (index % 2 === 1 ? 1_200 : 600),
+    }));
+    const cut = planRecordingSoundPieces(
+      duration,
+      cap,
+      [{ startMilliseconds: 0, endMilliseconds: duration }],
+      pauses,
+    );
+    for (const piece of cut) {
+      expect(piece.endMilliseconds - piece.startMilliseconds).toBeLessThanOrEqual(cap);
+    }
+    const cuts = cut.slice(0, -1).map((piece) => piece.keepUntilMilliseconds);
+    for (const at of cuts) {
+      expect(
+        pauses.some(
+          (pause) =>
+            at === Math.round((pause.startMilliseconds + pause.endMilliseconds) / 2) &&
+            pause.endMilliseconds - pause.startMilliseconds === 1_200,
+        ),
+      ).toBe(true);
+    }
+    // The windows still cover the track end to end, each after the last.
+    expect(cut[0]!.keepFromMilliseconds).toBe(0);
+    for (let index = 1; index < cut.length; index += 1) {
+      expect(cut[index]!.keepFromMilliseconds).toBe(cut[index - 1]!.keepUntilMilliseconds);
+    }
+    expect(cut.at(-1)!.endMilliseconds).toBe(duration);
+  });
+
+  test("keeps each word once across cuts made in pauses", () => {
+    const pauses = [
+      { startMilliseconds: 70_000, endMilliseconds: 71_000 },
+      { startMilliseconds: 140_000, endMilliseconds: 142_000 },
+    ];
+    const pieces = planRecordingTranscriptionPieces(250_000, 100_000, undefined, pauses);
+    expect(pieces.slice(0, 2).map((piece) => piece.keepUntilMilliseconds)).toEqual([
+      70_500, 141_000,
+    ]);
+    const spoken = [10_000, 69_000, 71_500, 79_900, 139_000, 142_500, 200_000, 245_000];
+    const merged = mergeRecordingTranscriptionPieces(
+      pieces.map((piece) => ({
+        piece,
+        result: {
+          languages: ["nb"],
+          audioMilliseconds: piece.endMilliseconds - piece.startMilliseconds,
+          diarized: false,
+          words: spoken
+            .filter((at) => at >= piece.startMilliseconds && at < piece.endMilliseconds)
+            .map((at, index) => ({
+              text: `w${at}`,
+              startMilliseconds: at - piece.startMilliseconds,
+              endMilliseconds: at - piece.startMilliseconds + 300,
+              speaker: null,
+              spaceBefore: index > 0,
+            })),
+        } satisfies RecordingTranscriptionResult,
+      })),
+    );
+    expect(merged.words.map((word) => word.startMilliseconds)).toEqual(spoken);
   });
 
   test("takes each word once, from the piece whose window it starts in", () => {
