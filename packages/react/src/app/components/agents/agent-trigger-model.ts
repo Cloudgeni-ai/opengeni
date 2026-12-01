@@ -359,9 +359,11 @@ export function agentTriggerOptions(
   if (!input.eventTriggers) return [schedule];
   const sources = input.sources ?? [];
   const have = new Set(sources.map((source) => eventSourceChoiceOf(source)));
-  // Active sources first; an inactive one still stands for its kind.
+  // Usable sources first; an inactive one still stands for its kind.
+  const usable = (source: (typeof sources)[number]) =>
+    source.status === "active" || Boolean(source.triggersBlocked);
   const existing = [...sources]
-    .sort((a, b) => Number(a.status !== "active") - Number(b.status !== "active"))
+    .sort((a, b) => Number(!usable(a)) - Number(!usable(b)))
     .map((source): AgentTriggerOption => {
       const option: AgentTriggerOption = {
         key: agentTriggerPickKey({ kind: "source", sourceId: source.id }),

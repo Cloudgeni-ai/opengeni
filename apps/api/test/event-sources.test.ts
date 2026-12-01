@@ -3504,6 +3504,18 @@ describe("Gmail event sources", () => {
       await f.json(await f.app.request(f.sources, { headers: f.owner.headers }))
     ).sources.find((entry: { id: string }) => entry.id === source.id);
     expect(listed).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
+    // Changing the source while it is blocked answers with the rolled-up status too.
+    const renamed = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Support inbox" }),
+    });
+    expect(renamed.status).toBe(200);
+    expect(await f.json(renamed)).toMatchObject({
+      name: "Support inbox",
+      status: "blocked",
+      triggersBlocked: true,
+    });
     // A block a person fixes is checked again every 15 minutes, however long it lasts.
     const waitMinutes = async () =>
       Number(

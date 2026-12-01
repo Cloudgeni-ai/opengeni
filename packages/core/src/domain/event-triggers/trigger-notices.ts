@@ -28,7 +28,7 @@ export const BLOCKED_RETRY_MIN_MS = 15 * 60_000;
 /** ...and, while the app isn't answering, never less often than this. */
 export const BLOCKED_RETRY_MAX_MS = 6 * 60 * 60_000;
 
-/** Blocks only time can end. A block a person fixes (a sign-in, a permission) keeps the short wait. */
+/** Blocks that back off: the app isn't answering or can't be used. A block a person fixes (a sign-in, a permission) keeps the short wait. */
 const BACKS_OFF: ReadonlySet<string> = new Set(["not_answering", "unavailable"]);
 
 /**

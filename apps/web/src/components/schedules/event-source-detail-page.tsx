@@ -236,7 +236,7 @@ export function EventSourceDetailPage({
           ]}
           actions={
             <>
-              {manage && (source.status === "active" || source.triggersBlocked) ? (
+              {manage && source.status === "active" ? (
                 <Button
                   type="button"
                   size="sm"

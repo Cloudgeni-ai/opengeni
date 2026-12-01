@@ -182,7 +182,7 @@ function sourceForModel(
     EventSourceRecord,
     "id" | "name" | "kind" | "adapter" | "format" | "status" | "statusReason" | "lastDeliveryAt"
   > &
-    Partial<Pick<EventSourceRecord, "routeId">>,
+    Partial<Pick<EventSourceRecord, "routeId">> & { triggersBlocked?: boolean },
   webhookBaseUrl?: string | null,
 ) {
   return {
@@ -196,6 +196,7 @@ function sourceForModel(
       : {}),
     status: source.status,
     ...(source.statusReason ? { statusReason: source.statusReason } : {}),
+    ...(source.triggersBlocked ? { triggersBlocked: true } : {}),
     lastEventAt: source.lastDeliveryAt?.toISOString() ?? null,
   };
 }
@@ -441,6 +442,7 @@ export function registerEventTools(
       ...(source.format?.preset ? { preset: source.format.preset } : {}),
       status: source.status,
       ...(source.statusReason ? { statusReason: source.statusReason } : {}),
+      ...(source.triggersBlocked ? { triggersBlocked: true } : {}),
     },
     ...(source.kind === "webhook" ? webhookRegistration(source) : {}),
   });
