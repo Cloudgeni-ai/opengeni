@@ -972,17 +972,25 @@ one (about 70 or 36 CPU-minutes for two hours with no quiet stretches), and
 about 0.95 GB of memory whatever the length.
 
 Alignment runs on the control worker with one thread for each CPU its limit
-allows, and its time falls almost in step with the threads. On a 2.8 GHz
-Xeon, 16 minutes of read speech took 632 s on one thread, 326 s on two and
+allows but one, which stays free for the worker's own workflow tasks, and
+the aligner and speaker detection run at a lower CPU priority (`nice` 10) so
+those tasks get the CPU first. Its time falls almost in step with the
+threads. On a 2.8 GHz Xeon, 16 minutes of read speech took 632 s on one
+thread, 326 s on two and
 about 200 s on four, for 630 to 800 CPU-seconds either way, with the same
 word timings and about 815 MB of memory each time. The chart therefore lets
 the control worker use up to 4 CPUs (`worker.control.resources.limits.cpu`)
-while requesting only 250m; with a limit of one CPU an hour-long text-only
-meeting would take about 40 minutes to align (extrapolated from the 16
-minutes). Speaker detection on that worker gets its default 4 threads under
-the same limit. A namespace `ResourceQuota` or `LimitRange` on `limits.cpu`
-must allow 4 CPUs per control worker pod, and the control worker's optional
-CPU autoscaler counts a long alignment as high use of its 250m request.
+while requesting only 250m, so the aligner gets 3 threads; with a limit of
+one CPU an hour-long text-only meeting would take about 40 minutes to align
+(extrapolated from the 16 minutes). Speaker detection on that worker gets
+its default 4 threads under the same limit. A namespace `ResourceQuota` or
+`LimitRange` must allow 4 CPUs (`limits.cpu`) and 2Gi (`limits.memory`) per
+control worker pod, and the control worker's optional CPU autoscaler counts
+a long alignment as high use of its 250m request.
+The control worker's memory limit is 2Gi in the default and small profiles:
+the worker keeps about 640 MiB for itself and the loaded aligner peaks near
+900 MiB, so a 1Gi limit would stop the worker for running out of memory
+during an alignment.
 
 `opengeni-speakers align --words FILE` reads a JSON array of words and 16
 kHz mono f32 audio on stdin or from `--input`, and prints each word's

@@ -107,6 +107,18 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     test: "apps/api/test/channel-a-routes.test.ts",
     areas: ["apps/api/src/sandbox/channel-a.ts"],
   },
+  // Server-image contracts parse docker/opengeni.Dockerfile by stage; a PR
+  // that also changes a workflow defers every unit to Batch, which once
+  // ejected a Dockerfile change.
+  ...[
+    "scripts/workload-image-frozen-install.test.ts",
+    "scripts/workload-image-system-packages-contract.test.ts",
+    "scripts/release-image-workflow-contract.test.ts",
+    "scripts/distrust-embedded-roots.test.ts",
+    "scripts/server-runtime-image.test.ts",
+    "scripts/workload-sidecar-runtime-image.test.ts",
+    "scripts/fetch-shell-tools.test.ts",
+  ].map((test) => ({ test, areas: ["docker/"] })),
 ];
 
 /** Workspaces whose change can break the production web bundle Batch builds. */

@@ -150,6 +150,24 @@ test("inventory tests run whenever their area changes, beyond the cap and broad 
     "scripts/check-migration-immutability.test.ts",
     "packages/db/test/perf-budgets-postgres.test.ts",
   ]);
+  // A Dockerfile change with a workflow change (broad, deferred to Batch)
+  // still runs the image contracts that parse the Dockerfiles.
+  const image = selectPrFastPlan(
+    {
+      ...plan,
+      mode: "full",
+      changedFiles: ["docker/opengeni.Dockerfile", ".github/workflows/ci.yml"],
+      unitTests: inventory,
+    },
+    dirs,
+  );
+  expect(image.unitTests).toContain("scripts/workload-image-frozen-install.test.ts");
+  expect(image.unitTests).toContain("scripts/server-runtime-image.test.ts");
+  expect(
+    image.unitTests.filter(
+      (path) => path.startsWith("scripts/") && path !== "scripts/workflow-execution-graph.test.ts",
+    ),
+  ).toHaveLength(7);
   // Inventory tests need not be in the impact plan's list, only exist; docs
   // plans never run units.
   const web = selectPrFastPlan(
