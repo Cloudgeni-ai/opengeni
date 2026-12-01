@@ -284,6 +284,75 @@ test("the composer's toolbar buttons each have a whole 44 pt touch target", asyn
   }
 });
 
+test("the composer's round send, call and dictation buttons each have a whole 44 pt target", async () => {
+  platform = "ios";
+  const voice = {
+    available: true,
+    status: "recording",
+    durationSeconds: 3,
+    maxDurationSeconds: null,
+    start: () => {},
+    stop: () => {},
+    cancel: () => {},
+  };
+  const cases = [
+    // Send, with text typed.
+    { value: "Hello", canSend: true, circle: 34, labels: ["Send message"] },
+    // Pause, while the agent runs.
+    {
+      value: "",
+      canSend: false,
+      running: true,
+      onPause: () => {},
+      circle: 34,
+      labels: ["Pause this workstream"],
+    },
+    // Call (realtime voice), on an idle empty composer.
+    {
+      value: "",
+      canSend: false,
+      call: { onPress: () => {} },
+      circle: 34,
+      labels: ["Start a call"],
+    },
+    // The dictation strip: Cancel (36 pt circle) and Stop and transcribe (34 pt).
+    {
+      value: "",
+      canSend: false,
+      voice,
+      circle: 0,
+      labels: ["Cancel dictation", "Stop and transcribe"],
+    },
+  ];
+  for (const { circle, labels, ...props } of cases) {
+    buttons.length = 0;
+    viewStyles.length = 0;
+    const rendered = await renderComponent(
+      createElement(SessionComposer, {
+        onChangeText: () => {},
+        onSend: () => {},
+        ...props,
+      } as never),
+    );
+    try {
+      // (The dictation strip renders twice as its level meter starts.)
+      expect([...new Set(buttons.map((button) => button.label))]).toEqual(labels);
+      for (const { style, hitSlop } of buttons) {
+        // The pressable itself is the whole target (and accessibility frame)...
+        expect(hitSlop).toBeUndefined();
+        expect(style.width).toBe(44);
+        expect(style.height).toBe(44);
+        // ...and takes only its visible circle's room, so the layout is unchanged.
+        const room = style.width! + 2 * style.margin!;
+        expect(circle === 0 ? [34, 36] : [circle]).toContain(room);
+        expect(viewStyles.some((view) => view.width === room && view.height === room)).toBe(true);
+      }
+    } finally {
+      await rendered.unmount();
+    }
+  }
+});
+
 function dock(offset = 0) {
   return createElement(SessionComposer, {
     value: "",

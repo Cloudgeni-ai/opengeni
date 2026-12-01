@@ -639,6 +639,23 @@ const TOOLBAR_CIRCLE = 36;
 const TOOLBAR_REACH = (TOOLBAR_TOUCH_TARGET - TOOLBAR_CIRCLE) / 2;
 
 /**
+ * The pressable around a round control smaller than {@link TOOLBAR_TOUCH_TARGET}:
+ * a whole 44 pt touch target and accessibility frame, centred on the circle
+ * people see. Negative margins give it only the circle's room in its row, so
+ * the layout is the same as the bare circle's.
+ */
+function touchTarget(size: number): ViewStyle {
+  const reach = Math.max(0, (TOOLBAR_TOUCH_TARGET - size) / 2);
+  return {
+    width: size + 2 * reach,
+    height: size + 2 * reach,
+    margin: -reach,
+    alignItems: "center",
+    justifyContent: "center",
+  };
+}
+
+/**
  * The composer's leading toolbar buttons. Each button takes only its circle's
  * room in the row, so they sit far enough apart (and clear of the field) for
  * every 44 pt target to be whole rather than shared with a neighbour.
@@ -788,18 +805,23 @@ function VoiceStrip({ voice }: { voice: NativeVoiceInput }) {
         accessibilityLabel={m.cancelDictation}
         onPress={voice.cancel}
         disabled={transcribing}
-        hitSlop={4}
-        style={({ pressed }) => ({
-          width: 36,
-          height: 36,
-          borderRadius: 18,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: pressed ? c.hover : "transparent",
-          opacity: transcribing ? 0.4 : 1,
-        })}
+        style={touchTarget(36)}
       >
-        <Icon name="x" size={18} color={c["fg-muted"]} />
+        {({ pressed }) => (
+          <View
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 18,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: pressed ? c.hover : "transparent",
+              opacity: transcribing ? 0.4 : 1,
+            }}
+          >
+            <Icon name="x" size={18} color={c["fg-muted"]} />
+          </View>
+        )}
       </Pressable>
       <View
         accessible
@@ -861,24 +883,29 @@ function VoiceStrip({ voice }: { voice: NativeVoiceInput }) {
         accessibilityLabel={t("native.timeline.composer.stopAndTranscribe")}
         onPress={voice.stop}
         disabled={!recording}
-        hitSlop={6}
-        style={({ pressed }) => ({
-          width: 34,
-          height: 34,
-          borderRadius: 17,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: recording ? c.accent : withAlpha(c.fg, 0.08),
-          opacity: pressed ? 0.8 : 1,
-          transform: [{ scale: pressed ? 0.94 : 1 }],
-        })}
+        style={touchTarget(34)}
       >
-        <Icon
-          name="check"
-          size={18}
-          strokeWidth={2.5}
-          color={recording ? c["accent-fg"] : c["fg-subtle"]}
-        />
+        {({ pressed }) => (
+          <View
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 17,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: recording ? c.accent : withAlpha(c.fg, 0.08),
+              opacity: pressed ? 0.8 : 1,
+              transform: [{ scale: pressed ? 0.94 : 1 }],
+            }}
+          >
+            <Icon
+              name="check"
+              size={18}
+              strokeWidth={2.5}
+              color={recording ? c["accent-fg"] : c["fg-subtle"]}
+            />
+          </View>
+        )}
       </Pressable>
     </View>
   );
@@ -986,34 +1013,39 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
       accessibilityLabel={label}
       accessibilityState={{ disabled, busy: Boolean(busy) }}
       disabled={disabled || busy}
-      hitSlop={6}
       onPress={() => {
         props.onActionFeedback?.();
         if (mode === "send") props.onSend();
         else if (mode === "pause") props.onPause?.();
         else if (mode === "resume") props.onResume?.();
       }}
-      style={({ pressed }) => ({
-        width: 34,
-        height: 34,
-        borderRadius: 17,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: lit ? c.accent : withAlpha(c.fg, 0.08),
-        opacity: pressed ? 0.8 : 1,
-        transform: [{ scale: pressed ? 0.94 : 1 }],
-      })}
+      style={touchTarget(34)}
     >
-      {busy ? (
-        <ActivityIndicator size="small" color={fg} />
-      ) : (
-        <Icon
-          name={icon}
-          size={icon === "arrow-up" ? 18 : 14}
-          strokeWidth={icon === "arrow-up" ? 2.5 : 2}
-          color={fg}
-          fill={icon === "arrow-up" ? undefined : fg}
-        />
+      {({ pressed }) => (
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 17,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: lit ? c.accent : withAlpha(c.fg, 0.08),
+            opacity: pressed ? 0.8 : 1,
+            transform: [{ scale: pressed ? 0.94 : 1 }],
+          }}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={fg} />
+          ) : (
+            <Icon
+              name={icon}
+              size={icon === "arrow-up" ? 18 : 14}
+              strokeWidth={icon === "arrow-up" ? 2.5 : 2}
+              color={fg}
+              fill={icon === "arrow-up" ? undefined : fg}
+            />
+          )}
+        </View>
       )}
     </Pressable>
   );
@@ -1139,23 +1171,28 @@ function CallAction({ call, messages }: { call: ComposerCall; messages: NativeTi
       accessibilityLabel={active ? messages.returnToCall : messages.startCall}
       accessibilityState={{ disabled, busy }}
       disabled={disabled || busy}
-      hitSlop={6}
       onPress={call.onPress}
-      style={({ pressed }) => ({
-        width: 34,
-        height: 34,
-        borderRadius: 17,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: background,
-        opacity: pressed ? 0.8 : 1,
-        transform: [{ scale: pressed ? 0.94 : 1 }],
-      })}
+      style={touchTarget(34)}
     >
-      {busy ? (
-        <ActivityIndicator size="small" color={fg} />
-      ) : (
-        <Icon name="audio-lines" size={18} strokeWidth={2.25} color={fg} />
+      {({ pressed }) => (
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 17,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: background,
+            opacity: pressed ? 0.8 : 1,
+            transform: [{ scale: pressed ? 0.94 : 1 }],
+          }}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={fg} />
+          ) : (
+            <Icon name="audio-lines" size={18} strokeWidth={2.25} color={fg} />
+          )}
+        </View>
       )}
     </Pressable>
   );
