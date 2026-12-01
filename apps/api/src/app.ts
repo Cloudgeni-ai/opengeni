@@ -2057,8 +2057,7 @@ export function createAppComposition(
           maxDurationSeconds: deps.settings.voiceInputMaxDurationSeconds,
           maxSizeBytes: deps.settings.voiceInputMaxSizeBytes,
           acceptedMimeTypes: [...VOICE_INPUT_ACCEPTED_MIME_TYPES],
-          ...(deps.settings.voiceInputResumableEnabled &&
-          objectStorage &&
+          ...(objectStorage &&
           transcription &&
           transcriptionSegmenter &&
           voiceInputAvailable &&

@@ -1167,6 +1167,8 @@ In short, Codex avoids the bug by running with tenant-only RLS (empty subject = 
 
 #### (c) Adaptive-fleet shadow and deterministic replay
 
+> `OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED` is retired (ignored with a warning); the shadow described below was removed in #3975.
+
 What it is: a default-off observer (`OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED`, `packages/config/src/index.ts:888,4551`). After the real allocator has decided, it evaluates an alternative "adaptive" policy on a bounded, anonymised snapshot and records both results as one session event, `codex.fleet.decision`. Doc: `rot.md:719-792`.
 
 Where the code is:

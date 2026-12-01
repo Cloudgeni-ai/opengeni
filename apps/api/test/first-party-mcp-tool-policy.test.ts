@@ -802,15 +802,10 @@ describe("first-party MCP tool visibility policy", () => {
     expect(registeredToolNames(goalOnly)).toEqual([]);
   });
 
-  test("the operator can stop exact-attempt work-claim mutations without deleting evidence", () => {
+  test("registers the exact-attempt work-claim mutation tools", () => {
     const selected: FirstPartyMcpToolName[] = ["work_claim_upsert", "work_claim_release"];
     const enabled = buildOpenGeniMcpServer(deps(), grant(["sessions:control"], selected));
     expect(registeredToolNames(enabled)).toEqual([...selected].sort());
-
-    const disabledDeps = deps();
-    disabledDeps.settings = testSettings({ workClaimMutationsEnabled: false });
-    const disabled = buildOpenGeniMcpServer(disabledDeps, grant(["sessions:control"], selected));
-    expect(registeredToolNames(disabled)).toEqual([]);
   });
 
   test("app SQL tools are offered only where an app SQL gateway is configured", () => {
@@ -836,42 +831,8 @@ describe("first-party MCP tool visibility policy", () => {
     ).toEqual([]);
   });
 
-  test("operator-disabled MCP relevance discovery fails before storage", async () => {
-    let databaseTouches = 0;
-    const routeDeps = deps();
-    routeDeps.settings = testSettings({ workDiscoveryEnabled: false });
-    routeDeps.sessionAuthorization = {
-      authorizeSession: async () => ({ allowed: true }),
-      resolveListScope: async () => ({ kind: "all" }),
-    };
-    routeDeps.db = new Proxy(
-      {},
-      {
-        get() {
-          databaseTouches += 1;
-          throw new Error("disabled MCP work discovery reached storage");
-        },
-      },
-    ) as ApiRouteDeps["db"];
-    const discoveryGrant: AccessGrant = {
-      accountId,
-      workspaceId,
-      subjectId: "user:work-discovery-rollout-test",
-      permissions: ["sessions:read"],
-      principalKind: "human_session",
-      metadata: { firstPartyMcpTools: ["sessions_list"] },
-    };
-    const server = buildOpenGeniMcpServer(routeDeps, discoveryGrant);
-
-    await expect(
-      callRegisteredTool(server, "sessions_list", { query: "permission-scoped" }),
-    ).rejects.toThrow("work discovery is disabled");
-    expect(databaseTouches).toBe(0);
-  });
-
   test("MCP discovery pre-bounds raw input and counts Unicode in shared normalization", async () => {
     const routeDeps = deps();
-    routeDeps.settings = testSettings({ workDiscoveryEnabled: true });
     const server = buildOpenGeniMcpServer(routeDeps, grant(["sessions:read"], ["sessions_list"]));
 
     expect(

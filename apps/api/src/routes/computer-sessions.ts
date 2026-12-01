@@ -1428,9 +1428,7 @@ export function registerComputerSessionRoutes(
           enrollment.agentCapabilities.transactionalFsWriteMachine === true,
         browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
         runAsSupported: enrollment.agentCapabilities.runAs === true,
-        ...(deps.settings.agentOpStreamEnabled === true &&
-        enrollment.opStream === true &&
-        deps.bus.getOpStreamConnection
+        ...(enrollment.opStream === true && deps.bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(

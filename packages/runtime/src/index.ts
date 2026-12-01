@@ -3178,8 +3178,7 @@ export type BuildAgentOptions = {
   credentials?: CredentialEnvironment | null;
   /**
    * The session's finished background commands, delivered with the next
-   * plain-text tool result (command-completion-delivery.ts). Applied while
-   * settings.experimentCutPolling is on.
+   * plain-text tool result (command-completion-delivery.ts).
    */
   commandCompletionDelivery?: CommandCompletionDelivery | null;
   /**
@@ -3490,10 +3489,8 @@ export function agentPromptResourcesFor(
     ...(options.unattended ? { unattended: true } : {}),
     ...(settings.githubPersonalOauthEnabled ? { personalGitHub: true } : {}),
     // The worker attaches finished commands to later tool results whenever a
-    // sandbox is active and cut polling is on (see installCommandCompletionDelivery).
-    ...(backend !== "none" && settings.experimentCutPolling
-      ? { commandCompletionDelivery: true }
-      : {}),
+    // sandbox is active (see installCommandCompletionDelivery).
+    ...(backend !== "none" ? { commandCompletionDelivery: true } : {}),
     ...(repositoryIdentities.length > 0 ? { repositoryIdentities } : {}),
     // A host-supplied index that lists no Skill: nothing to read this turn.
     ...(options.skillCatalog?.length === 0 ? { skillsReadable: false } : {}),
@@ -3605,7 +3602,6 @@ function inspectModularAgentInstructions(
     workspaceGovernance: options.workspaceGovernance,
     workspaceMemory: options.workspaceMemory,
     sessionInstructions: options.sessionInstructions,
-    ...(settings.experimentSystemPromptCacheSplit ? { stablePrefix: true } : {}),
   });
   recordStableSystemPromptPrefix(composed.stablePrefix);
   return { layers: composed.layers, composed: composed.composed };
@@ -3729,25 +3725,23 @@ export function inspectPersistentAgentInstructions(
     }
     push("workspace_memory", "Workspace memory", options.workspaceMemory);
   }
-  if (settings.experimentSystemPromptCacheSplit) {
-    // The deployment persona with no workspace environment or sandbox
-    // environment is shared by every interactive session; a workspace
-    // persona is not. An agent chat extends it through the agent's
-    // instructions, which every chat of that agent shares.
-    let stable = sharedPersona
-      ? `${operationalInstructions}\n\n${personaAndCore}`
-      : operationalInstructions;
-    if (sharedPersona && agentLayer) {
-      const through = layers.findIndex((layer) => layer.id === "agent_instructions");
-      const directives = layers.slice(2, through);
-      if (
-        through > 1 &&
-        directives.every((layer) => layer.id === "codemode" || layer.id === "code_search")
-      )
-        stable = joinPersistentAgentInstructionLayers(layers.slice(0, through + 1));
-    }
-    recordStableSystemPromptPrefix(stable);
+  // The deployment persona with no workspace environment or sandbox
+  // environment is shared by every interactive session; a workspace
+  // persona is not. An agent chat extends it through the agent's
+  // instructions, which every chat of that agent shares.
+  let stable = sharedPersona
+    ? `${operationalInstructions}\n\n${personaAndCore}`
+    : operationalInstructions;
+  if (sharedPersona && agentLayer) {
+    const through = layers.findIndex((layer) => layer.id === "agent_instructions");
+    const directives = layers.slice(2, through);
+    if (
+      through > 1 &&
+      directives.every((layer) => layer.id === "codemode" || layer.id === "code_search")
+    )
+      stable = joinPersistentAgentInstructionLayers(layers.slice(0, through + 1));
   }
+  recordStableSystemPromptPrefix(stable);
   return { layers, composed: joinPersistentAgentInstructionLayers(layers) };
 }
 
@@ -4474,7 +4468,7 @@ export function buildOpenGeniAgent(
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
     }
-    if (options.commandCompletionDelivery && settings.experimentCutPolling) {
+    if (options.commandCompletionDelivery) {
       installCommandCompletionDelivery(agent, options.commandCompletionDelivery);
     }
     installSandboxSetupNoticeDelivery(agent, {
@@ -4641,7 +4635,7 @@ export function buildOpenGeniAgent(
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
   }
-  if (options.commandCompletionDelivery && settings.experimentCutPolling) {
+  if (options.commandCompletionDelivery) {
     installCommandCompletionDelivery(agent, options.commandCompletionDelivery);
   }
   installSandboxSetupNoticeDelivery(agent, {
@@ -6292,9 +6286,6 @@ function buildAgentCapabilitiesFromComposition(
     options.secretResolver ||
     options.credentials
       ? createTurnToolCancellationController(options.turnCancellationSignal, {
-          cutPolling: settings.experimentCutPolling,
-          // The floor needs the lean schema, which offers `background`.
-          finishFloor: settings.experimentCutPolling && settings.experimentOutputCost,
           sandboxTemporaryDirectory:
             (options.sandboxEnvironment ?? collectSandboxEnvironment(settings)).TMPDIR || "/tmp",
           ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
@@ -6448,21 +6439,17 @@ function buildAgentCapabilitiesFromComposition(
       return original.call(this).map((tool) => withCommandNotStartedCallProof(tool as never));
     };
   }
-  // Lean non-strict `exec_command` schema (settings.experimentOutputCost, on by
-  // default; OPENGENI_EXPERIMENT_OUTPUT_COST=false disables). Outermost, so every
-  // inner layer (SDK parser, turn cancellation, routing fence) sees canonical
-  // arguments. Its wait text and `background` flag describe the finish floor,
-  // which the turn-cancellation controller applies exactly when both this
-  // schema and cut polling are on.
-  if (settings.experimentOutputCost) {
-    const finishFloor = settings.experimentCutPolling && toolCancellation !== null;
-    for (const capability of caps) {
-      const target = capability as unknown as { tools(): Tool<unknown>[] };
-      const original = target.tools;
-      target.tools = function () {
-        return withLeanExecCommandArguments(original.call(this), { finishFloor });
-      };
-    }
+  // Lean non-strict `exec_command` schema. Outermost, so every inner layer
+  // (SDK parser, turn cancellation, routing fence) sees canonical arguments.
+  // Its wait text and `background` flag describe the finish floor, which the
+  // turn-cancellation controller applies whenever it is installed.
+  const finishFloor = toolCancellation !== null;
+  for (const capability of caps) {
+    const target = capability as unknown as { tools(): Tool<unknown>[] };
+    const original = target.tools;
+    target.tools = function () {
+      return withLeanExecCommandArguments(original.call(this), { finishFloor });
+    };
   }
   // `then` on the function apply_patch runs through the final exec_command
   // above, so this link is installed after every other tool wrapper.

@@ -88,7 +88,6 @@ const ASSERTION_STUB_SETTINGS = {
   enrollmentSigningSecret: "stub-enrollment-signing-secret-0123456789",
   sandboxSelfhostedEnabled: true,
   selfhostedNatsUrl: "nats://nats.example.test:4222",
-  agentOpStreamEnabled: true,
 } as unknown as Settings;
 
 /**

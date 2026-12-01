@@ -1210,9 +1210,7 @@ function runOnOperationAdmission(
 ): SelfhostedOperationAdmission | null {
   if (!enrollment?.connectionInstanceId || !enrollment.workspaceRoot) return null;
   const opStream =
-    services.settings.agentOpStreamEnabled === true &&
-    enrollment.opStream === true &&
-    services.bus?.getOpStreamConnection
+    enrollment.opStream === true && services.bus?.getOpStreamConnection
       ? {
           transport: new NatsOpStreamTransport(
             async () => services.bus?.getOpStreamConnection?.() ?? null,
@@ -1723,9 +1721,7 @@ export async function runOnSandbox(
           }
         : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
-      ...(services.settings.agentOpStreamEnabled === true &&
-      enrollment.opStream === true &&
-      services.bus?.getOpStreamConnection
+      ...(enrollment.opStream === true && services.bus?.getOpStreamConnection
         ? {
             opStream: {
               transport: new NatsOpStreamTransport(

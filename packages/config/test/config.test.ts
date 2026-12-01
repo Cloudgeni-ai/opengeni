@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import {
@@ -30,6 +31,7 @@ import {
   configuredAllowedReasoningEfforts,
   environmentsEncryptionKeyBytes,
   getSettings,
+  retiredDeploymentSwitchNames,
   interactionViewerOriginEntries,
   calculateVoiceInputCost,
   defaultVoiceInputPricing,
@@ -518,28 +520,6 @@ describe("browser analytics configuration", () => {
       withEnv({ OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED: "true" }, () => getSettings())
         .slackWorkspaceRoutingEnabled,
     ).toBe(true);
-  });
-
-  test("work discovery rollout stages have safe independent defaults", () => {
-    const defaults = withEnv({}, () => getSettings());
-    expect(defaults.workDiscoveryEnabled).toBe(true);
-    expect(defaults.workClaimMutationsEnabled).toBe(true);
-    expect(defaults.workDiscoveryHumanAdvisoriesEnabled).toBe(true);
-    expect(defaults.workDiscoveryAutomaticNudgesEnabled).toBe(false);
-
-    const disabled = withEnv(
-      {
-        OPENGENI_WORK_DISCOVERY_ENABLED: "false",
-        OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED: "false",
-        OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED: "false",
-        OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED: "true",
-      },
-      () => getSettings(),
-    );
-    expect(disabled.workDiscoveryEnabled).toBe(false);
-    expect(disabled.workClaimMutationsEnabled).toBe(false);
-    expect(disabled.workDiscoveryHumanAdvisoriesEnabled).toBe(false);
-    expect(disabled.workDiscoveryAutomaticNudgesEnabled).toBe(true);
   });
 
   test("parses public provider identifiers without treating them as credentials", () => {
@@ -1197,6 +1177,19 @@ describe("retired deployment switches", () => {
       "organizationTenancyCanonicalActivationEnabled",
     ],
     ["OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED", "integrationsOauthShortStateEnabled"],
+    ["OPENGENI_AGENT_OP_STREAM_ENABLED", "agentOpStreamEnabled"],
+    ["OPENGENI_VOICE_INPUT_RESUMABLE_ENABLED", "voiceInputResumableEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_ENABLED", "workDiscoveryEnabled"],
+    ["OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED", "workClaimMutationsEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED", "workDiscoveryHumanAdvisoriesEnabled"],
+    ["OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED", "workDiscoveryAutomaticNudgesEnabled"],
+    ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED", "subscriptionCoreShadowEnabled"],
+    ["OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS", "subscriptionCoreShadowTimeoutMs"],
+    ["OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED", "codexFleetPolicyShadowEnabled"],
+    ["OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL", "voiceInputCodexExperimentalEnabled"],
+    ["OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT", "experimentSystemPromptCacheSplit"],
+    ["OPENGENI_EXPERIMENT_CUT_POLLING", "experimentCutPolling"],
+    ["OPENGENI_EXPERIMENT_OUTPUT_COST", "experimentOutputCost"],
   ])(
     "%s is accepted and ignored for any value so existing deployments keep booting",
     (name, key) => {
@@ -1206,6 +1199,50 @@ describe("retired deployment switches", () => {
       }
     },
   );
+
+  test("each retired name warns exactly once across repeated getSettings calls", () => {
+    // A fresh process: the one-time warning state is per module instance.
+    const names = retiredDeploymentSwitchNames();
+    const script = [
+      `const { getSettings } = await import(${JSON.stringify(fileURLToPath(new URL("../src/index.ts", import.meta.url)))});`,
+      "const warnings = [];",
+      "console.warn = (...args) => warnings.push(args.join(' '));",
+      "getSettings();",
+      "getSettings();",
+      "process.stdout.write(JSON.stringify(warnings));",
+    ].join("\n");
+    const result = spawnSync(process.execPath, ["-e", script], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        ...Object.fromEntries(names.map((name) => [name, "true"])),
+      },
+    });
+    expect(result.status).toBe(0);
+    const warnings = (JSON.parse(result.stdout) as string[]).filter((line) =>
+      line.includes("is retired and ignored"),
+    );
+    for (const name of names) {
+      expect(warnings.filter((line) => line.includes(`${name} is retired`))).toHaveLength(1);
+    }
+    expect(warnings).toHaveLength(names.length);
+  });
+
+  test("no retired name is still read as a setting", () => {
+    const sourceDirectory = fileURLToPath(new URL("../src/", import.meta.url));
+    const listStart = "const RETIRED_DEPLOYMENT_SWITCHES";
+    const names = retiredDeploymentSwitchNames();
+    expect(new Set(names).size).toBe(names.length);
+    for (const file of readdirSync(sourceDirectory, { recursive: true })) {
+      const path = String(file);
+      if (!path.endsWith(".ts")) continue;
+      let text = readFileSync(`${sourceDirectory}${path}`, "utf8");
+      const start = text.indexOf(listStart);
+      if (start >= 0) text = text.slice(0, start) + text.slice(text.indexOf("\n];\n", start));
+      for (const name of names)
+        expect(`${path}: ${text.includes(`"${name}"`)}`).toBe(`${path}: false`);
+    }
+  });
 });
 
 describe("Temporal connection security", () => {
@@ -1680,14 +1717,6 @@ describe("sandbox preparation profiles", () => {
       withEnv({ OPENGENI_STREAM_CONTROL_ENABLED: "true" }, () => getSettings())
         .streamControlEnabled,
     ).toBe(true);
-  });
-
-  test("agent op-stream transport defaults on and can be explicitly disabled", () => {
-    expect(withEnv({}, () => getSettings()).agentOpStreamEnabled).toBe(true);
-    expect(
-      withEnv({ OPENGENI_AGENT_OP_STREAM_ENABLED: "false" }, () => getSettings())
-        .agentOpStreamEnabled,
-    ).toBe(false);
   });
 
   test("embedded app-action changes stay off unless a deployment turns them on", () => {

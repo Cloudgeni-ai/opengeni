@@ -1820,9 +1820,7 @@ export function buildOpenGeniMcpServer(
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerPreferenceRegistryTools(server, deps, grant, json);
     registerTaskNoteTools(server, deps, grant, sessionId, json);
-    if (deps.settings.workClaimMutationsEnabled) {
-      registerWorkClaimTools(server, deps, grant, sessionId, json);
-    }
+    registerWorkClaimTools(server, deps, grant, sessionId, json);
     const attempt = exactAgentAttemptClaims(grant)!;
 
     registerCompanyProfileAgentAdminTools({
@@ -6671,20 +6669,6 @@ function registerWorkspaceOrchestrationTools(
           query,
           subject,
         });
-        if (relevanceRequested && !deps.settings.workDiscoveryEnabled) {
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: "disabled",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: 0,
-            resultCount: 0,
-            overlapCount: 0,
-            matchCounts: {},
-          });
-          throw new Error("sessions_list work discovery is disabled by the operator");
-        }
         try {
           const orderBy: SessionDiscoveryOrderBy =
             requestedOrderBy ??
@@ -6721,7 +6705,7 @@ function registerWorkspaceOrchestrationTools(
             ...(parentSessionId !== undefined ? { parentSessionId } : {}),
             ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
             ...(claimLimit !== undefined ? { claimLimit } : {}),
-            includeWorkDiscovery: deps.settings.workDiscoveryEnabled && relatedWorkRequested,
+            includeWorkDiscovery: relatedWorkRequested,
             subjectId: grant.subjectId,
             ...(authorizationScope ? { authorizationScope } : {}),
           });

@@ -1135,8 +1135,8 @@ unchanged.
   The legacy composer places it after those directives, or right after the
   persona when governance is rendered in the prompt. The layer ends the
   stable system-prompt prefix when only the shared persona and directives
-  precede it, so with `experimentSystemPromptCacheSplit` on and the
-  deployment persona every chat of one agent shares a cached prefix.
+  precede it, so with the deployment persona every chat of one agent shares a
+  cached prefix.
 - **Edits.** Before building the agent, the worker compares the agent's
   current revision with what the model already reads: the newest
   `<opengeni_agent_instructions>` developer item, or without one the system
@@ -3150,7 +3150,7 @@ original tool call, while an explicitly short yield or a command still running
 after the requested window returns the retained session id. Empty internal
 polls use the exact process-control route and never create another model turn or
 workspace mutation admission. The requested window is honored up to 4 minutes
-(10 seconds when omitted; settings.experimentCutPolling, on by default)
+(10 seconds when omitted)
 so a build or test run the model asked to wait for returns its terminal result
 in one tool call instead of repeated empty `write_stdin` polls. The ceiling stays
 under the 5-minute Claude prompt-cache TTL. So a dev server, watcher, tail or
@@ -3158,8 +3158,7 @@ REPL does not hold the turn for minutes, the call still returns once output it
 produced has been quiet for 5 seconds after the ordinary 30-second window, or
 after 2 seconds when that output ends in an input prompt
 (`looksLikeInputPrompt`). A call that produced no output waits for exit or its
-requested window. While cut polling and the lean schema
-(settings.experimentOutputCost) are both on, an `exec_command` without a TTY
+requested window. An `exec_command` without a TTY
 that the model did not mark `background: true` waits at least 60 seconds
 (`COMMAND_FINISH_FLOOR_MS`) however short a wait it asked for, still returning
 the moment the command exits; when the requested wait is that short, its
@@ -3170,12 +3169,10 @@ a second or less and then poll the handle with `command_read`, although most
 such commands finish within a minute. Servers, watchers and deliberate parallel
 runs pass `background: true` (or use a TTY) to keep the requested short wait;
 the turn-cancellation layer removes the flag before the SDK and providers see
-the arguments. The floor applies only where the schema offers `background`
-(`finishFloor`), so `OPENGENI_EXPERIMENT_OUTPUT_COST=false` or
-`OPENGENI_EXPERIMENT_CUT_POLLING=false` keeps the requested wait, and the
-latter also restores the 30-second cap. Connected Machine (op-stream) commands
-are sent the effective wait as their requested yield (the floor, or the
-30-second cap when cut polling is off) and cap it at 60 seconds
+the arguments. The floor applies wherever the turn-cancellation layer is
+installed. Connected Machine (op-stream) commands
+are sent the effective wait as their requested yield (the 60-second floor for a
+non-TTY foreground call, otherwise the requested wait) and cap it at 60 seconds
 (`SELFHOSTED_BACKGROUND_MAX_YIELD_MS`, equal to the floor), so a command that
 ends within a minute returns in the same call there too. The machine waits that
 window in one block; when a Steer is waiting, the turn ends the block early
@@ -3192,8 +3189,7 @@ operations have no early yield yet.
 Live output still streams to the command card while the call
 waits, and Pause/Steer cancellation is still checked between slices. The
 model-facing `exec_command` schema is non-strict and requires only `cmd` and
-`max_output_tokens` (settings.experimentOutputCost, on by default;
-`OPENGENI_EXPERIMENT_OUTPUT_COST=false` restores the strict SDK schema). An
+`max_output_tokens`. An
 omitted `login`, `tty` or `yield_time_ms` is filled with `false`, `false` and
 `10000` before every inner layer, so execution matches the values models chose
 under the strict schema; `shell` and `workdir` keep their absent meaning.
@@ -4228,8 +4224,7 @@ may still arrive once; delivered history and earlier running tool receipts remai
 unchanged. Observation happens while serving the read, without a separate
 worker-history delivery handshake; a crash between observation and receipt
 preservation is an accepted tradeoff.
-A running turn also delivers results itself (`settings.experimentCutPolling`,
-on by default). After each function tool or hosted `apply_patch` edit the
+A running turn also delivers results itself. After each function tool or hosted `apply_patch` edit the
 worker takes the session's still-pending command results, oldest first, each
 that fits the room the tool's own output leaves in the model's tool-output
 budget (at most 16 KiB; nothing below 1 KiB, so a large tool output never has
