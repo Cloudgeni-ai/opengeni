@@ -13702,7 +13702,13 @@ const SCROLL_POSITIONS_FUNCTION = `function() {
 // while elementsFromPoint answers with the control itself. owns follows the
 // flat tree (slot assignment, then parents, then shadow hosts), the tree that
 // pointer events travel, so slotted content counts as inside its slot's
-// element and shadow content as inside its host.
+// element and shadow content as inside its host. drawnOver is whether the hit
+// is a container of the target that is on top there only through a layer it
+// draws itself (its ::before or ::after, such as a shop swatch's selection
+// ring over its image), with the target showing under that layer: a press
+// there reaches that container, which holds the target, as a person's does.
+// A layer fixed over the window (a loading mask) is not the container's own,
+// and a target clipped or hidden at the point is missing from the stack.
 const HIT_HELPERS = `
   const topHit = (target, x, y) => {
     const root = target.getRootNode();
@@ -13716,6 +13722,19 @@ const HIT_HELPERS = `
       if (current instanceof ShadowRoot) current = current.host;
     }
     return false;
+  };
+  const drawnOver = (target, hit, x, y) => {
+    if (!(hit instanceof Element) || hit === target || !owns(hit, target)) return false;
+    const view = hit.ownerDocument.defaultView;
+    if (!view) return false;
+    const layers = ["::before", "::after"]
+      .map((pseudo) => view.getComputedStyle(hit, pseudo))
+      .filter((style) => style.content !== "none" && style.content !== "normal");
+    if (layers.length === 0 || layers.some((style) => style.position === "fixed")) return false;
+    const root = target.getRootNode();
+    const scope = root && typeof root.elementsFromPoint === "function" ? root : document;
+    const stack = scope.elementsFromPoint(x, y);
+    return stack[0] === hit && stack.slice(1).some((node) => owns(target, node));
   };`;
 
 const HIT_TEST_FUNCTION = `function() {
@@ -13723,8 +13742,10 @@ const HIT_TEST_FUNCTION = `function() {
   if (!(element instanceof Element) || !element.isConnected) return false;
   const rect = element.getBoundingClientRect();
   ${HIT_HELPERS}
-  const hit = topHit(element, rect.left + rect.width / 2, rect.top + rect.height / 2);
-  return Boolean(hit && owns(element, hit));
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const hit = topHit(element, x, y);
+  return Boolean(hit && (owns(element, hit) || drawnOver(element, hit, x, y)));
 }`;
 
 const PRIVATE_SELECTOR = "[data-private], [data-sensitive], [data-opengeni-private]";
@@ -14294,8 +14315,10 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
   const parent = element.parentElement;
   const parentText = parent ? text(parent) : "";
   const position = parent ? Array.prototype.indexOf.call(parent.children, element) : -1;
-  const reaches = (hit) => {
+  const reaches = (hit, event) => {
     if (hit instanceof Node && owns(element, hit)) return true;
+    // A container of the target drawing its own layer over it there.
+    if (element.isConnected && drawnOver(element, hit, event.clientX, event.clientY)) return true;
     // Seen from outside a closed shadow root, a press on the target is
     // retargeted to that root's host.
     if (
@@ -14370,7 +14393,7 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
       // Only a click's first press is judged: a double-click's second press
       // lands where the first one's effect left the page (a row the first
       // click turned into an editor), as a person's does.
-      const onTarget = pointerDowns > 1 || reaches(hit);
+      const onTarget = pointerDowns > 1 || reaches(hit, event);
       // A press outside the target's own box means the target moved away
       // from the point it was aimed at; inside it, something covers it.
       const verdict = onTarget ? null : { name: describe(hit), moved: movedAway(event) };
@@ -14386,7 +14409,7 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
       // the page stopped that press before this guard could see it.
       if (
         (event.type === "click" || event.type === "auxclick") &&
-        reaches(event.composedPath()[0])
+        reaches(event.composedPath()[0], event)
       ) {
         landedClicks += 1;
         if (pointerDowns < landedClicks) {
