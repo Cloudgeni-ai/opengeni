@@ -26,6 +26,26 @@ describe("the aligner's CPU", () => {
     // A fraction of a CPU still counts as one.
     expect(workerCpuCount(files({ "/sys/fs/cgroup/cpu.max": "50000 100000\n" }))).toBe(1);
     expect(workerCpuCount(files({ "/sys/fs/cgroup/cpu.max": "max 100000\n" }))).toBe(machine);
+    // A container in the host's cgroup namespace finds its own cgroup, and
+    // the tightest limit above it counts.
+    expect(
+      workerCpuCount(
+        files({
+          "/proc/self/cgroup": "0::/kubepods/pod1/c1\n",
+          "/sys/fs/cgroup/kubepods/pod1/c1/cpu.max": "max 100000\n",
+          "/sys/fs/cgroup/kubepods/pod1/cpu.max": "200000 100000\n",
+          "/sys/fs/cgroup/kubepods/cpu.max": "400000 100000\n",
+        }),
+      ),
+    ).toBe(Math.min(machine, 2));
+    expect(
+      workerCpuCount(
+        files({
+          "/proc/self/cgroup": "0::/\n",
+          "/sys/fs/cgroup/cpu.max": "300000 100000\n",
+        }),
+      ),
+    ).toBe(Math.min(machine, 3));
     expect(
       workerCpuCount(
         files({

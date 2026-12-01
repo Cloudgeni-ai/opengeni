@@ -5,6 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
+import { posix } from "node:path";
 
 const MIB = 1024 * 1024;
 
@@ -51,7 +52,9 @@ function readText(path: string): string {
 
 /**
  * The CPUs this worker may use: its container's CPU limit, rounded down and
- * at least one, else the machine's.
+ * at least one, else the machine's. On cgroup v2 this is the tightest limit
+ * on its own cgroup and the ones above it, found through /proc/self/cgroup
+ * so a container sharing the host's cgroup namespace still sees its own.
  */
 export function workerCpuCount(read: (path: string) => string = readText): number {
   const machine = availableParallelism();
@@ -63,10 +66,26 @@ export function workerCpuCount(read: (path: string) => string = readText): numbe
     return Math.max(1, Math.floor(quotaMicros / periodMicros));
   };
   // cgroup v2 writes "max 100000" when unlimited; v1 writes a quota of -1.
+  let own = "/";
   try {
-    const [quotaText = "", periodText = ""] = read("/sys/fs/cgroup/cpu.max").trim().split(/\s+/u);
-    return Math.min(machine, quota(quotaText, periodText) ?? machine);
+    const line = read("/proc/self/cgroup")
+      .split("\n")
+      .find((entry) => entry.startsWith("0::"));
+    if (line?.slice(3).trim().startsWith("/")) own = posix.normalize(line.slice(3).trim());
   } catch {}
+  let v2 = false;
+  let limit = machine;
+  for (let path = own; ; path = posix.dirname(path)) {
+    try {
+      const [quotaText = "", periodText = ""] = read(posix.join("/sys/fs/cgroup", path, "cpu.max"))
+        .trim()
+        .split(/\s+/u);
+      v2 = true;
+      limit = Math.min(limit, quota(quotaText, periodText) ?? machine);
+    } catch {}
+    if (path === "/") break;
+  }
+  if (v2) return limit;
   try {
     const limit = quota(
       read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").trim(),

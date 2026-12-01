@@ -107,8 +107,9 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     test: "apps/api/test/channel-a-routes.test.ts",
     areas: ["apps/api/src/sandbox/channel-a.ts"],
   },
-  // Image contracts parse the Dockerfiles by stage; a PR that also changes a
-  // workflow defers every unit to Batch, which once ejected a Dockerfile change.
+  // Server-image contracts parse docker/opengeni.Dockerfile by stage; a PR
+  // that also changes a workflow defers every unit to Batch, which once
+  // ejected a Dockerfile change.
   ...[
     "scripts/workload-image-frozen-install.test.ts",
     "scripts/workload-image-system-packages-contract.test.ts",
