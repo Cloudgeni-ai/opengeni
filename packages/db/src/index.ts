@@ -68596,13 +68596,19 @@ export type ClaimWorkspaceArchiveCaptureResult =
       lease: LeaseSnapshot;
     }
   | {
+      status: "mutation_in_progress";
+      /** What the capture waits for: an active supervised command, or open
+       * mutation requests (their exact ids, for diagnostics only). */
+      blocker: "supervised_command" | "open_request";
+      admissionIds?: string[];
+    }
+  | {
       status:
         | "lease_fenced"
         | "attempt_fenced"
         | "reaper_held"
         | "capture_in_progress"
         | "holder_in_progress"
-        | "mutation_in_progress"
         | "throttled"
         // A warm point-in-time capture found the archive already complete and
         // no writer that bypasses generation admissions on the box.
@@ -68865,7 +68871,9 @@ export async function claimWorkspaceArchiveCapture(
                 and supervised_process.provider_instance_id = ${input.expectedInstanceId})
           )) as safe
       `);
-      if (!supervision?.safe) return { status: "mutation_in_progress" as const };
+      if (!supervision?.safe) {
+        return { status: "mutation_in_progress" as const, blocker: "supervised_command" as const };
+      }
       if (row.archive_capture_id !== null) {
         return { status: "capture_in_progress" as const };
       }
@@ -69051,7 +69059,11 @@ export async function claimWorkspaceArchiveCapture(
               `)
             : [];
         if (deadline?.mandatory !== true && abandoned?.abandoned !== true) {
-          return { status: "mutation_in_progress" as const };
+          return {
+            status: "mutation_in_progress" as const,
+            blocker: "open_request" as const,
+            admissionIds: unsettled.map((admission: { id: string }) => admission.id),
+          };
         }
         // Mandatory save: no holder is left on the box (checked above), so
         // these requests cannot finish into a capture in time. Record exactly

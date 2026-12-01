@@ -2685,7 +2685,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         holderId: attempt.holderId,
       },
     });
-    expect(captureDuringMutation).toEqual({ status: "mutation_in_progress" });
+    expect(captureDuringMutation).toMatchObject({ status: "mutation_in_progress" });
     await verifyWorkspaceMutationSettlement(db, {
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
@@ -4024,7 +4024,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
           captureTimeoutMs: 120_000,
           minIntervalMs: 0,
         }),
-      ).toEqual({ status: "mutation_in_progress" });
+      ).toMatchObject({ status: "mutation_in_progress", blocker: "supervised_command" });
       const operationId = crypto.randomUUID();
       const providerRequestId = crypto.randomUUID();
       await oldLeaseWrite(
@@ -6846,7 +6846,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         captureTimeoutMs: 120_000,
         operationId: crypto.randomUUID(),
       }),
-    ).toEqual({ status: "skipped" });
+    ).toEqual({ status: "skipped", reason: "lease_changed" });
     expect(await observability.prometheusMetrics()).toMatch(
       /opengeni_sandbox_provider_missing_before_capture_total\{[^}]*backend="modal"[^}]*\} 1\b/,
     );
@@ -7052,7 +7052,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         captureTimeoutMs: 120_000,
         operationId: crypto.randomUUID(),
       }),
-    ).toEqual({ status: "skipped" });
+    ).toEqual({ status: "skipped", reason: "cold_commit_fenced" });
     expect((await readLease(db, ws.workspaceId, ws.groupId))?.liveness).toBe("draining");
     expect(await observability.prometheusMetrics()).not.toContain(
       "opengeni_sandbox_provider_missing_before_capture_total",
