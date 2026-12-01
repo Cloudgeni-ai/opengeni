@@ -87,11 +87,11 @@ export function workerCpuCount(read: (path: string) => string = readText): numbe
   }
   if (v2) return limit;
   try {
-    const limit = quota(
+    const v1Limit = quota(
       read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").trim(),
       read("/sys/fs/cgroup/cpu/cpu.cfs_period_us").trim(),
     );
-    return Math.min(machine, limit ?? machine);
+    return Math.min(machine, v1Limit ?? machine);
   } catch {}
   return machine;
 }
