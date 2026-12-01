@@ -1,9 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { nkeys } from "@opengeni/events";
-import { generateSingleNodeSecretFiles } from "./generate-single-node-secrets";
+import {
+  generateSingleNodeSecretFiles,
+  writeSingleNodeKustomization,
+} from "./generate-single-node-secrets";
+
+type Kustomization = {
+  generatorOptions?: { disableNameSuffixHash?: boolean };
+  namespace?: string;
+  secretGenerator?: Array<{ name: string; envs?: string[]; files?: string[] }>;
+};
 
 function parseEnv(source: string): Record<string, string> {
   return Object.fromEntries(
@@ -79,29 +89,44 @@ describe("single-node secret bootstrap", () => {
     const root = await mkdtemp(join(tmpdir(), "opengeni-single-node-test-"));
     try {
       const files = await generateSingleNodeSecretFiles({ outDir: join(root, "secrets") });
-      const source = await readFile(files.kustomization, "utf8");
-      const generators = new Map<string, { envs: string[]; files: string[] }>();
-      let current: { envs: string[]; files: string[] } | undefined;
-      for (const line of source.split("\n")) {
-        const name = line.match(/^ {2}- name: (\S+)$/)?.[1];
-        if (name) generators.set(name, (current = { envs: [], files: [] }));
-        const list = line.match(/^ {4}(envs|files): \[(.*)\]$/);
-        if (list && current) current[list[1] as "envs" | "files"].push(...list[2]!.split(", "));
+      const parsed = Bun.YAML.parse(await readFile(files.kustomization, "utf8")) as Kustomization;
+      // The release namespace comes from `kubectl -n`, and the chart reads
+      // these exact names, so no namespace and no name hash.
+      expect(parsed.namespace).toBeUndefined();
+      expect(parsed.generatorOptions?.disableNameSuffixHash).toBe(true);
+      expect(parsed.secretGenerator).toEqual([
+        { name: "opengeni-postgres", envs: ["postgres.env"] },
+        { name: "opengeni-garage", envs: ["garage.env"], files: ["garage.toml"] },
+        { name: "opengeni-runtime", envs: ["runtime.env"] },
+        { name: "opengeni-migrations", envs: ["migrations.env"] },
+      ]);
+      for (const generator of parsed.secretGenerator ?? []) {
+        for (const file of [...(generator.envs ?? []), ...(generator.files ?? [])]) {
+          expect(existsSync(join(files.directory, file))).toBe(true);
+        }
       }
-      expect(source).toContain("disableNameSuffixHash: true");
-      expect(Object.fromEntries(generators)).toEqual({
-        "opengeni-postgres": { envs: ["postgres.env"], files: [] },
-        "opengeni-garage": { envs: ["garage.env"], files: ["garage.toml"] },
-        "opengeni-runtime": { envs: ["runtime.env"], files: [] },
-        "opengeni-migrations": { envs: ["migrations.env"], files: [] },
-      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("adds the kustomization to a folder generated before it, keeping its credentials", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opengeni-single-node-test-"));
+    try {
+      const files = await generateSingleNodeSecretFiles({ outDir: join(root, "secrets") });
+      await rm(files.kustomization);
+      const runtime = await readFile(files.runtime, "utf8");
+      expect(await writeSingleNodeKustomization(files.directory)).toBe(files.kustomization);
+      expect((await stat(files.kustomization)).mode & 0o777).toBe(0o600);
+      expect(await readFile(files.runtime, "utf8")).toBe(runtime);
+      await expect(writeSingleNodeKustomization(files.directory)).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
   test("the deployment guide's bootstrap never mixes --from-env-file with --from-file", async () => {
-    // kubectl 1.32 rejects that combination ("from-env-file cannot be combined
+    // kubectl rejects that combination ("from-env-file cannot be combined
     // with from-file or from-literal"), which left Garage without its Secret.
     const guide = await readFile(resolve(import.meta.dir, "../docs/deployment.md"), "utf8");
     const commands = guide.replaceAll("\\\n", " ").split("\n");

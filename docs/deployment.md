@@ -976,6 +976,11 @@ kubectl create namespace opengeni --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n opengeni apply -k .agent/generated/single-node/secrets
 ```
 
+`apply -k` needs kubectl 1.21 or later. For a directory generated before the
+kustomization existed, add it without regenerating (which would rotate the
+database passwords):
+`bun run deployment:single-node-secrets -- --out-dir <dir> --kustomization-only`.
+
 This bootstrap does not require a model-provider API key. An organization owner or
 admin can connect a ChatGPT/Codex subscription once from Organization settings →
 Models and choose which workspaces use it (all by default, or only some), after the

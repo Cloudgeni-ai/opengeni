@@ -224,7 +224,13 @@ describe("deployment contract", () => {
       );
       const patch = commands.find((entry) => entry.includes("patch secret opengeni-runtime"));
       if (backend === "opensandbox") {
-        expect(patch).toContain("OPENGENI_OPENSANDBOX_API_KEY");
+        // kubectl encodes the values (no hand-built JSON), and an unset
+        // variable stops the command instead of saving an empty key.
+        expect(patch).toContain(
+          '--from-literal=OPENGENI_OPENSANDBOX_API_KEY="${OPENGENI_OPENSANDBOX_API_KEY:?}"',
+        );
+        expect(patch).toContain("--patch-file /dev/stdin");
+        expect(patch).not.toMatch(/ -p /);
         expect(commands.indexOf(patch ?? "")).toBeGreaterThan(
           commands.indexOf("kubectl -n opengeni apply -k .agent/generated/single-node/secrets"),
         );

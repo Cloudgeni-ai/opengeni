@@ -2042,10 +2042,12 @@ function deployCommands(
     const opensandbox = platformDependencies.find((dependency) => dependency.id === "opensandbox");
     // kubectl refuses to mix --from-env-file with --from-file or
     // --from-literal, so the generated kustomization builds the Secrets and
-    // OpenSandbox's keys are added to the runtime Secret afterwards.
+    // OpenSandbox's keys are merged into the runtime Secret afterwards
+    // (kubectl encodes them, so any character in a value is safe); an unset
+    // variable stops the command instead of saving an empty key.
     const sandboxSecretCommands = opensandbox
       ? [
-          `kubectl -n ${namespace} patch secret opengeni-runtime --type merge -p "{\\"stringData\\":{\\"OPENGENI_OPENSANDBOX_API_KEY\\":\\"$OPENGENI_OPENSANDBOX_API_KEY\\",\\"OPENGENI_OPENSANDBOX_IMAGE\\":\\"$OPENGENI_OPENSANDBOX_IMAGE\\"}}"`,
+          `kubectl -n ${namespace} create secret generic opengeni-runtime --from-literal=OPENGENI_OPENSANDBOX_API_KEY="\${OPENGENI_OPENSANDBOX_API_KEY:?}" --from-literal=OPENGENI_OPENSANDBOX_IMAGE="\${OPENGENI_OPENSANDBOX_IMAGE:?}" --dry-run=client -o yaml | kubectl -n ${namespace} patch secret opengeni-runtime --type merge --patch-file /dev/stdin`,
         ]
       : [];
     const sandboxValueArgs = opensandbox

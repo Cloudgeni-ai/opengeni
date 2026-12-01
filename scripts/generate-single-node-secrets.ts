@@ -91,6 +91,16 @@ secretGenerator:
 `;
 }
 
+/**
+ * Adds the kustomization to a directory generated before it existed, without
+ * touching (or rotating) the credentials already in it.
+ */
+export async function writeSingleNodeKustomization(outDir: string): Promise<string> {
+  const path = join(resolve(outDir), "kustomization.yaml");
+  await writeFile(path, kustomization(), { mode: 0o600, flag: "wx" });
+  return path;
+}
+
 function postgresUrl(input: {
   user: string;
   password: string;
@@ -227,9 +237,12 @@ export async function generateSingleNodeSecretFiles(
   return files;
 }
 
-function parseArgs(argv: string[]): GenerateSingleNodeSecretsOptions {
+function parseArgs(
+  argv: string[],
+): GenerateSingleNodeSecretsOptions & { kustomizationOnly: boolean } {
   let outDir = "";
   let releaseName: string | undefined;
+  let kustomizationOnly = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--out-dir") {
@@ -238,6 +251,8 @@ function parseArgs(argv: string[]): GenerateSingleNodeSecretsOptions {
     } else if (arg === "--release-name") {
       releaseName = argv[index + 1];
       index += 1;
+    } else if (arg === "--kustomization-only") {
+      kustomizationOnly = true;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -247,12 +262,18 @@ function parseArgs(argv: string[]): GenerateSingleNodeSecretsOptions {
   }
   return {
     outDir,
+    kustomizationOnly,
     ...(releaseName ? { releaseName } : {}),
   };
 }
 
 if (import.meta.main) {
-  const files = await generateSingleNodeSecretFiles(parseArgs(process.argv.slice(2)));
-  console.log(`Generated single-node secret env files in ${files.directory}`);
-  console.log("No secret values were printed. Keep this directory private and do not commit it.");
+  const { kustomizationOnly, ...options } = parseArgs(process.argv.slice(2));
+  if (kustomizationOnly) {
+    console.log(`Wrote ${await writeSingleNodeKustomization(options.outDir)}`);
+  } else {
+    const files = await generateSingleNodeSecretFiles(options);
+    console.log(`Generated single-node secret env files in ${files.directory}`);
+    console.log("No secret values were printed. Keep this directory private and do not commit it.");
+  }
 }
