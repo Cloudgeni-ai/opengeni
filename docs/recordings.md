@@ -949,6 +949,19 @@ about 0.6 CPU-seconds per second of sounding audio on 8 threads and 0.3 on
 one (about 70 or 36 CPU-minutes for two hours with no quiet stretches), and
 about 0.95 GB of memory whatever the length.
 
+Alignment runs on the control worker with one thread for each CPU its limit
+allows, and its time falls almost in step with the threads. On a 2.8 GHz
+Xeon, 16 minutes of read speech took 632 s on one thread, 326 s on two and
+about 200 s on four, for 630 to 800 CPU-seconds either way, with the same
+word timings and about 815 MB of memory each time. The chart therefore lets
+the control worker use up to 4 CPUs (`worker.control.resources.limits.cpu`)
+while requesting only 250m; with a limit of one CPU an hour-long text-only
+meeting would take about 40 minutes to align (extrapolated from the 16
+minutes). Speaker detection on that worker gets its default 4 threads under
+the same limit. A namespace `ResourceQuota` or `LimitRange` on `limits.cpu`
+must allow 4 CPUs per control worker pod, and the control worker's optional
+CPU autoscaler counts a long alignment as high use of its 250m request.
+
 `opengeni-speakers align --words FILE` reads a JSON array of words and 16
 kHz mono f32 audio on stdin or from `--input`, and prints each word's
 `startMs`, `endMs` and `score` (mean log-probability), with how many were

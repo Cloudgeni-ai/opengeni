@@ -1544,15 +1544,21 @@ function MeetingDetailPageForRecording({
     (recording.audioDeletedAt !== null ||
       (recording.state !== "capturing" &&
         !recording.tracks.some((track) => track.playable || track.chunkCount > 0)));
-  // A transcript still being made can be replaced, for example by a faster
-  // model, by the meeting's owner or whoever asked for it.
+  // A meeting transcript still being made can be replaced, for example by a
+  // faster model, by the meeting's owner or whoever asked for it. A dictation
+  // is charged piece by piece as it is made, so it is never replaced.
+  const anyPending = meeting.versions.some(
+    (entry) => entry.state === "queued" || entry.state === "processing",
+  );
   const mayReplacePending =
-    owner ||
-    meeting.versions.every(
-      (entry) =>
-        (entry.state !== "queued" && entry.state !== "processing") ||
-        entry.requestedBySubjectId === viewerSubjectId,
-    );
+    recording.purpose === "dictation"
+      ? !anyPending
+      : owner ||
+        meeting.versions.every(
+          (entry) =>
+            (entry.state !== "queued" && entry.state !== "processing") ||
+            entry.requestedBySubjectId === viewerSubjectId,
+        );
   const canRerun =
     !readOnly && !imported && recording.state !== "capturing" && !audioGone && mayReplacePending;
   // Pending before any transcript is done, it is the first one, not "again".

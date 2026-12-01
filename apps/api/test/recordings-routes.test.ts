@@ -1040,6 +1040,14 @@ describe("recording routes", () => {
     const [{ credit_attribution: attribution }] = await shared.admin`
       select credit_attribution from recording_transcript_versions where recording_id = ${recordingId}`;
     expect(attribution).toMatchObject({ kind: "human" });
+    // A dictation is charged piece by piece while it is made, so even its
+    // owner can't replace it while it is pending: nothing paid is thrown away.
+    expect(
+      await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {}),
+    ).toMatchObject({ status: 409, body: { error: { details: { code: "transcript_pending" } } } });
+    const pendingDictation = await shared.admin`
+      select state, error_code from recording_transcript_versions where recording_id = ${recordingId}`;
+    expect(pendingDictation).toEqual([{ state: "queued", error_code: null }]);
 
     // Voice input turned off: no new dictations.
     await shared.admin`

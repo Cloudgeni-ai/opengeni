@@ -2417,7 +2417,9 @@ export const RECORDING_TRANSCRIPT_SUPERSEDED = "superseded";
  * keep anything more (both need its lease) and stops at its next lease check.
  * Anyone else gets `transcript_pending`, and so does everyone while the
  * version is being charged and saved (`finishingAt`, set by
- * `beginRecordingTranscriptFinish`) or its row is locked by its worker.
+ * `beginRecordingTranscriptFinish`) or its row is locked by its worker. A
+ * dictation's version is charged piece by piece while it is made, so it is
+ * never replaced: a pending dictation always gets `transcript_pending`.
  */
 export async function createRecordingTranscriptVersion(
   db: Database,
@@ -2468,8 +2470,9 @@ export async function createRecordingTranscriptVersion(
       });
     for (const version of pending) {
       if (
-        input.subjectId !== recording.ownerSubjectId &&
-        input.subjectId !== version.requestedBySubjectId
+        recording.purpose === "dictation" ||
+        (input.subjectId !== recording.ownerSubjectId &&
+          input.subjectId !== version.requestedBySubjectId)
       ) {
         throw new RecordingConflictError(
           "A transcript for this recording is already being made",
