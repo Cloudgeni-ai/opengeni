@@ -52,6 +52,8 @@ import {
   useNativeTimelineTheme,
 } from "../timeline";
 import { useTextFieldSelectionColors } from "../timeline/theme";
+import { LabelText } from "../timeline/label-text";
+import { WholeWordText } from "../timeline/whole-word-text";
 import { meetingDateLabel } from "./phone-text";
 import { isCapturing, useMeetingRecorder } from "./recorder";
 import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "../timeline/touch-target";
@@ -388,7 +390,9 @@ export function useMeetingView({
     if (id === "rerun") {
       Alert.alert(
         msg("native.meetings.meetingView.transcribeAgainQuestion"),
-        msg("native.meetings.meetingView.aNewTranscriptAndNotesToo"),
+        // This screen shows no notes, so it promises none (the web page says
+        // which notes a re-run writes again).
+        msg("native.meetings.meetingView.aNewTranscriptFromTheAudio"),
         [
           { text: msg("meetings.recorderPanel.cancel"), style: "cancel" },
           {
@@ -461,12 +465,12 @@ export function useMeetingView({
               accessibilityHint={msg("meetings.detailPage.rename")}
               onPress={() => setSheet({ kind: "title" })}
             >
-              <Text
+              <WholeWordText
                 accessibilityRole="header"
                 style={{ ...fontStyle(theme, 600), fontSize: 24, lineHeight: 30, color: c.fg }}
               >
                 {meetingTitle(recording, msg)}
-              </Text>
+              </WholeWordText>
             </Pressable>
             <MetaLine recording={recording} />
             {details ? <View style={{ marginTop: 10 }}>{details}</View> : null}
@@ -675,7 +679,7 @@ function TranscriptFacts(props: {
   return (
     <View style={{ marginTop: 20, gap: 10 }}>
       <Text style={{ ...fontStyle(theme), fontSize: 13, color: c["fg-subtle"] }}>
-        {versionSummary(version, props.modelName, msg.locale).join(" · ")}
+        {versionSummary(version, props.modelName, msg.locale, msg).join(" · ")}
       </Text>
       {props.speakers.length > 0 ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -706,7 +710,10 @@ function TranscriptFacts(props: {
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 6,
-                  height: 32,
+                  // At least 32 pt, taller when larger text wraps the name.
+                  minHeight: 32,
+                  maxWidth: "100%",
+                  paddingVertical: 4,
                   paddingHorizontal: 12,
                   borderRadius: 16,
                   borderWidth: 1,
@@ -716,7 +723,11 @@ function TranscriptFacts(props: {
                 })}
               >
                 <Icon scaleWithText name="user-round" size={13} color={c["fg-muted"]} />
-                <Text style={{ ...fontStyle(theme, 500), fontSize: 13, color: c.fg }}>{name}</Text>
+                <LabelText
+                  style={{ ...fontStyle(theme, 500), fontSize: 13, color: c.fg, flexShrink: 1 }}
+                >
+                  {name}
+                </LabelText>
                 {suggested ? (
                   <Text style={{ ...fontStyle(theme), fontSize: 12, color: c["fg-muted"] }}>?</Text>
                 ) : !named ? (

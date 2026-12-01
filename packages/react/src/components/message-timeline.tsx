@@ -1,5 +1,6 @@
 import { QUESTION_NAV_MARGIN_PX, questionNavTarget } from "../timeline/question-nav-model";
 import { timelineGroupIndexAtSequence } from "../timeline/focus-sequence";
+import { displayedUserMessageText } from "../timeline/file-only-message";
 import { RollingActivity } from "../timeline/rolling-activity";
 import {
   clusterIsSettled,
@@ -4586,6 +4587,9 @@ function UserMessageRow({
   const enter = useEntranceAnimation();
   const deliveryFailed = item.delivery?.state === "failed";
   const resources = item.resources ?? [];
+  // A send with only attachments carries a stand-in for the agent; show none.
+  const text = displayedUserMessageText(t, item);
+  const hasBubble = Boolean(text || (item.annotations?.length ?? 0) > 0 || item.presentation);
   return (
     <div className={cn(enter && "animate-og-enter", "flex justify-end")}>
       <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
@@ -4595,7 +4599,7 @@ function UserMessageRow({
         ) : null}
         <CopyHoverFrame
           copyText={
-            item.text ||
+            text ||
             (item.annotations ?? [])
               .map((annotation) => `${annotationQuoteText(annotation)}\n${annotation.note}`)
               .join("\n\n")
@@ -4611,32 +4615,34 @@ function UserMessageRow({
             </>
           }
         >
-          <div className={MESSAGE_BUBBLE_CLASS}>
-            {item.presentation ? <UserMessageVoiceMarker kind={item.presentation.kind} /> : null}
-            {item.text ? (
-              <div
-                data-og-search-item={item.id}
-                data-og-annotation-source-key={item.annotationSource?.eventId}
-              >
-                {renderMessageText ? (
-                  renderMessageText(item.text, item)
-                ) : (
-                  <UserMessageBody messageId={item.id} text={item.text}>
-                    <Markdown softLineBreaks>{item.text}</Markdown>
-                  </UserMessageBody>
-                )}
-              </div>
-            ) : null}
-            {(item.annotations?.length ?? 0) > 0 ? (
-              <TimelineAnnotationCards
-                annotations={item.annotations ?? []}
-                className={item.text ? "mt-2" : undefined}
-              />
-            ) : null}
-            {item.presentation ? (
-              <UserMessageVoiceContext context={item.presentation.context} />
-            ) : null}
-          </div>
+          {hasBubble ? (
+            <div className={MESSAGE_BUBBLE_CLASS}>
+              {item.presentation ? <UserMessageVoiceMarker kind={item.presentation.kind} /> : null}
+              {text ? (
+                <div
+                  data-og-search-item={item.id}
+                  data-og-annotation-source-key={item.annotationSource?.eventId}
+                >
+                  {renderMessageText ? (
+                    renderMessageText(text, item)
+                  ) : (
+                    <UserMessageBody messageId={item.id} text={text}>
+                      <Markdown softLineBreaks>{text}</Markdown>
+                    </UserMessageBody>
+                  )}
+                </div>
+              ) : null}
+              {(item.annotations?.length ?? 0) > 0 ? (
+                <TimelineAnnotationCards
+                  annotations={item.annotations ?? []}
+                  className={text ? "mt-2" : undefined}
+                />
+              ) : null}
+              {item.presentation ? (
+                <UserMessageVoiceContext context={item.presentation.context} />
+              ) : null}
+            </div>
+          ) : null}
         </CopyHoverFrame>
         {deliveryFailed ? (
           <div

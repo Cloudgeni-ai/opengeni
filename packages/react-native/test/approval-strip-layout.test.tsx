@@ -41,6 +41,7 @@ type HostProps = {
   contentContainerStyle?: StyleInput;
   accessibilityLabel?: string;
   numberOfLines?: number;
+  maxFontSizeMultiplier?: number;
 };
 function host(kind: "view" | "text" | "button") {
   return function Host(props: HostProps) {
@@ -50,6 +51,7 @@ function host(kind: "view" | "text" | "button") {
         "data-kind": kind,
         "data-style": JSON.stringify(flatten(props.style)),
         "data-lines": props.numberOfLines,
+        "data-max-scale": props.maxFontSizeMultiplier,
         "aria-label": props.accessibilityLabel,
       },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
@@ -76,6 +78,7 @@ function HostTextInput(props: HostProps) {
 }
 let keyboardHeight = 0;
 let windowHeight = 852;
+let fontScale = 1;
 mock.module("react-native", () => ({
   View: host("view"),
   Text: host("text"),
@@ -111,7 +114,7 @@ mock.module("react-native", () => ({
   NativeModules: {},
   StatusBar: { currentHeight: 0 },
   TurboModuleRegistry: { get: () => null },
-  useWindowDimensions: () => ({ width: 393, height: windowHeight, fontScale: 1 }),
+  useWindowDimensions: () => ({ width: 393, height: windowHeight, fontScale }),
   Platform: {
     OS: "ios",
     constants: { reactNativeVersion: { major: 0, minor: 86 } },
@@ -234,10 +237,17 @@ function applyStyle(node: YogaNode, style: Style) {
   if (style.overflow === "hidden") node.setOverflow(Overflow.Hidden);
 }
 
-/** Text wraps at about half its font size per character, in whole lines. */
+/**
+ * Text wraps at about half its font size per character, in whole lines. Its
+ * size and line height grow with the system text size, up to the text's own
+ * `maxFontSizeMultiplier`, as on iOS.
+ */
 function measureText(element: Element, style: Style) {
-  const fontSize = typeof style.fontSize === "number" ? style.fontSize : 14;
-  const lineHeight = typeof style.lineHeight === "number" ? style.lineHeight : fontSize * 1.3;
+  const cap = Number(element.getAttribute("data-max-scale"));
+  const scale = cap >= 1 ? Math.min(fontScale, cap) : fontScale;
+  const fontSize = (typeof style.fontSize === "number" ? style.fontSize : 14) * scale;
+  const lineHeight =
+    typeof style.lineHeight === "number" ? style.lineHeight * scale : fontSize * 1.3;
   const maxLines = Number(element.getAttribute("data-lines")) || Infinity;
   const textWidth = (element.textContent ?? "").length * fontSize * 0.55;
   return (width: number, widthMode: MeasureMode) => {
@@ -373,6 +383,7 @@ afterEach(async () => {
   unmount = null;
   reviews.clear();
   keyboardHeight = 0;
+  fontScale = 1;
 });
 
 async function layOut(
@@ -397,17 +408,20 @@ async function layOut(
     return card;
   });
   const [card] = cards;
+  const titleText = reviews.get(approvals[0]!.id)?.title ?? "Send this message?";
   const body = card?.querySelector('[data-kind="scroll"]');
   const buttons = [...(card?.querySelectorAll('[data-kind="button"]') ?? [])].filter((button) =>
     ["Send", "Reject"].includes(button.textContent?.trim() ?? ""),
   );
   const title = [...(card?.querySelectorAll('[data-kind="text"]') ?? [])].find(
-    (text) => text.textContent === "Send this message?",
+    (text) => text.textContent === titleText,
   );
   const surface = dock.lastElementChild!;
   return {
     layout,
     text: container.textContent ?? "",
+    titleElement: title,
+    bodyElement: body,
     region: layout.box(region),
     dock: layout.box(dock),
     surface: layout.box(surface),
@@ -506,5 +520,37 @@ describe("approval strip layout", () => {
     expect(screen.dock.height).toBeLessThanOrEqual(screen.region.height + 0.5);
     expect(screen.dock.top).toBeGreaterThanOrEqual(screen.region.top - 0.5);
     expect(screen.surface.bottom).toBeLessThanOrEqual(screens.small.height);
+  });
+
+  // An approval card at the largest text size (1 Dec 2026): its title grew to
+  // the full body scale and split a long word, and with the title pinned the
+  // card was taller than the room, so Allow and Deny sat under the composer.
+  const AX5 = 3.12;
+  const longTitle = "Vil du slå på stemmegjenkjenning for dette møtet?";
+
+  test("at AX5 on a small phone the answer buttons stay above the composer", async () => {
+    fontScale = AX5;
+    reviews.set("call-1", { ...review("call-1", 3), title: longTitle });
+    const screen = await layOut(screens.small, [approval("call-1")]);
+    expect(screen.buttons).toHaveLength(2);
+    for (const button of screen.buttons) {
+      expect(button.height).toBeGreaterThan(0);
+      expect(button.top).toBeGreaterThanOrEqual(HEADER);
+      expect(button.bottom).toBeLessThanOrEqual(screen.surface.top);
+    }
+    expect(screen.dock.height).toBeLessThanOrEqual(screen.region.height + 0.5);
+    // The title scrolls with the review, so only the buttons are pinned.
+    expect(screen.bodyElement?.contains(screen.titleElement ?? null)).toBe(true);
+    expect(screen.body.height).toBeLessThan(screen.bodyContent.height);
+    // It grows like a heading, not like body text.
+    expect(screen.titleElement?.getAttribute("data-max-scale")).toBe("2");
+  });
+
+  test("at the default size the title stays pinned above the review", async () => {
+    reviews.set("call-1", { ...review("call-1", 3), title: longTitle });
+    const screen = await layOut(screens.small, [approval("call-1")]);
+    expect(screen.bodyElement?.contains(screen.titleElement ?? null)).toBe(false);
+    expect(screen.title.bottom).toBeLessThanOrEqual(screen.body.top);
+    expectPinned(screen);
   });
 });
