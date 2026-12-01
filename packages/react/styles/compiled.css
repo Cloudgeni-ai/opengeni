@@ -2550,9 +2550,6 @@
 :where(.og-root).min-w-\[9rem\],:where(.og-root) .min-w-\[9rem\] {
     min-width: 9rem;
   }
-:where(.og-root).min-w-\[10rem\],:where(.og-root) .min-w-\[10rem\] {
-    min-width: 10rem;
-  }
 :where(.og-root).min-w-\[11rem\],:where(.og-root) .min-w-\[11rem\] {
     min-width: 11rem;
   }
@@ -13480,20 +13477,6 @@
   line-height: 1.4;
   color: var(--og-color-fg-muted);
 }
-:where(.og-root).og-session-capability-header > svg,:where(.og-root) .og-session-capability-header > svg {
-  flex-shrink: 0;
-}
-:where(.og-root).og-session-capability-type,:where(.og-root) .og-session-capability-type {
-  flex-shrink: 0;
-  align-self: flex-start;
-  padding: 3px 7px;
-  border: 1px solid var(--og-color-border);
-  border-radius: 999px;
-  color: var(--og-color-fg-muted);
-  font-size: 11px;
-  line-height: 1.3;
-  white-space: nowrap;
-}
 :where(.og-root).og-session-capability-copy,:where(.og-root) .og-session-capability-copy {
   margin: 0;
   padding: 12px 16px 0;
@@ -13501,6 +13484,15 @@
   line-height: 1.55;
   color: var(--og-color-fg);
   overflow-wrap: anywhere;
+}
+:where(.og-root).og-session-capability-status,:where(.og-root) .og-session-capability-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+:where(.og-root).og-session-capability-status > svg,:where(.og-root) .og-session-capability-status > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child,:where(.og-root) .og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child {
   padding-bottom: 16px;
@@ -13734,7 +13726,7 @@
 :where(.og-root).og-session-capability-shell[data-state="complete"],:where(.og-root) .og-session-capability-shell[data-state="complete"] {
   box-shadow: none;
 }
-:where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root)  .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
+:where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
   color: var(--og-color-status-idle);
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
@@ -15035,20 +15027,6 @@
   line-height: 1.4;
   color: var(--og-color-fg-muted);
 }
-:where(.og-root).og-session-capability-header > svg,:where(.og-root) .og-session-capability-header > svg {
-  flex-shrink: 0;
-}
-:where(.og-root).og-session-capability-type,:where(.og-root) .og-session-capability-type {
-  flex-shrink: 0;
-  align-self: flex-start;
-  padding: 3px 7px;
-  border: 1px solid var(--og-color-border);
-  border-radius: 999px;
-  color: var(--og-color-fg-muted);
-  font-size: 11px;
-  line-height: 1.3;
-  white-space: nowrap;
-}
 :where(.og-root).og-session-capability-copy,:where(.og-root) .og-session-capability-copy {
   margin: 0;
   padding: 12px 16px 0;
@@ -15056,6 +15034,15 @@
   line-height: 1.55;
   color: var(--og-color-fg);
   overflow-wrap: anywhere;
+}
+:where(.og-root).og-session-capability-status,:where(.og-root) .og-session-capability-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+:where(.og-root).og-session-capability-status > svg,:where(.og-root) .og-session-capability-status > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child,:where(.og-root) .og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child {
   padding-bottom: 16px;
@@ -15289,7 +15276,7 @@
 :where(.og-root).og-session-capability-shell[data-state="complete"],:where(.og-root) .og-session-capability-shell[data-state="complete"] {
   box-shadow: none;
 }
-:where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root)  .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
+:where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {
   color: var(--og-color-status-idle);
 }
 :where(.og-root).og-session-capability-shell[data-state="complete"] .og-session-capability-copy,:where(.og-root) .og-session-capability-shell[data-state="complete"] .og-session-capability-copy {

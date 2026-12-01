@@ -79,6 +79,91 @@ export function RetainedArtifactRoute({
   );
 }
 
+/** Posted to the phone app's web view once the file view has mounted. */
+export const NATIVE_FILE_VIEW_READY = "opengeni.native-file-view.ready";
+
+/**
+ * The file alone, filling its window, for the phone app's in-app viewer (the
+ * app draws its own header, with Share and Download). An HTML file shows as
+ * its page, in the same sandboxed frame as on the artifact page.
+ */
+export function RetainedFileView({
+  workspaceId,
+  artifactId,
+}: {
+  workspaceId: string;
+  artifactId: string;
+}) {
+  const { client, accessKeyVersion } = useAppContext();
+  const key = `${workspaceId}:${artifactId}:${accessKeyVersion}`;
+  const [retry, setRetry] = useState(0);
+  const [state, setState] = useState<{
+    key: string;
+    client: typeof client;
+    artifact?: RetainedArtifactReference | undefined;
+    filename?: string | undefined;
+    failed?: boolean | undefined;
+  } | null>(null);
+  useEffect(() => {
+    let current = true;
+    setState(null);
+    void Promise.all([
+      client.getRetainedArtifact(workspaceId, artifactId),
+      client.getFile(workspaceId, artifactId).catch(() => null),
+    ])
+      .then(([artifact, file]) => {
+        if (!current) return;
+        if (!artifact.available || artifact.artifactId !== artifactId)
+          throw new Error("This artifact is no longer available.");
+        const own = file?.id === artifactId && file.workspaceId === workspaceId ? file : undefined;
+        setState({ key, client, artifact, filename: own?.filename });
+      })
+      .catch(() => {
+        if (current) setState({ key, client, failed: true });
+      });
+    return () => {
+      current = false;
+    };
+  }, [key, client, workspaceId, artifactId, retry]);
+  // Tells the phone app's web view this server has the page (an older one
+  // shows its not-found page, and the app then offers the file instead).
+  useEffect(() => {
+    const native = (window as { ReactNativeWebView?: { postMessage(message: string): void } })
+      .ReactNativeWebView;
+    native?.postMessage(JSON.stringify({ type: NATIVE_FILE_VIEW_READY }));
+  }, []);
+  const loaded = state?.key === key && state.client === client ? state : null;
+  if (!loaded)
+    return (
+      <p role="status" className="p-4 text-sm text-fg-muted">
+        Loading…
+      </p>
+    );
+  if (!loaded.artifact)
+    return (
+      <div role="status" className="p-4 text-sm">
+        This file couldn't load.{" "}
+        <Button variant="ghost" size="sm" onClick={() => setRetry((value) => value + 1)}>
+          Retry
+        </Button>
+      </div>
+    );
+  return (
+    <LightboxProvider>
+      <div className="flex h-full min-h-0 flex-col overflow-auto">
+        <RetainedFilePreview
+          workspaceId={workspaceId}
+          artifact={loaded.artifact}
+          title={loaded.filename || "File"}
+          filename={loaded.filename}
+          fullSize
+          fill
+        />
+      </div>
+    </LightboxProvider>
+  );
+}
+
 function RetainedArtifactDetail({
   workspaceId,
   artifactId,
@@ -166,11 +251,9 @@ function RetainedArtifactDetail({
   const filename =
     loaded?.filename || (artifact?.contentType.startsWith("image/") ? "Image" : "Artifact");
   // Only a file with something to look at has a full view; the rest open on
-  // their page, where Download is.
-  const expandable =
-    !embedded &&
-    artifact !== undefined &&
-    retainedPreviewKind(artifact.contentType, loaded?.filename) !== null;
+  // their page, where Download is. A page's frame has its own Full screen.
+  const previewKind = artifact ? retainedPreviewKind(artifact.contentType, loaded?.filename) : null;
+  const expandable = !embedded && previewKind !== null && previewKind !== "html";
   const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
   // Session screenshots and saved tool output stay with their chat.
   const file = loaded?.file;

@@ -32,6 +32,7 @@ import type {
 import {
   databasePasswordFileOptions,
   ensureManagedAccessForUser,
+  isEntraSsoDomain,
   logDatabaseCredentialEvent,
   observeDatabaseCredentialEvents,
   rotatingDatabasePasswordFor,
@@ -61,6 +62,12 @@ import {
 } from "./managed-auth-rate-limits";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
 import { managedAppleProviderOptions } from "./apple-sign-in";
+import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
+import {
+  admitEntraSsoSession,
+  admitMicrosoftLink,
+  completeEntraSsoSignIn,
+} from "./entra-sso-sign-in";
 import {
   createManagedAuthNewSignupsGate,
   type ManagedAuthNewSignupsGate,
@@ -218,6 +225,22 @@ export function managedAuthOAuthCallbackRefusal(error: unknown, path: string | u
   const message = error.body?.message ?? error.message;
   if (!message) return error;
   return new APIError(error.status, { code: message.split(" ").join("_"), message });
+}
+
+/**
+ * The Microsoft OAuth callback itself, where Microsoft has just signed the
+ * person in. Console and app handoffs run under the original session's
+ * provider but never on this path.
+ */
+export function isMicrosoftOAuthCallback(
+  context: { path?: string | undefined; params?: unknown } | null | undefined,
+): boolean {
+  const params = context?.params as { id?: unknown } | undefined;
+  return (
+    currentManagedAuthProviderId() === "microsoft" &&
+    Boolean(context?.path?.startsWith("/callback/")) &&
+    params?.id === "microsoft"
+  );
 }
 
 export function managedAuthUserCreateAdmission(
@@ -492,6 +515,9 @@ export function createManagedAuth(
   // switch is checked per user create in the hook below.
   const newSignupsSocialProviderOptions = managedAuthSocialSignupOptions(settings);
   const apple = managedAppleProviderOptions(settings, newSignupsSocialProviderOptions);
+  const microsoft = managedMicrosoftProviderOptions(settings, newSignupsSocialProviderOptions, {
+    ssoDomain: (email) => isEntraSsoDomain(db, email),
+  });
   const newSignupsGate =
     options.newSignupsGate ??
     createManagedAuthNewSignupsGate({ db, settings, observability: options.observability });
@@ -676,6 +702,13 @@ export function createManagedAuth(
           input: false,
           returned: false,
         },
+        microsoftTenantId: {
+          type: "string",
+          fieldName: "microsoft_tenant_id",
+          input: false,
+          returned: false,
+          required: false,
+        },
       },
     },
     account: {
@@ -711,6 +744,7 @@ export function createManagedAuth(
     },
     socialProviders: {
       ...(apple ? { apple } : {}),
+      ...(microsoft ? { microsoft } : {}),
       ...(settings.managedAuthGoogleClientId && settings.managedAuthGoogleClientSecret
         ? {
             google: {
@@ -844,14 +878,26 @@ export function createManagedAuth(
     databaseHooks: {
       account: {
         create: {
-          before: async (account) => ({
-            data: {
-              ...account,
-              ...(currentManagedSignInConnectIntent()
-                ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
-                : {}),
-            },
-          }),
+          before: async (account, context) => {
+            if (account.providerId === "microsoft" && typeof account.userId === "string") {
+              try {
+                await admitMicrosoftLink(db, {
+                  authUserId: account.userId,
+                  microsoftAccountId: String(account.accountId),
+                });
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
+            return {
+              data: {
+                ...account,
+                ...(currentManagedSignInConnectIntent()
+                  ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
+                  : {}),
+              },
+            };
+          },
           after: async (account) => {
             if (
               !ManagedSignInProvider.safeParse(account.providerId).success ||
@@ -882,6 +928,23 @@ export function createManagedAuth(
               if (!user?.email_verified) return false;
             }
             const providerId = currentManagedAuthProviderId();
+            // Entra SSO: Require SSO and a paused person (docs/entra-sso.md).
+            // A discarded provider session never becomes a sign-in.
+            let sso: { microsoftTenantId?: string } = {};
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              try {
+                const admitted = await admitEntraSsoSession(db, {
+                  authUserId: session.userId,
+                  providerId,
+                  freshMicrosoftSignIn: isMicrosoftOAuthCallback(context),
+                });
+                if (admitted.microsoftTenantId) {
+                  sso = { microsoftTenantId: admitted.microsoftTenantId };
+                }
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
             await ensureCanonicalHumanIdentityForAuthUser(db, session.userId);
             const preflightProjection = await getCanonicalHumanIdentityProjection(
               db,
@@ -927,6 +990,7 @@ export function createManagedAuth(
                   loginBindingId: recoveryBinding!.id,
                   loginBindingRevision: recoveryBinding!.revision,
                   managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                  ...sso,
                 },
               };
             }
@@ -967,13 +1031,23 @@ export function createManagedAuth(
                 loginBindingId: exactBinding.id,
                 loginBindingRevision: exactBinding.revision,
                 managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                ...sso,
               },
             };
           },
-          after: async (session) => {
+          after: async (session, context) => {
             funnel?.recordSignIn();
             recordCurrentManagedAuthSession(session.id);
-            if (!shouldDiscardCurrentManagedAuthProviderSession()) return;
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              if (isMicrosoftOAuthCallback(context)) {
+                await completeEntraSsoSignIn(
+                  db,
+                  { authUserId: session.userId, name: null },
+                  (message, attributes) => options.observability?.warn(message, attributes),
+                );
+              }
+              return;
+            }
             await db.execute(sql`delete from auth_sessions where id = ${session.id}`);
           },
         },

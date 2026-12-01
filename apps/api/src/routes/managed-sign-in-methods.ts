@@ -156,7 +156,7 @@ export async function admitManagedSignInMutation(context: Context, deps: ApiRout
 }
 
 type MethodProvider = "credential" | ManagedSignInProvider | "passkey";
-const ACCOUNT_METHODS = ["credential", "google", "github", "apple"] as const;
+const ACCOUNT_METHODS = ["credential", "google", "github", "apple", "microsoft"] as const;
 const ALL_METHODS = [...ACCOUNT_METHODS, "passkey"] as const;
 
 /**
@@ -252,7 +252,10 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
         identityRevision: projection.activeIdentity.identityRevision,
         freshAuthenticationRequired: !user.fresh,
         methods: ACCOUNT_METHODS.filter(
-          (provider) => provider !== "apple" || configured(deps, provider) || connected(provider),
+          (provider) =>
+            (provider !== "apple" && provider !== "microsoft") ||
+            configured(deps, provider) ||
+            connected(provider),
         ).map((provider) => ({
           provider,
           connected: connected(provider),

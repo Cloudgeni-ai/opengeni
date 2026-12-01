@@ -215,6 +215,41 @@ describe("useSessionCapabilities", () => {
     await hook.unmount();
   });
 
+  test("unmounting while the attach waits on a starting box aborts the attach", async () => {
+    // The server holds the attach while the box starts; switching chats or
+    // closing the panel must abort it so the server frees that viewer at once.
+    let attachSignal: AbortSignal | undefined;
+    let detachCalls = 0;
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_w, _s, _opts, options) => {
+        attachSignal = options?.signal;
+        return await new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+            once: true,
+          });
+        });
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async () => {
+        detachCalls += 1;
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionCapabilities(SESSION_ID, { ...ctx, client, attachDesktop: true }),
+      undefined,
+    );
+    await flush();
+    expect(attachSignal).toBeDefined();
+    expect(attachSignal!.aborted).toBe(false);
+    await hook.unmount();
+    expect(attachSignal!.aborted).toBe(true);
+    // The client never learned a viewer id, so it detaches nothing itself; the
+    // server releases the holder of an attach whose caller went away (499).
+    expect(detachCalls).toBe(0);
+    expect(hook.result.current.error).toBeNull();
+  });
+
   test("a successful desktop attach folds the minted live address into the doc", async () => {
     const client = fakeClient({
       getStreamCapabilities: async () =>

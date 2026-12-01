@@ -147,7 +147,7 @@ export const ManagedAuthLoginTransaction = /* @__PURE__ */ defineSchema(() =>
 export type ManagedAuthLoginTransaction = z.infer<typeof ManagedAuthLoginTransaction>;
 
 export const ManagedAuthSocialProvider = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["google", "github", "apple"]),
+  z.enum(["google", "github", "apple", "microsoft"]),
 );
 export type ManagedAuthSocialProvider = z.infer<typeof ManagedAuthSocialProvider>;
 
@@ -303,6 +303,7 @@ export const ManagedAuthSessionSetErrorCode = /* @__PURE__ */ defineSchema(() =>
     "slot_limit_reached",
     "slot_already_exists",
     "slot_unavailable",
+    "sso_required",
   ]),
 );
 export type ManagedAuthSessionSetErrorCode = z.infer<typeof ManagedAuthSessionSetErrorCode>;

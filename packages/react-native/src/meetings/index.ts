@@ -9,7 +9,12 @@ export {
   type MeetingRecorder,
   type MeetingRecorderProviderProps,
 } from "./recorder";
-export { MeetingsList, type MeetingsListProps } from "./meetings-list";
+export {
+  MeetingsList,
+  type MeetingsListEmptyState,
+  type MeetingsListErrorState,
+  type MeetingsListProps,
+} from "./meetings-list";
 export {
   audioImportMimeType,
   AudioImportError,

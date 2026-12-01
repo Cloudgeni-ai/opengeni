@@ -406,7 +406,7 @@ import { reauthorizeSiteSessionRequest } from "../site-publishing/session-reques
 import {
   attachViewer,
   detachViewer,
-  heartbeatViewer,
+  heartbeatSessionViewer,
   mintDesktopStream,
   mintTerminalStream,
   readGroupLease,
@@ -5716,6 +5716,25 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         throw error;
       }
 
+      // A caller that went away after its holder was created (it cold-started
+      // the box, or closed the tab during the mint) never learns the viewer id,
+      // so it cannot detach: release that holder here, as a client detach
+      // would, so the box can stop instead of staying warm until the reaper.
+      const attachedViewerId = result.viewerId;
+      const releaseAbandonedViewer = async (): Promise<Response> => {
+        await detachViewer(
+          { db, settings },
+          {
+            accountId: grant.accountId,
+            workspaceId,
+            sandboxGroupId: session.sandboxGroupId,
+            viewerId: attachedViewerId,
+          },
+        ).catch(() => undefined);
+        return new Response(null, { status: 499 });
+      };
+      if (c.req.raw.signal.aborted) return await releaseAbandonedViewer();
+
       // P4.2 — the viewer now holds a WARM box; mint the real pixel cell IN-PROCESS
       // (resume by id → ensureDisplayStack → exposeStreamPort) scoped to THIS
       // viewer holder, record data_plane_url, and fold the live address into the
@@ -5723,43 +5742,49 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       // failure) leaves dataPlaneUrl null — the client falls back to Channel-A. The
       // box is warm here (attachViewer spun it up or attached), so the handshake's
       // never-spin-up rule does not apply.
-      if (
-        ((wantDesktop && settings.sandboxDesktopEnabled) ||
-          (wantTerminal && settings.sandboxTerminalEnabled)) &&
-        !streamTokenDegraded(settings)
-      ) {
-        const lease = await readGroupLease(
-          { db, settings },
-          { workspaceId, sandboxGroupId: session.sandboxGroupId },
-        );
-        if (lease) {
-          // Mint only explicitly authorized plane credentials. The shared holder
-          // supplies liveness; it is not itself authority for another plane.
-          if (wantDesktop && settings.sandboxDesktopEnabled) {
-            stream = await mintDesktopStream(viewerServices, {
-              accountId: grant.accountId,
-              workspaceId,
-              resourceSubjectId: grant.subjectId,
-              resourceSubjectDelegated: grant.metadata?.delegated === true,
-              session,
-              viewerId: result.viewerId,
-              lease,
-            });
-          }
-          if (wantTerminal && settings.sandboxTerminalEnabled) {
-            terminal = await mintTerminalStream(viewerServices, {
-              accountId: grant.accountId,
-              workspaceId,
-              resourceSubjectId: grant.subjectId,
-              resourceSubjectDelegated: grant.metadata?.delegated === true,
-              session,
-              viewerId: result.viewerId,
-              terminalInput: hasPermission(grant.permissions, "terminal:attach"),
-              lease,
-            });
+      try {
+        if (
+          ((wantDesktop && settings.sandboxDesktopEnabled) ||
+            (wantTerminal && settings.sandboxTerminalEnabled)) &&
+          !streamTokenDegraded(settings)
+        ) {
+          const lease = await readGroupLease(
+            { db, settings },
+            { workspaceId, sandboxGroupId: session.sandboxGroupId },
+          );
+          if (lease) {
+            // Mint only explicitly authorized plane credentials. The shared holder
+            // supplies liveness; it is not itself authority for another plane.
+            if (wantDesktop && settings.sandboxDesktopEnabled) {
+              stream = await mintDesktopStream(viewerServices, {
+                accountId: grant.accountId,
+                workspaceId,
+                resourceSubjectId: grant.subjectId,
+                resourceSubjectDelegated: grant.metadata?.delegated === true,
+                session,
+                viewerId: result.viewerId,
+                lease,
+              });
+            }
+            if (wantTerminal && settings.sandboxTerminalEnabled) {
+              terminal = await mintTerminalStream(viewerServices, {
+                accountId: grant.accountId,
+                workspaceId,
+                resourceSubjectId: grant.subjectId,
+                resourceSubjectDelegated: grant.metadata?.delegated === true,
+                session,
+                viewerId: result.viewerId,
+                terminalInput: hasPermission(grant.permissions, "terminal:attach"),
+                lease,
+              });
+            }
           }
         }
+      } catch (error) {
+        if (c.req.raw.signal.aborted) return await releaseAbandonedViewer();
+        throw error;
       }
+      if (c.req.raw.signal.aborted) return await releaseAbandonedViewer();
     }
     const response = {
       ...result,
@@ -5799,26 +5824,31 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       requireViewerLifecyclePermission(grant);
       assertOwnershipEnabled();
       const sessionId = c.req.param("sessionId");
-      const session = await getSession(db, workspaceId, sessionId);
-      if (!session) {
-        throw new HTTPException(404, { message: "session not found" });
+      const sessionNotFound = () => new HTTPException(404, { message: "session not found" });
+      let parsed: z.output<typeof ViewerHeartbeatRequest>;
+      try {
+        parsed = parseRequestBody(ViewerHeartbeatRequest, await c.req.json().catch(() => ({})), {
+          status: 400,
+          message: "viewer heartbeat requires { leaseEpoch }",
+        });
+      } catch (error) {
+        // A missing session still answers 404 before a malformed body's 400.
+        if (!(await getSession(db, workspaceId, sessionId))) throw sessionNotFound();
+        throw error;
       }
-      const parsed = parseRequestBody(
-        ViewerHeartbeatRequest,
-        await c.req.json().catch(() => ({})),
-        { status: 400, message: "viewer heartbeat requires { leaseEpoch }" },
-      );
-      const alive = await heartbeatViewer(
+      // The session lookup and the heartbeat share one transaction.
+      const alive = await heartbeatSessionViewer(
         { db, settings },
         {
           accountId: grant.accountId,
           workspaceId,
-          sandboxGroupId: session.sandboxGroupId,
+          sessionId,
           viewerId: c.req.param("viewerId"),
           expectedEpoch: parsed.leaseEpoch,
           ...viewerInteractionAgeFor(c.req.raw, grant, parsed.lastInteractionAgeMs),
         },
       );
+      if (alive === null) throw sessionNotFound();
       return c.json({ alive });
     },
   );

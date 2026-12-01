@@ -399,6 +399,10 @@ const LazyRetainedArtifactRoute = lazyRouteComponent(
   () => import("@opengeni/react/app/routes/retained-artifact"),
   "RetainedArtifactRoute",
 );
+const LazyRetainedFileView = lazyRouteComponent(
+  () => import("@opengeni/react/app/routes/retained-artifact"),
+  "RetainedFileView",
+);
 const LazyIdentityLinkRoute = lazyRouteComponent(
   () => import("@/routes/identity-link"),
   "IdentityLinkRoute",
@@ -682,6 +686,12 @@ const nativeEditableArtifactViewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "native-view/workspaces/$workspaceId/artifacts/editable/$artifactId",
   component: NativeEditableArtifactView,
+});
+// A saved file alone (an HTML file shows as its page), for the app's viewer.
+const nativeRetainedFileViewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "native-view/workspaces/$workspaceId/artifacts/files/$artifactId",
+  component: NativeRetainedFileView,
 });
 // Where Opengeni Console, on its own host, sends a signed-out person: sign in
 // here if needed, then go back to Console with a one-time code (code + PKCE).
@@ -1507,6 +1517,7 @@ const routeTree = rootRoute.addChildren([
   nativeSignInRoute,
   nativeSiteViewRoute,
   nativeEditableArtifactViewRoute,
+  nativeRetainedFileViewRoute,
   consoleSignInRoute,
   siteAuthorizeRoute,
   ...(import.meta.env.DEV
@@ -2214,6 +2225,15 @@ function NativeEditableArtifactView() {
   return (
     <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
       <LazyEditableArtifactRoute {...params} embedded />
+    </div>
+  );
+}
+
+function NativeRetainedFileView() {
+  const params = nativeRetainedFileViewRoute.useParams();
+  return (
+    <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
+      <LazyRetainedFileView {...params} />
     </div>
   );
 }

@@ -89,9 +89,11 @@ export const englishMessages = {
   "artifacts.artifactChrome.loadSitePreview": "Load app preview",
   "artifacts.artifactChrome.openingArtifact": "Opening artifact…",
   "artifacts.artifactChrome.openSite": "Open app",
+  "artifacts.artifactChrome.openPageFullScreen": "Open page full screen",
   "artifacts.artifactChrome.openSiteFullScreen": "Open app full screen",
   "artifacts.artifactChrome.preview": "Preview",
   "artifacts.artifactChrome.referenceId": "Reference: {id}",
+  "artifacts.artifactChrome.reloadPage": "Reload page",
   "artifacts.artifactChrome.reloadSite": "Reload app",
   "artifacts.artifactChrome.retry": "Retry",
   "artifacts.artifactChrome.savedVersion": "Saved version",
@@ -570,7 +572,7 @@ export const englishMessages = {
   "automations.run.error.duplicateAgentRun":
     "Skipped because another automation of the same agent took this event.",
   "automations.run.error.ownerOnlyEvent":
-    "Skipped the owner's private events because this automation's chat is shared. Run it in a new chat each time to include later ones.",
+    "Skipped the owner's private events because this automation's chat is shared. Make its chat Only me, or run it in a new chat each time, to include later ones.",
   "automations.run.error.chatPaused":
     "Skipped because the chat was paused. Resume the chat to let later runs start; skipped runs aren't replayed.",
   "automations.run.error.machineUnavailable":
@@ -2060,6 +2062,7 @@ export const englishMessages = {
   "humanInputModel.enterAValueForOther": "Enter a value for Other.",
   "humanInputModel.expand": "Expand",
   "humanInputModel.expires": "Expires",
+  "humanInputModel.forSite": "For {site}",
   "humanInputModel.generate": "Generate",
   "humanInputModel.hide": "Hide",
   "humanInputModel.inputRequired": "Input required",
@@ -2070,6 +2073,8 @@ export const englishMessages = {
   "humanInputModel.note": "Note",
   "humanInputModel.oneTimeCode": "One-time code",
   "humanInputModel.onlyMe": "Only me",
+  "humanInputModel.onlyMeDescription":
+    "Your private vault. Your agents can reuse it in other chats.",
   "humanInputModel.optional": "Optional",
   "humanInputModel.other": "Other",
   "humanInputModel.password": "Password",
@@ -2078,9 +2083,10 @@ export const englishMessages = {
   "humanInputModel.savedToVaultnameItemname": "Saved to {vaultName} › {itemName}",
   "humanInputModel.savesToTheVaultVault": "Saves to the {vault} vault",
   "humanInputModel.savesToTheWorkspaceVault": "Saves to the workspace vault",
-  "humanInputModel.savesToThisTask": "Saves to this task",
+  "humanInputModel.savesToThisTask": "Saves to this chat",
   "humanInputModel.savesToYourPrivateVault": "Saves to your private vault",
   "humanInputModel.saveTo": "Save to",
+  "humanInputModel.saveToRequested": "Suggested",
   "humanInputModel.sendAnswer": "Send answer",
   "humanInputModel.sendAnswers": "Send answers",
   "humanInputModel.sharedVaultName": "Shared",
@@ -2092,17 +2098,21 @@ export const englishMessages = {
   "humanInputModel.thisDoesnTMatchThe":
     "This doesn't match the expected format. You can still send it.",
   "humanInputModel.thisQuestionIsRequired": "This question is required.",
-  "humanInputModel.thisTask": "this task",
+  "humanInputModel.thisTask": "this chat",
   "humanInputModel.taskVaultName": "Task",
-  "humanInputModel.thisTask2": "This task",
+  "humanInputModel.thisTask2": "This chat",
+  "humanInputModel.thisTaskDescription": "Only this chat and the agents it starts can use it.",
   "humanInputModel.thisWorkspace": "this workspace",
-  "humanInputModel.thisWorkspace2": "This workspace",
+  "humanInputModel.thisWorkspace2": "Whole workspace",
+  "humanInputModel.thisWorkspaceDescription":
+    "Everyone in this workspace and their agents can use it.",
   "humanInputModel.token": "Token",
   "humanInputModel.undo": "Undo",
   "humanInputModel.username": "Username",
   "humanInputModel.youCanTSaveTo":
     "You can't save to {requested}, so it will be saved to {actual}.",
   "humanInputModel.yourAgentIsDeciding": "Your agent is deciding",
+  "humanInputModel.yourLoginForSite": "Your login for {site}",
   "identityLinkAccounts.couldNotUpdateAccountLinks":
     "Could not update account links. Reload to see current access.",
   "identityLinkAccounts.expiresLocalestring": "Expires {localeString}.",
@@ -4125,23 +4135,32 @@ export const englishMessages = {
   "native.timeline.primitives.showFullOutputLengthLines": "show full output ({length} lines)",
   "native.timeline.secretFieldModel.aStrongPasswordWillBe": "A strong password will be generated",
   "native.timeline.secretFieldModel.code": "Code",
+  "native.timeline.secretFieldModel.forSite": "For {site}",
   "native.timeline.secretFieldModel.generate": "Generate",
   "native.timeline.secretFieldModel.hideSecret": "Hide secret",
   "native.timeline.secretFieldModel.looksLikeExample": "Looks like {example}",
   "native.timeline.secretFieldModel.newPassword": "New password",
   "native.timeline.secretFieldModel.onlyMe": "Only me",
+  "native.timeline.secretFieldModel.onlyMeDescription":
+    "Your private vault. Your agents can reuse it in other chats.",
   "native.timeline.secretFieldModel.password": "Password",
   "native.timeline.secretFieldModel.savedToVaultnameItemname": "Saved to {vaultName} › {itemName}",
   "native.timeline.secretFieldModel.savesToTheVaultVault": "Saves to the {vault} vault",
   "native.timeline.secretFieldModel.saveTo": "Save to",
   "native.timeline.secretFieldModel.setupKeyOrOtpauthLink": "Setup key or otpauth:// link",
   "native.timeline.secretFieldModel.showSecret": "Show secret",
+  "native.timeline.secretFieldModel.suggested": "Suggested",
   "native.timeline.secretFieldModel.thisDoesnTMatchThe":
     "This doesn't match the expected format. You can still send it.",
-  "native.timeline.secretFieldModel.thisTask": "This task",
+  "native.timeline.secretFieldModel.thisTask": "This chat",
+  "native.timeline.secretFieldModel.thisTaskDescription":
+    "Only this chat and the agents it starts can use it.",
   "native.timeline.secretFieldModel.undo": "Undo",
   "native.timeline.secretFieldModel.value": "Value",
-  "native.timeline.secretFieldModel.workspace": "Workspace",
+  "native.timeline.secretFieldModel.workspace": "Whole workspace",
+  "native.timeline.secretFieldModel.workspaceDescription":
+    "Everyone in this workspace and their agents can use it.",
+  "native.timeline.secretFieldModel.yourLoginForSite": "Your login for {site}",
   "native.timeline.sessionActions.renameChat": "Rename chat",
   "native.timeline.sessionList.cancel": "Cancel",
   "native.timeline.sessionScreen.removeName": "Remove {name}",
@@ -4836,11 +4855,11 @@ export const englishMessages = {
     "Reconnect this connected tool to use its tools in this conversation.",
   "sessionAuthRecommendation.reviewPermissionToUseYour":
     "Review permission to use your personal account in this conversation.",
+  "sessionCapabilityFrame.checking": "Checking…",
   "sessionCapabilityFrame.closeConnectionSetup": "Close connection setup",
-  "sessionCapabilityFrame.connectedAvailableInThisConversation":
-    "Connected · Available in this conversation",
+  "sessionCapabilityFrame.connected": "Connected",
   "sessionCapabilityFrame.guidanceOnlyNoAccountAccess": "Guidance only · no account access",
-  "sessionCapabilityFrame.installedWorkspace": "Installed · Workspace",
+  "sessionCapabilityFrame.installed": "Installed",
   "sessionCapabilityFrame.nameSetup": "{name} setup",
   "sessionCapabilityFrame.youChooseWhatToAuthorize": "You choose what to authorize",
   "sessionCapabilityPolicy.chatAccessChangedClickAdd":
@@ -5123,6 +5142,7 @@ export const englishMessages = {
   "sessionListModel.previous7Days": "Previous 7 days",
   "sessionListModel.today": "Today",
   "sessionListModel.yesterday": "Yesterday",
+  "sessionMcpCapabilityCard.checkingConnection": "Checking connection…",
   "sessionMcpCapabilityCard.connectADifferentAccount": "Connect a different account",
   "sessionMcpCapabilityCard.connectAnAccountForEveryone": "Connect an account for everyone instead",
   "sessionMcpCapabilityCard.connected": "Connected",
@@ -5185,10 +5205,9 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.onlyMe": "Only me",
   "sessionMcpCapabilityCard.preparingYourConnection": "Preparing your connection…",
   "sessionMcpCapabilityCard.retry": "Retry",
-  "sessionMcpCapabilityCard.reviewAccessBeforeSigningIn":
-    "Review access before signing in. You'll return to this conversation after authorization.",
-  "sessionMcpCapabilityCard.reviewAccessBeforeSigningIn2":
-    "Review access before signing in. You'll return here after authorization.",
+  "sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn":
+    "You'll return to this conversation after signing in.",
+  "sessionMcpCapabilityCard.returnHereAfterSigningIn": "You'll return here after signing in.",
   "sessionMcpCapabilityCard.signInDidNotFinish":
     "Sign-in did not finish. You can try connecting again.",
   "sessionMcpCapabilityCard.signInWasCancelledYou":

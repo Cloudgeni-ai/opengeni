@@ -1543,6 +1543,37 @@ relay addresses when configured. To connect Apple to an existing account, the
 email Apple provides must match that account's verified email; a new relay
 address does not link to an account with a different email.
 
+#### Sign in with Microsoft
+
+Register a dedicated app in Microsoft Entra (**App registrations > New
+registration**), separate from any Teams or Dynamics app:
+
+- Supported account types: **Accounts in any organizational directory and
+  personal Microsoft accounts**.
+- Web redirect URIs: `<OPENGENI_PUBLIC_BASE_URL>/v1/auth/callback/microsoft`
+  (sign-in) and `<OPENGENI_PUBLIC_BASE_URL>/v1/sso/microsoft/callback`
+  (organizations connecting Entra ID SSO).
+- API permissions (Microsoft Graph, delegated): `openid`, `profile`, `email`,
+  `offline_access`, `User.Read`.
+- Token configuration: optional ID token claims `email`, `acct` and
+  `xms_edov`, and the groups claim **Directory roles** (`wids`), which SSO uses
+  to confirm the connecting person is a tenant administrator.
+- Certificates & secrets: upload a certificate (preferred) or create a client
+  secret. Set a publisher domain and, ideally, publisher verification so
+  admins of other tenants see a verified publisher on the consent prompt.
+
+| Setting | Value |
+| --- | --- |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID` | Application (client) ID |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY` | The certificate's RSA private key, PEM (literal `\n` line breaks accepted) |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT` | The certificate's SHA-256 thumbprint, hex or base64url |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET` | Instead of the certificate: a client secret |
+
+Set the client ID with either the key and thumbprint or the secret, not both.
+Apply migration `1703_microsoft_sign_in_entra_sso` before enabling the
+provider. The same app serves organizations' Entra ID single sign-on; nothing
+else needs configuring. See [entra-sso.md](entra-sso.md).
+
 Personal sign-in settings expose connected login methods separately from
 repository, Gmail, and Drive integrations. Sensitive changes require fresh
 authentication, and disconnecting the last usable method is refused. An explicit
@@ -3483,6 +3514,20 @@ pool keeps its own fixed settings.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
+- `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` (default 4 on the turn worker,
+  0 on the control worker) keeps at least that many worker connections open
+  between turns by pinging idle ones before the idle timeout. It is a floor,
+  not extra connections: connections in use count toward it, so each worker
+  pool holds max(its peak concurrent use, the floor), never more than the pool
+  maximum of 10. With an idle timeout of 0 or 1 second there is nothing to
+  ping ahead of, so only the first ping runs. A new backend plans every
+  statement against a cold catalog cache, which made a session read about ten
+  times slower (61 ms instead of 5 ms locally) and turns usually arrive less
+  often than the idle timeout. The lifetime still recycles these connections.
+  `opengeni_database_pool_connections_opened_total`,
+  `opengeni_database_pool_connection_open_seconds` and
+  `opengeni_database_pool_transaction_admission_seconds` show how often the
+  worker opens connections and how long a transaction waits to start.
 - If backends still do not fit, add memory, reduce pool sizes or replicas, or
   set `OPENGENI_DATABASE_PREPARED_STATEMENTS=false`. Most of the growth after
   the first pass is generic plans, which the server's default

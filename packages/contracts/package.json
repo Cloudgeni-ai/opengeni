@@ -106,6 +106,10 @@
       "types": "./src/values.ts",
       "default": "./src/values.ts"
     },
+    "./service-domains": {
+      "types": "./src/service-domains.ts",
+      "default": "./src/service-domains.ts"
+    },
     "./json-safe": {
       "types": "./src/json-safe.ts",
       "default": "./src/json-safe.ts"
@@ -149,6 +153,10 @@
     "./managed-sign-in-methods": {
       "types": "./src/managed-sign-in-methods.ts",
       "default": "./src/managed-sign-in-methods.ts"
+    },
+    "./entra-sso": {
+      "types": "./src/entra-sso.ts",
+      "default": "./src/entra-sso.ts"
     },
     "./passkey-only-account": {
       "types": "./src/passkey-only-account.ts",

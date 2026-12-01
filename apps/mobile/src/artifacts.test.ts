@@ -10,6 +10,7 @@ import {
   editedLabel,
   emptyListWords,
   fileOpensInline,
+  isNativeFileViewReady,
   nativeViewPath,
   sitePreviewFileName,
   sitePreviewFilePrefix,
@@ -188,8 +189,61 @@ test("Sites and editors show in the web app's chromeless pages; images and files
     "/native-view/workspaces/work/artifacts/editable/e1",
   );
   expect(nativeViewPath("work", { kind: "image", id: "i1" })).toBeNull();
+  // An HTML file shows as its page, in the web app's sandboxed frame.
+  expect(nativeViewPath("work", { kind: "file", id: "f1", contentType: "text/html" })).toBe(
+    "/native-view/workspaces/work/artifacts/files/f1",
+  );
+  expect(
+    nativeViewPath("work", {
+      kind: "file",
+      id: "f1",
+      contentType: "application/octet-stream",
+      filename: "deck.HTM",
+    }),
+  ).toBe("/native-view/workspaces/work/artifacts/files/f1");
+  expect(nativeViewPath("work", { kind: "file", id: "f1", contentType: "application/pdf" })).toBe(
+    null,
+  );
+  expect(
+    nativeViewPath("work", {
+      kind: "file",
+      id: "f1",
+      contentType: "text/plain",
+      filename: "a.html",
+    }),
+  ).toBeNull();
+  // Untyped means application/octet-stream, as on the web; parameters are allowed.
+  expect(
+    nativeViewPath("work", {
+      kind: "file",
+      id: "f1",
+      contentType: "application/octet-stream; charset=binary",
+      filename: "deck.html",
+    }),
+  ).toBe("/native-view/workspaces/work/artifacts/files/f1");
+  expect(
+    nativeViewPath("work", { kind: "file", id: "f1", contentType: "", filename: "a.html" }),
+  ).toBeNull();
   expect(viewerMode("presentation")).toBe("editable");
   expect(viewerMode("image")).toBe("image");
+});
+
+test("the web file view's readiness message is recognised, nothing else is", () => {
+  const base = "https://app.example";
+  const page = "https://app.example/native-view/workspaces/w/artifacts/files/f";
+  const ready = JSON.stringify({ type: "opengeni.native-file-view.ready" });
+  expect(isNativeFileViewReady(base, { url: page, data: ready })).toBe(true);
+  // A sandboxed page can reach the bridge on Android; it is another origin.
+  expect(isNativeFileViewReady(base, { url: "null", data: ready })).toBe(false);
+  expect(isNativeFileViewReady(base, { url: "https://frames.example/x", data: ready })).toBe(false);
+  expect(
+    isNativeFileViewReady(base, {
+      url: page,
+      data: JSON.stringify({ type: "opengeni.site.ready" }),
+    }),
+  ).toBe(false);
+  expect(isNativeFileViewReady(base, { url: page, data: "null" })).toBe(false);
+  expect(isNativeFileViewReady(base, { url: page, data: "not json" })).toBe(false);
 });
 
 test("the viewer's page stays on the deployment; other addresses open outside", () => {

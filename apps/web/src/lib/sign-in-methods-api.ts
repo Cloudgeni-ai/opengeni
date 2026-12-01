@@ -39,7 +39,7 @@ export type SignInMethods = {
   identityRevision: number;
   freshAuthenticationRequired: boolean;
   methods: Array<{
-    provider: "credential" | "google" | "github" | "apple";
+    provider: "credential" | "google" | "github" | "apple" | "microsoft";
     connected: boolean;
     available: boolean;
     canDisconnect: boolean;
@@ -68,7 +68,7 @@ export type SignInCommand = {
   operationId: string;
   expectedIdentityRevision: number;
 } & (
-  | { provider: "google" | "github" | "apple" }
+  | { provider: "google" | "github" | "apple" | "microsoft" }
   | { newPassword: string; currentPassword?: string }
   | { challengeId: string; response: RegistrationResponseJSON; name?: string }
   | { passkeyId: string }

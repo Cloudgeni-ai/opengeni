@@ -1211,7 +1211,7 @@ function authReturnBase(): string {
 }
 
 export async function startManagedSocialSignIn(
-  provider: "google" | "github" | "apple",
+  provider: "google" | "github" | "apple" | "microsoft",
   signupChallengeToken?: string,
 ): Promise<void> {
   const reauthentication = window.location.pathname === "/settings/security";

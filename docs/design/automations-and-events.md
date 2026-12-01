@@ -361,7 +361,10 @@ are the facts workspace webhooks already send, by the same type names.
   automation's owner, whatever the automation's visibility, like the
   meeting's own summary chat. An automation that continues one shared chat
   leaves such events out when it claims them, before batching or the hourly
-  limit, with one skipped run (reason `owner_only_event`) per streak. Others
+  limit, with one skipped run (reason `owner_only_event`) and one notice to
+  the owner on that chat per streak, naming no event. The chat the run lands
+  in decides, not the automation's visibility: a shared automation that
+  continues an Only me chat of its owner runs on them there. Others
   reading the run history see only which event it was, not its title or
   summary; history stored before this applies counts as private. The
   owner's own agent still reads their events, as it reads their meetings.

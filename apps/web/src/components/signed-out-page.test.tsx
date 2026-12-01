@@ -130,17 +130,18 @@ test("provider configuration and invitation precedence remain owned by the form"
   expect(invited).not.toContain("Continue with GitHub");
 });
 
-test("configured Apple is available in both hosted sign-in and sign-up", () => {
+test("configured Apple and Microsoft are available in both hosted sign-in and sign-up", () => {
   for (const initialMode of ["signin", "signup"] as const) {
     const rendered = renderToStaticMarkup(
       <ManagedAuthPanel
         initialMode={initialMode}
-        socialProviders={["apple"]}
+        socialProviders={["google", "github", "apple", "microsoft"]}
         onSocialSubmit={async () => undefined}
         onSubmit={async () => undefined}
       />,
     );
     expect(rendered).toContain("Continue with Apple");
+    expect(rendered).toContain("Continue with Microsoft");
   }
 });
 

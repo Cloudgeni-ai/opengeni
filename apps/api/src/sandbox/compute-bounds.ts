@@ -22,7 +22,7 @@ const NON_RETRYABLE_REFUSAL_REASONS: ReadonlySet<SandboxOrganizationBoxLimitReas
 ]);
 
 /** A box slot frees when a task finishes or an idle box drains. */
-const RUNNING_LIMIT_RETRY_AFTER_SECONDS = 60;
+export const RUNNING_LIMIT_RETRY_AFTER_SECONDS = 60;
 
 /**
  * When a client may usefully retry a refused sandbox (sent as `Retry-After`),
@@ -39,6 +39,25 @@ export function sandboxComputeRetryAfterSeconds(
       ? liftsAt.getTime()
       : Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
   return Math.max(RUNNING_LIMIT_RETRY_AFTER_SECONDS, Math.ceil((liftsAtMs - now.getTime()) / 1000));
+}
+
+/**
+ * The `Retry-After` seconds for a compute-bounds refusal a wait can lift, or
+ * null when only the person can lift it (a card, a closed plan, a chat to
+ * start). Shared by the sandbox and viewer refusals.
+ */
+export function sandboxComputeRefusalRetryAfterSeconds(
+  error: SandboxOrganizationBoxLimitError,
+  now: Date = new Date(),
+): number | null {
+  if (
+    error.reason === "card_required" ||
+    error.reason === "closed" ||
+    NON_RETRYABLE_REFUSAL_REASONS.has(error.reason)
+  ) {
+    return null;
+  }
+  return sandboxComputeRetryAfterSeconds(error.reason, now, error.liftsAt);
 }
 
 /**

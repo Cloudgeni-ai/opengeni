@@ -21,7 +21,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { WebView } from "react-native-webview";
+import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import { downloadArtifact } from "@/artifact-download";
@@ -31,6 +31,7 @@ import {
   artifactWebUrl,
   deleteConfirmation,
   fileOpensInline,
+  isNativeFileViewReady,
   nativeViewPath,
   viewerKeepsNavigation,
   viewerMode,
@@ -90,6 +91,7 @@ function ArtifactViewer() {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [webFileMissing, setWebFileMissing] = useState(false);
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -269,15 +271,20 @@ function ArtifactViewer() {
     );
   } else {
     const mode = viewerMode(item.kind);
+    // Sites, editors and HTML pages show in the web app's own page; an HTML
+    // file falls back to the file itself on a server without that page.
+    const webPath =
+      webFileMissing && mode === "file" ? null : nativeViewPath(workspaceId, item, page);
     content =
       mode === "image" ? (
         <ImageView workspaceId={workspaceId} item={item} />
-      ) : mode === "file" ? (
+      ) : !webPath ? (
         <FileView workspaceId={workspaceId} item={item} />
       ) : account ? (
         <WebPageView
           account={account}
-          path={nativeViewPath(workspaceId, item, page)!}
+          path={webPath}
+          {...(mode === "file" ? { onPageMissing: () => setWebFileMissing(true) } : {})}
           fallbackPath={
             url
               ? `${new URL(url).pathname}${item.kind === "site" && page ? `?page=${encodeURIComponent(page)}` : ""}`
@@ -400,20 +407,35 @@ function Problem({
   );
 }
 
-/** A Site or editor: the web app's chromeless page, signed in from the device session. */
+/** How long after the page loads the file view has to say it is there (its code loads after). */
+const FILE_VIEW_READY_GRACE_MS = 20_000;
+
+/**
+ * A Site, editor or HTML file: the web app's chromeless page, signed in from
+ * the device session. With `onPageMissing`, the page must say it is there
+ * (an HTML file's view); a server without it shows its not-found page, and
+ * the viewer offers the file instead.
+ */
 function WebPageView({
   account,
   path,
   fallbackPath,
+  onPageMissing,
 }: {
   account: { id: string; baseUrl: string };
   path: string;
   fallbackPath: string;
+  onPageMissing?: (() => void) | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   const [session, setSession] = useState<"pending" | "ready" | "failed">("pending");
   const [painted, setPainted] = useState(false);
   const [failedLoad, setFailedLoad] = useState(false);
+  const readyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pageReady = useRef(false);
+  const onPageMissingRef = useRef(onPageMissing);
+  onPageMissingRef.current = onPageMissing;
+  useEffect(() => () => clearTimeout(readyTimer.current), []);
   useEffect(() => {
     let active = true;
     void signInWebViews(account).then((ok) => active && setSession(ok ? "ready" : "failed"));
@@ -448,7 +470,28 @@ function WebPageView({
             if (/^(https?|mailto):/iu.test(request.url)) void Linking.openURL(request.url);
             return false;
           }}
-          onLoadEnd={() => setPainted(true)}
+          onLoadEnd={() => {
+            // A file view shows once it says it is there, so an old server's
+            // not-found page never flashes before the fallback.
+            if (!onPageMissingRef.current) {
+              setPainted(true);
+              return;
+            }
+            if (pageReady.current || readyTimer.current) return;
+            readyTimer.current = setTimeout(() => {
+              if (!pageReady.current) onPageMissingRef.current?.();
+            }, FILE_VIEW_READY_GRACE_MS);
+          }}
+          {...(onPageMissing
+            ? {
+                onMessage: (event: WebViewMessageEvent) => {
+                  if (!isNativeFileViewReady(account.baseUrl, event.nativeEvent)) return;
+                  pageReady.current = true;
+                  clearTimeout(readyTimer.current);
+                  setPainted(true);
+                },
+              }
+            : {})}
           onError={() => setFailedLoad(true)}
           style={{ flex: 1, backgroundColor: theme.colors.bg, opacity: painted ? 1 : 0 }}
         />
