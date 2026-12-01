@@ -379,8 +379,11 @@ worker:
       requests:
         cpu: 250m
         memory: 512Mi
+      # The meeting word aligner runs here and uses every CPU it may: on one
+      # CPU it takes about 0.65x the audio's length, on four about 0.2x. The
+      # request stays small, so this costs nothing while the worker is idle.
       limits:
-        cpu: "1"
+        cpu: "4"
         memory: 1Gi
     podDisruptionBudget:
       enabled: true
