@@ -67,10 +67,12 @@ import {
   type DictationModelOption,
 } from "@opengeni/contracts";
 import {
+  declaredRejectionReason,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   readRejectionEnvelope,
   rejectedCallerLogAttributes,
+  rejectedTargetLogAttributes,
   type HttpRejectionFacts,
 } from "./http/rejection-telemetry";
 import {
@@ -1221,6 +1223,11 @@ export function createAppComposition(
               ? httpRejectionFactsFromEnvelope(
                   await readRejectionEnvelope(c.res),
                   errorCodeForStatus(status),
+                  {
+                    status,
+                    declared: declaredRejectionReason(c.req.raw),
+                    thrown: c.error,
+                  },
                 )
               : null;
           observeInteractionRouteOutcome(observability, {
@@ -1257,6 +1264,7 @@ export function createAppComposition(
             correlationId,
             ...(sdkVersion ? { sdkVersion } : {}),
             ...(rejection ? rejectionLogAttributes(rejection) : {}),
+            ...(rejection ? rejectedTargetLogAttributes(url.pathname) : {}),
             ...(rejection
               ? await rejectedCallerLogAttributes(
                   c.req.raw.headers,
@@ -1274,7 +1282,7 @@ export function createAppComposition(
             status,
             durationSeconds,
           });
-          const rejection = httpRejectionFactsFromError(error, errorCode);
+          const rejection = httpRejectionFactsFromError(error, errorCode, status);
           observeInteractionRouteOutcome(observability, {
             method: c.req.method,
             route,

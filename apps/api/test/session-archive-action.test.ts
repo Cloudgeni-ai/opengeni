@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import postgres from "postgres";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -25,6 +26,10 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import { registerSessionRoutes } from "../src/routes/sessions";
+import {
+  declaredRejectionReason,
+  httpRejectionFactsFromEnvelope,
+} from "../src/http/rejection-telemetry";
 
 const DELEGATION_SECRET = "session-archive-action-test-secret";
 const explicitDatabaseUrl = process.env.OPENGENI_SESSION_CONTROL_TEST_DATABASE_URL;
@@ -363,13 +368,61 @@ describe("archiving a chat", () => {
     if (!available) return;
     const chat = await freshChat("idle");
     await admin`update sessions set keep_live = true where id = ${chat.sessionId}`;
-    const response = await archiveRequest(chat, await bearer(chat, OWNER), { archived: true });
+    const request = new Request(
+      `http://x/v1/workspaces/${chat.workspaceId}/sessions/${chat.sessionId}/archive`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: await bearer(chat, OWNER),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ archived: true }),
+      },
+    );
+    const response = await app.request(request);
     expect(response.status).toBe(409);
     const body = (await response.json()) as { code: string; message: string; blockers: unknown };
     expect(body.code).toBe("session_archive_blocked");
     expect(body.message).toContain("Keep this chat active");
     expect(body.blockers).toEqual([{ kind: "keep_live", sessionId: chat.sessionId }]);
     expect(await archivedAt(chat.sessionId)).toBeNull();
+    // Refusal telemetry names the rule; the body is unchanged.
+    expect(declaredRejectionReason(request)).toBe("session_archive_blocked");
+  });
+
+  test("a caller with session control but no workspace membership is refused, and the refusal names that rule", async () => {
+    if (!available) return;
+    const chat = await freshChat("idle");
+    // An API key or a token that only names someone: it may control chats,
+    // but it is not a member of this workspace.
+    let thrown: unknown;
+    const probe = new Hono();
+    probe.onError((error, c) => {
+      thrown = error;
+      return error instanceof HTTPException ? error.getResponse() : c.text("failed", 500);
+    });
+    registerSessionRoutes(probe, deps());
+    const response = await probe.request(
+      `http://x/v1/workspaces/${chat.workspaceId}/sessions/${chat.sessionId}/archive`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: await bearer(chat, "service-key-subject"),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ archived: true }),
+      },
+    );
+    expect(response.status).toBe(403);
+    expect(await response.text()).toBe("workspace access denied");
+    expect(await archivedAt(chat.sessionId)).toBeNull();
+    expect(
+      httpRejectionFactsFromEnvelope(
+        { error: { code: "forbidden", message: "workspace access denied" } },
+        "forbidden",
+        { status: 403, thrown },
+      ).reason,
+    ).toBe("workspace_membership_required");
   });
 
   test("when the window ends, the chat's goal pauses and its work stops", async () => {

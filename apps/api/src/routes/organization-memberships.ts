@@ -65,6 +65,7 @@ import {
   updateExternalIdentityMembershipForRequest,
   releaseAdmissionBlocksAfterAccessChange,
   releaseMembershipBlocksInOrganization,
+  ClassifiedRefusal,
   type AdmissionReleaseDependencies,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -218,7 +219,11 @@ async function requireOrganizationKeyWorkspaceDeletion(
     });
   }
   if (!organizationWorkspaceInScope(key.workspaceScope, workspaceId))
-    throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+    throw new ClassifiedRefusal(
+      403,
+      "workspace is outside organization key scope",
+      "organization_key_workspace_out_of_scope",
+    );
 }
 
 async function requireManagedHuman(context: Context, deps: ApiRouteDeps) {

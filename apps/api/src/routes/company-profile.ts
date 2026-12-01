@@ -97,7 +97,7 @@ function profileError(context: Context, error: unknown): Response {
   }
   if (error instanceof CompanyProfileAgentPolicyError) {
     if (error.code === "authority_unavailable") {
-      throw new HTTPException(403, { message: error.message });
+      throw new HTTPException(403, { message: error.message, cause: error });
     }
     if (error.code === "policy_conflict" || error.code === "operation_reused") {
       throw new HTTPException(409, { message: error.message });
