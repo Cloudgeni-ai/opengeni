@@ -66,7 +66,7 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
 
 The chart defaults are highly available: two or more replicas of each process, disruption budgets, and spreading across nodes. Keep them for production clusters.
 
-For a trial or a small team, use the small profile instead. It runs one replica of each Opengeni process; together they request about 0.5 CPU and 1.75 GiB, against 3.2 CPU and 7.5 GiB for the defaults (Postgres, Temporal, NATS and object storage not included). A restart or node drain briefly interrupts the API and console, and queued turns wait until the turn worker is back. The profile ships inside the chart (charts released from December 2026 on), so take it from the same chart version you install:
+For a trial or a small team, use the small profile instead. It runs one replica of each Opengeni process; together they request about 0.5 CPU and 1.75 GiB, against 3.2 CPU and 7.5 GiB for the defaults (Postgres, Temporal, NATS and object storage not included). A restart or node drain briefly interrupts the API and console, and queued turns wait until the turn worker is back. The profile ships inside the chart, so take it from the same chart version you install:
 
 ```bash
 helm pull "$OPENGENI_CHART_OCI" --version "$OPENGENI_VERSION" \
