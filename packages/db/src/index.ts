@@ -1583,6 +1583,7 @@ import { managedPersonalWorkspacePermissions } from "./personal-workspace-permis
 import {
   joinedWorkspaceIsNotPersonal,
   membershipOutsidePersonalWorkspace,
+  PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
 } from "./personal-workspace-membership";
 export { PERSONAL_WORKSPACE_EXTERNAL_SOURCE } from "./personal-workspace-membership";
 export { memoryTextForStorage } from "./memory-domain";
@@ -36577,16 +36578,36 @@ export class SessionListCursorExpiredError extends Error {
 }
 
 export class SessionListAccessError extends Error {
+  /** The rule that refused: the subject holds no workspace membership here. */
+  readonly code = "workspace_membership_required";
   constructor(message = "workspace access denied") {
     super(message);
     this.name = "SessionListAccessError";
   }
 }
 
+/**
+ * A chat's pin, attention or Archive was changed by a subject with no
+ * workspace membership (an API key, or a token that only names someone) who
+ * is not the verified owner of a Personal workspace.
+ */
 export class SessionPinAccessError extends Error {
+  readonly code = "workspace_membership_required";
   constructor(message = "workspace access denied") {
     super(message);
     this.name = "SessionPinAccessError";
+  }
+}
+
+/**
+ * An Archive in a Personal workspace by anyone but its verified owner. The
+ * message is the one every other Personal session surface answers with.
+ */
+export class SessionArchivePersonalWorkspaceError extends Error {
+  readonly code = "personal_workspace_owner_required";
+  constructor(message = "workspace access denied") {
+    super(message);
+    this.name = "SessionArchivePersonalWorkspaceError";
   }
 }
 
@@ -36666,12 +36687,14 @@ async function requireSessionPersonalStateWriteAuthority(
 }
 
 /**
- * Archive is for everyone, but like the personal state it replaced only a
- * workspace member, or a Personal workspace's verified owner, may start or
- * undo one: a token that merely names someone gets no further. Throws
- * {@link SessionPinAccessError}.
+ * Archive is a session-control action for the whole workspace, so in a shared
+ * workspace session control is all it needs: a workspace or organization API
+ * key archives and restores any chat there, member or not. A Personal
+ * workspace is reached only with its owner's verified proof, on every session
+ * surface; a token that merely names the owner gets no further here either.
+ * Throws {@link SessionArchivePersonalWorkspaceError}.
  */
-export async function requireSessionArchiveMemberAuthority(
+export async function requireSessionArchivePersonalWorkspaceOwner(
   db: Database,
   input: {
     workspaceId: string;
@@ -36679,9 +36702,28 @@ export async function requireSessionArchiveMemberAuthority(
     personalWorkspaceOwnerException?: PersonalWorkspaceOwnerException | undefined;
   },
 ): Promise<void> {
-  await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (scopedDb) =>
-    requireSessionPersonalStateWriteAuthority(scopedDb as unknown as Database, input),
-  );
+  // Bootstrap metadata, readable without a workspace scope.
+  const [workspace] = await db
+    .select({ externalSource: schema.workspaces.externalSource })
+    .from(schema.workspaces)
+    .where(eq(schema.workspaces.id, input.workspaceId))
+    .limit(1);
+  if (!workspace) throw new SessionArchivePersonalWorkspaceError();
+  if (workspace.externalSource !== PERSONAL_WORKSPACE_EXTERNAL_SOURCE) return;
+  const owner =
+    input.personalWorkspaceOwnerException === true &&
+    (await withWorkspaceSubjectRls(
+      db,
+      input.workspaceId,
+      input.subjectId,
+      async (scopedDb) =>
+        await subjectHasLiveWorkspaceAuthorityInScope(scopedDb as unknown as Database, {
+          accountId: await accountIdInRlsScope(scopedDb as unknown as Database),
+          workspaceId: input.workspaceId,
+          subjectId: input.subjectId,
+        }),
+    ));
+  if (!owner) throw new SessionArchivePersonalWorkspaceError();
 }
 
 type SessionPinRow = Pick<

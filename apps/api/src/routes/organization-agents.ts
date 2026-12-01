@@ -100,6 +100,7 @@ import {
   controlHumanSessionWorkstream,
   createSessionForRequestWithOutcome,
   hasPermission,
+  ClassifiedRefusal,
   listOrgToolServerToolsByKey,
   MissingPermissionRefusal,
   organizationWorkspaceInScope,
@@ -398,7 +399,11 @@ function requireWorkspacesInScope(
 ): void {
   for (const workspaceId of workspaceIds ?? []) {
     if (!inScope(caller, workspaceId)) {
-      throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+      throw new ClassifiedRefusal(
+        403,
+        "workspace is outside organization key scope",
+        "organization_key_workspace_out_of_scope",
+      );
     }
   }
 }
@@ -1129,7 +1134,11 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
     }
     const { workspaceId } = await ensureTestWorkspace(deps, caller);
     if (!inScope(caller, workspaceId)) {
-      throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+      throw new ClassifiedRefusal(
+        403,
+        "workspace is outside organization key scope",
+        "organization_key_workspace_out_of_scope",
+      );
     }
     // The ordinary session create, as the tester's own test chat principal,
     // so every create rule (credits, models, limits, organization agent
@@ -1373,7 +1382,11 @@ export function registerOrganizationAgentRoutes(app: Hono, deps: ApiRouteDeps): 
     // Stored logins are for owners and admins among people (keys by permission).
     const caller = await authorizeOrgAgentsCaller(deps, context, accountId, [permission], "full");
     if (!inScope(caller, workspaceId)) {
-      throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+      throw new ClassifiedRefusal(
+        403,
+        "workspace is outside organization key scope",
+        "organization_key_workspace_out_of_scope",
+      );
     }
     const key = OrgToolServerKey.safeParse(c.req.param("toolServerKey"));
     if (!key.success) throw httpError(404, "tool_server_not_found", "Tool server not found.");

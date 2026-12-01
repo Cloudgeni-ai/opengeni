@@ -281,6 +281,7 @@ import {
   SessionArchiveRestoreRootError,
   SessionPinVersionConflictError,
   SessionArchivedPinError,
+  SessionArchivePersonalWorkspaceError,
   SessionPinAccessError,
   SessionListAccessError,
   SessionListCursorError,
@@ -494,6 +495,7 @@ import { observeWorkDiscovery, summarizeWorkDiscoveryRows } from "../work-discov
 import { recordAcceptedApiAdmission } from "../admission-trace";
 import { parseRequestBody, parseRequestJson, parseRequestQuery } from "../http/request-body";
 import { allSettledInOrder } from "../http/settled-in-order";
+import { declareRejectionReason } from "../http/rejection-telemetry";
 import { liveStreamSignal } from "../http/server-drain";
 import { withoutRequestIdleTimeout } from "../http/request-idle-timeout";
 import { measureSessionCreatePhase } from "../session-create-observability";
@@ -1208,7 +1210,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     } catch (error) {
       if (error instanceof SessionListAccessError)
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       if (error instanceof SessionMessageSearchCursorError)
         throw new HTTPException(400, { message: error.message });
       // Clients are told to cancel superseded searches, so an abort here is a
@@ -1257,7 +1259,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         );
       } catch (error) {
         if (error instanceof SessionListAccessError)
-          throw new HTTPException(403, { message: error.message });
+          throw new HTTPException(403, { message: error.message, cause: error });
         throw error;
       }
     }
@@ -1317,7 +1319,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           );
     } catch (error) {
       if (error instanceof SessionListAccessError) {
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionListCursorExpiredError) {
         // The caller's short-lived snapshot is no longer usable. Keep this
@@ -2681,7 +2683,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     } catch (error) {
       if (error instanceof SessionPinAccessError) {
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionPinVersionConflictError) {
         return c.json(
@@ -2741,7 +2743,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     } catch (error) {
       if (error instanceof SessionPinAccessError) {
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionAttentionVersionConflictError) {
         return c.json(
@@ -2813,16 +2815,19 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         ),
       );
     } catch (error) {
-      if (error instanceof SessionPinAccessError) {
-        throw new HTTPException(403, { message: error.message });
+      if (error instanceof SessionArchivePersonalWorkspaceError) {
+        throw new HTTPException(403, { message: error.message, cause: error });
       }
       if (error instanceof SessionArchiveBlockedError) {
+        declareRejectionReason(c.req.raw, error.code);
         return c.json({ code: error.code, message: error.message, blockers: error.blockers }, 409);
       }
       if (error instanceof SessionArchiveFinalError || error instanceof SessionArchiveBusyError) {
+        declareRejectionReason(c.req.raw, error.code);
         return c.json({ code: error.code, message: error.message }, 409);
       }
       if (error instanceof SessionArchiveRestoreRootError) {
+        declareRejectionReason(c.req.raw, error.code);
         return c.json(
           { code: error.code, message: error.message, rootSessionId: error.rootSessionId },
           409,
