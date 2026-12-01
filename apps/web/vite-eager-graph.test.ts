@@ -231,6 +231,8 @@ describe("web build configuration", () => {
     expect(source).toContain('routes: ["src/components/signed-out-page.tsx"]');
     // Icons stay in one leaf so the entry-aware groups cannot merge them into chat-only code.
     expect(source).toContain('name: "lucide-icons"');
+    // …but only icons no other group pins, so explicit pins keep theirs.
+    expect(source).toContain("test: unpinnedIcon,");
     // Sign-in stays small: its allowance is far below the chat's code.
     expect(source).toContain("allowanceBytes: 48 * 1024");
   });

@@ -21,7 +21,18 @@ const browserExtensionArchive = path.resolve(
 const allowedHosts = process.env.OPENGENI_WEB_ALLOWED_HOSTS?.split(",")
   .map((host) => host.trim())
   .filter(Boolean);
-export default defineConfig({
+const lucideIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/;
+// Icons the sign-in page draws that a chat group also names: in that group
+// they would make sign-in load the chat's code, so they stay in the icon leaf.
+const signInIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]message-square-text\.mjs$/;
+// The patterns of the other code-splitting groups, filled in below the config.
+const explicitGroupTests: RegExp[] = [];
+/** An icon no other group names (those stay where their group pins them), or a sign-in icon. */
+function unpinnedIcon(id: string): boolean {
+  if (!lucideIconFile.test(id)) return false;
+  return signInIconFile.test(id) || !explicitGroupTests.some((test) => test.test(id));
+}
+const config = defineConfig({
   build: {
     // The canonical post-build budget below computes gzip sizes for the exact
     // initial/session graphs and every chunk. Avoid Vite recomputing compressed
@@ -41,11 +52,13 @@ export default defineConfig({
               // entry-aware groups below, each icon follows its importers, so
               // the sign-in page's icons land in subgroups the session group
               // merges into chat-only chunks, and signing out loaded the whole
-              // chat. One icon leaf keeps every icon out of those merges and
-              // removes dozens of tiny requests. Icons an explicit leaf pins
-              // (priority 22) stay there.
+              // chat. One icon leaf keeps the other icons out of those merges
+              // and removes dozens of tiny requests. It takes only icons no
+              // other group names, so explicit pins keep theirs at any
+              // priority (payment-identity-glyphs keeps billing glyphs off a
+              // direct chat; session-shared-primitives keeps the composer's).
               name: "lucide-icons",
-              test: /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/,
+              test: unpinnedIcon,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -877,11 +890,11 @@ export default defineConfig({
     // Chats are opened directly from links and reloads. Allow a little
     // coalesced shell code, but fail when lazy-only code rides along.
     // The first loads people land on: a chat, the new-chat page in a
-    // workspace, and the sign-in page. Measured on 30 Nov 2026 (rendered
-    // bytes loaded but never imported): sign-in 35,579 (3.37 MB before the
-    // icon leaf); new chat 104,446, counting the chat route it loads early on
+    // workspace, and the sign-in page. Measured on 1 Dec 2026 (rendered
+    // bytes loaded but never imported): sign-in 36,152 (3.37 MB before the
+    // icon leaf); new chat 113,728, counting the chat route it loads early on
     // purpose (see the session group) as used; a chat opened directly
-    // 106,296. Both are mostly management-ui-primitives the shell loads.
+    // 115,578. Both are mostly management-ui-primitives the shell loads.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -951,3 +964,15 @@ export default defineConfig({
     },
   ],
 });
+
+type SplitGroup = { name?: unknown; test?: unknown };
+const splitOutput = config.build?.rolldownOptions?.output as
+  | { codeSplitting?: { groups?: SplitGroup[] } }
+  | undefined;
+for (const group of splitOutput?.codeSplitting?.groups ?? []) {
+  if (group.name !== "lucide-icons" && group.test instanceof RegExp) {
+    explicitGroupTests.push(group.test);
+  }
+}
+
+export default config;
