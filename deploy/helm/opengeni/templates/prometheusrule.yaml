@@ -2365,19 +2365,33 @@ spec:
             description: The worker holds the full in-turn history in memory; sustained >90% of the limit precedes an OOM kill mid-turn.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniHpaAtMaxReplicas
+          # At max alone is not saturation: after a burst the autoscaler holds
+          # max through its scale-down stabilization while load is already gone.
+          # Fire only while a scaling metric is at or above its target, i.e. the
+          # autoscaler would add pods if maxReplicas allowed it.
           expr: |
-            kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-            >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+            (
+              kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+              >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+            )
+            and on (namespace, horizontalpodautoscaler)
+            (
+              max by (namespace, horizontalpodautoscaler) (
+                kube_horizontalpodautoscaler_status_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+                / on (namespace, horizontalpodautoscaler, metric_name, metric_target_type)
+                (kube_horizontalpodautoscaler_spec_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}} > 0)
+              ) >= 1
+            )
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: 'Autoscaler {{ "{{ $labels.horizontalpodautoscaler }}" }} has been at its maximum replicas for 15 minutes.'
-            headline: '{{ "{{ $labels.horizontalpodautoscaler }}" }} at maximum scale'
+            summary: 'Autoscaler {{ "{{ $labels.horizontalpodautoscaler }}" }} has been at its maximum replicas with load at or above its scaling target for 15 minutes.'
+            headline: '{{ "{{ $labels.horizontalpodautoscaler }}" }} saturated at maximum scale'
             value: '{{ "{{ printf `%.0f` $value }}" }} replicas (the max)'
-            user_impact: 'If load keeps rising, requests or turns slow down because no more pods can be added.'
-            next_step: 'Check whether the load is expected; raise maxReplicas only if node and database budget allow.'
-            description: The autoscaler cannot add more pods; sustained saturation means turns queue. Raise maxReplicas or investigate the load source.
+            user_impact: 'Work handled by these pods runs slower than it would with more pods; if load keeps rising it queues.'
+            next_step: 'Find the load source (a bulk API caller, a backfill, a schedule); raise maxReplicas only if it is expected and node and database budget allow.'
+            description: The autoscaler would add pods but is at maxReplicas, and at least one of its scaling metrics (CPU, memory or a custom metric) has stayed at or above its target. Time at max after load ends, while scale-down stabilization holds the replicas, does not count. Raise maxReplicas or investigate the load source.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         {{- with ((.Values.observability).prometheusRule).rules }}
         {{- toYaml . | nindent 8 }}

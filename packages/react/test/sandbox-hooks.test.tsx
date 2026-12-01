@@ -219,11 +219,13 @@ describe("useSessionCapabilities", () => {
     // The server holds the attach while the box starts; switching chats or
     // closing the panel must abort it so the server frees that viewer at once.
     let attachSignal: AbortSignal | undefined;
-    let detachCalls = 0;
+    let attachedViewerId: string | undefined;
+    const detached: string[] = [];
     const client = fakeClient({
       getStreamCapabilities: async () => fakeCapabilities(),
-      attachViewer: async (_w, _s, _opts, options) => {
+      attachViewer: async (_w, _s, request, options) => {
         attachSignal = options?.signal;
+        attachedViewerId = request?.viewerId;
         return await new Promise((_resolve, reject) => {
           options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
             once: true,
@@ -231,8 +233,8 @@ describe("useSessionCapabilities", () => {
         });
       },
       heartbeatViewer: async () => ({ alive: true }),
-      detachViewer: async () => {
-        detachCalls += 1;
+      detachViewer: async (_w, _s, viewerId) => {
+        detached.push(viewerId);
       },
     });
     const hook = await renderHook(
@@ -244,9 +246,11 @@ describe("useSessionCapabilities", () => {
     expect(attachSignal!.aborted).toBe(false);
     await hook.unmount();
     expect(attachSignal!.aborted).toBe(true);
-    // The client never learned a viewer id, so it detaches nothing itself; the
-    // server releases the holder of an attach whose caller went away (499).
-    expect(detachCalls).toBe(0);
+    // The client names its viewer before attaching, so it releases that exact
+    // holder even though the attach never answered (the server's release of an
+    // aborted attach stays a backstop).
+    expect(attachedViewerId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(detached).toEqual([attachedViewerId!]);
     expect(hook.result.current.error).toBeNull();
   });
 
@@ -392,6 +396,7 @@ describe("useSessionCapabilities", () => {
       await flush();
       expect(attachCalls).toBe(1);
       expect(attachRequests[0]).toEqual({
+        viewerId: expect.any(String),
         desktop: false,
         terminal: false,
         files: true,
@@ -432,6 +437,7 @@ describe("useSessionCapabilities", () => {
     await flush();
 
     expect(attachRequests[0]).toEqual({
+      viewerId: expect.any(String),
       desktop: false,
       terminal: true,
       files: false,
@@ -580,10 +586,14 @@ describe("useSessionCapabilities", () => {
       resolveAttach = resolve;
     });
     const detached: Array<{ sessionId: string; viewerId: string }> = [];
+    let requestedViewerId: string | undefined;
     const client = fakeClient({
       getStreamCapabilities: async (_workspaceId, sessionId) =>
         sessionId === SESSION_ID ? fakeCapabilities() : fakeHeadlessCapabilities(),
-      attachViewer: async () => await attachResult,
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        requestedViewerId = request?.viewerId;
+        return await attachResult;
+      },
       detachViewer: async (_workspaceId, sessionId, viewerId) => {
         detached.push({ sessionId, viewerId });
       },
@@ -600,6 +610,9 @@ describe("useSessionCapabilities", () => {
     await flush();
 
     expect(detached).toEqual([
+      // Released at the identity switch, before the attach answered.
+      { sessionId: SESSION_ID, viewerId: requestedViewerId! },
+      // And whatever holder the late answer names, against the old session.
       {
         sessionId: SESSION_ID,
         viewerId: "44444444-4444-4444-8444-444444444444",

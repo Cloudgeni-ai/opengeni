@@ -145,7 +145,7 @@ export { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
 
 /** Parsed settings JSON per parser, keyed by raw text (see memoizedSettingsJson). */
 const settingsJsonParseCaches = new Map<(raw: string) => unknown, Map<string, unknown>>();
@@ -539,6 +539,17 @@ const SettingsSchema = z.object({
   // Worker main pool connections kept open between turns (pinged before the
   // idle timeout). Unset → 4 for the turn worker, 0 for the control worker.
   workerDatabaseWarmConnections: z.coerce.number().int().nonnegative().max(100).optional(),
+  // Scheduled-run start pacing per organization (docs/scheduled-task-
+  // access.md, "Start pacing"). Unset → 2000 ms spacing, 60000 ms cap; a
+  // spacing of 0 turns pacing off. The cap may not exceed the workflow's own
+  // clamp, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS (120000 ms).
+  scheduledTaskStartSpacingMs: z.coerce.number().int().nonnegative().max(60_000).optional(),
+  scheduledTaskStartMaxDelayMs: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .max(SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS)
+    .optional(),
   // Step I (§7.8 runtime half). Dedicated Postgres schema for the EMBEDDED
   // topology. Default "" → standalone: no search_path scoping, server default
   // (`public`). When set (e.g. "opengeni"), the db handle + the managed-auth
@@ -6514,6 +6525,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     databasePoolIdleTimeoutSeconds: optional("OPENGENI_DATABASE_POOL_IDLE_TIMEOUT_SECONDS"),
     databasePoolMaxLifetimeSeconds: optional("OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS"),
     workerDatabaseWarmConnections: optional("OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS"),
+    scheduledTaskStartSpacingMs: optional("OPENGENI_SCHEDULED_TASK_START_SPACING_MS"),
+    scheduledTaskStartMaxDelayMs: optional("OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS"),
     dbSchema: optional("OPENGENI_DB_SCHEMA"),
     rlsStrategy: optional("OPENGENI_RLS_STRATEGY"),
     runtimeDatabaseRole: optional("OPENGENI_RUNTIME_DATABASE_ROLE"),

@@ -2336,6 +2336,62 @@ export const englishMessages = {
     "The workspace machine couldn't start programs, so it was restarted",
   "lib.providerRecovery.tryAgainInAFew": "Try again in a few minutes, or switch to another model.",
   "lib.providerRecovery.tryAgainInAFew2": "Try again in a few minutes.",
+  "lib.subscriptionFailure.acceptedAuthorityUnavailable":
+    "This work was accepted before the account move and its account access couldn’t be carried. Send it again.",
+  "lib.subscriptionFailure.accountAccessLost":
+    "This session lost access to the account it was running on. Send a new message to continue on an account it can use.",
+  "lib.subscriptionFailure.accountNeedsSignIn":
+    "The account serving this session needs a new sign-in. Reconnect it or choose another account, then send a new message.",
+  "lib.subscriptionFailure.accountPlanExcludesModel":
+    "The account serving this session can’t use this model on its current plan. Choose another model or account, then send a new message.",
+  "lib.subscriptionFailure.accountRefusedRequest":
+    "The account serving this session refused this request. Check the account’s access or choose another account, then send a new message.",
+  "lib.subscriptionFailure.codexPlanNoCapacity":
+    "The ChatGPT plans available to this chat don’t provide Codex capacity for this model. Connect an account with access or switch to another model.",
+  "lib.subscriptionFailure.codexReloginRequired":
+    "The Codex account needs a new sign-in. It must be reconnected.",
+  "lib.subscriptionFailure.codexRateLimited":
+    "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
+  "lib.subscriptionFailure.coreUnsupported":
+    "This isn’t available for subscriptions on this server yet.",
+  "lib.subscriptionFailure.failoverExhausted":
+    "Accounts refused this turn too many times in a row. Send a new message after checking the accounts’ health or capacity.",
+  "lib.subscriptionFailure.includedUsageExhausted":
+    "This account’s included Codex usage is used up. Extra credits are protected.",
+  "lib.subscriptionFailure.leaseBusyExhausted":
+    "A previous attempt of this turn kept holding its account, so the turn stopped. Send a new message to try again.",
+  "lib.subscriptionFailure.modelAccountFailoverExhausted":
+    "Model accounts reached this turn’s failover limit. Send a new message after checking the accounts’ health or capacity.",
+  "lib.subscriptionFailure.modelNotAllowed":
+    "This model isn’t allowed for the subscriptions available here.",
+  "lib.subscriptionFailure.noEligibleCapacity":
+    "No subscription has capacity for this turn right now. Send a new message once an account is available again.",
+  "lib.subscriptionFailure.noSubscriptionPlanIncludesModel":
+    "None of the subscriptions available to this turn can run {model}. Choose another model or connect a subscription whose plan includes it.",
+  "lib.subscriptionFailure.pinnedAccountDisabled":
+    "The account pinned to this chat is turned off. Turn it back on, choose another account, or switch the chat to automatic. Waiting alone won’t fix this.",
+  "lib.subscriptionFailure.pinnedAccountIneligible":
+    "The account chosen for this session can no longer serve this work. Choose another account or switch the session back to automatic.",
+  "lib.subscriptionFailure.pinnedAccountUnavailable":
+    "This chat is pinned to an account that has no capacity right now. Switch the chat back to automatic account choice to continue on another account, or send a new message once that account has room again.",
+  "lib.subscriptionFailure.providerLocked":
+    "This session is tied to a provider that has no capacity right now. Send a new message once an account is available again.",
+  "lib.subscriptionFailure.usageLimitReached":
+    "The ChatGPT/Codex subscription usage limit has been reached. You can switch this session to a different model in the meantime, or wait for the limit to reset.",
+  "lib.subscriptionFailure.usageLimitReachedResetsAt":
+    "The ChatGPT/Codex subscription usage limit has been reached. Access resets at {time}. You can switch this session to a different model in the meantime, or wait for the limit to reset.",
+  "lib.subscriptionFailure.waitAcceptedAuthorityUnavailable":
+    "This work was accepted before the account move and its account access couldn’t be carried. Send it again to continue.",
+  "lib.subscriptionFailure.waitModelNotAllowed":
+    "This model isn’t allowed for the subscriptions available here. This turn continues if that changes.",
+  "lib.subscriptionFailure.waitNoEligibleCapacity":
+    "No subscription has capacity for this turn right now. It continues automatically when an account is available.",
+  "lib.subscriptionFailure.waitPinnedAccountIneligible":
+    "The account chosen for this session can no longer serve this work. This turn continues once another account is chosen or the session is switched back to automatic.",
+  "lib.subscriptionFailure.waitPinnedAccountUnavailable":
+    "This chat is pinned to an account that has no capacity right now. It continues by itself when that account has room again, or sooner on another account once the chat is switched back to automatic account choice.",
+  "lib.subscriptionFailure.waitProviderLocked":
+    "This session is tied to a provider that has no capacity right now. It continues automatically when an account is available.",
   "lib.transientRetry.actionMayNotHaveGoneThrough":
     "{product} is updating, so that may not have gone through. Try again in a moment.",
   "lib.transientRetry.opengeniIsUpdatingWeLl":
