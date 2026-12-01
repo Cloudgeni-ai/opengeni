@@ -253,7 +253,7 @@ export function automationTemplateWhenWords(
   const [first] = template.triggers;
   if (!first) return t("automations.when.manual");
   const words = t("automations.trigger.short", {
-    events: eventTypesLabel(t, first.eventTypes),
+    events: eventTypesLabel(t, first.eventTypes, first.source),
     source: eventSourceChoiceName(t, automationTemplateSourceChoice(first.source)),
   });
   return template.triggers.length === 1

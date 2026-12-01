@@ -209,26 +209,26 @@ const ACTIVITY_TYPES: Record<ActivityEventType, CatalogEntry & { fields: Field[]
 
 /** Every recording event type, so a new one can't be left out of the source. */
 const RECORDING_TYPES: Record<RecordingEventType, CatalogEntry> = {
-  "recording.started": { description: "A recording started", summary: "Recording started" },
+  "recording.started": { description: "A meeting recording started", summary: "Recording started" },
   "recording.finished": {
-    description: "A recording finished",
+    description: "A meeting recording finished",
     summary: "Recording finished",
   },
   "recording.transcript.ready": {
-    description: "A recording's transcript is ready to read",
+    description: "A meeting's transcript is ready to read",
     summary: "Transcript ready",
   },
   "recording.transcript.failed": {
     description:
-      "A recording's transcript could not be made, or a newer one replaced it first (errorCode superseded)",
+      "A meeting's transcript could not be made, or a newer one replaced it first (errorCode superseded)",
     summary: "Transcript failed",
   },
   "recording.transcript.current_changed": {
-    description: "A recording's current transcript was replaced",
+    description: "A meeting's current transcript was replaced",
     summary: "Transcript replaced",
   },
   "recording.speakers.updated": {
-    description: "Who spoke in a recording was changed",
+    description: "Who spoke in a meeting was changed",
     summary: "Speakers updated",
   },
   "recording.notes.updated": {
@@ -236,7 +236,7 @@ const RECORDING_TYPES: Record<RecordingEventType, CatalogEntry> = {
     summary: "Notes saved",
   },
   "recording.deleted": {
-    description: "A recording was deleted",
+    description: "A meeting recording was deleted",
     summary: "Recording deleted",
   },
 };

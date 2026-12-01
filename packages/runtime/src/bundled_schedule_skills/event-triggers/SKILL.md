@@ -1,6 +1,6 @@
 ---
 name: event-triggers
-description: Run work when something happens in another app, such as a new pull request, a Slack message, an email, a Linear issue or an MCP event. Read this before setting up "wake me when…", "whenever X happens…" or other work that should react to events.
+description: Run work when something happens, in this workspace or another app, such as a meeting's transcript being ready, a chat finishing, a new pull request, a Slack message, an email, a Linear issue or an MCP event. Read this before setting up "wake me when…", "whenever X happens…" or other work that should react to events.
 ---
 
 # React to events

@@ -1257,3 +1257,5 @@ export const ListEventTypesResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({ sourceId: Uuid, eventTypes: z.array(EventTypeDescriptor) }).strict(),
 );
 export type ListEventTypesResponse = z.infer<typeof ListEventTypesResponse>;
+
+export * from "./event-type-names";

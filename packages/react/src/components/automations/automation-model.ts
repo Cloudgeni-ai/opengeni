@@ -427,6 +427,27 @@ export function newAutomationDraft(
   };
 }
 
+/**
+ * The change a new event list makes. A new automation's first event replaces
+ * the default schedule the person never touched, so "when a transcript is
+ * ready" doesn't also run every weekday; Add a schedule brings one back.
+ */
+export function automationEventsPatch<D extends Pick<AutomationDraft, "cadence" | "events">>(
+  draft: D,
+  events: AutomationDraft["events"],
+  initial: D,
+  editing: boolean,
+): Pick<AutomationDraft, "events"> & Partial<Pick<AutomationDraft, "cadence">> {
+  const firstEvent =
+    !editing &&
+    initial.events.triggers.length === 0 &&
+    draft.events.triggers.length === 0 &&
+    events.triggers.length > 0;
+  return firstEvent && draft.cadence !== null && draft.cadence === initial.cadence
+    ? { events, cadence: null }
+    : { events };
+}
+
 /** The draft of a saved automation. */
 export function automationDraftFrom(
   task: Pick<ScheduledTask, "name" | "schedule" | "events" | "agentConfig">,
@@ -620,12 +641,12 @@ function listWords(
   }
 }
 
-/** "deploy.finished or deploy.failed from Deploys", "every event from a source you can't see". */
+/** "deploy finished or deploy failed from Deploys", "every event from a source you can't see". */
 function waitEventWords(t: OpenGeniText, event: SessionAutomationWaitEvent): string {
-  const types = eventTypesLabel(t, event.eventTypes);
+  const types = eventTypesLabel(t, event.eventTypes, event.source);
   return t("automations.trigger.short", {
-    // "Every event" reads "every event" mid-sentence; event names keep their case.
-    events: event.eventTypes[0]?.endsWith("*") ? inSentence(types, t) : types,
+    // It reads mid-sentence: "Waiting for meeting transcript ready from This workspace".
+    events: inSentence(types, t),
     source: event.source?.name ?? t("automations.trigger.hiddenSourceInline"),
   });
 }

@@ -15,6 +15,7 @@ import { Button } from "../../ui/button";
 import { Field, TextArea, TextInput } from "../../ui/field";
 import { cn } from "../../lib/cn";
 import {
+  automationEventsPatch,
   deriveAutomationName,
   hasAutomationDraftIssues,
   validateAutomationDraft,
@@ -136,7 +137,7 @@ export function AutomationForm({
         cadence={draft.cadence}
         onCadenceChange={(cadence) => update({ cadence })}
         events={draft.events}
-        onEventsChange={(events) => update({ events })}
+        onEventsChange={(events) => update(automationEventsPatch(draft, events, initial, editing))}
         eventTriggers={eventTriggers}
         sources={sources}
         loadEventTypes={loadEventTypes}

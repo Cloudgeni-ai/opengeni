@@ -19,6 +19,7 @@ import { MACHINES_COMPOSER_POLL_MS } from "@opengeni/react/machines";
 import { t } from "@opengeni/react/app/lib/console-text";
 import {
   AutomationWhenField,
+  automationEventsPatch,
   automationTemplateOfSaved,
   automationTemplatesFor,
   emptyEventTriggersDraft,
@@ -1806,7 +1807,9 @@ function AgentScheduleForm({
             cadence={draft.cadence}
             onCadenceChange={(cadence) => update({ cadence })}
             events={draft.events}
-            onEventsChange={(events) => update({ events })}
+            onEventsChange={(events) =>
+              update(automationEventsPatch(draft, events, initial, editing))
+            }
             eventTriggers={eventTriggers}
             sources={formSources}
             loadEventTypes={standIns.loadEventTypes}

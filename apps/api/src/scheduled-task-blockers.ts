@@ -171,10 +171,20 @@ export function scheduledRunHardBlocker(
   }
 }
 
-function streakBlocker(streak: readonly ScheduledTaskBlockerRun[], laterRuns: boolean): Blocker {
+function streakBlocker(
+  streak: readonly ScheduledTaskBlockerRun[],
+  laterRuns: boolean,
+  onEvents: boolean,
+): Blocker {
   const count = streak.length;
-  const runs = count === 1 ? "The last scheduled run was" : `The last ${count} scheduled runs were`;
-  const keepsTrying = laterRuns ? "The schedule keeps trying." : "It has no more runs scheduled.";
+  // Runs started by repeating event triggers aren't "scheduled" to the owner.
+  const kind = onEvents ? "" : "scheduled ";
+  const runs = count === 1 ? `The last ${kind}run was` : `The last ${count} ${kind}runs were`;
+  const keepsTrying = !laterRuns
+    ? "It has no more runs scheduled."
+    : onEvents
+      ? "It runs again when the next event arrives."
+      : "The schedule keeps trying.";
   // A chat parked on a model account (for example a Codex plan out of usage
   // or no longer connected) stays busy until capacity returns or the chat
   // moves to another model. The newest skip must still say so: an older wait
@@ -225,8 +235,8 @@ function streakBlocker(streak: readonly ScheduledTaskBlockerRun[], laterRuns: bo
     reason: latest.error ?? latest.status,
     text: `${
       count === 1
-        ? "The last scheduled run failed or was skipped."
-        : `The last ${count} scheduled runs failed or were skipped.`
+        ? `The last ${kind}run failed or was skipped.`
+        : `The last ${count} ${kind}runs failed or were skipped.`
     } Open the latest run to see why. ${keepsTrying}`,
   };
 }
@@ -316,7 +326,7 @@ export function decideScheduledTaskBlocker(
     streak.push(run);
   }
   if (streak.length < cadence.streak) return none(latest.id);
-  const soft = streakBlocker(streak, cadence.laterRuns);
+  const soft = streakBlocker(streak, cadence.laterRuns, Boolean(task.events && !task.events.once));
   const first = streak.at(-1)!;
   return {
     kind: "block",

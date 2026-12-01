@@ -302,10 +302,13 @@ describe("decideScheduledTaskBlocker", () => {
       "It has no more runs scheduled.",
     );
     expect(message(manual, { once: false, completed: false })).toContain(
-      "The schedule keeps trying.",
+      "It runs again when the next event arrives.",
+    );
+    expect(message(manual, { once: false, completed: false })).toBe(
+      "The last run failed or was skipped. Open the latest run to see why. It runs again when the next event arrives.",
     );
     expect(message(spent, { once: false, completed: false })).toContain(
-      "The schedule keeps trying.",
+      "It runs again when the next event arrives.",
     );
     expect(message(spent, null)).toContain("It has no more runs scheduled.");
     // Repeating triggers keep a frequent schedule's tolerance for a short streak.
