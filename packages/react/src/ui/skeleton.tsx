@@ -9,7 +9,8 @@ const Skeleton = /* @__PURE__ */ React.forwardRef<
   return (
     <div
       data-slot="skeleton"
-      className={cn("animate-pulse rounded-md bg-accent", className)}
+      // Hidden for the first 250ms (CSS only), so a fast load never blinks it.
+      className={cn("animate-og-skeleton rounded-md bg-accent", className)}
       ref={ref}
       {...props}
     />

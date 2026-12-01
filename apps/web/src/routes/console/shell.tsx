@@ -359,7 +359,10 @@ export function ConsoleShellRoute() {
 
   return (
     <div className="flex h-dvh w-full min-w-0 overflow-hidden bg-bg text-fg">
-      <aside className="hidden h-full w-60 shrink-0 border-r border-border md:block">
+      <aside
+        data-shell-rail
+        className="hidden h-full w-60 shrink-0 border-r border-border md:block"
+      >
         {sidebar}
       </aside>
       <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
@@ -368,7 +371,8 @@ export function ConsoleShellRoute() {
           {sidebar}
         </SheetContent>
       </Sheet>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* The content pane paints the app's canvas, as next to the main and settings rails. */}
+      <div data-canvas className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:px-6">
           <Button
             variant="ghost"

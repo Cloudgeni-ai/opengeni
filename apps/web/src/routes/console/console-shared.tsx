@@ -36,6 +36,7 @@ import { LoadState, useHeldWhileLoading } from "@opengeni/react/ui/content-swap"
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
+import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { consoleAccessCovers, type ConsoleAccessLevel } from "@/lib/console-access";
 import { onConsoleHost } from "@/lib/console-route";
 import { rememberConsoleSignedOut } from "@/lib/console-sign-in";
@@ -419,6 +420,31 @@ export const CONSOLE_RANGES: readonly { value: ConsoleRange; label: string }[] =
 
 export function rangeLabel(range: ConsoleRange): string {
   return `Last ${CONSOLE_RANGES.find((each) => each.value === range)?.label ?? "30 days"}`;
+}
+
+const PERIOD_OPTIONS = CONSOLE_RANGES.map((range) => ({
+  value: range.value,
+  label: rangeLabel(range.value),
+}));
+
+/** The period picker, the same "Period" menu as the app's Usage and Insights pages. */
+export function RangeControl({
+  value,
+  onChange,
+}: {
+  value: ConsoleRange;
+  onChange: (range: ConsoleRange) => void;
+}) {
+  return (
+    <SelectMenu
+      aria-label="Period"
+      size="sm"
+      options={PERIOD_OPTIONS}
+      value={value}
+      onValueChange={onChange}
+      className="w-36"
+    />
+  );
 }
 
 /** Micro-USD as the billing pages show money: "$12.40". */

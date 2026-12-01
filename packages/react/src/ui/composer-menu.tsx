@@ -135,17 +135,17 @@ export function ComposerMenuRowsSkeleton({
         >
           <span
             className={cn(
-              "shrink-0 animate-pulse bg-surface-2",
+              "shrink-0 animate-og-skeleton bg-surface-2",
               size === "tile" ? "size-8 rounded-lg" : "size-4 rounded",
             )}
           />
           <span className="flex min-w-0 flex-1 flex-col gap-1.5">
             <span
-              className="h-2.5 animate-pulse rounded bg-surface-2"
+              className="h-2.5 animate-og-skeleton rounded bg-surface-2"
               style={{ width: `${[58, 44, 66, 50][index % 4]}%` }}
             />
             {size === "tile" ? (
-              <span className="h-2 w-1/3 animate-pulse rounded bg-surface-2" />
+              <span className="h-2 w-1/3 animate-og-skeleton rounded bg-surface-2" />
             ) : null}
           </span>
         </div>

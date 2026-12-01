@@ -14,7 +14,7 @@ import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
-import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
+import { Toolbar, ToolbarGroup, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 
 import {
   CONSOLE_RANGES,
@@ -23,14 +23,13 @@ import {
   formatCount,
   formatMicros,
   invalidateConsoleReads,
-  rangeLabel,
+  RangeControl,
   useConsole,
   useConsoleCan,
   useConsoleRead,
   WorkspaceName,
   WORKSPACE_LIST_READS,
 } from "./console-shared";
-import { RangeControl } from "./overview";
 
 type KindFilter = "all" | ConsoleWorkspaceKind;
 
@@ -83,28 +82,28 @@ export function ConsoleWorkspacesRoute() {
       <PageHeader
         title="Workspaces"
         icon={<Building2Icon />}
-        description={rangeLabel(range)}
+        description="Spend and activity per workspace"
         actions={<RangeControl value={range} onChange={setRange} />}
       />
       <Toolbar>
-        <SegmentedControl
-          aria-label="Workspace kind"
-          size="sm"
-          options={[
-            { value: "all", label: "All" },
-            { value: "managed", label: "Managed by product" },
-            { value: "team", label: "Team" },
-          ]}
-          value={kind}
-          onValueChange={(value) => setKind(value as KindFilter)}
-        />
         <ToolbarSearch
           value={query}
           onValueChange={setQuery}
           placeholder="Search workspaces"
           aria-label="Search workspaces"
-          wrapperClassName="min-w-56 flex-1"
         />
+        <ToolbarGroup align="end">
+          <SegmentedControl
+            aria-label="Workspace kind"
+            options={[
+              { value: "all", label: "All" },
+              { value: "managed", label: "Managed by product" },
+              { value: "team", label: "Team" },
+            ]}
+            value={kind}
+            onValueChange={(value) => setKind(value as KindFilter)}
+          />
+        </ToolbarGroup>
       </Toolbar>
       <ConsoleQueryState
         query={workspaces}

@@ -15,6 +15,7 @@ import {
   type InsightsRange,
 } from "@/components/insights/activity-data";
 import { Button } from "@opengeni/react/ui/button";
+import { useDelayedFlag } from "@opengeni/react/ui/content-swap";
 import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni/react/ui/list-row";
 import { Notice } from "@opengeni/react/ui/notice";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
@@ -110,6 +111,8 @@ export function WorkspaceActivity(props: {
   }, [client, props.workspaceId, props.range, retry]);
 
   const diagnostics = useMemo(() => (snap ? buildInsightsDiagnostics(snap) : null), [snap]);
+  // A period switch keeps the last numbers in place; they dim only on a slow load.
+  const dimmed = useDelayedFlag(loading);
 
   const rangeControl = (
     <SelectMenu
@@ -174,7 +177,7 @@ export function WorkspaceActivity(props: {
 
   return (
     <div
-      className={cn("flex min-w-0 flex-col gap-6", loading && "opacity-60 transition-opacity")}
+      className={cn("flex min-w-0 flex-col gap-6", dimmed && "opacity-60 transition-opacity")}
       aria-busy={loading || undefined}
     >
       {rangeControl}

@@ -17,6 +17,7 @@ import {
   ConsolePage,
   ConsoleQueryState,
   formatMicros,
+  RangeControl,
   rangeLabel,
   useConsole,
   useOrgAgentsEnabled,
@@ -35,7 +36,7 @@ import {
   useConsoleOrganizationAccess,
   useConsoleOrganizationIdentity,
 } from "./console-organization";
-import { RangeControl, useConsoleSummary } from "./overview";
+import { useConsoleSummary } from "./overview";
 
 const CheckoutCreditsCelebration = lazy(async () => {
   const module =
@@ -163,7 +164,7 @@ export function ConsoleUsageRoute() {
       <PageHeader
         title="Usage and billing"
         icon={<CreditCardIcon />}
-        description={rangeLabel(range)}
+        description="Spend, plan and credit for this organization"
         actions={<RangeControl value={range} onChange={setRange} />}
       />
       <ConsoleQueryState

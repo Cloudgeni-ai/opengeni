@@ -371,6 +371,11 @@
   --animate-og-spin: og-spin 0.9s linear infinite;
   --animate-spin: og-spin 1s linear infinite;
   --animate-pulse: og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  /* Loading placeholders: invisible for the first 250ms so fast loads never
+     blink a skeleton, then a short fade into the usual pulse. */
+  --animate-og-skeleton:
+    og-skeleton-reveal 160ms var(--og-ease-out) 250ms backwards,
+    og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 410ms infinite;
   --animate-ping: og-ping 1s cubic-bezier(0, 0, 0.2, 1) infinite;
   --animate-og-waveform: og-waveform 1.15s var(--og-ease-in-out) infinite;
   /* Manual disclose — snappy. Auto settle-collapse is the slow path below. */
@@ -595,6 +600,12 @@
 }
 
 /* Live/running indicators breathe; they do not flash. */
+@keyframes og-skeleton-reveal {
+  from {
+    opacity: 0;
+  }
+}
+
 @keyframes og-pulse {
   0%,
   100% {

@@ -5,38 +5,19 @@ import { useState } from "react";
 import { ListRow, ListRowSkeleton, RowList } from "@opengeni/react/ui/list-row";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { Section } from "@opengeni/react/ui/section";
-import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { StatGroup, StatTile } from "@opengeni/react/ui/stat-tile";
 
 import {
-  CONSOLE_RANGES,
   ConsolePage,
   ConsoleQueryState,
   formatCount,
   formatMicros,
   formatTokens,
+  RangeControl,
   rangeLabel,
   useConsole,
   useConsoleRead,
 } from "./console-shared";
-
-export function RangeControl({
-  value,
-  onChange,
-}: {
-  value: ConsoleRange;
-  onChange: (range: ConsoleRange) => void;
-}) {
-  return (
-    <SegmentedControl
-      aria-label="Range"
-      size="sm"
-      options={CONSOLE_RANGES.map((range) => ({ value: range.value, label: range.label }))}
-      value={value}
-      onValueChange={onChange}
-    />
-  );
-}
 
 export function useConsoleSummary(range: ConsoleRange) {
   const { client, organizationId } = useConsole();
@@ -53,7 +34,7 @@ export function ConsoleOverviewRoute() {
       <PageHeader
         title="Overview"
         icon={<LayoutDashboardIcon />}
-        description={rangeLabel(range)}
+        description="Spend and activity across this organization"
         actions={<RangeControl value={range} onChange={setRange} />}
       />
       <ConsoleQueryState

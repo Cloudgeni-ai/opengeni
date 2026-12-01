@@ -340,6 +340,7 @@ them, so a call site sets a width and nothing else.
 | --- | --- | --- |
 | Switch | One on/off setting that saves immediately, including pausing a row in a list (a schedule's switch, not a Resume button). One exception: the single "all or pick" switch at the top of a form page that reveals the list below it ("Allow every model"); the page's Save commits it | Inside a form with a Save button otherwise |
 | Segmented control | 2-4 mutually exclusive short options, always visible | More than 4 options, or long labels |
+| Period menu | The time window of a page ("Last 7 days", "Last 30 days"): a `SelectMenu` named "Period", the same on Usage, Insights and the Console | A segmented control (two segmented rows read as two tab bars) |
 | Choice cards | 2-3 options where each needs a consequence sentence | Simple filters |
 | Select (menu style) | 5+ options or a dynamic list; model and role pickers with descriptions and payment source | Actions |
 | Combobox | Long or remote lists that need search (people, repositories, time zones) | Fewer than about 8 options |
@@ -484,6 +485,9 @@ Learned on Settings > Models, 27 Sep 2026.
   link says "Only admins manage models. Ask an admin to add one."
 - **Toolbar pieces stay in the toolbar.** `ToolbarSearch` always sits inside a `Toolbar`. A `Select`
   in a narrow `SettingRow` gets a fixed width so the column doesn't jump between values.
+- **One search field.** Every search box is `ToolbarSearch` in a `Toolbar`, search first and
+  filters after it (a segmented filter in a `ToolbarGroup align="end"`), also inside forms and
+  disclosures. `packages/react/test/one-control-per-job.test.ts` lists the few own fields and why.
 
 ### Resource pages
 
