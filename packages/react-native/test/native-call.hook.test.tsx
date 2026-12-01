@@ -201,8 +201,8 @@ describe("native realtime call", () => {
     expect(system.log).toContain("call.end:failed");
     // Failed, not idle: the screen must not read as a call still connecting.
     expect(hook.result.current.phase).toBe("failed");
-    // An uncoded failure reads generically; the server's text stays for logs.
-    expect(hook.result.current.error).toBe("The call couldn't start. Try again.");
+    // A controller that reports no codes words its own error.
+    expect(hook.result.current.error).toBe("Voice failed");
     expect(hook.result.current.microphoneFailure).toBeNull();
   });
 
@@ -221,6 +221,20 @@ describe("native realtime call", () => {
     expect(hook.result.current.error).toBe(
       "Your connected subscription doesn't include voice calls.",
     );
+  });
+
+  test("an uncoded server failure reads generically, not as server text", async () => {
+    const { voice, hook } = await setup();
+    await act(async () => await hook.result.current.start());
+    await hook.rerender({
+      ...voice.realtime,
+      snapshot: {
+        ...snapshot("error"),
+        error: "Codex realtime request is invalid.",
+        failureCode: null,
+      },
+    });
+    expect(hook.result.current.error).toBe("The call couldn't start. Try again.");
   });
 
   test("starting again after a failure clears it", async () => {

@@ -206,7 +206,12 @@ describe("voice call start failures read in the host's words, never the server's
     expect(
       realtimeErrorText(
         nb,
-        { error: "Codex realtime request is invalid.", microphone: "inactive", status: "error" },
+        {
+          error: "Codex realtime request is invalid.",
+          microphone: "inactive",
+          status: "error",
+          failureCode: null,
+        },
         "app",
       ),
     ).toBe("Samtalen kunne ikke starte. Prøv igjen.");
@@ -244,5 +249,13 @@ describe("voice call start failures read in the host's words, never the server's
         "app",
       ),
     ).toBe("The call couldn't start. Try again.");
+    // A host's own controller that reports no codes words its own error.
+    expect(
+      realtimeErrorText(
+        en,
+        { error: "The demo rejected the connection.", microphone: "inactive", status: "error" },
+        "app",
+      ),
+    ).toBe("The demo rejected the connection.");
   });
 });

@@ -115,9 +115,11 @@ export function realtimeFailureText(
 
 /**
  * The text for a voice call's `error`, in the host's words: its microphone
- * failure, otherwise its coded `failureCode`, otherwise (for a call that
- * ended in `error`) a generic failure. The server's own text stays in
- * `error` for logs. A live reconnect without a code keeps the SDK's detail.
+ * failure, otherwise its coded `failureCode`, otherwise, for a call that
+ * ended in `error` with no code (`failureCode: null`, as the SDK's controller
+ * reports it), a generic failure. The server's own text stays in `error` for
+ * logs. A live reconnect without a code keeps the SDK's detail, and a host
+ * controller that leaves `failureCode` out words its own `error`.
  */
 export function realtimeErrorText(
   t: OpenGeniText,
@@ -131,7 +133,9 @@ export function realtimeErrorText(
   const microphone = realtimeMicrophoneFailureCode(snapshot.microphone);
   if (microphone) return realtimeMicrophoneFailureText(t, microphone, surface);
   if (snapshot.failureCode) return realtimeFailureText(t, snapshot.failureCode, surface);
-  return snapshot.status === "error" ? t("realtime.startFailure.generic") : snapshot.error;
+  return snapshot.status === "error" && snapshot.failureCode === null
+    ? t("realtime.startFailure.generic")
+    : snapshot.error;
 }
 
 /**

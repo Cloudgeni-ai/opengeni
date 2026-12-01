@@ -155,7 +155,7 @@ export type CodexRealtimeControllerSnapshot = {
    * subscription reason, or the session state that kept voice from starting.
    * `error` keeps the server's own text for logs. Null for an uncoded failure
    * (and for a microphone failure, which `microphone` records). Cleared on the
-   * next start.
+   * next start. A custom controller that leaves this out words its own `error`.
    */
   failureCode?: CodexRealtimeFailureCode | null;
 };

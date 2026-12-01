@@ -1749,7 +1749,12 @@ describe("ordinary session Codex realtime control", () => {
     expect(reason()).toBeNull();
 
     // An uncoded failure reads generically; the server's text stays out of view.
-    await render({ ...idle, status: "error", error: "API 422: Something new. Reference: r." });
+    await render({
+      ...idle,
+      status: "error",
+      error: "API 422: Something new. Reference: r.",
+      failureCode: null,
+    });
     expect(reason()?.textContent).toBe("The call couldn't start. Try again.");
     expect(container.textContent).not.toContain("Something new");
   });
