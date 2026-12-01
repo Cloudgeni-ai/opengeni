@@ -338,6 +338,60 @@ function hasExplicitChatCacheControl(body: Record<string, unknown>): boolean {
 }
 
 /**
+ * Claude caches only up to explicit breakpoints, on Anthropic and on Bedrock
+ * alike; an OpenAI-compatible server that routes to Claude passes content-part
+ * `cache_control` through (LiteLLM and similar gateways map it to Bedrock
+ * cache points). Marks the system prompt, the end of the previous request's
+ * conversation and the newest message: three of Claude's four breakpoints.
+ * Earlier messages keep their exact form, so the cached prefix still matches.
+ */
+export function withClaudeChatCacheBreakpoints(
+  messages: readonly unknown[],
+): unknown[] | undefined {
+  const hasContent = (message: unknown) => {
+    const content = (message as { content?: unknown } | null)?.content;
+    return typeof content === "string"
+      ? content.length > 0
+      : Array.isArray(content) && content.length > 0;
+  };
+  const role = (message: unknown) => (message as { role?: unknown } | null)?.role;
+  const marks = new Set<number>();
+  let system = -1;
+  for (let index = 0; index < messages.length; index += 1) {
+    if (role(messages[index]) !== "system" && role(messages[index]) !== "developer") break;
+    if (hasContent(messages[index])) system = index;
+  }
+  if (system >= 0) marks.add(system);
+  let lastAssistant = -1;
+  for (let index = messages.length - 1; index > system; index -= 1) {
+    if (role(messages[index]) === "assistant") {
+      lastAssistant = index;
+      break;
+    }
+  }
+  for (const end of [lastAssistant, messages.length]) {
+    for (let index = end - 1; index > system; index -= 1) {
+      if (hasContent(messages[index])) {
+        marks.add(index);
+        break;
+      }
+    }
+  }
+  if (marks.size === 0) return undefined;
+  const cache = { type: "ephemeral" };
+  return messages.map((message, index) => {
+    if (!marks.has(index)) return message;
+    const content = (message as { content: unknown }).content;
+    const parts =
+      typeof content === "string" ? [{ type: "text", text: content }] : [...(content as unknown[])];
+    const last = parts.at(-1);
+    if (!last || typeof last !== "object") return message;
+    parts[parts.length - 1] = { ...(last as Record<string, unknown>), cache_control: cache };
+    return { ...(message as Record<string, unknown>), content: parts };
+  });
+}
+
+/**
  * One object-stage request policy for both Responses and Chat Completions.
  * Transport wrappers only authenticate, route, observe, and translate errors;
  * they never need to parse and re-stringify an owned model request.
@@ -408,6 +462,18 @@ export function modelRequestPolicyForProvider(
         projected = { ...projected, max_tokens: outputLimit };
       }
       return projected === body ? undefined : { body: projected };
+    }
+    if (
+      (provider.kind === "direct-compatible-workspace" ||
+        provider.kind === "direct-compatible-organization") &&
+      (path.split("?", 1)[0] ?? path).endsWith("/chat/completions") &&
+      typeof body.model === "string" &&
+      /claude/iu.test(body.model) &&
+      Array.isArray(body.messages) &&
+      !hasExplicitChatCacheControl(body)
+    ) {
+      const messages = withClaudeChatCacheBreakpoints(body.messages);
+      return messages ? { body: { ...body, messages } } : undefined;
     }
     if (provider.wireProfile === "azure-openai") {
       return azureModelRequestPolicy({ path, body });

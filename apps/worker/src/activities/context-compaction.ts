@@ -47,6 +47,7 @@ import {
 import { contextInputBudgetTokens, type Settings } from "@opengeni/config";
 import { latestAgentInstructionsContext, type SessionEvent } from "@opengeni/contracts";
 import { projectRejectedProviderArtifacts } from "./run-input";
+import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import { TurnAttemptFencedError } from "./turn-attempt-fenced";
 import {
   compactionTrimFallbackReason,
@@ -272,7 +273,10 @@ export async function maybeCompactContext(
     /** Observe the durable start immediately after its attempt-fenced commit. */
     onCompactionStarted?: (trigger: "auto" | "operator" | "proactive" | "overflow") => void;
     /** Materialize retained screenshot receipts only in the attempt-local model view. */
-    materializeHistory?: (items: CompactionItem[]) => Promise<CompactionItem[]>;
+    materializeHistory?: (
+      items: CompactionItem[],
+      options: { historyImagesToOmit: number },
+    ) => Promise<CompactionItem[]>;
     /** Turn-scoped attachment/modality view; canonical persisted rows stay untouched. */
     projectModelInput?: (items: CompactionItem[]) => Promise<CompactionItem[]>;
     /** A typed pre-dispatch size rejection parks the newest complete work unit. */
@@ -396,7 +400,10 @@ export async function maybeCompactContext(
   }
   const projectForWire = async (input: CompactionItem[]): Promise<CompactionItem[]> => {
     const materialized = options.materializeHistory
-      ? await options.materializeHistory(input)
+      ? // The turn's requests omit the same images, so this one reads their cache.
+        await options.materializeHistory(input, {
+          historyImagesToOmit: historyImagesToOmitForTurn(active),
+        })
       : input;
     return sanitizeHistoryItemsForModel(
       options.projectModelInput ? await options.projectModelInput(materialized) : materialized,

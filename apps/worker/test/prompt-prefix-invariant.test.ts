@@ -221,9 +221,12 @@ async function runTransition(wire: Wire, transition: Transition) {
   const chat = prefixChat(wire);
   const before: SessionState = { ...INITIAL_STATE, ...transition.before };
   // Two turns before the transition, so the compared request carries a
-  // conversation of earlier turns, not only the first message.
+  // conversation of earlier turns, not only the first message. Each takes
+  // screenshots: every transition must also keep history images in place.
   await chat.turn(before, { kind: "message", text: "Hello." });
+  for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-1-${index}`);
   await chat.turn(before, MESSAGE);
+  for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-2-${index}`);
   chat.transition(transition.name);
   transition.act?.(chat);
   await chat.turn({ ...before, ...transition.after }, transition.trigger ?? MESSAGE);

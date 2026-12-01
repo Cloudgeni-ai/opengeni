@@ -209,7 +209,7 @@ export type TurnInputOptions = {
    */
   omitRemoteCompactionItems?: boolean;
   projectCanonicalHistory?: ModelHistoryAttachmentProjector;
-  materializeModelHistory?: ModelHistoryAttachmentProjector;
+  materializeModelHistory?: ModelHistoryMaterializer;
   projectModelHistory?: ModelHistoryAttachmentProjector;
   loadActiveHistory?: ActiveHistoryLoader;
   /** Bounded critical-path timings; telemetry failures never affect preparation. */
@@ -315,9 +315,16 @@ export type ModelHistoryAttachmentProjector = (
 export type ModelHistoryAttachmentProjectionOptions = {
   /** Exact, already-authorized files attached to the triggering message. */
   inlineFiles?: readonly FileAsset[];
-  /** Oldest tool-result images to omit, from {@link historyImagesToOmitForTurn}. */
-  historyImagesToOmit?: number;
 };
+
+/** Materializes retained images; every request of a turn omits the same ones. */
+export type ModelHistoryMaterializer = (
+  items: Array<Record<string, unknown>>,
+  options: {
+    /** Oldest tool-result images to omit, from {@link historyImagesToOmitForTurn}. */
+    historyImagesToOmit: number;
+  },
+) => Promise<Array<Record<string, unknown>>>;
 
 export type ModelAttachmentInputPolicy = {
   supportsImageInput: boolean;
@@ -1152,7 +1159,7 @@ async function messageInput(
   currentAttachments: UserMessageFileAttachment[] = [],
   providerApi: HistoryProviderApi = "responses",
   projectCanonicalHistory?: ModelHistoryAttachmentProjector,
-  materializeModelHistory?: ModelHistoryAttachmentProjector,
+  materializeModelHistory?: ModelHistoryMaterializer,
   projectModelHistory?: ModelHistoryAttachmentProjector,
   loadActiveHistory: ActiveHistoryLoader = loadActiveHistoryForTurn,
   preparationOptions: Pick<

@@ -194,12 +194,38 @@ function withOpperReportedCost<T extends { providerData?: Record<string, any> | 
 }
 
 function chatInputTokenDetails(usage: unknown): Record<string, unknown> | undefined {
-  const details = (usage as { prompt_tokens_details?: unknown } | undefined)?.prompt_tokens_details;
+  const raw = usage as
+    | {
+        prompt_tokens_details?: unknown;
+        cache_read_input_tokens?: unknown;
+        cache_creation_input_tokens?: unknown;
+        prompt_cache_hit_tokens?: unknown;
+      }
+    | undefined;
+  const reported =
+    raw?.prompt_tokens_details &&
+    typeof raw.prompt_tokens_details === "object" &&
+    !Array.isArray(raw.prompt_tokens_details)
+      ? (raw.prompt_tokens_details as Record<string, unknown>)
+      : undefined;
+  // Compatible servers that front Claude or DeepSeek can report cache reads
+  // only in their native top-level fields (both counted inside prompt_tokens).
+  const cacheRead = modelUsageTokenCountOrNull(
+    raw?.cache_read_input_tokens ?? raw?.prompt_cache_hit_tokens,
+  );
+  const cacheWrite = modelUsageTokenCountOrNull(raw?.cache_creation_input_tokens);
+  if (cacheRead === null && cacheWrite === null) return reported;
+  const details: Record<string, unknown> = { ...reported };
+  // A server that zero-fills the OpenAI field keeps its native count.
+  const larger = (native: number | null, current: unknown) => {
+    const known = modelUsageTokenCountOrNull(current);
+    return native !== null && (known === null || native > known);
+  };
+  if (larger(cacheRead, details.cached_tokens)) details.cached_tokens = cacheRead;
+  if (larger(cacheWrite, details.cache_write_tokens)) details.cache_write_tokens = cacheWrite;
   // The SDK projects only cached_tokens, dropping cache writes and other input
   // details. Keep the provider evidence separate from the SDK's numeric schema.
-  return details && typeof details === "object" && !Array.isArray(details)
-    ? (details as Record<string, unknown>)
-    : undefined;
+  return Object.keys(details).length > 0 ? details : reported;
 }
 
 function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<string, number> {
@@ -256,8 +282,16 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
       throw new UnknownModelFinishReasonError();
     }
     const inputTokensDetails = chatInputTokenDetails(response.providerData?.usage);
-    if (inputTokensDetails)
+    if (inputTokensDetails) {
       response.usage.inputTokensDetails = [sdkChatInputTokenDetails(inputTokensDetails)];
+      // Telemetry reads this evidence; keep a native cache count the
+      // provider reported outside prompt_tokens_details.
+      if (response.providerData?.usage)
+        response.providerData = {
+          ...response.providerData,
+          usage: { ...response.providerData.usage, prompt_tokens_details: inputTokensDetails },
+        };
+    }
     return withOpperReportedCost(
       {
         ...response,
