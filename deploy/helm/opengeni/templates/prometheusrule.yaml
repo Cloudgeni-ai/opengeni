@@ -1577,13 +1577,18 @@ spec:
             next_step: 'Connect or re-enable a second Codex subscription account for that workspace.'
             description: Workspace pool {{ "{{ $labels.workspace_key }}" }} observed exactly one eligible subscription credential. Add or restore a second allocator-enabled credential to remove the single-account failure domain.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/codex-subscription-rotation.md#same-turn-capacity-recovery
+        # Down means no scrape target of the service answers. A Service also
+        # lists pods that are not ready yet, such as a rollout pod still pulling
+        # its image; one of those failing beside a serving pod is a rollout
+        # problem (kube-prometheus KubePodNotReady/KubeContainerWaiting), not
+        # an outage.
         - alert: OpenGeniServiceDown
-          expr: up{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},job=~".*opengeni.*"} == 0
+          expr: max by (namespace, release, job) (up{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},job=~".*opengeni.*"}) == 0
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: 'Monitoring cannot reach the {{ "{{ $labels.job }}" }} service ({{ "{{ $labels.instance }}" }}) for 5 minutes.'
+            summary: 'Monitoring has not reached any {{ "{{ $labels.job }}" }} pod for 5 minutes.'
             headline: '{{ "{{ $labels.job }}" }}: service down'
             user_impact: 'If this is the API or web service, users may be unable to use the app; if it is a worker, agent turns may stall.'
             next_step: 'Check the {{ "{{ $labels.job }}" }} pods (crash, OOM, failed deploy) and their health endpoint; roll back if it followed a deploy.'
