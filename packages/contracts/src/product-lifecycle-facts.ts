@@ -75,6 +75,12 @@ const NANGO_KEY_WORD_CLASSES: ReadonlyMap<string, ConnectionProviderClass> = new
   ["twitter", "x"],
 ]);
 
+/** Every key prefix and word `nangoConnectionClass` maps (for parity tests). */
+export const NANGO_CONNECTION_CLASS_KEYS: readonly string[] = Object.freeze([
+  ...NANGO_KEY_PREFIX_CLASSES.map(([prefix]) => prefix),
+  ...NANGO_KEY_WORD_CLASSES.keys(),
+]);
+
 /**
  * The `connection.created` class of a Nango integration key (`gmail`,
  * `google-calendar`, `x`, an operator-defined `microsoft-teams`, ...); an

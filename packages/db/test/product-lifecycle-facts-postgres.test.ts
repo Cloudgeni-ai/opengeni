@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
   CREDIT_GRANT_CLASSES,
+  NANGO_CONNECTION_CLASS_KEYS,
   NANGO_REPLACEABLE_NATIVE_SOCIAL_PROVIDERS,
   NATIVE_NANGO_INTEGRATIONS,
   nangoConnectionClass,
@@ -279,6 +280,7 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
     // Operator-defined keys: the database matches the browser's
     // `nangoConnectionClass` (PostHog `integration_class`) key for key.
     const operatorKeys = [
+      ...NANGO_CONNECTION_CLASS_KEYS.flatMap((key) => [key, `${key}-app`]),
       "slack",
       "github-app",
       "microsoft-teams",
@@ -302,6 +304,9 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
     expect(Object.fromEntries(operatorNango.map((row) => [row.key, row.class]))).toEqual(
       Object.fromEntries(operatorKeys.map((key) => [key, nangoConnectionClass(key)])),
     );
+    expect(
+      NANGO_CONNECTION_CLASS_KEYS.filter((key) => nangoConnectionClass(key) === "other"),
+    ).toEqual([]);
     const normalized = await owned.admin<{ domain: string; class: string }[]>`
       select domain, opengeni_private.product_lifecycle_connection_class(domain) as class
       from unnest(${[" NANGO:Gmail ", "nango-like.example", "slack.com.nango:x"]}::text[]) as domain`;
