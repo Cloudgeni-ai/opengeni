@@ -302,7 +302,7 @@ describe("SessionRowHoverDetails", () => {
           },
         }),
       ).textContent,
-    ).toContain("Waiting for pull_request.opened from GitHub");
+    ).toContain("Waiting for “Pull request opened” from GitHub");
     // A paused schedule, or a one-time schedule whose time passed, is not upcoming.
     expect(
       render(entry({ hasSchedules: true, hasUpcomingSchedules: false })).textContent,

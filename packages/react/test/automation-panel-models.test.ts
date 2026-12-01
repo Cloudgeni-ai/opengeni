@@ -455,7 +455,7 @@ describe("sessionAutomationWaitWords", () => {
     ).toEqual({
       kind: "event",
       label:
-        "Waiting for deploy.finished or deploy.failed from Deploys. Next run: Tomorrow, 09:00. 1\u00a0more automation is waiting too.",
+        "Waiting for “Deploy finished” or “Deploy failed” from Deploys. Next run: Tomorrow, 09:00. 1\u00a0more automation is waiting too.",
       short: "Waiting on Deploys",
     });
   });
@@ -484,7 +484,7 @@ describe("sessionAutomationWaitWords", () => {
     ).toEqual({
       kind: "event",
       label:
-        "Waiting for deploy.finished or deploy.failed from Deploys or every event from Gmail. Next run: Tomorrow, 09:00",
+        "Waiting for “Deploy finished” or “Deploy failed” from Deploys or every event from Gmail. Next run: Tomorrow, 09:00",
       short: "Waiting on Deploys and Gmail",
     });
     const github = { source: { kind: "github" as const, name: "Acme" }, eventTypes: ["push"] };
@@ -506,7 +506,7 @@ describe("sessionAutomationWaitWords", () => {
     ).toEqual({
       kind: "event",
       label:
-        "Waiting for deploy.finished or deploy.failed from Deploys, every event from Gmail, push from Acme, or message.received from a source you can't see",
+        "Waiting for “Deploy finished” or “Deploy failed” from Deploys, every event from Gmail, “Commits pushed” from Acme, or “Message received” from a source you can't see",
       short: "Waiting on Deploys, Gmail, and 2\u00a0more",
     });
   });
@@ -580,7 +580,7 @@ describe("sessionAutomationWaitLines", () => {
         at,
       ),
     ).toEqual([
-      { kind: "event", text: "deploy.finished or deploy.failed from Deploys" },
+      { kind: "event", text: "“Deploy finished” or “Deploy failed” from Deploys" },
       { kind: "event", text: "every event from Gmail" },
       { kind: "schedule", text: "Next run: Tomorrow, 09:00" },
     ]);
@@ -601,7 +601,7 @@ describe("sessionAutomationWaitLines", () => {
         at,
       ),
     ).toEqual([
-      { kind: "event", text: "deploy.finished from Deploys" },
+      { kind: "event", text: "“Deploy finished” from Deploys" },
       { kind: "event", text: "2\u00a0more automations are waiting too" },
     ]);
   });

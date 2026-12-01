@@ -783,6 +783,7 @@ function EventsTab({ workspaceId, source }: { workspaceId: string; source: Event
           <InboundEventRow
             key={event.id}
             event={event}
+            source={source}
             expanded={expanded === event.id}
             onToggle={() => setExpanded((current) => (current === event.id ? null : event.id))}
           />
@@ -851,6 +852,7 @@ function DeliveriesTab({
           <EventDeliveryRow
             key={delivery.id}
             delivery={delivery}
+            source={source}
             canReplay={canReplay && delivery.bodyRetained}
             replaying={replaying === delivery.id}
             onReplay={() => void replay(delivery)}

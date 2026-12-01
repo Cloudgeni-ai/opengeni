@@ -1688,6 +1688,64 @@ export async function listDueEventTriggerTasks(
   return rows.map((row) => ({ taskId: row.task_id, workspaceId: row.workspace_id }));
 }
 
+/** How the triggers of running automations on one source fare. */
+export type EventSourceTriggerHealth = {
+  /** Triggers of active automations that still listen (a run-once one that ran doesn't) and aren't turned off. */
+  live: number;
+  /** Of those, the blocked ones, newest first. */
+  blocked: Array<{ statusReason: string | null; code: string | null; detail: string | null }>;
+};
+
+/** Per source, its live triggers and why the blocked ones are blocked. */
+export async function listEventSourceTriggerHealth(
+  db: Database,
+  workspaceId: string,
+  sourceIds: readonly string[],
+): Promise<Map<string, EventSourceTriggerHealth>> {
+  const health = new Map<string, EventSourceTriggerHealth>();
+  if (sourceIds.length === 0) return health;
+  const rows = await withWorkspaceRls(db, workspaceId, (scoped) =>
+    rawRows<{
+      source_id: string;
+      status: string;
+      status_reason: string | null;
+      status_reason_code: string | null;
+      status_reason_detail: string | null;
+    }>(
+      scoped,
+      sql`select trigger.source_id, trigger.status, trigger.status_reason,
+          trigger.status_reason_code, trigger.status_reason_detail
+        from event_triggers trigger
+        join scheduled_tasks task
+          on task.id = trigger.task_id and task.workspace_id = trigger.workspace_id
+        join scheduled_task_event_settings settings
+          on settings.task_id = trigger.task_id and settings.workspace_id = trigger.workspace_id
+        where trigger.workspace_id = ${workspaceId} and trigger.status <> 'disabled'
+          and task.status = 'active' and task.deleted_at is null
+          -- A run-once automation that has run no longer listens.
+          and settings.completed_at is null
+          and trigger.source_id in (${sql.join(
+            sourceIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})
+        order by trigger.updated_at desc, trigger.id`,
+    ),
+  );
+  for (const row of rows) {
+    const entry = health.get(row.source_id) ?? { live: 0, blocked: [] };
+    entry.live += 1;
+    if (row.status === "blocked") {
+      entry.blocked.push({
+        statusReason: row.status_reason,
+        code: row.status_reason_code,
+        detail: row.status_reason_detail,
+      });
+    }
+    health.set(row.source_id, entry);
+  }
+  return health;
+}
+
 /** At most this many events are carried into one run; the rest are counted. */
 export const EVENT_OCCURRENCE_CARRIED_EVENTS_MAX = 50;
 const EVENT_OCCURRENCE_SUMMARIES_MAX_BYTES = 60 * 1024;

@@ -392,6 +392,7 @@ export const englishMessages = {
   "automations.editor.triggersMax": "An automation can listen for up to {max} events.",
   "automations.eventType.every": "Every event",
   "automations.eventType.everyPrefix": "Every {prefix} event",
+  "automations.eventType.quoted": "“{label}”",
   "automations.eventTypes.either": "{first} or {second}",
   "automations.eventTypes.firstAndMore_other": "{first} and {count} more",
   "automations.eventTypes.none": "No events picked",
@@ -622,7 +623,7 @@ export const englishMessages = {
     "New messages in your connected mailbox. Only you can see them.",
   "automations.source.kind.appWebhook": "{app} webhook",
   "automations.source.kind.webhook": "Webhook",
-  "automations.source.kind.workspace": "Workspace events",
+  "automations.source.kind.workspace": "Chats, meetings, apps and usage",
   "automations.source.linear.description":
     "Issues, comments and projects. You paste a webhook URL into Linear once.",
   "automations.source.mcp.description":
@@ -640,7 +641,7 @@ export const englishMessages = {
     "Anything that can send a signed webhook, using the Standard Webhooks format.",
   "automations.source.webhook.name": "Your own app",
   "automations.source.workspace.description":
-    "Meetings recorded in {product}: when one ends and when its transcript is ready. You only see meetings you may open.",
+    "Chats, meetings and apps in {product}, such as when a meeting's transcript is ready or a chat finishes. You only see what you may open.",
   "automations.source.workspace.name": "This workspace",
   "automations.statusReason.accountChanged":
     "The connection for {source} now signs in as {account}. Reconnect the original account.",
@@ -3906,6 +3907,7 @@ export const englishMessages = {
     "Turn on the microphone for this app in Settings, then start again.",
   "native.meetings.phoneText.updateTheAppToRecord":
     "Update the app to record meetings on this phone.",
+  "native.realtime.agentCall.callFailed": "Call failed",
   "native.realtime.agentCall.canTCallThisSession": "Can't call this session",
   "native.realtime.agentCall.connecting": "Connecting…",
   "native.realtime.agentCall.couldnTStartTheCall": "Couldn't start the call",
@@ -3914,12 +3916,15 @@ export const englishMessages = {
   "native.realtime.agentCall.onCall": "On call",
   "native.realtime.agentCall.statusTitleReturnToCall": "{status}: {title}. Return to call",
   "native.realtime.callView.backToChat": "Back to chat",
+  "native.realtime.callView.close": "Close",
   "native.realtime.callView.connecting": "Connecting…",
   "native.realtime.callView.end": "End",
   "native.realtime.callView.ending": "Ending…",
+  "native.realtime.callView.failed": "Call failed",
   "native.realtime.callView.listening": "Listening",
   "native.realtime.callView.mute": "Mute",
   "native.realtime.callView.muted": "Muted",
+  "native.realtime.callView.openSettings": "Open settings",
   "native.realtime.callView.reconnecting": "Reconnecting…",
   "native.realtime.callView.speaker": "Speaker",
   "native.realtime.callView.unmute": "Unmute",

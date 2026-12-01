@@ -60,6 +60,12 @@ const FoldMemoryContext = createContext<FoldMemory | null>(null);
  */
 const TRUNCATED_TAIL: TextStyle =
   Platform.OS === "android" ? { flexShrink: 1, paddingRight: 2 } : { flexShrink: 1 };
+/**
+ * The most lines a failed turn's header wraps to at accessibility text sizes.
+ * A long failure reason took about seven, more than a small phone's whole
+ * conversation; opening the row shows all of it.
+ */
+const FAILED_HEADER_LINES = 3;
 export const FoldMemoryProvider = FoldMemoryContext.Provider;
 
 /**
@@ -206,6 +212,8 @@ export function TurnSummary({
     [definitions, context, status?.kind],
   );
   const liveShell = outcome === undefined && open && !bare;
+  // The failure reason the header shows, cut short; opening the row shows it whole.
+  const failure = outcome === "failed" ? failureText?.trim() || null : null;
   const text: TextStyle = {
     ...fontStyle(theme),
     fontSize: bare ? theme.size.sm : theme.size.base,
@@ -285,7 +293,9 @@ export function TurnSummary({
         <Text style={{ color: theme.colors["status-failed"] }}>{` · ${failureText}`}</Text>
       ) : null}
       {outcome === "cancelled" ? (
-        <Text style={{ color: theme.colors["fg-subtle"] }}>{" · interrupted"}</Text>
+        <Text style={{ color: theme.colors["fg-subtle"] }}>
+          {` ${t("timeline.turnSummary.interrupted")}`}
+        </Text>
       ) : null}
     </>
   );
@@ -372,7 +382,11 @@ export function TurnSummary({
         }}
       >
         {flowing ? (
-          <Text style={text} testID="turn-summary-words">
+          <Text
+            style={text}
+            testID="turn-summary-words"
+            {...(failure ? { numberOfLines: FAILED_HEADER_LINES, ellipsizeMode: "tail" } : {})}
+          >
             {statusText}
             {tailRuns}
           </Text>
@@ -457,6 +471,24 @@ export function TurnSummary({
           entering={FadeIn.duration(160)}
           style={bare ? { paddingTop: 4, paddingLeft: 20 } : { paddingTop: 8 }}
         >
+          {failure ? (
+            // The header cuts a long failure reason short (one line, or a few
+            // at accessibility sizes); the opened row says it whole.
+            <Text
+              testID="turn-failure-text"
+              selectable
+              style={{
+                ...fontStyle(theme),
+                fontSize: theme.size.sm,
+                lineHeight: 20,
+                color: theme.colors["status-failed"],
+                paddingLeft: bare ? 0 : 24,
+                paddingBottom: 8,
+              }}
+            >
+              {failure}
+            </Text>
+          ) : null}
           {children}
         </Animated.View>
       ) : null}

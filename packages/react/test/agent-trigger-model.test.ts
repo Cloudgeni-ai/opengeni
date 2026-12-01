@@ -324,6 +324,15 @@ test("a paused or blocked source stands for its kind, unavailable, with why", ()
       githubConnected: true,
     }).find((option) => option.key === "source:source-gh")?.unavailable,
   ).toBe("Sign in again.");
+  // Blocked only through its automations, it is fixed in place, so it stays pickable.
+  expect(
+    agentTriggerOptions(t, {
+      choices: eventSourceChoices(t),
+      sources: [{ ...blocked, triggersBlocked: true }],
+      eventTriggers: true,
+      githubConnected: true,
+    }).find((option) => option.key === "source:source-gh")?.unavailable,
+  ).toBeUndefined();
 });
 
 test("a newly registered kind of source shows up in the picker without changes here", () => {
