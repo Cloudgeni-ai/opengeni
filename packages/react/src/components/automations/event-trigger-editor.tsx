@@ -366,7 +366,7 @@ export function EventTriggerEditor({
       {wanted && wantedChoice && sources !== undefined ? (
         <p className="m-0 text-sm leading-5 text-fg-muted">
           {t("automations.editor.templateWants", {
-            events: eventTypesLabel(t, value.eventTypes, wanted),
+            events: eventTypesLabel(t, value.eventTypes, wanted, { quoted: true }),
             source:
               wanted.kind === "mcp" && wanted.mcpServerId
                 ? wanted.mcpServerId
