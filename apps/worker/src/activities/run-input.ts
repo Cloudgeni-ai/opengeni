@@ -46,6 +46,7 @@ import {
 } from "@opengeni/runtime";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
 import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
+import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import {
   projectTurnHistoryForProvider,
   settleTurnSearchRecords,
@@ -314,6 +315,8 @@ export type ModelHistoryAttachmentProjector = (
 export type ModelHistoryAttachmentProjectionOptions = {
   /** Exact, already-authorized files attached to the triggering message. */
   inlineFiles?: readonly FileAsset[];
+  /** Oldest tool-result images to omit, from {@link historyImagesToOmitForTurn}. */
+  historyImagesToOmit?: number;
 };
 
 export type ModelAttachmentInputPolicy = {
@@ -1234,7 +1237,9 @@ async function messageInput(
       "screenshot_materialization",
       async () =>
         materializeModelHistory
-          ? await materializeModelHistory(referencedHistory)
+          ? await materializeModelHistory(referencedHistory, {
+              historyImagesToOmit: historyImagesToOmitForTurn(rows),
+            })
           : referencedHistory,
     );
     return await measureHistoryPreparationPhase(phases, "model_attachment_projection", async () =>
