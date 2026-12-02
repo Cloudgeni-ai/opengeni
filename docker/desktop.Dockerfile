@@ -577,6 +577,8 @@ RUN set -eux; \
 RUN set -eux; \
     python3 -m venv /opt/checkov; \
     /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"; \
+    # Bytecode for the bundled libraries' own test suites, which checkov never imports.
+    find /opt/checkov -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
     ln -s /opt/checkov/bin/checkov /usr/local/bin/checkov; \
     checkov --version
 # Desktop only: the noVNC bridge's websockify optionally imports numpy, so on
@@ -629,6 +631,9 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     python3 /tmp/office-export-smoke.py; \
     python3 -c 'import psycopg; assert psycopg.pq.__impl__ == "binary", psycopg.pq.__impl__'; \
     pytest --version; \
+    # Bytecode keeps first imports fast on a fresh box, but the libraries' own
+    # test suites (pandas/tests and the like) are never imported.
+    find /usr/local/lib -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
     rm -rf /root/.cache /var/cache/pip /var/cache/uv
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
