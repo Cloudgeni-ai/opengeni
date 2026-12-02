@@ -577,6 +577,8 @@ RUN set -eux; \
 RUN set -eux; \
     python3 -m venv /opt/checkov; \
     /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"; \
+    # Bytecode for the bundled libraries' own test suites, which checkov never imports.
+    find /opt/checkov -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
     ln -s /opt/checkov/bin/checkov /usr/local/bin/checkov; \
     checkov --version
 # Desktop only: the noVNC bridge's websockify optionally imports numpy, so on

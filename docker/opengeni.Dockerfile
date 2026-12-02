@@ -238,16 +238,16 @@ ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 # Debian's ffmpeg links SDL and libGL, which pull in Mesa's GPU drivers: the
 # Gallium library, LLVM and Z3 (about 200 MB). Those are loaded only through
 # GL/GBM driver dlopen, which a headless worker never does, so dpkg leaves
-# their files out while the packages stay installed. ldd proves ffmpeg and
-# ffprobe still resolve every library they link.
+# their files out while the packages stay installed. After the installs, ldd
+# proves every library and program under /usr/lib and /usr/bin still resolves
+# what it links, except the Mesa driver modules that only GL/GBM dlopen. The
+# exclude file is removed at the end so a later apt-get install, here or in an
+# image built FROM this one, gets complete packages.
 USER root
 RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng \
-  && ! ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep -F 'not found' \
-  && ffmpeg -hide_banner -version >/dev/null \
-  && ffprobe -hide_banner -version >/dev/null \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
   && find /usr/share/tesseract-ocr -name eng.traineddata -exec cp {} /opt/opengeni/tessdata/eng.traineddata \; \
   && chmod 0444 /opt/opengeni/tessdata/eng.traineddata \
@@ -258,6 +258,11 @@ RUN apt-get update \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
   && /usr/bin/python3 -c 'import pty' \
+  && unresolved="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u | grep -vE '/(libGLX_mesa\.so\.0[.0-9]*|gbm/dri_gbm\.so|caca/libgl_plugin\.so[.0-9]*)$' || true)" \
+  && if [ -n "$unresolved" ]; then echo "unresolved shared libraries in: $unresolved" >&2; exit 1; fi \
+  && ffmpeg -hide_banner -version >/dev/null \
+  && ffprobe -hide_banner -version >/dev/null \
+  && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace
 ENV OPENAI_AGENTS_PYTHON=/usr/bin/python3 \
@@ -326,15 +331,13 @@ ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 # with the colour emoji font. Documents upload parsing is queued to the
 # existing control worker, so LibreOffice and OCR data belong only in worker.
 # As in the worker image, dpkg leaves out the Mesa GPU driver libraries that
-# Debian's ffmpeg pulls in but nothing here loads.
+# Debian's ffmpeg pulls in but nothing here loads, with the same ldd check
+# and the same removal of the exclude file.
 USER root
 RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client \
-  && ! ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep -F 'not found' \
-  && ffmpeg -hide_banner -version >/dev/null \
-  && ffprobe -hide_banner -version >/dev/null \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && chmod a+r /etc/apt/keyrings/docker.asc \
@@ -342,6 +345,11 @@ RUN apt-get update \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
   && docker --version \
+  && unresolved="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u | grep -vE '/(libGLX_mesa\.so\.0[.0-9]*|gbm/dri_gbm\.so|caca/libgl_plugin\.so[.0-9]*)$' || true)" \
+  && if [ -n "$unresolved" ]; then echo "unresolved shared libraries in: $unresolved" >&2; exit 1; fi \
+  && ffmpeg -hide_banner -version >/dev/null \
+  && ffprobe -hide_banner -version >/dev/null \
+  && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace
 COPY --from=api-build --chown=bun:bun /app/.release/server-runtime/api/ /app/
