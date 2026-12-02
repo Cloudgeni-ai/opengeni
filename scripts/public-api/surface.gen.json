@@ -44886,7 +44886,10 @@
       "requiredPlanHint": "value",
       "runnableLatencyModesForModel": "value",
       "scopedBillingClassLabel": "value",
+      "sessionModelMissingFromCatalog": "value",
       "sortPickerRows": "value",
+      "unavailableModelReplacement": "value",
+      "UnavailableModelReplacement": "type",
       "withDistinctLabels": "value"
     },
     "@opengeni/react/native-previews": {
