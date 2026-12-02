@@ -3221,8 +3221,8 @@ kinds of tab fail to load them during and after a web rollout:
 The chart covers both directions. `web.previousAssets` (on by default, at most
 `maxImages: 2`) gives each web pod one init container per previous web image.
 It runs that image's Bun with a short copy script (old images may have no
-shell) and copies its `assets`, `office/assets` and `react-demo/assets`
-directories into a pod-local emptyDir. The server answers an asset it lacks
+shell) and copies its `assets` and `office/assets` directories into a
+pod-local emptyDir. The server answers an asset it lacks
 from those copies, newest build first, with the usual cache headers. HTML is
 never served from them and a missing asset is still a 404. `helm upgrade`
 finds the previous images with a `lookup` of the live web Deployment: its
