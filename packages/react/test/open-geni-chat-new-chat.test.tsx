@@ -244,6 +244,45 @@ describe("OpenGeniChat new-chat composer", () => {
     }
   });
 
+  test('a new chat on an "always" Ultrafast level sends Ultrafast', async () => {
+    const always = [{ ...LEVELS[1]!, ultrafast: "always" as const }, LEVELS[0]!];
+    for (const [config] of [
+      // The workspace default already is that level, or is outside the levels.
+      [{ defaultModel: "codex/deep", defaultReasoningEffort: "high" }],
+      [{ defaultModel: "codex/small" }],
+    ] as const) {
+      const { client, requests } = chatClient(config, LEVEL_MODELS);
+      const view = await renderComponent(
+        <OpenGeniChat
+          client={client}
+          workspaceId={WORKSPACE_ID}
+          conversationProps={{ modelPicker: true, modelPickerProps: { levels: always } }}
+        />,
+      );
+      try {
+        await flush(80);
+        const form = view.container.querySelector<HTMLFormElement>("[data-og-new-chat-composer]")!;
+        const slider = form.querySelector("[role='slider']");
+        if (config.defaultModel === "codex/deep")
+          expect(slider?.getAttribute("aria-valuetext")).toBe("Thorough");
+        await actRun(() => typeInto(form.querySelector("textarea")!, "Go"));
+        await actRun(() => form.requestSubmit());
+        await flush(20);
+        expect(requests).toEqual([
+          {
+            initialMessage: "Go",
+            idempotencyKey: expect.any(String),
+            model: "codex/deep",
+            reasoningEffort: "high",
+            latencyMode: "ultrafast",
+          },
+        ]);
+      } finally {
+        await view.unmount();
+      }
+    }
+  });
+
   test("an unchanged level choice hands no policy over when the view unmounts during creation", async () => {
     const { client } = chatClient({ defaultModel: "codex/deep" }, LEVEL_MODELS);
     let finish!: (id: string) => void;
