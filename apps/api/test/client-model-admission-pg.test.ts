@@ -574,27 +574,66 @@ test("PG: database catalog changes and retired Codex definitions apply to both l
 }, 180_000);
 
 test.each([
-  { name: "Azure AD", azureOpenaiAdToken: "fixture-bearer-never-executed" },
-  { name: "managed identity", azureOpenaiAdToken: undefined },
-])(
-  "PG: $name with no resolver observation remains listed and creatable",
-  async (scenario) => {
-    if (!client) return;
-    const f = await fixture({
-      openaiProvider: "azure",
+  {
+    name: "Azure AD",
+    settings: {
+      openaiProvider: "azure" as const,
       azureOpenaiBaseUrl: "https://fixture.openai.azure.com/openai/v1",
       azureOpenaiApiKey: undefined,
-      azureOpenaiAdToken: scenario.azureOpenaiAdToken,
-    });
+      azureOpenaiAdToken: "fixture-bearer-never-executed",
+    },
+  },
+  {
+    name: "managed identity",
+    settings: {
+      openaiProvider: "azure" as const,
+      azureOpenaiBaseUrl: "https://fixture.openai.azure.com/openai/v1",
+      azureOpenaiApiKey: undefined,
+      azureOpenaiAdToken: undefined,
+      azureOpenaiAuthMode: "managed_identity" as const,
+    },
+  },
+  {
+    // #7698: Bedrock as the only provider, AWS identity from the pod.
+    name: "Amazon Bedrock IAM",
+    settings: {
+      openaiApiKey: undefined,
+      bedrockRegion: "eu-west-1",
+      bedrockModelDiscovery: false,
+      bedrockModels: "eu.anthropic.claude-sonnet-5-5,eu.anthropic.claude-opus-5-5",
+      openaiModel: "bedrock/eu.anthropic.claude-sonnet-5-5",
+      openaiAllowedModels:
+        "bedrock/eu.anthropic.claude-sonnet-5-5,bedrock/eu.anthropic.claude-opus-5-5",
+    },
+  },
+])(
+  "PG: $name deployment identity models are listed, selectable and creatable",
+  async (scenario) => {
+    if (!client) return;
+    const f = await fixture(scenario.settings);
     const result = await f.parity(["codex/gpt-6-sol"]);
     expect(result.allowedModels.length).toBeGreaterThan(0);
+    const response = await f.request(`/v1/workspaces/${f.grant.workspaceId}/model-catalog`);
+    expect(response.status).toBe(200);
+    const catalog = (await response.json()) as {
+      models: { id: string; credentialReadiness: unknown; availability: unknown }[];
+    };
     for (const model of result.models) {
-      expect(model.availability).toMatchObject({
-        status: "unavailable",
-        selectable: false,
-        reason: "credential_not_ready",
+      expect(model.availability).toMatchObject({ selectable: true, reason: null });
+      const row = catalog.models.find((entry) => entry.id === model.id)!;
+      expect(row.credentialReadiness).toEqual({
+        status: "ready",
+        reason: null,
+        basis: "configuration",
+        checkedAt: null,
       });
+      expect(row.availability).toMatchObject({ selectable: true, reason: null });
     }
+    if (scenario.name === "Amazon Bedrock IAM")
+      expect(result.models.map((model) => model.id)).toEqual([
+        "bedrock/eu.anthropic.claude-sonnet-5-5",
+        "bedrock/eu.anthropic.claude-opus-5-5",
+      ]);
   },
   180_000,
 );

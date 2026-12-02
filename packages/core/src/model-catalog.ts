@@ -683,16 +683,8 @@ export type ModelAvailabilityObservation = {
   unavailableLatencyModes?: readonly LatencyMode[];
 };
 
-export type ModelCredentialReadinessObservation =
-  | { status: "ready"; checkedAt: string }
-  | {
-      status: "not_ready";
-      reason: "prerequisites_missing" | "needs_reauth";
-      checkedAt: string;
-    }
-  | { status: "error"; reason: "resolver_error"; checkedAt: string };
-
-export const MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS = 5 * 60_000;
+/** How long a typed provider-health observation stays current. */
+export const MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS = 5 * 60_000;
 
 export type WorkspaceModelSelectionInput = {
   connectionModelRestrictions?: ConnectionModelRestrictions;
@@ -754,12 +746,9 @@ export type WorkspaceModelSelectionInput = {
    * already carry them.
    */
   organizationCompatibleEndpoints?: readonly OrganizationCompatibleEndpointOverlay[];
-  credentialReadinessObservations?:
-    | Readonly<Record<string, ModelCredentialReadinessObservation>>
-    | undefined;
   observations?: Readonly<Record<string, ModelAvailabilityObservation>> | undefined;
   now?: Date | undefined;
-  credentialReadinessMaxAgeMs?: number | undefined;
+  observationMaxAgeMs?: number | undefined;
 };
 
 export type WorkspaceModelSelection = {
@@ -780,72 +769,14 @@ function modelDefinitionRunnable(model: ConfiguredModel): boolean {
 }
 
 /**
- * Stable fresh-selection admission, independent of transient observations.
- * Missing catalog membership is handled by the caller's lookup. Resolver-based
- * deployment credentials (Azure AD/managed identity) are resolved at execution;
- * absent, stale or failed observations cannot make their definition uncreatable.
+ * Stable fresh-selection admission, independent of transient provider-health
+ * observations. Missing catalog membership is handled by the caller's lookup.
+ * Uses the same credential readiness the catalog and pickers show, so a model
+ * is admitted exactly when its credential is ready and policy allows it.
  */
 export function isWorkspaceModelAdmissible(selection: WorkspaceModelSelection): boolean {
   if (!modelDefinitionRunnable(selection.model) || !selection.policyAllowed) return false;
-  const source = selection.model.credentialSource;
-  if (source.kind === "deployment") {
-    return source.mechanism !== "api_key" || selection.credentialReadiness.status === "ready";
-  }
-  // Connected subscriptions and workspace/organization connections have a
-  // durable active/reauth prerequisite, unlike deployment credential resolvers.
   return selection.credentialReadiness.status === "ready";
-}
-
-function observedCredentialReadiness(input: {
-  observation: ModelCredentialReadinessObservation | undefined;
-  basis: "connection" | "resolver";
-  nowMs: number;
-  maxAgeMs: number;
-}): ModelCredentialReadinessV1 {
-  if (!input.observation) {
-    return {
-      status: "not_ready",
-      reason: "prerequisites_missing",
-      basis: input.basis,
-      checkedAt: null,
-    };
-  }
-  const checkedAtMs = Date.parse(input.observation.checkedAt);
-  if (!Number.isFinite(checkedAtMs)) {
-    return {
-      status: "error",
-      reason: "resolver_error",
-      basis: input.basis,
-      checkedAt: null,
-    };
-  }
-  const checkedAt = new Date(checkedAtMs).toISOString();
-  if (Math.abs(input.nowMs - checkedAtMs) > input.maxAgeMs) {
-    return {
-      status: "not_ready",
-      reason: "observation_stale",
-      basis: input.basis,
-      checkedAt,
-    };
-  }
-  if (input.observation.status === "ready") {
-    return { status: "ready", reason: null, basis: input.basis, checkedAt };
-  }
-  if (input.observation.status === "not_ready") {
-    return {
-      status: "not_ready",
-      reason:
-        input.observation.reason === "needs_reauth" ? "needs_reauth" : "prerequisites_missing",
-      basis: input.basis,
-      checkedAt,
-    };
-  }
-  return {
-    status: "error",
-    reason: "resolver_error",
-    basis: input.basis,
-    checkedAt,
-  };
 }
 
 function credentialReadinessFor(input: {
@@ -862,9 +793,6 @@ function credentialReadinessFor(input: {
   organizationOpenRouterConnectionActive: boolean;
   organizationOpperConnectionActive: boolean;
   organizationDirectConnectionActive: Partial<Record<OrganizationDirectModelProvider, boolean>>;
-  observation: ModelCredentialReadinessObservation | undefined;
-  nowMs: number;
-  maxAgeMs: number;
 }): ModelCredentialReadinessV1 {
   const source = input.model.credentialSource;
   if (source.kind === "connected_subscription") {
@@ -939,10 +867,7 @@ function credentialReadinessFor(input: {
           checkedAt: null,
         };
   }
-  if (source.kind === "deployment" && source.mechanism === "none") {
-    return { status: "ready", reason: null, basis: "configuration", checkedAt: null };
-  }
-  if (source.kind === "deployment" && source.mechanism === "api_key") {
+  if (source.mechanism === "api_key") {
     return input.provider?.apiKey
       ? { status: "ready", reason: null, basis: "configuration", checkedAt: null }
       : {
@@ -952,12 +877,11 @@ function credentialReadinessFor(input: {
           checkedAt: null,
         };
   }
-  return observedCredentialReadiness({
-    observation: input.observation,
-    basis: "resolver",
-    nowMs: input.nowMs,
-    maxAgeMs: input.maxAgeMs,
-  });
+  // `none`, and deployment identities (Amazon Bedrock IAM, Azure AD/managed
+  // identity): settings validation requires their configuration at startup and
+  // the runtime acquires the credential per request, so a broken identity fails
+  // that turn with the provider's error instead of hiding the model.
+  return { status: "ready", reason: null, basis: "configuration", checkedAt: null };
 }
 
 function isXaiGrokModel(model: ConfiguredModel): boolean {
@@ -1133,11 +1057,11 @@ export function resolveWorkspaceModelSelection(
       ? requestedNowMs
       : Date.now();
   const maxAgeMs =
-    typeof input.credentialReadinessMaxAgeMs === "number" &&
-    Number.isFinite(input.credentialReadinessMaxAgeMs) &&
-    input.credentialReadinessMaxAgeMs >= 0
-      ? input.credentialReadinessMaxAgeMs
-      : MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS;
+    typeof input.observationMaxAgeMs === "number" &&
+    Number.isFinite(input.observationMaxAgeMs) &&
+    input.observationMaxAgeMs >= 0
+      ? input.observationMaxAgeMs
+      : MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS;
 
   return configuredModels(catalogSettings)
     .filter((model) => isModelAvailableForNewSelection(catalogSettings, model.id))
@@ -1182,9 +1106,6 @@ export function resolveWorkspaceModelSelection(
           openai: input.organizationDirect?.openai?.active === true,
           azure_openai: input.organizationDirect?.azure_openai?.active === true,
         },
-        observation: input.credentialReadinessObservations?.[model.definitionVersion],
-        nowMs,
-        maxAgeMs,
       });
       const unavailableLatencyModes =
         input.observations?.[model.definitionVersion]?.unavailableLatencyModes;

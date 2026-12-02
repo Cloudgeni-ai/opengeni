@@ -8,6 +8,7 @@ import {
 } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { resolveTurnModel } from "../src/model-provider-routing";
 import {
   bedrockApplicationProfileBaseId,
   bedrockSessionName,
@@ -293,6 +294,43 @@ describe("Amazon Bedrock Messages transport", () => {
     expect(error.status).toBe(400);
     expect(error.detail).toBe("invalid_request_error: ValidationException: Operation not allowed");
     expect(calls).toHaveLength(1);
+  });
+
+  test("missing AWS credentials fail the request with a Bedrock error and send nothing", async () => {
+    setBedrockCredentialProviderForTests(async () => {
+      throw new Error(
+        "Could not load credentials from any providers (arn:aws:iam::123456789012:role/x)",
+      );
+    });
+    const { calls, fetch } = recorder();
+    const model = new AnthropicMessagesModel(
+      bedrockProvider(),
+      "eu.anthropic.claude-opus-5-5",
+      fetch,
+    );
+    const error: any = await model.getResponse(request()).catch((caught) => caught);
+    expect(error.message).toBe(
+      "Amazon Bedrock could not get AWS credentials for this deployment (Could not load credentials from any providers (arn:aws:iam::<account>:role/x)). Check the IAM role or AWS credentials Opengeni runs with (docs/amazon-bedrock.md).",
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a Bedrock-only deployment resolves its models for a turn without any OpenAI key", () => {
+    const openaiKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    try {
+      const settings = testSettings({
+        openaiApiKey: undefined,
+        bedrockRegion: "eu-west-1",
+        bedrockModels: "eu.anthropic.claude-sonnet-5-5",
+        openaiModel: "bedrock/eu.anthropic.claude-sonnet-5-5",
+      });
+      const resolved = resolveTurnModel(settings, "bedrock/eu.anthropic.claude-sonnet-5-5")!;
+      expect(resolved.provider.id).toBe("bedrock");
+      expect(resolved.model).toBeInstanceOf(AnthropicMessagesModel);
+    } finally {
+      if (openaiKey !== undefined) process.env.OPENAI_API_KEY = openaiKey;
+    }
   });
 });
 

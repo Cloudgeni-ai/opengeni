@@ -67,6 +67,23 @@ export function setBedrockCredentialProviderForTests(provider: CredentialProvide
   attributedSessions.clear();
 }
 
+/**
+ * The deployment's AWS credentials, or an error that says Bedrock could not
+ * get them. Models stay selectable whatever the identity's state, so this is
+ * where a missing or broken IAM role shows up: as the turn's error.
+ */
+async function deploymentIdentity(): Promise<AwsCredentials> {
+  try {
+    return await deploymentCredentials()();
+  } catch (error) {
+    const reason = error instanceof Error && error.message ? error.message : "unknown error";
+    throw new Error(
+      `Amazon Bedrock could not get AWS credentials for this deployment (${redactAccountIds(reason)}). Check the IAM role or AWS credentials Opengeni runs with (docs/amazon-bedrock.md).`,
+      { cause: error },
+    );
+  }
+}
+
 const callers = new AsyncLocalStorage<{ subjectId: string }>();
 
 /**
@@ -126,7 +143,7 @@ async function assumeRole(
     DurationSeconds: "3600",
   }).toString();
   const signed = await new SignatureV4({
-    credentials: deploymentCredentials(),
+    credentials: deploymentIdentity,
     region,
     service: "sts",
     sha256: Sha256,
@@ -177,7 +194,7 @@ async function requestCredentials(
   fetchImpl: typeof globalThis.fetch,
 ): Promise<AwsCredentials> {
   const caller = callers.getStore();
-  if (!bedrock.attributionRoleArn || !caller) return deploymentCredentials()();
+  if (!bedrock.attributionRoleArn || !caller) return deploymentIdentity();
   const sessionName = bedrockSessionName(caller.subjectId);
   const key = `${bedrock.region}\0${bedrock.attributionRoleArn}\0${sessionName}`;
   let entry = attributedSessions.get(key);

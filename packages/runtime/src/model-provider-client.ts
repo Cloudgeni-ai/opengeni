@@ -853,7 +853,17 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                         organization: null,
                         project: null,
                       }
-                    : {}),
+                    : provider.bedrock
+                      ? {
+                          // The SDK requires a constructor credential. Bedrock
+                          // requests go through bedrockFetch, which drops it
+                          // and signs each request with the AWS identity.
+                          apiKey: "opengeni-amazon-bedrock",
+                          adminAPIKey: null,
+                          organization: null,
+                          project: null,
+                        }
+                      : {}),
               ...(provider.baseUrl ? { baseURL: provider.baseUrl } : {}),
               maxRetries: registryMaxRetries,
               ...(provider.defaultQuery ? { defaultQuery: provider.defaultQuery } : {}),
