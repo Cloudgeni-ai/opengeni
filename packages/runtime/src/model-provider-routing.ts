@@ -663,13 +663,17 @@ export function buildModelInstance(
     : new OpenGeniResponsesModel(client, modelId, provider, declaredReasoning);
 }
 
-/** A workspace's or organization's own OpenAI-compatible endpoint sends only the reasoning its model declares. */
+/**
+ * A workspace's or organization's own OpenAI-compatible endpoint, and Bedrock's
+ * Chat Completions route, send only the reasoning their model declares.
+ */
 function declaredReasoningFor(
   provider: ResolvedModelProvider,
   configured: ConfiguredModel,
 ): DeclaredModelReasoning | undefined {
   return provider.kind === "direct-compatible-workspace" ||
-    provider.kind === "direct-compatible-organization"
+    provider.kind === "direct-compatible-organization" ||
+    (provider.bedrock && provider.api === "chat")
     ? configured.capabilities.reasoning
     : undefined;
 }
