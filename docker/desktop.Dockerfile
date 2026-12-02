@@ -629,6 +629,9 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     python3 /tmp/office-export-smoke.py; \
     python3 -c 'import psycopg; assert psycopg.pq.__impl__ == "binary", psycopg.pq.__impl__'; \
     pytest --version; \
+    # Bytecode keeps first imports fast on a fresh box, but the libraries' own
+    # test suites (pandas/tests and the like) are never imported.
+    find /usr/local/lib -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
     rm -rf /root/.cache /var/cache/pip /var/cache/uv
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \

@@ -5,7 +5,9 @@ ARG CHECKOV_VERSION=3.2.526
 
 RUN set -eux; \
     python -m venv /opt/checkov; \
-    /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"
+    /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"; \
+    # Bytecode for the bundled libraries' own test suites, which checkov never imports.
+    find /opt/checkov -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete
 
 FROM scratch AS lightpanda-assets
 
@@ -520,6 +522,11 @@ RUN set -eux; \
 
 RUN set -eux; \
     curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL https://aka.ms/InstallAzureCLIDeb | bash; \
+    # The package compiles its bundled Python at all three optimization levels;
+    # az runs without -O, so only the plain .pyc is ever read. Test suites'
+    # bytecode is never imported either. The plain bytecode stays: without it
+    # every fresh box would compile on first use (az version 0.5 s -> 1.8 s).
+    find /opt/az -name '*.pyc' \( -name '*.opt-1.pyc' -o -name '*.opt-2.pyc' -o -path '*/tests/*' -o -path '*/test/*' \) -delete; \
     az version; \
     # The installer leaves its apt indexes behind (about 21 MB).
     rm -rf /var/lib/apt/lists/*
@@ -625,6 +632,9 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     python3 /tmp/office-export-smoke.py; \
     python3 -c 'import psycopg; assert psycopg.pq.__impl__ == "binary", psycopg.pq.__impl__'; \
     pytest --version; \
+    # Bytecode keeps first imports fast on a fresh box, but the libraries' own
+    # test suites (pandas/tests and the like) are never imported.
+    find /usr/local/lib -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
     rm -rf /root/.cache /var/cache/pip /var/cache/uv
 
 # Checkov's large target-native Python closure is independent of the serial

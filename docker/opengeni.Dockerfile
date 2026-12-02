@@ -235,9 +235,19 @@ ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 # Control activities parse Documents with LibreOffice and native OCR data;
 # turn activities validate video with ffprobe (provided by ffmpeg). Desktop
 # recordings execute ffmpeg in the sandbox, not on this worker host.
+# Debian's ffmpeg links SDL and libGL, which pull in Mesa's GPU drivers: the
+# Gallium library, LLVM and Z3 (about 200 MB). Those are loaded only through
+# GL/GBM driver dlopen, which a headless worker never does, so dpkg leaves
+# their files out while the packages stay installed. ldd proves ffmpeg and
+# ffprobe still resolve every library they link.
 USER root
+RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
+    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng \
+  && ! ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep -F 'not found' \
+  && ffmpeg -hide_banner -version >/dev/null \
+  && ffprobe -hide_banner -version >/dev/null \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
   && find /usr/share/tesseract-ocr -name eng.traineddata -exec cp {} /opt/opengeni/tessdata/eng.traineddata \; \
   && chmod 0444 /opt/opengeni/tessdata/eng.traineddata \
