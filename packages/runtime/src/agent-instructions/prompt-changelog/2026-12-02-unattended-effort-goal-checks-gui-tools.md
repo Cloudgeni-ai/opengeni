@@ -45,6 +45,9 @@ reply, read from session state frozen at create (the unattended create option
 and the parent session), never from a task or workload.
 
 Size: unattended sessions with every capability shrink by 492 bytes; child
-sessions shrink by the same profile swap. The continuation input grows by 97
-bytes per continuation turn; the `goal_complete` tool definition grows by the
-new field and about 80 bytes of description.
+sessions shrink by the same profile swap. The continuation input grows by 110
+bytes per continuation turn. The `goal_complete` description grows by 112
+bytes, plus the optional `requirementChecks` field in its schema. On a
+Connected Machine without a capturable display or a browser engine,
+`computer_open` (about 1.9 KB) or `browser_open` (about 3.2 KB) leaves the
+first request.
