@@ -161,33 +161,47 @@ async function endpointRow(
  */
 function storedHasKey(
   key: Uint8Array | null,
-  row: Pick<ConnectionRow, "id" | "credentialEncrypted">,
+  row: Pick<ConnectionRow, "id" | "accountId" | "credentialEncrypted">,
 ): boolean {
   if (!key || !row.credentialEncrypted) return Boolean(row.credentialEncrypted);
   try {
     return decryptEnvironmentValue(key, row.credentialEncrypted) !== COMPATIBLE_MODEL_NO_API_KEY;
   } catch {
-    console.warn("compatible endpoint key could not be decrypted", { connectionId: row.id });
+    console.warn("compatible endpoint key could not be decrypted", {
+      organizationId: row.accountId,
+      connectionId: row.id,
+    });
     return true;
   }
 }
 
+/** The encryption key for reading key state; null (assume keys) when unset or malformed. */
+function keyStateKey(settings: Settings | undefined): Uint8Array | null {
+  if (!settings) return null;
+  try {
+    return environmentsEncryptionKeyBytes(settings);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * The organization's active endpoints with their active models, and whether
- * each sends an API key, for its administrators.
+ * The organization's active endpoints with their active models, for its
+ * administrators. With `keyState`, also whether each sends an API key
+ * (otherwise `hasKey` is null).
  */
 export async function listOrganizationCompatibleEndpoints(
   db: Database,
-  settings: Settings,
   input: { organizationId: string; actorSubjectId: string },
+  options: { keyState?: Settings } = {},
 ): Promise<
   {
     endpoint: OrganizationCompatibleEndpoint;
     models: OrganizationCompatibleEndpointModel[];
-    hasKey: boolean;
+    hasKey: boolean | null;
   }[]
 > {
-  const key = environmentsEncryptionKeyBytes(settings);
+  const key = keyStateKey(options.keyState);
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     const rows = await scopedDb
       .select()
@@ -220,7 +234,7 @@ export async function listOrganizationCompatibleEndpoints(
     return rows.map((row) => ({
       endpoint: mapEndpoint(row),
       models: modelRows.filter((model) => model.connectionId === row.id).map(mapModel),
-      hasKey: storedHasKey(key, row),
+      hasKey: options.keyState ? storedHasKey(key, row) : null,
     }));
   });
 }

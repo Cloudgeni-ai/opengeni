@@ -193,11 +193,13 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
 
   app.get(BASE, async (c) => {
     const actor = await administrator(c, false);
-    const endpoints = await listOrganizationCompatibleEndpoints(deps.db, deps.settings, actor);
+    const endpoints = await listOrganizationCompatibleEndpoints(deps.db, actor, {
+      keyState: deps.settings,
+    });
     return c.json(
       OrganizationCompatibleEndpointsResponse.parse({
         endpoints: endpoints.map(({ endpoint, models, hasKey: keyed }) =>
-          endpointJson(deps.settings, endpoint, models, keyed),
+          endpointJson(deps.settings, endpoint, models, keyed ?? true),
         ),
         priceBasisModelIds: connectedModelPriceBasisModelIds(deps.settings),
       }),

@@ -282,9 +282,9 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
           });
         }
         if (connection.kind === "openai_compatible") {
-          const endpoint = (
-            await listOrganizationCompatibleEndpoints(deps.db, deps.settings, actor)
-          ).find((candidate) => candidate.endpoint.id === connection.connectionId);
+          const endpoint = (await listOrganizationCompatibleEndpoints(deps.db, actor)).find(
+            (candidate) => candidate.endpoint.id === connection.connectionId,
+          );
           if (endpoint)
             settings = withOrganizationCompatibleProviders(settings, [
               { ...endpoint.endpoint, models: endpoint.models },
