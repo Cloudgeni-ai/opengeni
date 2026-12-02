@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { parse } from "yaml";
 import {
@@ -26,6 +27,8 @@ import {
 import {
   admitController,
   admitFailedPublisher,
+  COMPATIBLE_HISTORICAL_PRODUCERS,
+  historicalCohort,
   holdReconciliation,
   reconcileAcknowledgedCanaries,
   RecoveryGets,
@@ -1157,5 +1160,95 @@ describe("recovery workflow authority", () => {
     expect(String(pins.with?.name)).toStartWith("reconciled-site-package-versions-");
     expect(pins.with?.path).toBe(".release/canary-reconciliation/*.pins");
     expect(receipts.with?.["include-hidden-files"]).toBe(true);
+  });
+});
+
+describe("historical producer protocol", () => {
+  const repository = join(import.meta.dir, "..");
+  const admission = "scripts/canary-source-admission.ts";
+  const protocol = [
+    PUBLISHER_PATH,
+    "scripts/publish-canary.ts",
+    "scripts/publish-canary-node.ts",
+    "scripts/canary-publication-receipts.ts",
+    "scripts/publishable-workspaces.ts",
+    "scripts/release/lockstep-version.ts",
+    admission,
+    "scripts/canary-source-provenance.ts",
+  ];
+  function run(root: string, args: string[], input?: string) {
+    const result = spawnSync("git", args, {
+      cwd: root,
+      input,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    expect(result.status).toBe(0);
+    return result.stdout.toString().trim();
+  }
+  // A source commit with the given admission script, and a controller after it
+  // with today's protocol files.
+  function history(sourceAdmission: string) {
+    const root = directory();
+    run(root, ["init", "-q", "-b", "main"]);
+    const manifests = readdirSync(join(repository, "packages"))
+      .map((name) => `packages/${name}/package.json`)
+      .concat(readdirSync(join(repository, "apps")).map((name) => `apps/${name}/package.json`))
+      .filter((path) => {
+        try {
+          return Boolean(readFileSync(join(repository, path)));
+        } catch {
+          return false;
+        }
+      });
+    const write = (path: string, body: string | Buffer) => {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), body);
+    };
+    for (const path of ["package.json", ".changeset/config.json", ...manifests, ...protocol]) {
+      write(path, readFileSync(join(repository, path)));
+    }
+    write(admission, sourceAdmission);
+    const commit = (message: string) => {
+      run(root, ["add", "-A"]);
+      run(root, ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", message]);
+      return run(root, ["rev-parse", "HEAD"]);
+    };
+    const source = commit("source");
+    write(admission, readFileSync(join(repository, admission)));
+    write("README.md", "later\n");
+    return { root, source, controller: commit("controller") };
+  }
+  function blob(root: string, body: string) {
+    return run(root, ["hash-object", "--stdin"], body);
+  }
+
+  test("a source with a listed earlier admission script is still reconciled", () => {
+    const earlier = "// an earlier, compatible admission script\n";
+    const { root, source, controller: later } = history(earlier);
+    const compatible = { [admission]: [blob(root, earlier)] };
+    expect(historicalCohort(root, source, later, compatible).packages.length).toBeGreaterThan(0);
+    expect(() => historicalCohort(root, source, later, {})).toThrow(
+      "Historical publisher protocol unsupported",
+    );
+  });
+
+  test("the listed admission script is the one before its GitHub reads retried", () => {
+    const [previous] = COMPATIBLE_HISTORICAL_PRODUCERS[admission]!;
+    const published = spawnSync(
+      "git",
+      ["log", "-1", "--format=%H", "--find-object", previous!, "--", admission],
+      { cwd: repository },
+    );
+    // Shallow CI checkouts may not hold the earlier blob; a full clone must.
+    if (published.status !== 0 || published.stdout.toString().trim() === "") return;
+    const earlier = spawnSync("git", ["cat-file", "-p", previous!], { cwd: repository });
+    expect(earlier.stdout.toString()).not.toContain("fetchGitHubRead");
+  });
+
+  test("any other changed producer file is refused", () => {
+    const { root, source, controller: later } = history("export const changed = true;\n");
+    expect(() => historicalCohort(root, source, later)).toThrow(
+      "Historical publisher protocol unsupported",
+    );
   });
 });

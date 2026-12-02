@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { fetchGitHubRead, ghServerError, GITHUB_READ_ATTEMPTS } from "./github-read-retry";
+import {
+  fetchGitHubRead,
+  ghServerError,
+  GITHUB_READ_ATTEMPTS,
+  transientNetworkError,
+} from "./github-read-retry";
 
 function scripted(statuses: number[]) {
   const seen: Array<{ url: string; method: string | undefined; signal: boolean }> = [];
@@ -64,4 +69,53 @@ test("gh reports a server error by its HTTP status", () => {
   expect(ghServerError("HTTP 503: Service Unavailable")).toBe(true);
   expect(ghServerError("gh: Not Found (HTTP 404)")).toBe(false);
   expect(ghServerError("")).toBe(false);
+});
+
+function failing(errors: unknown[]) {
+  let calls = 0;
+  const request = (async () => {
+    calls += 1;
+    const error = errors.shift();
+    if (error) throw error;
+    return new Response("{}", { status: 200 });
+  }) as unknown as typeof fetch;
+  return { request, calls: () => calls };
+}
+
+test("a dropped connection or timed-out attempt is retried", async () => {
+  const reset = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+  const timeout = new DOMException("The operation timed out.", "TimeoutError");
+  const { request, calls } = failing([reset, new TypeError("fetch failed"), timeout]);
+  const waits: number[] = [];
+  const response = await fetchGitHubRead(
+    "https://api.github.com/x",
+    {},
+    { fetch: request, sleep: async (ms) => void waits.push(ms) },
+  );
+  expect(response.status).toBe(200);
+  expect(calls()).toBe(4);
+  expect(waits).toEqual([1_000, 2_000, 4_000]);
+});
+
+test("network retries are bounded and the last error is thrown", async () => {
+  const errors = Array.from({ length: 6 }, () => new TypeError("fetch failed"));
+  const { request, calls } = failing(errors);
+  await expect(
+    fetchGitHubRead("https://api.github.com/x", {}, { fetch: request, sleep: async () => {} }),
+  ).rejects.toThrow("fetch failed");
+  expect(calls()).toBe(GITHUB_READ_ATTEMPTS);
+});
+
+test("other failures are not retried", async () => {
+  const aborted = new DOMException("aborted", "AbortError");
+  for (const error of [aborted, new Error("bad certificate"), "not an error"]) {
+    const { request, calls } = failing([error]);
+    await expect(
+      fetchGitHubRead("https://api.github.com/x", {}, { fetch: request, sleep: async () => {} }),
+    ).rejects.toBeDefined();
+    expect(calls()).toBe(1);
+  }
+  expect(transientNetworkError(Object.assign(new Error("x"), { code: "ConnectionRefused" }))).toBe(
+    true,
+  );
 });

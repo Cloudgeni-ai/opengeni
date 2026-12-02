@@ -48,6 +48,16 @@ import {
 import { npmTarballStem } from "./publishable-workspaces";
 
 export type Controller = { source: string; runId: string; attempt: string };
+
+/**
+ * Earlier versions of a producer file that publish exactly like the current
+ * one, by git blob ID. A source that carries one of them is still reconciled
+ * with the controller's version.
+ */
+export const COMPATIBLE_HISTORICAL_PRODUCERS: Readonly<Record<string, readonly string[]>> = {
+  // Before its GitHub reads retried a 5xx; admission decisions are unchanged.
+  "scripts/canary-source-admission.ts": ["e37c312f870fb65e6b3504dd570026e6c42a3bec"],
+};
 export type FileReference = { file: string; bytes: number; sha256: string };
 const REGISTRY = "https://registry.npmjs.org";
 const API = `https://api.github.com/repos/${REPOSITORY}`;
@@ -559,6 +569,9 @@ export function historicalCohort(
   root: string,
   source: string,
   controller: string,
+  compatibleProducers: Readonly<
+    Record<string, readonly string[]>
+  > = COMPATIBLE_HISTORICAL_PRODUCERS,
 ): {
   tree: string;
   packages: SourcePackage[];
@@ -578,8 +591,20 @@ export function historicalCohort(
     "scripts/canary-source-admission.ts",
     "scripts/canary-source-provenance.ts",
   ]) {
+    const sourceBytes = git(root, ["show", `${source}:${path}`]);
+    const compatible = compatibleProducers[path] ?? [];
+    if (
+      compatible.length > 0 &&
+      compatible.includes(
+        git(root, ["rev-parse", `${source}:${path}`])
+          .toString()
+          .trim(),
+      )
+    ) {
+      continue;
+    }
     equal(
-      git(root, ["show", `${source}:${path}`]),
+      sourceBytes,
       git(root, ["show", `${controller}:${path}`]),
       "Historical publisher protocol unsupported",
     );

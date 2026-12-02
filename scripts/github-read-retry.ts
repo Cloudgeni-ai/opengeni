@@ -1,9 +1,10 @@
 /**
  * GitHub's REST API answers some reads with a 5xx now and then, most often the
  * jobs of a long main CI run with several attempts. A read is safe to repeat,
- * so a 5xx is retried a few times with growing waits. Any other answer,
- * including a 4xx, is returned at once; after the last attempt the final 5xx
- * is returned for the caller to report as before.
+ * so a 5xx, a dropped connection or a timed-out attempt is retried a few
+ * times with growing waits. Any other answer, including a 4xx, is returned at
+ * once; after the last attempt the final 5xx is returned, or the final error
+ * thrown, for the caller to report as before.
  */
 
 export const GITHUB_READ_ATTEMPTS = 4;
@@ -30,15 +31,35 @@ export async function fetchGitHubRead(
   const request = options.fetch ?? fetch;
   const sleep = options.sleep ?? ((milliseconds: number) => Bun.sleep(milliseconds));
   for (let attempt = 1; ; attempt++) {
-    const response = await request(url, {
-      ...init,
-      method: "GET",
-      ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
-    });
+    let response: Response;
+    try {
+      response = await request(url, {
+        ...init,
+        method: "GET",
+        ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
+      });
+    } catch (error) {
+      if (attempt >= attempts || !transientNetworkError(error)) throw error;
+      await sleep(githubReadDelayMs(attempt - 1));
+      continue;
+    }
     if (response.status < 500 || attempt >= attempts) return response;
     await response.body?.cancel();
     await sleep(githubReadDelayMs(attempt - 1));
   }
+}
+
+/** A failed request that never got an answer: a reset, refused or timed-out connection. */
+export function transientNetworkError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "TimeoutError" || error instanceof TypeError) return true;
+  const code = (error as { code?: unknown }).code;
+  return (
+    typeof code === "string" &&
+    /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ConnectionRefused|ConnectionClosed|UND_ERR_\w+)$/.test(
+      code,
+    )
+  );
 }
 
 /** Whether a failed `gh api` call was GitHub answering with a 5xx. */
