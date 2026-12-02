@@ -1116,6 +1116,8 @@ connection_failed() {
 # A re-install that replaced the binary restarts an agent already running from
 # the old one, whether its service manager or a person started it. It never
 # starts an agent that was not running. Success means one was restarted.
+# Returns 0 when the running agent was restarted, 1 when none runs (or the
+# binary did not change), and 2 when an agent runs but could not be restarted.
 restart_running_agent() {
   _restart_bin="$1"
   [ "$OPENGENI_AGENT_WAS_UPGRADED" = "1" ] || return 1
@@ -1127,7 +1129,7 @@ restart_running_agent() {
   [ -n "$_restart_out" ] && printf '%s\n' "$_restart_out"
   [ "$_restart_status" -eq 0 ] && return 0
   log "the running agent keeps the earlier version until it is restarted"
-  return 1
+  return 2
 }
 
 # Connect and leave the machine online in the background.
@@ -1188,13 +1190,18 @@ finish() {
     return 0
   fi
 
-  if restart_running_agent "$_bin"; then
+  _restarted=0
+  restart_running_agent "$_bin" || _restarted=$?
+  if [ "$_restarted" -eq 0 ]; then
     printf '%s\n' "Status, foreground mode, uninstall, and more: $_bin --help"
     return 0
   fi
 
   printf '%s\n' "Opengeni Runner installed."
-  if [ -n "$_enroll_env" ]; then
+  if [ "$_restarted" -eq 2 ]; then
+    # The running agent is already connected; it only needs a restart.
+    printf '%s\n' "Next: stop the running opengeni-agent, then run: $_bin start"
+  elif [ -n "$_enroll_env" ]; then
     printf '%s\n' "Next: $_enroll_env $_bin connect && $_bin start"
   else
     printf '%s\n' "Next: $_bin connect && $_bin start"

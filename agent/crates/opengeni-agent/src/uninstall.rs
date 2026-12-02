@@ -60,8 +60,20 @@ pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(),
         println!("removed credentials at {}.", dir.display());
     }
     note_system_service();
-    println!("opengeni-agent fully uninstalled (credentials purged).");
+    println!("{}", purged_line(std::env::current_exe().ok().as_deref()));
     Ok(())
+}
+
+/// The closing line of a purge. The binary cannot remove itself while it
+/// runs; `uninstall.sh` removes it after this command.
+fn purged_line(binary: Option<&Path>) -> String {
+    let binary = binary.map_or_else(
+        || "the opengeni-agent binary".to_string(),
+        |path| path.display().to_string(),
+    );
+    format!(
+        "opengeni-agent uninstalled (credentials purged). This command leaves its binary; delete {binary} to finish."
+    )
 }
 
 /// How long a stopped agent may take to go offline and exit.
@@ -286,6 +298,15 @@ mod tests {
         assert!(app_runs_agent(dir.path()));
         drop(held);
         assert!(!app_runs_agent(dir.path()));
+    }
+
+    #[test]
+    fn a_purge_names_the_binary_it_leaves() {
+        let line = purged_line(Some(Path::new("/home/me/.local/bin/opengeni-agent")));
+        assert!(line.starts_with("opengeni-agent uninstalled (credentials purged)."));
+        assert!(line.ends_with("delete /home/me/.local/bin/opengeni-agent to finish."));
+        assert!(!line.contains("fully"));
+        assert!(purged_line(None).ends_with("delete the opengeni-agent binary to finish."));
     }
 
     #[test]
