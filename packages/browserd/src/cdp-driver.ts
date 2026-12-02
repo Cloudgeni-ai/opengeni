@@ -203,6 +203,13 @@ function formatMegabytes(bytes: number): string {
 const BROWSER_START_TIMEOUT_MS = 30_000;
 const TARGET_CREATION_SETTLE_TIMEOUT_MS = 5_000;
 const TARGET_CLOSE_SETTLE_TIMEOUT_MS = 2_000;
+/** Least time between two key events of type mode "keys". A remote-desktop
+ * viewer forwards each key event at once, and the remote side may take them
+ * slower than a page can send them: QEMU's VNC server holds each key event
+ * for 10 ms and silently drops events once 1024 are queued, so a long typed
+ * line arrived late and missing characters. A person types slower than one
+ * event per 15 ms, so remote sides keep up with it. */
+const KEYS_MODE_EVENT_INTERVAL_MS = 15;
 // A screenshot stream is the compatibility floor for every Chromium build.
 // Keep it interactive even when Page.startScreencast is unavailable or a
 // background target never produces screencast events.
@@ -8039,6 +8046,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           // checked as each one is sent: earlier keys may have opened an
           // editor (a grid cell).
           const mayBeLost = new Set<string>();
+          const pace = keyEventPacer(KEYS_MODE_EVENT_INTERVAL_MS);
           let first = true;
           for (const character of action.text) {
             if (!first) await this.evaluateAction(state, AFTER_KEY_EFFECTS_EXPRESSION);
@@ -8051,7 +8059,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
               (await this.evaluate(state, TEXT_INSERT_TARGET_EXPRESSION)) === false
             )
               mayBeLost.add(key.text);
-            await this.pressKey(state, key);
+            await this.pressKey(state, key, pace);
           }
           if (mayBeLost.size > 0) {
             const characters = [...mayBeLost];
@@ -11116,10 +11124,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     return parseKey(input, /Macintosh|Mac OS/u.test(this.userAgent));
   }
 
-  private async pressKey(state: TargetState, key: ParsedKey): Promise<void> {
+  private async pressKey(
+    state: TargetState,
+    key: ParsedKey,
+    pace: () => Promise<void> = async () => undefined,
+  ): Promise<void> {
     // Each modifier goes down as its own key first and comes up last, as a
     // person presses it: pages that track physical keys (remote-desktop
-    // viewers sending scancodes) only see a modifier that was pressed.
+    // viewers sending scancodes) only see a modifier that was pressed. pace
+    // runs before each event; a release after a failure is not delayed.
     const modifiers = MODIFIER_KEYS.filter((modifier) => (key.modifiers & modifier.bit) !== 0);
     const pressed: (typeof MODIFIER_KEYS)[number][] = [];
     let held = 0;
@@ -11142,6 +11155,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         // have reached the page.
         pressed.push(modifier);
         held |= modifier.bit;
+        await pace();
         await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
           type: "keyDown",
           key: modifier.key,
@@ -11152,6 +11166,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         });
       }
       keyDown = true;
+      await pace();
       await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
         type: "keyDown",
         key: key.key,
@@ -11163,12 +11178,16 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           ? { commands: ["selectAll"] }
           : {}),
       });
+      await pace();
       await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
         ...keyUp,
         windowsVirtualKeyCode: key.keyCode,
       });
       keyDown = false;
-      while (pressed.length) await releaseModifier(pressed.pop()!);
+      while (pressed.length) {
+        await pace();
+        await releaseModifier(pressed.pop()!);
+      }
     } catch (error) {
       // Release whatever may be down, so no key stays held on the page (a
       // remote desktop would keep Ctrl or Shift pressed), then report the
@@ -13683,6 +13702,16 @@ export const AFTER_KEY_EFFECTS_EXPRESSION = `new Promise((resolve) => {
   setTimeout(done, document.visibilityState === "hidden" ? 50 : 1000);
   requestAnimationFrame(() => setTimeout(done, 0));
 })`;
+
+/** Returns a wait that keeps successive calls at least intervalMs apart. */
+export function keyEventPacer(intervalMs: number): () => Promise<void> {
+  let last = Number.NEGATIVE_INFINITY;
+  return async () => {
+    const wait = last + intervalMs - performance.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(wait)));
+    last = performance.now();
+  };
+}
 
 // The positions around one document's node. A child frame's scroll can also
 // move the documents holding it, which scrollPositions reads around each
