@@ -297,7 +297,15 @@ export const SessionWorkspaceWebhookEvent = /* @__PURE__ */ defineSchema(() =>
         link: z.lazy(() => NotificationLink).optional(),
         urgency: z.lazy(() => NotificationUrgency).optional(),
         replaced: primitives.optionalBoolean,
+        /**
+         * `session.notification.posted`: the Opengeni subject it is for. A
+         * notice to the person the session works for names that person (the
+         * turn's initiating human, or outside a turn the session's person),
+         * like the inbox; absent when it is for nobody. On `withdrawn`, only
+         * a targeted withdrawal names one; without it every copy goes.
+         */
         recipientSubjectId: z.string().optional(),
+        /** Who it comes from: the person the session works for. */
         sender: z.object({ subjectId: primitives.string, label: primitives.string }).optional(),
         /** Present when Opengeni notified no one, so the receiver may deliver it. */
         undeliveredReason: z.lazy(() => NotificationUndeliveredReason).optional(),
