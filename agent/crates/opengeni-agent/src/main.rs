@@ -1714,6 +1714,9 @@ fn spawn_signal_handler(shutdown: supervisor::ShutdownSignal) {
         wait_for_shutdown_signal().await;
         info!("received stop signal; shutting down cleanly");
         shutdown.request();
+        if shutdown.is_update() {
+            warn!("stop ignored: restart already under way");
+        }
     });
 }
 

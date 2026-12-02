@@ -933,7 +933,14 @@ fn uninstall(install_scope: ServiceScope) -> Result<(), String> {
                 ServiceScope::User => systemctl(&["--user", "daemon-reload"]),
                 ServiceScope::System => systemctl(&["daemon-reload"]),
             };
-            println!("uninstalled the opengeni-agent service.");
+            println!(
+                "uninstalled the opengeni-agent {} service.",
+                if install_scope == ServiceScope::System {
+                    "system"
+                } else {
+                    "user"
+                }
+            );
             Ok(())
         }
         ServiceBackend::Launchd => {

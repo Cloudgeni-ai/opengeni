@@ -523,6 +523,8 @@ const SHUTDOWN_UPDATE: u8 = 2;
 /// A restart onto the installed binary that was asked for by hand: a stop
 /// that arrives before it is sealed turns it back into a stop.
 const SHUTDOWN_RESTART: u8 = 3;
+/// A restart asked for by hand, sealed like [`SHUTDOWN_UPDATE`].
+const SHUTDOWN_RESTART_SEALED: u8 = 4;
 
 impl ShutdownSignal {
     /// Requests a clean shutdown: latch the flag FIRST (so any subsequent
@@ -567,11 +569,21 @@ impl ShutdownSignal {
     pub fn seal_update(&self) -> bool {
         let _ = self.reason.compare_exchange(
             SHUTDOWN_RESTART,
-            SHUTDOWN_UPDATE,
+            SHUTDOWN_RESTART_SEALED,
             Ordering::AcqRel,
             Ordering::Acquire,
         );
         self.is_update()
+    }
+
+    /// Whether the replacement is a restart asked for by hand rather than a
+    /// verified self-update.
+    #[must_use]
+    pub fn is_manual_restart(&self) -> bool {
+        matches!(
+            self.reason.load(Ordering::Acquire),
+            SHUTDOWN_RESTART | SHUTDOWN_RESTART_SEALED
+        )
     }
 
     /// Whether the process is to be replaced rather than stopped.
@@ -579,7 +591,7 @@ impl ShutdownSignal {
     pub fn is_update(&self) -> bool {
         matches!(
             self.reason.load(Ordering::Acquire),
-            SHUTDOWN_UPDATE | SHUTDOWN_RESTART
+            SHUTDOWN_UPDATE | SHUTDOWN_RESTART | SHUTDOWN_RESTART_SEALED
         )
     }
 
@@ -3392,7 +3404,9 @@ impl<P: Platform + 'static> Supervisor<P> {
                 } else {
                     GoingOfflineReason::UserStop as i32
                 },
-                message: if updating {
+                message: if updating && self.shutdown.is_manual_restart() {
+                    "restarting onto the installed binary".to_string()
+                } else if updating {
                     "verified self-update installed; replacing agent process".to_string()
                 } else {
                     "agent stopped (foreground run ended)".to_string()
@@ -6068,12 +6082,15 @@ mod tests {
         // Restart sealed at the handover decision, then stop: still a restart.
         let signal = ShutdownSignal::default();
         assert!(signal.request_restart());
+        assert!(signal.is_manual_restart());
         assert!(signal.seal_update());
         signal.request();
         assert!(signal.is_update());
+        assert!(signal.is_manual_restart());
         // A verified update is sealed from the start.
         let signal = ShutdownSignal::default();
         assert!(signal.request_update());
+        assert!(!signal.is_manual_restart());
         signal.request();
         assert!(signal.is_update());
         assert!(signal.request_restart());

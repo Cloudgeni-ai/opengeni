@@ -2493,10 +2493,11 @@ agent's privileges.
 - **From the machine itself**, `opengeni-agent uninstall --purge` (or
   `uninstall.sh --purge`) stops a running agent, removes the machine from every
   deployment it is connected to, then deletes its credentials. An agent run by
-  systemd or launchd is stopped and removed through the service manager (as
-  root, an installed system service is removed even when stopped, if the
-  folder purged is root's default); one started by hand gets `SIGTERM`; one the
-  Opengeni app runs is left running with a note to quit the app. Each
+  systemd or launchd is stopped and removed through the service manager; one
+  started by hand gets `SIGTERM`. A system service is removed only when it runs
+  the agent of the folder purged; any other installed system service is named
+  with the command that removes it. When the Opengeni app runs the agent, purge
+  changes nothing and exits non-zero, asking to quit the app first. Each
   connection is removed only at the server it was connected with, so its
   credentials are never sent elsewhere; a `--api-url` typed on the command line
   limits removal to that server (others print `skipped <server>`), and
@@ -2507,8 +2508,8 @@ agent's privileges.
   does, records `actor: "machine"` in the audit metadata and keeps the history.
   The machine gets back only `outcome`, `code`, `message` and `action`. An
   already-removed machine gets `already_removed` and nothing is written. When
-  active work blocks removal, the agent prints the server's message and action,
-  then points to the Machines page.
+  active work blocks removal, the agent prints the server's message and asks to
+  stop or detach the work, then remove the machine on the Machines page.
   If a deployment can't be reached or refuses, the local uninstall still
   finishes and prints that the machine must be removed on the Machines page.
 
@@ -2529,7 +2530,8 @@ restarts the service. A hand-started agent (`opengeni-agent run`) advertises
 offline cleanly and re-execs the installed binary in the same process, as a
 verified self-update does. A stop that arrives before the agent hands its
 running commands over wins over a restart; a verified self-update is never
-turned into a stop. An agent run by the Opengeni app is left to the app. An
+turned into a stop, and a stop that arrives after the handover is logged as
+ignored. An agent run by the Opengeni app is left to the app. An
 agent that isn't running is not started, `restart` exits with status 3 and
 prints nothing through `install.sh`, and a fresh install prints the usual next
 steps.

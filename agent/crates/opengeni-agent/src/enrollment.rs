@@ -463,10 +463,12 @@ pub(crate) async fn remove_own_enrollment(
 fn kept_reason(message: &str, action: &str) -> String {
     const APP: &str = "Remove it on the Machines page in Opengeni.";
     let message = printable(message).unwrap_or("the deployment kept it.");
+    // The credentials are gone after a purge, so the server's own action
+    // (which may say to retry) no longer applies; only whether it gave one.
     match printable(action) {
-        Some(action) => {
-            format!("{message} {action} Then remove it on the Machines page in Opengeni.")
-        }
+        Some(_) => format!(
+            "{message} Stop or detach the work, then remove it on the Machines page in Opengeni."
+        ),
         None => format!("{message} {APP}"),
     }
 }
@@ -1356,12 +1358,12 @@ mod tests {
                 removal("already_removed", "x", ""),
                 Ok(OwnRemoval::AlreadyRemoved),
             ),
-            // Blocked by work: the server's own action says what to do.
+            // Blocked by work: the server's message, then what to do with no credentials left.
             (
                 "200 OK",
                 removal("blocked", "Work is still running.", "Stop it, then retry."),
                 Ok(OwnRemoval::Kept(
-                    "Work is still running. Stop it, then retry. Then remove it on the Machines page in Opengeni.".into(),
+                    "Work is still running. Stop or detach the work, then remove it on the Machines page in Opengeni.".into(),
                 )),
             ),
             (

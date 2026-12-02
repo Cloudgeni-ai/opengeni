@@ -29,6 +29,13 @@ use crate::enrollment::{self, InstallIdentity, OwnRemoval};
 ///
 /// Returns a human-facing error string if a filesystem op fails.
 pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(), String> {
+    // The app would start its agent again over a purge: change nothing.
+    if args.purge && config::config_dir().is_ok_and(|dir| app_runs_agent(&dir)) {
+        return Err(
+            "the Opengeni app runs this agent; quit the app, then run `uninstall --purge` again."
+                .into(),
+        );
+    }
     // Best-effort: stop + remove the background service first.
     let service_args = ServiceArgs {
         action: ServiceAction::Uninstall(ServiceScopeArgs { system: false }),
@@ -47,12 +54,12 @@ pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(),
     let dir = config::config_dir().map_err(|e| format!("could not resolve the config dir: {e}"))?;
     if dir.exists() {
         stop_running_agent(&dir).await;
-        remove_idle_system_service();
         remove_from_deployments(&dir, only_api_url).await;
         std::fs::remove_dir_all(&dir)
             .map_err(|e| format!("could not remove {}: {e}", dir.display()))?;
         println!("removed credentials at {}.", dir.display());
     }
+    note_system_service();
     println!("opengeni-agent fully uninstalled (credentials purged).");
     Ok(())
 }
@@ -61,10 +68,20 @@ pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(),
 #[cfg(unix)]
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Whether the agent running from `dir` is one the Opengeni app runs.
+#[cfg(unix)]
+fn app_runs_agent(dir: &Path) -> bool {
+    matches!(crate::instance_lock::running_in(dir), Ok(Some(holder)) if holder.app)
+}
+
+#[cfg(not(unix))]
+fn app_runs_agent(_dir: &Path) -> bool {
+    false
+}
+
 /// Stops an agent still running from `dir`, so it neither keeps serving nor
 /// recreates what is about to be deleted. A service is stopped and removed
-/// through its manager, which would otherwise start it again; an agent the
-/// Opengeni app runs is left to the app, for the same reason. Only a verified
+/// through its manager, which would otherwise start it again. Only a verified
 /// agent of this user is signalled.
 #[cfg(unix)]
 async fn stop_running_agent(dir: &Path) {
@@ -82,10 +99,6 @@ async fn stop_running_agent(dir: &Path) {
     };
     if let Err(reason) = crate::instance_lock::verify_holder(dir, pid) {
         println!("did not stop the running opengeni-agent: {reason}");
-        return;
-    }
-    if holder.app {
-        println!("the Opengeni app runs this agent (pid {pid}); quit the app first.");
         return;
     }
     for scope in [ServiceScope::User, ServiceScope::System] {
@@ -127,26 +140,15 @@ async fn stop_running_agent(dir: &Path) {
 #[cfg(not(unix))]
 async fn stop_running_agent(_dir: &Path) {}
 
-/// Removes an installed system service that is not running, when the folder
-/// being purged is the one it uses: root's default config folder.
-#[cfg(unix)]
-fn remove_idle_system_service() {
-    if !nix::unistd::geteuid().is_root()
-        || std::env::var_os("OPENGENI_CONFIG_DIR").is_some()
-        || !crate::service::system_service_installed()
-    {
-        return;
-    }
-    let system = ServiceArgs {
-        action: ServiceAction::Uninstall(ServiceScopeArgs { system: true }),
-    };
-    if let Err(error) = crate::service::run(&system) {
-        println!("could not remove the system service ({error}); run `opengeni-agent service uninstall --system`.");
+/// Names a system service still installed. Purge removes one only when it
+/// runs the agent of the folder purged; another may serve another folder.
+fn note_system_service() {
+    if crate::service::system_service_installed() {
+        println!("{SYSTEM_SERVICE_NOTE}");
     }
 }
 
-#[cfg(not(unix))]
-fn remove_idle_system_service() {}
+const SYSTEM_SERVICE_NOTE: &str = "a system service is still installed; to remove it, run `sudo opengeni-agent service uninstall --system`.";
 
 /// Asks the deployment behind each saved connection to remove this machine,
 /// printing one line per connection. With `only_api_url`, connections to other
@@ -270,6 +272,20 @@ mod tests {
         let line = removal_line(url, &connection, &Err("machine removal unavailable".into()));
         assert!(line.starts_with("could not remove this machine from https://staging.example"));
         assert!(line.ends_with("Remove it on the Machines page in Opengeni."));
+    }
+
+    /// A purge under an agent the Opengeni app runs changes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_purge_under_an_app_run_agent_stops_before_changing_anything() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!app_runs_agent(dir.path()));
+        let mut held = crate::instance_lock::acquire_in(dir.path()).expect("acquire");
+        assert!(!app_runs_agent(dir.path()));
+        held.record_app_host();
+        assert!(app_runs_agent(dir.path()));
+        drop(held);
+        assert!(!app_runs_agent(dir.path()));
     }
 
     #[test]
