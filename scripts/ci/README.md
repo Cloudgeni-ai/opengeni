@@ -37,8 +37,13 @@ docs: the PR's own added or changed test files (up to
 `PR_AUTHORED_UNIT_CAP`), the pinned inventory tests and closure suites
 (`PR_CLOSURE_SUITES`: aggregate locks such as the composed prompt, run when
 any file in their dependency closure changes), and a sample of
-`PR_UNIT_FILE_CAP`: tests mentioning the change (at most half), then by
-dependency distance, then the touched packages' tests. The distance weighs a
+at most `PR_UNIT_FILE_CAP` files and `PR_UNIT_SAMPLE_SECONDS` estimated
+seconds (less for a full-mode PR): tests mentioning the change (at most half),
+then by dependency distance, then the touched packages' tests, with ties to a
+touched workspace's tests and then the cheapest. `estimatedUnitSeconds` costs
+a file by how `run-unit-shard.ts` runs it (ordinary, real PostgreSQL, or
+alone), from Batch CI's per-file times. The graph scans for named paths with
+comments removed. The distance weighs a
 step out of a file with `n` dependencies `1 + log2(n)`, so importing the
 changed module ranks above reaching it through a package index. When the
 graph or diff cannot be read, selection falls back to touched packages with a

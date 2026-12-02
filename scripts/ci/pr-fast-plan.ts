@@ -2,6 +2,13 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { BROWSER_ACCEPTANCE_TESTS, directTestWorkspaces, type ImpactPlan } from "./impact";
 import { changedTextOfDiff, gitDiff, mentionScores } from "./diff-mentions";
+import {
+  sourceMutatesSharedPostgresRole,
+  sourceRequiresExclusiveSharedPostgres,
+  sourceSaturatesCpu,
+  sourceUsesExplicitTestConcurrency,
+  sourceUsesWallClockPerformanceAssertion,
+} from "./run-unit-shard";
 import { changeDistances, createFileDependencyGraph } from "./test-dependency-graph";
 import {
   createWorkspaceGraph,
@@ -16,10 +23,53 @@ export const PR_UNIT_FILE_CAP = 40;
 /** At most half the sample goes to tests that mention the change by text. */
 export const PR_UNIT_MENTION_CAP = PR_UNIT_FILE_CAP / 2;
 /**
- * The PR's own added or changed unit files always run, up to this many (a
- * mass rename past it defers the rest to Batch with a warning).
+ * The PR's own added or changed unit files always run, up to this many
+ * (about 5 minutes at Batch CI's average per-file time), so a mass rename
+ * past it defers the rest to Batch with a warning rather than reaching the
+ * fast job's 15-minute timeout.
  */
-export const PR_AUTHORED_UNIT_CAP = 200;
+export const PR_AUTHORED_UNIT_CAP = 120;
+/**
+ * Estimated seconds one unit file adds to the fast job's unit step, by how
+ * run-unit-shard.ts runs it. From Batch CI's per-file times (Batch CI run
+ * 46811840630, 4,756 files): an ordinary file averaged 1.6–2.1 s and a real
+ * PostgreSQL file 7.7–10.7 s, both in a pool of two processes on the PR
+ * runner; a file that runs alone (CPU-saturating, wall-clock-sensitive,
+ * exclusive-Postgres, role-mutating or explicitly concurrent) averaged 8.4 s
+ * and holds the whole runner.
+ */
+export const PR_UNIT_SECONDS = { ordinary: 1, postgres: 5, alone: 8 } as const;
+/**
+ * The ranked sample's budget in estimated seconds, on top of the PR's own
+ * tests and the pinned suites. A broad-impact PR (full mode: a migration,
+ * `bun.lock`, a workflow or an unmapped path) usually has no E2E to hide the
+ * fast job behind, so it samples less.
+ */
+export const PR_UNIT_SAMPLE_SECONDS = { focused: 60, full: 30 } as const;
+
+/** A unit file's estimated seconds in the fast job, from its source. */
+export function estimatedUnitSeconds(path: string, source: string | null) {
+  if (source === null) return PR_UNIT_SECONDS.ordinary;
+  if (
+    sourceUsesExplicitTestConcurrency(source) ||
+    sourceSaturatesCpu(source) ||
+    sourceUsesWallClockPerformanceAssertion(source) ||
+    sourceRequiresExclusiveSharedPostgres(source) ||
+    sourceMutatesSharedPostgresRole(source)
+  )
+    return PR_UNIT_SECONDS.alone;
+  if (/postgres/i.test(path) || /\bacquire\w*TestDatabase\s*\(/.test(source))
+    return PR_UNIT_SECONDS.postgres;
+  return PR_UNIT_SECONDS.ordinary;
+}
+
+function readSource(path: string) {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
 
 /**
  * How a test relates to the change, beyond its workspace. Both come from the
@@ -35,15 +85,32 @@ export type PrSelectionSignals = {
   distance: (path: string) => number | undefined;
   /** How specifically a test mentions changed symbols or text (diff-mentions.ts); 0 if not. */
   mention: (path: string) => number;
+  /**
+   * Distance to the nearest changed test harness file (isHarnessFile), for
+   * browser lanes; undefined when it reaches none.
+   */
+  harnessDistance?: (path: string) => number | undefined;
 };
+
+/**
+ * A file that configures or supports tests rather than product code, such as
+ * a lane's own `packages/react/test/*.vite.config.ts`. A product config such
+ * as `apps/web/vite.config.ts` is not one: the E2E sample covers it by
+ * distance, without running every lane that loads the app.
+ */
+export function isHarnessFile(path: string) {
+  return isWorkspaceTestSupport(path);
+}
 
 /**
  * Suites that lock an aggregate of many modules, such as the composed system
  * prompt (every prompt module, tool family and setting feeds it). They run on
- * the PR whenever any file in their dependency closure changes, including
- * prompt text, settings flags and the packages they import; without a graph,
- * whenever a change touches `PR_CLOSURE_SUITE_FALLBACK_AREAS`. A suite named
- * by directory covers every test file directly in it.
+ * the PR, together, when the nearest of them is within
+ * PR_CLOSURE_SUITE_DISTANCE of the change: prompt text, settings flags and
+ * the packages they import. Each then runs if it reaches the change at all,
+ * since one lock can be far from a change another is next to. Without a
+ * graph, they run whenever a change touches `PR_CLOSURE_SUITE_FALLBACK_AREAS`.
+ * A suite named by directory covers every test file directly in it.
  */
 export const PR_CLOSURE_SUITES: readonly string[] = [
   "packages/runtime/test/agent-instructions/",
@@ -60,6 +127,14 @@ export const PR_CLOSURE_SUITE_FALLBACK_AREAS = [
   "packages/config/src/",
   "apps/worker/src/",
 ];
+/**
+ * How near (test-dependency-graph.ts distance) the nearest closure suite must
+ * be. Over 30 recent main commits it was 0–2 for every change to prompts,
+ * config, contracts or the worker, and 4.8–12.8 for the rest (deploy,
+ * recordings, voice), which only reach the prompt through a string naming a
+ * doc or a package index re-exporting hundreds of modules.
+ */
+export const PR_CLOSURE_SUITE_DISTANCE = 4;
 /**
  * PR E2E budgets, in estimated serial seconds from the E2E shard profile.
  * Authored tests (changed, or importing a changed helper or fixture) may use
@@ -349,8 +424,16 @@ export function selectPrBrowserE2e(plan: LanePlan, context: PrBrowserE2eContext)
   const selected = new Set(e2eTests);
   const deferred = (tests: readonly string[]) => tests.filter((path) => !selected.has(path)).sort();
   const e2eShards = prE2eShardCount(e2eTests, cost, estimatedSeconds);
+  // A lane runs when one of its tests is authored, or reads or imports a
+  // changed file directly (such as its own harness vite config).
   const browserAcceptanceLanes = plan.browserAcceptanceLanes.filter(
-    (lane) => browserDefinition || (context.laneTests[lane] ?? []).some(authored),
+    (lane) =>
+      browserDefinition ||
+      (context.laneTests[lane] ?? []).some(
+        (test) =>
+          authored(test) ||
+          (context.signals?.harnessDistance?.(test) ?? Number.POSITIVE_INFINITY) <= 1,
+      ),
   );
   return {
     e2eTests,
@@ -451,16 +534,20 @@ export function closureSuiteTests(tests: readonly string[]): string[] {
  *   longer defers the PR's own tests;
  * - pinned inventory tests (PR_INVENTORY_TESTS) and closure suites
  *   (PR_CLOSURE_SUITES);
- * - a sample of PR_UNIT_FILE_CAP: tests that mention changed symbols or text
- *   (at most PR_UNIT_MENTION_CAP), then tests by dependency distance to the
- *   change (imports and files named by path, such as a config a test reads),
- *   then the rest of the directly touched packages' tests.
+ * - a sample of at most PR_UNIT_FILE_CAP files and PR_UNIT_SAMPLE_SECONDS
+ *   estimated seconds: tests that mention changed symbols or text (at most
+ *   PR_UNIT_MENTION_CAP), then tests by dependency distance to the change
+ *   (imports and files named by path, such as a config a test reads), then
+ *   the rest of the directly touched packages' tests. Ties go to tests in a
+ *   touched workspace, then the cheapest; a file over the remaining budget is
+ *   skipped for a cheaper one.
  */
 export function selectPrFastPlan<T extends Input>(
   plan: T,
   packageDirectories: readonly string[],
   exists: (path: string) => boolean = existsSync,
   signals?: PrSelectionSignals | undefined,
+  seconds: (path: string) => number = (path) => estimatedUnitSeconds(path, readSource(path)),
 ) {
   if (
     plan.schemaVersion !== 1 ||
@@ -491,7 +578,7 @@ export function selectPrFastPlan<T extends Input>(
       exists(test) &&
       plan.changedFiles.some((path) => areas.some((area) => path.startsWith(area))),
   ).map(({ test }) => test);
-  const closureSuites = docs
+  const reachedSuites = docs
     ? []
     : closureSuiteTests(inventory).filter((test) =>
         signals
@@ -500,6 +587,11 @@ export function selectPrFastPlan<T extends Input>(
               PR_CLOSURE_SUITE_FALLBACK_AREAS.some((area) => path.startsWith(area)),
             ),
       );
+  const nearestSuite = Math.min(
+    ...reachedSuites.map((test) => signals?.distance(test) ?? 0),
+    Number.POSITIVE_INFINITY,
+  );
+  const closureSuites = nearestSuite <= PR_CLOSURE_SUITE_DISTANCE ? reachedSuites : [];
   const pinned = [...new Set([...pinnedInventory, ...closureSuites])].filter(
     (path) => !authored.includes(path),
   );
@@ -507,18 +599,38 @@ export function selectPrFastPlan<T extends Input>(
   const candidates = docs ? [] : inventory.filter((path) => !taken.has(path) && !changed.has(path));
   const distance = (path: string) => signals?.distance(path) ?? Number.POSITIVE_INFINITY;
   const mention = (path: string) => signals?.mention(path) ?? 0;
+  const cost = new Map(
+    [...authored, ...pinned, ...candidates].map((path) => [path, Math.max(0, seconds(path))]),
+  );
+  // Equally related tests: a touched workspace's own first, then the cheapest.
+  // Path order alone always gave a central module's change (the database
+  // client, contracts, config) the alphabetically first apps/api tests.
+  const tie = (a: string, b: string) =>
+    Number(!touched.has(owner(a) ?? "")) - Number(!touched.has(owner(b) ?? "")) ||
+    cost.get(a)! - cost.get(b)! ||
+    byPath(a, b);
   const mentioned = candidates
     .filter((path) => mention(path) > 0)
-    .sort((a, b) => mention(b) - mention(a) || distance(a) - distance(b) || byPath(a, b))
+    .sort((a, b) => mention(b) - mention(a) || distance(a) - distance(b) || tie(a, b))
     .slice(0, PR_UNIT_MENTION_CAP);
   const near = candidates
     .filter((path) => !mentioned.includes(path))
     .filter((path) => Number.isFinite(distance(path)) || touched.has(owner(path) ?? ""))
-    .sort((a, b) => distance(a) - distance(b) || byPath(a, b));
-  const sampled = [...mentioned, ...near].slice(0, PR_UNIT_FILE_CAP);
+    .sort((a, b) => distance(a) - distance(b) || tie(a, b));
+  const budget =
+    plan.mode === "full" ? PR_UNIT_SAMPLE_SECONDS.full : PR_UNIT_SAMPLE_SECONDS.focused;
+  const sampled: string[] = [];
+  let sampleSeconds = 0;
+  for (const path of [...mentioned, ...near]) {
+    if (sampled.length >= PR_UNIT_FILE_CAP) break;
+    if (sampleSeconds + cost.get(path)! > budget) continue;
+    sampled.push(path);
+    sampleSeconds += cost.get(path)!;
+  }
   const unitTests = [...authored, ...pinned, ...sampled];
   const selected = new Set(unitTests);
   const reachable = mentioned.length + near.length;
+  const estimatedSeconds = unitTests.reduce((sum, path) => sum + cost.get(path)!, 0);
   // Full impact lists every workspace as affected, so it builds the bundle too.
   const webBundle =
     plan.mode !== "docs" &&
@@ -531,16 +643,17 @@ export function selectPrFastPlan<T extends Input>(
     unitTests,
     prWebBundle: webBundle,
     prAdmissionUnits: {
-      policy: "authored-pinned-ranked-v3",
+      policy: "authored-pinned-ranked-v4",
       reason: docs
         ? "docs-no-admission-units"
         : reachable === 0
           ? "no-related-units"
-          : reachable > PR_UNIT_FILE_CAP
+          : reachable > sampled.length
             ? "ranked-sample-cap"
             : "all-related-units",
       signals: signals ? "dependency-graph-and-diff-mentions" : "packages-only",
       cap: PR_UNIT_FILE_CAP,
+      sampleBudgetSeconds: budget,
       originalCount: inventory.length,
       authoredCount: authored.length,
       authoredDeferred: authoredAll.slice(PR_AUTHORED_UNIT_CAP),
@@ -548,7 +661,9 @@ export function selectPrFastPlan<T extends Input>(
       closureSuites,
       mentionedCount: mentioned.length,
       relatedCount: reachable,
+      sampledCount: sampled.length,
       selectedCount: unitTests.length,
+      estimatedSeconds,
       deferredCount: inventory.filter((path) => !selected.has(path)).length,
     },
   };
@@ -566,6 +681,7 @@ export function prSelectionSignals(
   try {
     const graph = createFileDependencyGraph();
     const distances = changeDistances(graph, plan.changedFiles);
+    const harness = changeDistances(graph, plan.changedFiles.filter(isHarnessFile));
     const text = diff ?? (plan.base && plan.head ? gitDiff(plan.base, plan.head) : "");
     const scores = mentionScores(
       [...plan.unitTests, ...plan.e2eTests],
@@ -582,6 +698,7 @@ export function prSelectionSignals(
       signals: {
         distance: (path) => distances.get(path),
         mention: (path) => scores.get(path) ?? 0,
+        harnessDistance: (path) => harness.get(path),
       },
     };
   } catch (error) {

@@ -14,22 +14,25 @@ the PR instead of failing a batch of PRs:
 
 - The jobs are Batch's own: `ci-e2e-shards.yml` and `ci-browser-acceptance.yml`
   are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
-- Unit tests: the PR's own added or changed test files always run (up to 200;
+- Unit tests: the PR's own added or changed test files always run (up to 120;
   more get a warning), whatever the plan's mode, so a workflow, root-file or
   dependency-patch change that makes Batch run everything no longer defers
   them. Closure suites that lock an aggregate (the composed system prompt)
-  run when any file they depend on changes. Then a sample of 40: tests that
-  mention a symbol or phrase the diff changed, then tests by dependency
-  distance to the change (imports, and files a test names by path, such as a
+  run when any file they depend on changes. Then a sample of at most 40 files
+  and 60 estimated seconds (30 for a broad-impact PR): tests that mention a
+  symbol or phrase the diff changed, then tests by dependency distance to the
+  change (imports, and files a test names by path outside comments, such as a
   config it reads or the build output a config shapes; see
   `scripts/ci/test-dependency-graph.ts`), then the touched packages' tests.
+  Ties go to a touched workspace's tests, then the cheapest.
   `scripts/ci/pr-ci-escapes.test.ts` replays PRs that escaped PR CI into a
   failed batch and requires the tests Batch failed on to be selected; add a
   new escape there.
 - `scripts/ci/pr-fast-plan.ts` picks from the impact plan. Authored tests (a
   changed test, or one that imports a changed shared helper or fixture, or a
   fixture under a package's `test/` directory) run in E2E and in their
-  browser acceptance lanes. Authored E2E tests that do not fit the budget get
+  browser acceptance lanes; a lane also runs when one of its tests imports or
+  names a changed file, such as its harness config. Authored E2E tests that do not fit the budget get
   a warning annotation on the PR. E2E tests of a touched workspace, or that
   mention the change or import or name a changed file, add a sample of about
   one shard: mentions first, then the nearest by dependency distance, then

@@ -9,12 +9,17 @@ import {
   PR_INVENTORY_TESTS,
   PR_LANE_DEFINITIONS,
   PR_AUTHORED_UNIT_CAP,
+  PR_CLOSURE_SUITE_DISTANCE,
   PR_UNIT_FILE_CAP,
   PR_UNIT_MENTION_CAP,
+  PR_UNIT_SAMPLE_SECONDS,
+  PR_UNIT_SECONDS,
   browserLaneMatrix,
   closureSuiteTests,
   deferredAuthoredUnitWarning,
   deferredAuthoredWarning,
+  estimatedUnitSeconds,
+  isHarnessFile,
   isWorkspaceTestSupport,
   repositoryHelperImports,
   selectPrBrowserE2e,
@@ -98,6 +103,81 @@ test("the PR's own tests run beyond the cap; the sample is capped and determinis
   );
   expect(deferredAuthoredUnitWarning([])).toBeNull();
 });
+test("the sample spends an estimated-seconds budget: equal ties go to a touched workspace, then the cheapest", () => {
+  // A central module's change reaches tests in many workspaces equally.
+  const unitTests = [
+    "packages/a/test/zz-postgres.test.ts",
+    "packages/a/test/zz-plain.test.ts",
+    "packages/ab/test/aa-plain.test.ts",
+    "packages/b/test/aa-alone.test.ts",
+  ];
+  const signals: PrSelectionSignals = { distance: () => 2, mention: () => 0 };
+  const seconds = (path: string) =>
+    path.includes("postgres")
+      ? PR_UNIT_SECONDS.postgres
+      : path.includes("alone")
+        ? PR_UNIT_SECONDS.alone
+        : PR_UNIT_SECONDS.ordinary;
+  const selected = selectPrFastPlan(
+    { ...plan, changedFiles: ["packages/a/src/db.ts"], unitTests },
+    dirs,
+    () => true,
+    signals,
+    seconds,
+  );
+  // Not path order: the touched workspace's tests first, cheapest first.
+  expect(selected.unitTests).toEqual([
+    "packages/a/test/zz-plain.test.ts",
+    "packages/a/test/zz-postgres.test.ts",
+    "packages/ab/test/aa-plain.test.ts",
+    "packages/b/test/aa-alone.test.ts",
+  ]);
+  expect(selected.prAdmissionUnits).toMatchObject({
+    sampleBudgetSeconds: PR_UNIT_SAMPLE_SECONDS.focused,
+    estimatedSeconds: 15,
+  });
+  // A file over the remaining budget is skipped for cheaper ones, and a
+  // broad-impact PR samples less.
+  const many = Array.from({ length: 30 }, (_, i) => `packages/a/test/p${i}-postgres.test.ts`);
+  const budgeted = selectPrFastPlan(
+    {
+      ...plan,
+      mode: "full",
+      changedFiles: ["packages/a/src/db.ts"],
+      unitTests: [...many, "packages/a/test/zz-plain.test.ts"],
+    },
+    dirs,
+    () => true,
+    signals,
+    seconds,
+  );
+  expect(budgeted.prAdmissionUnits).toMatchObject({
+    sampleBudgetSeconds: PR_UNIT_SAMPLE_SECONDS.full,
+    // The cheap file, then five 5 s files: a sixth would pass 30 s.
+    sampledCount: 6,
+    estimatedSeconds: 26,
+    reason: "ranked-sample-cap",
+  });
+  expect(budgeted.unitTests[0]).toBe("packages/a/test/zz-plain.test.ts");
+});
+test("a unit file's cost follows how the shard runner runs it", () => {
+  expect(estimatedUnitSeconds("packages/a/test/x.test.ts", "test('x', () => {});")).toBe(
+    PR_UNIT_SECONDS.ordinary,
+  );
+  expect(
+    estimatedUnitSeconds(
+      "packages/a/test/x.test.ts",
+      "const db = await acquireSharedTestDatabase();",
+    ),
+  ).toBe(PR_UNIT_SECONDS.postgres);
+  expect(estimatedUnitSeconds("packages/a/test/x-postgres.test.ts", "")).toBe(
+    PR_UNIT_SECONDS.postgres,
+  );
+  expect(
+    estimatedUnitSeconds("scripts/x.test.ts", "// opengeni:test-saturates-cpu\ntest('x', f);"),
+  ).toBe(PR_UNIT_SECONDS.alone);
+  expect(estimatedUnitSeconds("missing.test.ts", null)).toBe(PR_UNIT_SECONDS.ordinary);
+});
 test("docs and non-package paths select no units without treating missing tests as passed", () => {
   expect(selectPrFastPlan({ ...plan, mode: "docs" }, dirs).prAdmissionUnits.reason).toBe(
     "docs-no-admission-units",
@@ -179,6 +259,20 @@ test("closure suites run when the change is in their dependency closure", () => 
   });
   expect(reached.unitTests).toEqual([suite]);
   expect(reached.prAdmissionUnits.closureSuites).toEqual([suite]);
+  // They run together once the nearest is close: a far lock still runs.
+  const far = "apps/worker/test/prompt-tool-availability.test.ts";
+  const together = selectPrFastPlan({ ...input, unitTests: [suite, far] }, dirs, () => true, {
+    distance: (path) => (path === suite ? 1 : 12),
+    mention: () => 0,
+  });
+  expect(together.prAdmissionUnits.closureSuites).toEqual([suite, far]);
+  // A change that only reaches them far away (a doc a string names, a
+  // package index) does not.
+  const distant = selectPrFastPlan(input, dirs, () => true, {
+    distance: () => PR_CLOSURE_SUITE_DISTANCE + 1,
+    mention: () => 0,
+  });
+  expect(distant.prAdmissionUnits.closureSuites).toEqual([]);
   const unreached = selectPrFastPlan(input, dirs, () => true, {
     distance: () => undefined,
     mention: () => 0,
@@ -396,6 +490,25 @@ test("a changed fixture selects its importers and their lanes, even behind a CI 
   expect(selected.summary.browserJobCount).toBe(1);
   // Only authored tests select browser lanes; a touched workspace alone does not.
   expect(selectPrBrowserE2e(lanePlan, laneContext()).browserAcceptanceLanes).toEqual([]);
+  // A lane test that reads or imports a changed file (its harness config)
+  // selects its lane; one reaching the change further away does not.
+  const harness = (distance: number) =>
+    selectPrBrowserE2e(
+      { ...lanePlan, changedFiles: ["packages/react/test/harness.vite.config.ts"] },
+      laneContext({
+        signals: {
+          distance: () => 1,
+          mention: () => 0,
+          harnessDistance: (path) =>
+            path === "test/e2e/queue.browser.e2e.ts" ? distance : undefined,
+        },
+      }),
+    ).browserAcceptanceLanes;
+  expect(harness(1)).toEqual(["interaction"]);
+  expect(harness(3)).toEqual([]);
+  expect(isHarnessFile("packages/react/test/harness.vite.config.ts")).toBe(true);
+  expect(isHarnessFile("apps/web/vite.config.ts")).toBe(false);
+  expect(isHarnessFile("packages/testing/src/settings.ts")).toBe(false);
   // A lane Batch did not select is never run on the PR.
   expect(
     selectPrBrowserE2e(

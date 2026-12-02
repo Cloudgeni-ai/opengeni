@@ -65,9 +65,12 @@ const TOP_LEVEL_DIRECTORIES = [
 const PATH_CHARACTERS = String.raw`[^\s"'\`$(){}\[\],;*<>|\\]`;
 /** `./x`, `../x`: relative to the naming file. */
 const RELATIVE_REFERENCE = new RegExp(String.raw`(?<![\w@$.\/-])(\.\.?\/${PATH_CHARACTERS}*)`, "g");
-/** `apps/web/...` after a quote, space, `(` or `${root}/`: relative to the repository. */
+/**
+ * `apps/web/...` after a quote, space, `(`, `${root}/` or `${root}` (a root
+ * variable ending in a slash): relative to the repository.
+ */
 const ROOTED_REFERENCE = new RegExp(
-  String.raw`(?:(?<=["'\`\s(])|(?<=\}\/))((?:${TOP_LEVEL_DIRECTORIES.map((dir) =>
+  String.raw`(?:(?<=["'\`\s(])|(?<=\}\/?))((?:${TOP_LEVEL_DIRECTORIES.map((dir) =>
     dir.replaceAll(".", "\\."),
   ).join("|")})\/${PATH_CHARACTERS}*)`,
   "g",
@@ -78,6 +81,31 @@ const ROOT_DOTFILE_REFERENCE = /["'`](\.[\w.-]+)["'`]/g;
 const JOIN_CALL =
   /\b(?:join|resolve)\(\s*([\w.$]+|["'`][^"'`]*["'`])\s*((?:,\s*["'`][^"'`$]*["'`]\s*)+)\)/g;
 const QUOTED = /["'`]([^"'`]*)["'`]/g;
+
+/**
+ * The tokens that may hold `//` or `/*` without starting a comment (a string,
+ * a template literal, a regular expression after an operator), or a comment.
+ */
+const COMMENT_OR_LITERAL = new RegExp(
+  [
+    String.raw`"(?:\\[\s\S]|[^"\\\n])*"`,
+    String.raw`'(?:\\[\s\S]|[^'\\\n])*'`,
+    String.raw`\`(?:\\[\s\S]|[^\`\\])*\``,
+    String.raw`(?<=(?:^|[(,=:[!&|?{};]|\breturn)\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`,
+    String.raw`(\/\/[^\n]*|\/\*[\s\S]*?\*\/)`,
+  ].join("|"),
+  "gm",
+);
+
+/**
+ * The source with its comments blanked out, so a path a comment only
+ * mentions ("see apps/web/vite.config.ts") is not mistaken for a file the
+ * code reads. Strings, template literals and regular expressions are kept.
+ * A lexer, not a parser: code it misreads as a string keeps its text.
+ */
+export function withoutComments(source: string): string {
+  return source.replace(COMMENT_OR_LITERAL, (token, comment?: string) => (comment ? " " : token));
+}
 
 export function trackedRepositoryFiles(root = process.cwd()): string[] {
   const output = execFileSync(
@@ -312,7 +340,7 @@ class GraphBuilder {
   }
 
   /** Every file one source depends on, by import or by naming its path. */
-  dependencies(from: string, source: string): Set<string> {
+  dependencies(from: string, original: string): Set<string> {
     const dependencies = new Set<string>();
     const add = (paths: readonly string[]) => {
       for (const path of paths) if (path !== from) dependencies.add(path);
@@ -320,11 +348,13 @@ class GraphBuilder {
     let specifiers: string[] = [];
     try {
       specifiers = transpiler(from)
-        .scanImports(source)
+        .scanImports(original)
         .map(({ path }) => path);
     } catch {
       // Not parseable as a module; its named paths below still count.
     }
+    // A path or import a comment mentions is not one the code uses.
+    const source = withoutComments(original);
     const names = importedNames(source);
     for (const specifier of new Set(specifiers)) {
       const targets = this.resolveSpecifier(from, specifier);

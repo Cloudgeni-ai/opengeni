@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
-import { changeDistances, createFileDependencyGraph } from "./test-dependency-graph";
+import {
+  changeDistances,
+  createFileDependencyGraph,
+  withoutComments,
+} from "./test-dependency-graph";
 import type { WorkspaceGraph } from "./workspace";
 
 const pkg = {
@@ -59,6 +63,13 @@ const sources: Record<string, string> = {
   "scripts/check.test.ts": 'readFileSync(join(repoRoot, "docker", "server.Dockerfile"));',
   "docker/server.Dockerfile": "FROM scratch",
   "test/e2e/names-test.e2e.ts": 'const other = "packages/lib/test/leaf.test.ts";',
+  "scripts/catalog.test.ts": "readFileSync(`${repoRoot}data/catalog/list.json`);",
+  "data/catalog/list.json": "[]",
+  "scripts/commented.test.ts": [
+    "// Reads apps/web/vite.config.ts, like ../docker/server.Dockerfile does.",
+    '/* join(repoRoot, "docker", "server.Dockerfile") */',
+    'const url = "https://example.com/apps/web/x"; // not "data/catalog/list.json"',
+  ].join("\n"),
 };
 const graph = createFileDependencyGraph({
   files: Object.keys(sources).sort(),
@@ -85,8 +96,17 @@ test("files named by path count: a config read at run time, build output, joined
     "apps/web/vite.config.ts",
   ]);
   expect(dependencies("scripts/check.test.ts")).toEqual(["docker/server.Dockerfile"]);
+  // A root variable that ends in a slash.
+  expect(dependencies("scripts/catalog.test.ts")).toEqual(["data/catalog/list.json"]);
   // A repository-root variable is not a dependency on every root file.
   expect(dependencies("test/e2e/root-only.browser.e2e.ts")).toEqual([]);
+});
+
+test("paths only a comment names are not dependencies", () => {
+  expect(dependencies("scripts/commented.test.ts")).toEqual([]);
+  expect(withoutComments('a // x\n/* y */ "// z" `${b}/d`; /\\/\\//.test(e) / f // g')).toBe(
+    'a  \n  "// z" `${b}/d`; /\\/\\//.test(e) / f  ',
+  );
 });
 
 test("distance prefers a specific path over one through a barrel, and tests are leaves", () => {
