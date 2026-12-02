@@ -318,6 +318,35 @@ export type ComputerGrantRevokeClient = ComputerGrantClient & {
 /** Chats are private to the person or shared with the workspace. */
 const CHAT_CONTEXTS = ["user_private", "workspace_shared"] as const;
 
+/** Stable `code` of {@link ComputerNotListedError}. */
+export const COMPUTER_NOT_LISTED_CODE = "computer_not_listed" as const;
+
+/**
+ * The workspace doesn't list this computer's connection as the person's own
+ * (yet). An expected answer, not a failure: connecting there probes an
+ * existing connection this way and, on this error, sets the computer up as
+ * new. A server acting for the person should pass it on as such (for example
+ * as a 404 carrying the code) rather than as a server error. Match it with
+ * {@link isComputerNotListedError}, which also recognizes the code on an error
+ * rebuilt from a response or bundled separately.
+ */
+export class ComputerNotListedError extends Error {
+  readonly code = COMPUTER_NOT_LISTED_CODE;
+  constructor() {
+    super("This computer isn't listed as yours yet. Try again.");
+    this.name = "ComputerNotListedError";
+  }
+}
+
+/** True for {@link ComputerNotListedError}, or any error carrying its code. */
+export function isComputerNotListedError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === COMPUTER_NOT_LISTED_CODE
+  );
+}
+
 /**
  * Connecting this computer is the person's consent for their agents to use
  * it. A personal machine otherwise needs that consent again in every chat,
@@ -325,7 +354,8 @@ const CHAT_CONTEXTS = ["user_private", "workspace_shared"] as const;
  * in this workspace. The server still admits only turns the owner started,
  * so no one else can use the computer. Permission that already stands is
  * left alone. Call it as the person: from their app, or from a server
- * acting as them.
+ * acting as them. Throws {@link ComputerNotListedError} when the workspace
+ * doesn't list the enrollment as the person's.
  */
 export async function allowAgentsOnComputer(
   client: ComputerGrantClient,
@@ -334,7 +364,7 @@ export async function allowAgentsOnComputer(
   now: () => number = Date.now,
 ): Promise<void> {
   const authority = await findAuthority(client, workspaceId, enrollmentId);
-  if (!authority) throw new Error("This computer isn't listed as yours yet. Try again.");
+  if (!authority) throw new ComputerNotListedError();
   for (const context of CHAT_CONTEXTS) {
     if (hasStandingGrant(authority, workspaceId, context, now())) continue;
     await client.issueUserResourceGrant(workspaceId, authority.authorityId, {
