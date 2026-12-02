@@ -1623,7 +1623,10 @@ pub(crate) fn browser_engine_missing() -> bool {
 
 fn browser_engine_missing_in(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     let set = |name: &str| var(name).filter(|value| !value.is_empty());
-    if CONFIGURED_ENGINE_ENVS.iter().any(|name| set(name).is_some()) {
+    if CONFIGURED_ENGINE_ENVS
+        .iter()
+        .any(|name| set(name).is_some())
+    {
         return false;
     }
     let on_path = set("PATH").is_some_and(|path| {

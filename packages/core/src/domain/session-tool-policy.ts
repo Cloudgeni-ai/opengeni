@@ -38,10 +38,10 @@ import {
 } from "@opengeni/contracts";
 import { codeSearchEnabledForTurn } from "@opengeni/contracts/code-search";
 import {
-  getEnrollment,
   getSandbox,
   isWorkspaceEuOnly,
   hasWorkspaceManagedSkill,
+  listEnrollments,
   requireWorkspace,
   sessionsWithSearchableRarelyUsedTools,
   sessionsWithToolRouterHistory,
@@ -454,19 +454,17 @@ export async function workspaceSessionEffectiveToolsContext(
     ),
   ]);
   // Subject-scoped like the sandbox read: an organization or personal machine
-  // can be enrolled in another workspace. One read per machine.
-  const enrollmentAccess = { accountId: configured[0]!.accountId, workspaceId, subjectId };
+  // can be enrolled in another workspace. One list read for every machine.
   const enrollments = new Map(
-    await Promise.all(
-      sortedIds(
-        sandboxes.flatMap(([, sandbox]) =>
-          sandbox?.kind === "selfhosted" && sandbox.enrollmentId ? [sandbox.enrollmentId] : [],
-        ),
-      ).map(
-        async (enrollmentId) =>
-          [enrollmentId, await getEnrollment(deps.db, enrollmentAccess, enrollmentId)] as const,
-      ),
-    ),
+    sandboxes.some(([, sandbox]) => sandbox?.kind === "selfhosted" && sandbox.enrollmentId)
+      ? (
+          await listEnrollments(deps.db, {
+            accountId: configured[0]!.accountId,
+            workspaceId,
+            subjectId,
+          })
+        ).map((enrollment) => [enrollment.id, enrollment] as const)
+      : [],
   );
   return {
     ...baseline,

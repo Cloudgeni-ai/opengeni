@@ -653,10 +653,13 @@ describe("server effectiveTools environment projection", () => {
       kind: "selfhosted",
       enrollmentId: "66666666-6666-4666-8666-666666666666",
     } as NonNullable<Awaited<ReturnType<typeof db.getSandbox>>>);
-    const enrollment = spyOn(db, "getEnrollment").mockResolvedValue({
-      hasDisplay: false,
-      agentCapabilities: { browserEngineMissing: true },
-    } as unknown as NonNullable<Awaited<ReturnType<typeof db.getEnrollment>>>);
+    const enrollment = spyOn(db, "listEnrollments").mockResolvedValue([
+      {
+        id: "66666666-6666-4666-8666-666666666666",
+        hasDisplay: false,
+        agentCapabilities: { browserEngineMissing: true },
+      },
+    ] as unknown as Awaited<ReturnType<typeof db.listEnrollments>>);
     const history = spyOn(db, "sessionsWithToolRouterHistory").mockResolvedValue(new Set([row.id]));
     try {
       const result = await workspaceSessionEffectiveToolsContext(
@@ -675,7 +678,6 @@ describe("server effectiveTools environment projection", () => {
       ]);
       expect(enrollment.mock.calls[0]?.slice(1)).toEqual([
         { accountId: row.accountId, workspaceId: row.workspaceId, subjectId: "human" },
-        "66666666-6666-4666-8666-666666666666",
       ]);
       expect(result.routerHistorySessionIds?.has(row.id)).toBe(true);
       expect(models).toHaveBeenCalledTimes(1);
@@ -736,12 +738,16 @@ describe("server effectiveTools environment projection", () => {
       spyOn(db, "sessionsWithToolRouterHistory").mockResolvedValue(new Set()),
       spyOn(db, "hasWorkspaceManagedSkill").mockResolvedValue(false),
     ];
-    const enrollment = spyOn(db, "getEnrollment").mockImplementation(async (_db, access) =>
+    const enrollment = spyOn(db, "listEnrollments").mockImplementation(async (_db, access) =>
       typeof access === "string"
-        ? null
-        : ({ hasDisplay: false, agentCapabilities: {} } as unknown as NonNullable<
-            Awaited<ReturnType<typeof db.getEnrollment>>
-          >),
+        ? []
+        : ([
+            {
+              id: "66666666-6666-4666-8666-666666666666",
+              hasDisplay: false,
+              agentCapabilities: {},
+            },
+          ] as unknown as Awaited<ReturnType<typeof db.listEnrollments>>),
     );
     try {
       const result = await workspaceSessionEffectiveToolsContext(
