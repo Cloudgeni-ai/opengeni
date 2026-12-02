@@ -70,7 +70,7 @@ test("every compute backend inspects only selected Project descriptors with no e
         },
       );
       const inspection = persistentAgentInstructionInspectionFor(agent);
-      expect(inspection.composed.includes("projects")).toBe(selected);
+      expect(inspection.composed.includes('"name":"projects"')).toBe(selected);
       expect(inspection.layers.some((layer) => layer.id === "builtin_skills")).toBe(false);
       expect(inspection.layers.find((layer) => layer.id === "skill_catalog")?.content).toContain(
         "skill_read",

@@ -99,7 +99,7 @@ const TURN_ORDINARY_MODEL_WAIT_MS = 30_000;
  */
 const CUT_POLLING_MAX_MODEL_WAIT_MS = 240_000;
 /**
- * Finish floor (part of cut polling): an `exec_command` without a TTY that the
+ * Finish floor: an `exec_command` without a TTY that the
  * model did not explicitly background waits at least this long for its exit,
  * however short a wait it asked for, and still returns the moment it exits.
  * Models often ask for a wait of a second or less and then poll the
@@ -115,7 +115,7 @@ const CUT_POLLING_MAX_MODEL_WAIT_MS = 240_000;
  */
 export const COMMAND_FINISH_FLOOR_MS = 60_000;
 /**
- * With cut polling a long wait must not hold a dev server, watcher, tail or
+ * A long wait must not hold a dev server, watcher, tail or
  * REPL for minutes after it printed what the model needs. Once the ordinary
  * (30-second) window has passed, a command that produced output during this
  * call and then stayed quiet this long returns control. The 30-second floor
@@ -2085,9 +2085,11 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       wrappedCommand ?? commandText,
     );
     // A remote operation waits in the provider for its own yield, so it is
-    // sent the effective wait: a finish floor, or the ordinary cap when cut
-    // polling is off. Connected Machines cap it at the floor and end it early
-    // for a Steer (yieldExecCommand); OpenSandbox has no early yield yet.
+    // sent the effective wait: the larger of the requested wait and the
+    // 60-second finish floor for a non-TTY foreground call, otherwise the
+    // requested wait; requests are capped at 4 minutes.
+    // Connected Machines cap it at the floor and end it early for a Steer
+    // (yieldExecCommand); OpenSandbox has no early yield yet.
     const remoteYieldMs = parsed.yield_time_ms === execWait.waitMs ? null : execWait.waitMs;
     const cancellableInput = useRemoteOpCancellation
       ? commandText === parsed.cmd && !backgroundArgumentPresent && remoteYieldMs === null

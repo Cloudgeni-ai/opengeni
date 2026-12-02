@@ -157,7 +157,9 @@ describe("worker prompt tool availability", () => {
     for (const tool of ["knowledge_save", "knowledge_prepare_save", "knowledge_retain_message"])
       expect(knowledgeOff).not.toContain(tool);
     // Retrieval, grounding, the learning-mode rule and instruction changes stay.
-    expect(knowledgeOff).toContain("Use knowledge_search and knowledge_get before work");
+    expect(knowledgeOff).toContain(
+      "Use knowledge_search and knowledge_get before answering about this workspace",
+    );
     expect(knowledgeOff).toContain("Follow the accepted learning modes and scope:");
     expect(knowledgeOff).toContain("instruction_policy_save");
     expect(knowledgeOff).toContain("task_note_save");
@@ -203,7 +205,9 @@ describe("worker prompt tool availability", () => {
       (tool) => tool !== "knowledge_save" && tool !== "knowledge_prepare_save",
     );
     const narrowed = promptFor(stored, null);
-    expect(narrowed).toContain("Use knowledge_search and knowledge_get before work");
+    expect(narrowed).toContain(
+      "Use knowledge_search and knowledge_get before answering about this workspace",
+    );
     expect(narrowed).not.toContain("knowledge_save");
     expect(narrowed).not.toContain("knowledge_prepare_save");
   });

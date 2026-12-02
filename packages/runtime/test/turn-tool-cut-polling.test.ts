@@ -492,6 +492,38 @@ describe("finish floor for commands without a TTY", () => {
     }
   });
 
+  test("background: false gets the floor and reaches no inner layer", async () => {
+    const fake = scriptedCommand(
+      (now) => (now >= 2_000 ? { output: "ok\n", exitCode: 0 } : {}),
+      500,
+    );
+    const forwarded: string[] = [];
+    try {
+      const controller = createTurnToolCancellationController();
+      const [exec] = controller.wrapTools(
+        [
+          functionTool("exec_command", async (_context, input) => {
+            forwarded.push(String(input));
+            return running(7);
+          }),
+        ],
+        fake.session,
+      ) as Array<Extract<Tool<unknown>, { type: "function" }>>;
+      const result = String(
+        await exec!.invoke(
+          runContext,
+          JSON.stringify({ cmd: "make", yield_time_ms: 1_000, tty: false, background: false }),
+        ),
+      );
+      expect(result).toContain("Process exited with code 0");
+      expect(fake.now()).toBe(2_000);
+      expect(forwarded).toHaveLength(1);
+      expect(JSON.parse(forwarded[0]!)).not.toHaveProperty("background");
+    } finally {
+      fake.restore();
+    }
+  });
+
   test("a server started with a short yield and without background returns at the floor", async () => {
     const fake = scriptedCommand(
       (now) => (now === 3_000 ? { output: "ready on http://127.0.0.1:3000\n" } : {}),
