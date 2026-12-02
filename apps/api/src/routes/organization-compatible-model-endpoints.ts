@@ -44,7 +44,7 @@ import {
   type OrganizationCompatibleEndpoint as StoredEndpoint,
   type OrganizationCompatibleEndpointModel as StoredModel,
 } from "@opengeni/db";
-import { pinnedFetch } from "@opengeni/network";
+import { modelEndpointFetch } from "@opengeni/network";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -130,17 +130,8 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
   app: Hono,
   deps: ApiRouteDeps,
 ): void {
-  /**
-   * DNS-pinned like every call to the endpoint, refusing redirects; https
-   * unless private network targets are allowed.
-   */
-  const endpointFetch =
-    deps.directModelFetch ??
-    (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-      pinnedFetch(input as string | URL | Request, init, deps.settings, {
-        label: "Model endpoint",
-        requireHttpsUnlessPrivateNetworkAllowed: true,
-      })) as typeof fetch);
+  /** The same transport as every call to the endpoint (see modelEndpointFetch). */
+  const endpointFetch = deps.directModelFetch ?? modelEndpointFetch(deps.settings);
 
   /** Send one short test request to the endpoint. */
   async function verify(

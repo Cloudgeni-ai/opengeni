@@ -5,6 +5,7 @@ import {
 } from "@opengeni/contracts";
 import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
 import {
+  BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
   configuredProviders,
   modelRouteMeetsResidencyRequirement,
@@ -663,13 +664,17 @@ export function buildModelInstance(
     : new OpenGeniResponsesModel(client, modelId, provider, declaredReasoning);
 }
 
-/** A workspace's or organization's own OpenAI-compatible endpoint sends only the reasoning its model declares. */
+/**
+ * A workspace's or organization's own OpenAI-compatible endpoint, and Bedrock's
+ * Chat Completions route, send only the reasoning their model declares.
+ */
 function declaredReasoningFor(
   provider: ResolvedModelProvider,
   configured: ConfiguredModel,
 ): DeclaredModelReasoning | undefined {
   return provider.kind === "direct-compatible-workspace" ||
-    provider.kind === "direct-compatible-organization"
+    provider.kind === "direct-compatible-organization" ||
+    (provider.bedrock && provider.api === "chat")
     ? configured.capabilities.reasoning
     : undefined;
 }
@@ -760,7 +765,9 @@ export class MultiProviderModelProvider implements ModelProvider {
    * this to call the provider directly instead of the runner-facing
    * `Model.getResponse()`, which requires an active trace.
    */
-  resolveBinding(modelName?: string): ModelProviderBinding {
+  resolveBinding(requestedModel?: string): ModelProviderBinding {
+    // An omitted name is the deployment default, routed and guarded like any other.
+    const modelName = requestedModel || this.settings.openaiModel;
     if (modelName) {
       const resolved = resolveTurnModel(
         settingsForRunScopedModelResolution(this.settings, modelName),
@@ -787,6 +794,10 @@ export class MultiProviderModelProvider implements ModelProvider {
         ) {
           throw new XaiSubscriptionUnavailableError(modelName);
         }
+        // A `bedrock/` model never runs on the built-in OpenAI or Azure client.
+        if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX) && resolved.provider.builtin) {
+          throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+        }
         return {
           provider: resolved.provider,
           client: resolved.client,
@@ -812,6 +823,11 @@ export class MultiProviderModelProvider implements ModelProvider {
       if (modelName.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX)) {
         throw new XaiSubscriptionUnavailableError(modelName);
       }
+      // Bedrock is off or no longer offers the model: never fall back to the
+      // default provider, which would send the prompt to another host.
+      if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX)) {
+        throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+      }
     }
     if (
       modelName &&
@@ -825,7 +841,7 @@ export class MultiProviderModelProvider implements ModelProvider {
     // JSON parse/stringify transport wrapper on the fallback path.
     const builtin = configuredProviders(this.settings)[0];
     if (!builtin) throw new Error("Built-in model provider is unavailable");
-    const modelId = modelName ?? this.settings.openaiModel;
+    const modelId = modelName;
     const residency = builtinModelResidency(this.settings, modelId);
     if (!modelRouteMeetsResidencyRequirement(this.settings, residency)) {
       throw new InferenceRegionRestrictedError(modelId);

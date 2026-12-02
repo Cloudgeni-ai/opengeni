@@ -14,6 +14,7 @@ test("maps backend security errors to actionable and safe guidance", () => {
   expect(failure("LAST_USABLE_METHOD").message).toContain("last usable");
   expect(failure("SIGN_IN_METHOD_LAST_USABLE_METHOD").message).toContain("last usable");
   expect(failure("SIGN_IN_METHOD_ACCOUNT_COLLISION").message).toContain("accounts are not merged");
+  expect(failure("SIGN_IN_METHOD_PASSKEY_LIMIT").message).toContain("Remove one before adding");
   expect(failure("UNKNOWN").message).not.toContain("raw provider");
 });
 test("unknown transport and explicit outcome uncertainty never become definitive failure", () => {

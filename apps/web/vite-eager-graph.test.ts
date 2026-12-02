@@ -236,4 +236,28 @@ describe("web build configuration", () => {
     // Sign-in stays small: its allowance is far below the chat's code.
     expect(source).toContain("allowanceBytes: 48 * 1024");
   });
+
+  test("checks Console pages opened directly and keeps their shared code in leaves", async () => {
+    const source = await Bun.file(path.join(import.meta.dir, "vite.config.ts")).text();
+    for (const page of [
+      "overview",
+      "api-keys",
+      "session-detail",
+      "agent-detail",
+      "organization-pages",
+    ]) {
+      expect(source).toContain(
+        `routes: ["src/routes/console/shell.tsx", "src/routes/console/${page}.tsx"]`,
+      );
+    }
+    for (const leaf of [
+      "console-shared-leaves",
+      "credit-balance-events",
+      "model-marks",
+      "rail-surface",
+      "conversation-hooks",
+    ]) {
+      expect(source).toContain(`name: "${leaf}"`);
+    }
+  });
 });

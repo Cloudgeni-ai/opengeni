@@ -39,7 +39,7 @@ import {
   sharedAzureEntraAccessTokenSource,
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
-import { pinnedFetch } from "@opengeni/network";
+import { modelEndpointFetch } from "@opengeni/network";
 import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
 import {
   XAI_RESPONSE_SDK_OUTER_TIMEOUT_MS,
@@ -71,6 +71,7 @@ import {
   withStorelessResponses,
 } from "./model-provider-request-policy";
 import { isModelCallFetch, vercelGatewayRoutingFetch } from "./model-provider-transport";
+import { bedrockChatFetch } from "./bedrock";
 import { ReplayableJsonOpenAI } from "./replayable-json-body";
 import { withCacheableSystemPrompt } from "./responses-system-prompt";
 import {
@@ -281,19 +282,13 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
 }
 
 /**
- * The transport for a workspace's own OpenAI-compatible endpoint. Its URL is
- * customer-chosen, so each request resolves the host once, refuses private
- * and special-use addresses (unless the operator allows private integration
- * targets), requires https (under the same exception, so a self-hosted
- * deployment can reach a local http server), pins the connection to the
- * vetted addresses and never follows a redirect.
+ * The transport for a workspace's own OpenAI-compatible endpoint (see
+ * modelEndpointFetch): DNS-pinned, redirect-refusing, public HTTPS only
+ * unless the deployment allows private model endpoints, and a localhost
+ * endpoint reaches the computer a container runs on.
  */
 export function compatibleModelEndpointFetch(settings: Settings): typeof globalThis.fetch {
-  return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-    pinnedFetch(input as string | URL | Request, init, settings, {
-      label: "Model endpoint",
-      requireHttpsUnlessPrivateNetworkAllowed: true,
-    })) as typeof globalThis.fetch;
+  return modelEndpointFetch(settings);
 }
 
 /**
@@ -853,7 +848,17 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                         organization: null,
                         project: null,
                       }
-                    : {}),
+                    : provider.bedrock
+                      ? {
+                          // The SDK requires a constructor credential. Bedrock
+                          // requests go through bedrockFetch or bedrockChatFetch,
+                          // which drop it and sign each request with SigV4.
+                          apiKey: "opengeni-amazon-bedrock",
+                          adminAPIKey: null,
+                          organization: null,
+                          project: null,
+                        }
+                      : {}),
               ...(provider.baseUrl ? { baseURL: provider.baseUrl } : {}),
               maxRetries: registryMaxRetries,
               ...(provider.defaultQuery ? { defaultQuery: provider.defaultQuery } : {}),
@@ -866,50 +871,61 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                 streamIdleTimeoutModelFetch(
                   provider.id,
                   modelStreamIdlePolicy(settings, provider),
-                  anonymousProvider
-                    ? withoutAuthenticationHeaders(
-                        instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+                  // Amazon Bedrock Chat Completions: SigV4 with the AWS identity.
+                  provider.bedrock && provider.api === "chat"
+                    ? instrumentedModelFetch(
+                        provider.id,
+                        bedrockChatFetch(provider, globalThis.fetch),
+                        false,
+                        residency,
                       )
-                    : gatewayProvider
-                      ? vercelGatewayRoutingFetch(
-                          provider.kind as "vercel-gateway-managed" | "vercel-gateway-workspace",
+                    : // A Bedrock Messages client's placeholder credential must
+                      // never be sent: its requests go through bedrockFetch, and
+                      // anything that reaches this client unsigned carries none.
+                      anonymousProvider || provider.bedrock
+                      ? withoutAuthenticationHeaders(
                           instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
-                          gatewayPolicies,
                         )
-                      : provider.kind === "direct-azure-organization"
-                        ? instrumentedModelFetch(
-                            provider.id,
-                            azureEntraTokenSource
-                              ? azureEntraBearerFetch(
-                                  openAIResponsesFetch(settings),
-                                  azureEntraTokenSource,
-                                )
-                              : azureApiKeyHeaderFetch(openAIResponsesFetch(settings)),
-                            settings.openaiResponsesWebSocketEnabled,
-                            residency,
+                      : gatewayProvider
+                        ? vercelGatewayRoutingFetch(
+                            provider.kind as "vercel-gateway-managed" | "vercel-gateway-workspace",
+                            instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+                            gatewayPolicies,
                           )
-                        : compatibleEndpoint
+                        : provider.kind === "direct-azure-organization"
                           ? instrumentedModelFetch(
                               provider.id,
-                              compatibleCacheControlFallbackFetch(
-                                provider.id,
-                                // Connected without a key: the SDK's bearer (the
-                                // no-key marker) never reaches the wire.
-                                provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
-                                  ? withoutAuthenticationHeaders(
-                                      compatibleModelEndpointFetch(settings),
-                                    )
-                                  : compatibleModelEndpointFetch(settings),
-                              ),
-                              false,
-                              residency,
-                            )
-                          : instrumentedModelFetch(
-                              provider.id,
-                              openAIResponsesFetch(settings),
+                              azureEntraTokenSource
+                                ? azureEntraBearerFetch(
+                                    openAIResponsesFetch(settings),
+                                    azureEntraTokenSource,
+                                  )
+                                : azureApiKeyHeaderFetch(openAIResponsesFetch(settings)),
                               settings.openaiResponsesWebSocketEnabled,
                               residency,
-                            ),
+                            )
+                          : compatibleEndpoint
+                            ? instrumentedModelFetch(
+                                provider.id,
+                                compatibleCacheControlFallbackFetch(
+                                  provider.id,
+                                  // Connected without a key: the SDK's bearer (the
+                                  // no-key marker) never reaches the wire.
+                                  provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
+                                    ? withoutAuthenticationHeaders(
+                                        compatibleModelEndpointFetch(settings),
+                                      )
+                                    : compatibleModelEndpointFetch(settings),
+                                ),
+                                false,
+                                residency,
+                              )
+                            : instrumentedModelFetch(
+                                provider.id,
+                                openAIResponsesFetch(settings),
+                                settings.openaiResponsesWebSocketEnabled,
+                                residency,
+                              ),
                 ),
               ),
             },
@@ -1152,6 +1168,8 @@ const ENDPOINT_TRANSPORT_ERROR_NAMES = new Set([
   "HeadersTimeoutError",
   "BodyTimeoutError",
   "SocketError",
+  // A localhost model URL that nothing answered, in the container or on its computer.
+  "LocalhostRerouteUnreachableError",
 ]);
 /** The endpoint's own hostname does not resolve to a usable public address.
  * A failed lookup (`dns_failed`) can be our resolver, so it stays platform. */

@@ -363,15 +363,41 @@ line explaining that Opengeni's servers make the call (so `localhost` is the
 server, not the person's computer) and asking for a public HTTPS URL. Only
 the shape is checked in contracts and in the browser; the server decides with
 `compatibleModelBaseUrlRefusal` in `packages/core/src/domain/direct-model-provider.ts`.
-Where the operator allows private network targets
-(`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, or local/test), `http`
-and private, LAN and localhost base URLs are accepted and reached through the
-same pinned transport (`requireHttpsUnlessPrivateNetworkAllowed`), so a
-self-hosted deployment can use Ollama, LM Studio, vLLM or llama.cpp. An
-approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS` only
-lets a dotted HTTPS name resolve to a private address at call time, as for
-other integrations. Hosted deployments keep these off and stay
+Where private model endpoints are allowed (`modelEndpointPrivateNetworkAllowed`
+in `packages/network`: local/test, `OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`,
+or `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`, which covers
+model endpoints only and which the single-machine and local Kubernetes
+profiles turn on), `http` and private, LAN and localhost base URLs are
+accepted and reached through the same pinned transport (`modelEndpointFetch`),
+so a local or self-hosted deployment can use Ollama, LM Studio, vLLM or
+llama.cpp. When only the model-endpoint setting allows it, link-local and cloud
+metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
+`fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `100.100.100.200`, and their mapped,
+NAT64 and 6to4 forms) stay refused. An approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`
+only lets a dotted HTTPS name resolve to a private address at call time, as
+for other integrations. Hosted deployments keep these off and stay
 public-HTTPS-only.
+
+Inside a container `localhost` is the container, so a loopback base URL
+(`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`) is tried on
+loopback first and, when nothing answers there and the request body can be
+sent again, dialed at the computer the container runs on, keeping its URL and
+`Host` header (`modelEndpointLocalhostReroute`): at
+`OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` when set (the single-machine
+profile sets the node's `status.hostIP`), else, in a Docker or Podman
+container, at `host.docker.internal` (Podman: `host.containers.internal`)
+when it resolves to a private address, looked up only after loopback fails.
+When it doesn't (Docker Engine without `host-gateway`), connecting says to add
+`extra_hosts: ["host.docker.internal:host-gateway"]` or use the LAN address. A model server inside
+the container or sharing its network (a sidecar) therefore still wins, except
+on Opengeni's own ports (`apiPort`, `apiMetricsPort`, `workerHttpPort`), which
+go straight to the computer so vLLM on 8000 isn't shadowed by the API.
+Outside a container it stays on loopback. When nothing answers either way,
+connecting says to check the server is running and listens on more than the
+computer's own localhost (`OLLAMA_HOST=0.0.0.0`); Docker Desktop forwards
+`host.docker.internal` to the computer's localhost, so it needs no change
+there. The local Kubernetes (kind) profile sets no address: its node is a
+container, so use the computer's LAN address there.
 
 Model IDs are `workspace-compatible-<connection id>/<version>/<model>`. The key
 is sent only to that base URL and only for that workspace's turns. Usage is
@@ -2124,12 +2150,17 @@ the new policy.
 Credential readiness and provider availability are deliberately separate.
 Static API-key presence proves only local configuration readiness; it is not a
 provider-health probe. Codex readiness comes from the existing metadata-only
-workspace connection lookup. Azure AD bearer and future workspace/federated
-credentials require a successful typed resolver observation no more than five
-minutes old. Missing, malformed, error, and stale resolver observations fail
-closed and make the model unselectable. Catalog output never carries a token,
-client or tenant ID, account/subscription identity, credential row ID,
-federation subject/assertion, or raw provider error.
+workspace connection lookup. Deployment identities (Amazon Bedrock IAM and
+Azure AD bearer, workload or managed identity) are `ready` with basis
+`configuration`: settings validation requires their configuration at startup,
+and the runtime acquires the credential for each request, so a broken identity
+fails that turn with the provider's error rather than hiding the model.
+Catalog readiness for these models is the same decision fresh-selection
+admission makes. The `resolver` basis and the `resolver_error` and
+`observation_stale` reasons stay in the contract for compatibility; the
+current API does not emit them. Catalog output never carries a token, client
+or tenant ID, account/subscription identity, credential row ID, federation
+subject/assertion, or raw provider error.
 
 Blocker precedence is deterministic: an unsupported model definition wins,
 then credential readiness, then workspace policy, then provider health or
@@ -2137,14 +2168,6 @@ entitlement. A ready, policy-allowed model with no current typed provider-health
 observation is `unknown` but selectable. Observation timestamps describe only
 the blocker that is actually returned; static/policy blockers do not borrow a
 provider-health timestamp.
-
-The current API route does not yet wire an Azure credential resolver and the
-runtime has no `DefaultAzureCredential` or managed-identity token acquisition.
-Consequently Azure AD bearer catalog entries fail closed as not ready even when
-deployment configuration contains an explicit bearer token. Implementing and
-wiring authoritative acquisition/refresh/readiness is separate work; catalog
-discovery must not infer it from ambient Azure configuration or skill
-activation.
 
 The SDK method is:
 

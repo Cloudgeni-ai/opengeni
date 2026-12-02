@@ -1,6 +1,6 @@
 import { ChevronDownIcon, MicIcon } from "lucide-react";
 import { modelDisplayName } from "@opengeni/sdk/model-display";
-import { ModelMark } from "@opengeni/react";
+import { ModelMark } from "@opengeni/react/app/components/model-identity";
 import {
   Collapsible,
   CollapsibleContent,

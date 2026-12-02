@@ -209,6 +209,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     integrationsEnabled: false,
     integrationsStateSecret: undefined,
     integrationsAllowPrivateNetworkTargets: false,
+    modelEndpointsAllowPrivateNetworkTargets: false,
     integrationsPrivateNetworkAllowedHosts: [],
     privacyOnlyMeAllowed: true,
     privacyWorkspaceDefaultRequired: false,

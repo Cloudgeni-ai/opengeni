@@ -1083,6 +1083,10 @@ export function soundBetweenSilences(
  * shorter quiet within them (`pauses`), where a long stretch may be cut. A
  * track with no sound at all has none, however short it is. One pass over
  * the audio finds both.
+ *
+ * The track must start at zero, as the speech PCM (`SPEECH_PCM_FORMAT`) it is
+ * given does. Opus in WebM starts a few milliseconds late, and that lead-in
+ * would read as sound at the start.
  */
 export async function detectRecordingSound(input: {
   audio: { bytes: Uint8Array; extension: string };

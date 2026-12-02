@@ -44,20 +44,20 @@ export type PageGraph = Readonly<{
 }>;
 
 /**
- * Linux/x64, Bun 1.4.5, NODE_ENV=production, 1 Dec 2026 (GK round 19). The
- * Console figures were 4.66 MB / 1.35 MB / 106 files before the
- * barrel-shared-helpers leaf; the first load was 2.39 MB / 637 KB / 53 before
- * YAML left it. Re-measured after #8366 (no-blink Console loading): the Console
- * shell's shared module now imports shared-query, content-swap and
- * segmented-control and the shell imports rail-surface, +24 KB raw / +8.8 KB
- * gzip / +3 files on both Console pages.
+ * Linux/x64, Bun 1.4.5, NODE_ENV=production, 2 Dec 2026 (GK round 21). The
+ * Console overview and API keys pages were 2.80 MB / 781 KB / 84 files before
+ * YAML became on-demand; a Console session, agent and the Members or Usage
+ * pages were 4.66 MB, 5.96 MB and 6.03 MB raw (1.35, 1.77, 1.80 MB gzip)
+ * before the conversation hooks, model marks and models UI got leaf chunks
+ * and the transcript, agent editor and test chat loaded on demand. The leaf
+ * chunks add 5 files and 13 KB raw (8 KB gzip) to a chat opened directly.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_278_502, gzip: 602_957, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_280_907, gzip: 604_122, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_085_010, gzip: 1_490_771, files: 144 },
+    measured: { raw: 5_102_711, gzip: 1_499_797, files: 149 },
   },
   {
     name: "new chat in a workspace",
@@ -66,28 +66,43 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_363_233, gzip: 1_582_377, files: 163 },
+    measured: { raw: 5_376_063, gzip: 1_589_560, files: 167 },
   },
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_300_662, gzip: 611_865, files: 60 },
+    measured: { raw: 2_303_067, gzip: 613_029, files: 60 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_800_944, gzip: 780_473, files: 84 },
+    measured: { raw: 2_686_911, gzip: 743_822, files: 82 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_800_571, gzip: 780_363, files: 83 },
+    measured: { raw: 2_686_538, gzip: 743_716, files: 81 },
+  },
+  {
+    name: "Console session opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
+    measured: { raw: 2_706_159, gzip: 750_631, files: 83 },
+  },
+  {
+    name: "Console agent opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
+    measured: { raw: 2_727_603, gzip: 758_562, files: 86 },
+  },
+  {
+    name: "Console members or usage opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
+    measured: { raw: 2_823_493, gzip: 792_224, files: 100 },
   },
 ];
 
 /** Single files: the largest first-load file, lazy chunk and stylesheet. */
 export const FILE_MEASUREMENTS = {
-  firstLoadFileGzip: 98_510,
+  firstLoadFileGzip: 98_923,
   lazyChunkRaw: 833_296,
   lazyChunkGzip: 302_402,
   cssGzip: 54_854,

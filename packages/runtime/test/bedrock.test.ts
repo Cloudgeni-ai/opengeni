@@ -8,6 +8,8 @@ import {
 } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { buildProviderClient } from "../src/model-provider-client";
+import { resolveTurnModel } from "../src/model-provider-routing";
 import {
   bedrockApplicationProfileBaseId,
   bedrockSessionName,
@@ -293,6 +295,73 @@ describe("Amazon Bedrock Messages transport", () => {
     expect(error.status).toBe(400);
     expect(error.detail).toBe("invalid_request_error: ValidationException: Operation not allowed");
     expect(calls).toHaveLength(1);
+  });
+
+  test("missing AWS credentials fail the request with a Bedrock error and send nothing", async () => {
+    const missing = new Error(
+      "Could not load credentials from any providers (arn:aws:iam::123456789012:role/x)",
+    );
+    missing.name = "CredentialsProviderError";
+    setBedrockCredentialProviderForTests(async () => {
+      throw missing;
+    });
+    const { calls, fetch } = recorder();
+    const model = new AnthropicMessagesModel(
+      bedrockProvider(),
+      "eu.anthropic.claude-opus-5-5",
+      fetch,
+    );
+    const error: any = await model.getResponse(request()).catch((caught) => caught);
+    expect(error.message).toBe(
+      "Amazon Bedrock could not get AWS credentials for this deployment (CredentialsProviderError). Check the IAM role or AWS credentials Opengeni runs with (docs/amazon-bedrock.md).",
+    );
+    expect(error.cause).toBe(missing);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a Bedrock-only deployment resolves its models for a turn without any OpenAI key", () => {
+    const openaiKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    try {
+      const settings = testSettings({
+        openaiApiKey: undefined,
+        bedrockRegion: "eu-west-1",
+        bedrockModels: "eu.anthropic.claude-sonnet-5-5",
+        openaiModel: "bedrock/eu.anthropic.claude-sonnet-5-5",
+      });
+      const resolved = resolveTurnModel(settings, "bedrock/eu.anthropic.claude-sonnet-5-5")!;
+      expect(resolved.provider.id).toBe("bedrock");
+      expect(resolved.model).toBeInstanceOf(AnthropicMessagesModel);
+    } finally {
+      if (openaiKey !== undefined) process.env.OPENAI_API_KEY = openaiKey;
+    }
+  });
+
+  test("the Bedrock provider's SDK client never sends its placeholder credential", async () => {
+    // Its own endpoint, so no client cached by another test is reused.
+    const settings = testSettings({
+      bedrockRegion: "eu-west-1",
+      bedrockModels: "eu.anthropic.claude-opus-5-5",
+      bedrockEndpointUrl:
+        "https://vpce-placeholder-test.bedrock-runtime.eu-west-1.vpce.amazonaws.com",
+    });
+    const provider = configuredProviders(settings).find((candidate) => candidate.id === "bedrock")!;
+    const sent: Headers[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(new Headers(input instanceof Request ? input.headers : init?.headers));
+      return json({ object: "list", data: [] });
+    }) as typeof globalThis.fetch;
+    try {
+      await buildProviderClient(provider, settings).models.list();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.has("authorization")).toBe(false);
+    expect([...sent[0]!.values()].some((value) => value.includes("opengeni-amazon-bedrock"))).toBe(
+      false,
+    );
   });
 });
 

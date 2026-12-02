@@ -20,11 +20,6 @@ export const SETTINGS_ADVANCED_ENTRIES: readonly string[] = [
 
 const ADVANCED = new Set(SETTINGS_ADVANCED_ENTRIES);
 
-/** Whether a rail entry id lives under Advanced. */
-export function isAdvancedSettingsEntry(id: string): boolean {
-  return ADVANCED.has(id);
-}
-
 /**
  * The rail with the Advanced entries moved into one collapsed section at the
  * end, in groups labeled with the scope they came from (both scopes have a

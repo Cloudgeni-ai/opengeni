@@ -1733,8 +1733,10 @@ export type {
   SessionListDatabaseChange,
   SessionListNotification,
   WorkspaceFactsNotification,
+  QueueWakeNotification,
+  QueueWakeQueue,
 } from "./session-list-notifications";
-export { notifyActorDraftChanged } from "./session-list-notifications";
+export { notifyActorDraftChanged, QUEUE_WAKE_QUEUES } from "./session-list-notifications";
 export {
   BROKERED_CREDENTIAL_SHAPE_HINT,
   brokeredCredentialBundleProblem,
@@ -17099,6 +17101,25 @@ export async function claimSlackInteractionDelivery(
     sql`select * from opengeni_private.claim_slack_interaction_delivery(${claimHolderId}::uuid, ${claimLeaseMs})`,
   );
   return rows[0] ? mapSlackInteraction(rows[0]) : null;
+}
+
+/**
+ * Whether any Slack thread waits for its chat's answer (migration 1711). The
+ * delivery pump claims every second while one does: an answer becomes due when
+ * the chat writes an event, which sends no queue hint. Null when the check is
+ * unavailable (not yet granted, or a database before 1711).
+ */
+export async function slackInteractionDeliveryOpen(db: Database): Promise<boolean | null> {
+  try {
+    const rows = await db.execute<{ open: boolean }>(
+      sql`select opengeni_private.slack_interaction_delivery_open_v1() as open`,
+    );
+    return rows[0]?.open ?? null;
+  } catch (error) {
+    const code = databaseErrorCode(error);
+    if (code === "42883" || code === "42501") return null;
+    throw error;
+  }
 }
 
 export async function reopenSlackInteractionDelivery(

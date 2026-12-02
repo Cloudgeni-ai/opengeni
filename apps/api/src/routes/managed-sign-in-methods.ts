@@ -49,6 +49,7 @@ import { managedAuthSelectedProofHeaders } from "../auth/managed-auth-session-ad
 import {
   consumeManagedPasskeyCeremony,
   listManagedPasskeyCredentials,
+  MANAGED_PASSKEY_LIMIT,
   ManagedPasskeyError,
   managedPasskeyRelyingParty,
   startManagedPasskeyRegistration,
@@ -318,6 +319,17 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
           403,
         );
       const label = isPasskeyOnlyAccountEmail(user.email) ? user.name : user.email;
+      const existing = await listManagedPasskeyCredentials(deps.db, actor.authUserId);
+      // Refuse before the browser makes a passkey this account can't hold;
+      // saving it is refused at the same limit.
+      if (existing.length >= MANAGED_PASSKEY_LIMIT)
+        return context.json(
+          {
+            code: "SIGN_IN_METHOD_PASSKEY_LIMIT",
+            message: `An account can have at most ${MANAGED_PASSKEY_LIMIT} passkeys`,
+          },
+          403,
+        );
       return context.json(
         ManagedPasskeyCeremony.parse(
           await startManagedPasskeyRegistration(deps.managedAuth!, {
@@ -326,7 +338,7 @@ export function registerManagedSignInMethodRoutes(app: Hono, deps: ApiRouteDeps)
             userId: actor.authUserId,
             userName: label,
             displayName: user.name || label,
-            exclude: await listManagedPasskeyCredentials(deps.db, actor.authUserId),
+            exclude: existing,
           }),
         ),
       );

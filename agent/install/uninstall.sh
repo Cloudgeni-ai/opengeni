@@ -63,7 +63,8 @@ if [ -x "$bin" ]; then
     # Prints one line per deployment: removed, or remove it in the app. Errors
     # stay visible; routine log lines are quieted.
     log "purge: removing this machine from Opengeni"
-    RUST_LOG="${RUST_LOG:-warn}" "$bin" uninstall --purge || \
+    # This script deletes the binary next, so the agent need not say to.
+    OPENGENI_AGENT_UNINSTALL_SCRIPT=1 RUST_LOG="${RUST_LOG:-warn}" "$bin" uninstall --purge || \
       log "could not finish the purge; remove this machine on the Machines page in Opengeni"
   fi
 fi
