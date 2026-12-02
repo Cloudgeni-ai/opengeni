@@ -141,7 +141,7 @@ describe("ready-made agents", () => {
     expect(instructions).not.toContain("Review level");
   });
 
-  test("PR reviewer posts one scannable review: verdict, inline findings with fixes, folded nits", () => {
+  test("PR reviewer posts one scannable review: verdict heading, spaced summary, inline findings with fixes, folded evidence and nits", () => {
     const instructions = agentTemplateByKey("pr-reviewer")?.instructions ?? "";
     const step = (n: number) => {
       const start = instructions.indexOf(`\n${n}. `);
@@ -152,19 +152,43 @@ describe("ready-made agents", () => {
       return instructions.slice(start, end);
     };
     const post = step(6);
-    // One review, verdict first, with a short summary.
+    // One review whose summary is separate short parts, not a block of prose.
     expect(post).toContain("Post one review");
-    expect(post).toContain("starts with a one-line verdict");
-    expect(post).toContain("at most three lines");
+    expect(post).toContain("with a blank line between them");
+    expect(post).toContain("Leave out a part that has nothing to say");
+    expect(post).not.toContain("at most three lines");
+    // The verdict is a heading with the counts that are above zero.
+    expect(post).toContain("### 🔴 Changes needed · 1 Critical, 2 Bug");
+    for (const verdict of [
+      '"✅ Looks good"',
+      '"🟡 Looks good after small fixes"',
+      '"🟡 Needs a decision"',
+      '"🔴 Changes needed"',
+    ]) {
+      expect(post).toContain(verdict);
+    }
+    // A clean diff that waits on a person is not "changes needed".
+    expect(post).toContain(
+      '"🟡 Needs a decision" when no Critical or Bug finding is open but a person must confirm or decide something before merge',
+    );
+    expect(post).toContain("at most two sentences on what the change does and its main risk");
     expect(post).toContain("No praise");
+    // What only a person can do is a checklist, and the evidence is folded away.
+    expect(post).toContain("**Before merge**: a task list (- [ ])");
+    expect(post).toContain("a table with one row per Critical and Bug finding still open");
+    expect(post).toContain("<details><summary>What I checked</summary>");
+    expect(post).toContain("what you did not run");
+    expect(instructions).toContain("say what you need from them in the Before merge list.");
     // Critical and Bug findings sit on the exact line, labelled, with a concrete fix.
-    expect(post).toContain("inline comment on the exact lines");
+    expect(post).toContain(
+      "inline comment on the exact lines, in three parts with a blank line between them",
+    );
     expect(post).toContain("**Bug: retries never stop**");
     // A suggestion replaces the lines its comment covers, so it must match them.
     expect(post).toContain("```suggestion block that replaces exactly the commented lines");
     // Nits never get inline comments: left out or folded away.
     expect(post).toContain("<details><summary>Nits</summary>");
-    expect(post).toContain("Give each finding once.");
+    expect(post).toContain("Give each finding in full once; the table only points to it.");
     // A re-review builds on the earlier one instead of duplicating it.
     const rereview = step(7);
     expect(rereview).toContain("On a re-review");
