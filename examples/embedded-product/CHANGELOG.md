@@ -1,5 +1,17 @@
 # @opengeni/example-embedded-product
 
+## 0.0.116
+
+### Patch Changes
+
+- Updated dependencies [e2a6007]
+- Updated dependencies [dfa26a7]
+- Updated dependencies [fa97b86]
+  - @opengeni/sdk@6.44.1
+  - @opengeni/react@6.44.1
+  - @opengeni/connect@6.44.1
+  - @opengeni/contracts@6.44.1
+
 ## 0.0.115
 
 ### Patch Changes

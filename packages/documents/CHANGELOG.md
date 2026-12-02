@@ -1,5 +1,15 @@
 # @opengeni/documents
 
+## 6.44.1
+
+### Patch Changes
+
+- @opengeni/db@6.44.1
+- @opengeni/config@6.44.1
+- @opengeni/contracts@6.44.1
+- @opengeni/network@6.44.1
+- @opengeni/storage@6.44.1
+
 ## 6.44.0
 
 ### Patch Changes

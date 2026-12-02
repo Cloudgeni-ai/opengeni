@@ -1,5 +1,12 @@
 # @opengeni/vaults-keeper
 
+## 6.44.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.44.1
+- @opengeni/vaults@6.44.1
+
 ## 6.44.0
 
 ### Patch Changes

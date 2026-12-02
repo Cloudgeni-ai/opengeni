@@ -1,5 +1,7 @@
 # @opengeni/network
 
+## 6.44.1
+
 ## 6.44.0
 
 ### Minor Changes

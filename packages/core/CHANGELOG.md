@@ -1,5 +1,26 @@
 # @opengeni/core
 
+## 6.44.1
+
+### Patch Changes
+
+- Updated dependencies [d0a2a24]
+- Updated dependencies [462f8fb]
+  - @opengeni/runtime@6.44.1
+  - @opengeni/db@6.44.1
+  - @opengeni/documents@6.44.1
+  - @opengeni/events@6.44.1
+  - @opengeni/capabilities@6.44.1
+  - @opengeni/codex@6.44.1
+  - @opengeni/config@6.44.1
+  - @opengeni/contracts@6.44.1
+  - @opengeni/network@6.44.1
+  - @opengeni/observability@6.44.1
+  - @opengeni/storage@6.44.1
+  - @opengeni/tool-gateway@6.44.1
+  - @opengeni/vaults@6.44.1
+  - @opengeni/xai-subscription@6.44.1
+
 ## 6.44.0
 
 ### Minor Changes

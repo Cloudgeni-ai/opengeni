@@ -1,5 +1,46 @@
 # @opengeni/worker-bundle
 
+## 6.44.1
+
+### Patch Changes
+
+- d0a2a24: A Claude response whose stop reason disagrees with its content no longer fails the turn. A complete tool call that arrives with `end_turn` (or `stop_sequence`) runs like any other tool call, and a `tool_use` stop without a call is an ordinary reply; the response is marked `stopReasonMismatch`. A tool call under an output-limit or pause stop is still refused, and that failure now records the response's stop reason and block types (never content) as its detail, with the request ID.
+- 462f8fb: With Skills learning Off for a turn, the agent instructions no longer tell the agent to save standing preferences with `skill_save`, which that mode refuses: a personal preference is reported as not saved, and only a workspace rule is saved with `instruction_policy_save`. Other learning modes are unchanged.
+
+  The worker finds its container memory limit the same way as its CPU limit: the tightest limit on its own cgroup and the ones above it, on cgroup v2 or else v1, then the machine's. On cgroup v1 both lookups now walk up from the worker's own cgroup, so a systemd-scoped or host-namespace worker finds its limit. A cgroup path outside the worker's cgroup namespace counts as the root, and only a plain whole number counts as a limit.
+
+- 5811603: A stored tool result's sandbox copy and a generated image's sandbox copy now go to the machine the shell runs on now. Before, after a mid-turn switch to another connected machine with the same workspace root, both were written to the machine the turn started on: a personal machine refused the write ("personal machine authority is no longer live"), so the copy was skipped, and a shared machine took a copy the shell could no longer see.
+- Updated dependencies [d0a2a24]
+- Updated dependencies [e2a6007]
+- Updated dependencies [462f8fb]
+  - @opengeni/runtime@6.44.1
+  - @opengeni/sdk@6.44.1
+  - @opengeni/core@6.44.1
+  - @opengeni/codemode@6.44.1
+  - @opengeni/db@6.44.1
+  - @opengeni/documents@6.44.1
+  - @opengeni/events@6.44.1
+  - @opengeni/agent-proto@6.44.1
+  - @opengeni/capabilities@6.44.1
+  - @opengeni/codex@6.44.1
+  - @opengeni/config@6.44.1
+  - @opengeni/contracts@6.44.1
+  - @opengeni/decisions@6.44.1
+  - @opengeni/github@6.44.1
+  - @opengeni/interaction@6.44.1
+  - @opengeni/jev@6.44.1
+  - @opengeni/network@6.44.1
+  - @opengeni/observability@6.44.1
+  - @opengeni/storage@6.44.1
+  - @opengeni/subscriptions@6.44.1
+  - @opengeni/tool-gateway@6.44.1
+  - @opengeni/vaults@6.44.1
+  - @opengeni/vaults-bitwarden@6.44.1
+  - @opengeni/vaults-keeper@6.44.1
+  - @opengeni/vaults-onepassword@6.44.1
+  - @opengeni/vaults-protonpass@6.44.1
+  - @opengeni/xai-subscription@6.44.1
+
 ## 6.44.0
 
 ### Patch Changes

@@ -1,5 +1,37 @@
 # @opengeni/api-router
 
+## 6.44.1
+
+### Patch Changes
+
+- Updated dependencies [d0a2a24]
+- Updated dependencies [462f8fb]
+  - @opengeni/runtime@6.44.1
+  - @opengeni/core@6.44.1
+  - @opengeni/codemode@6.44.1
+  - @opengeni/db@6.44.1
+  - @opengeni/documents@6.44.1
+  - @opengeni/events@6.44.1
+  - @opengeni/agent-proto@6.44.1
+  - @opengeni/artifact-tool@6.44.1
+  - @opengeni/capabilities@6.44.1
+  - @opengeni/codex@6.44.1
+  - @opengeni/config@6.44.1
+  - @opengeni/contracts@6.44.1
+  - @opengeni/decisions@6.44.1
+  - @opengeni/github@6.44.1
+  - @opengeni/interaction@6.44.1
+  - @opengeni/network@6.44.1
+  - @opengeni/observability@6.44.1
+  - @opengeni/storage@6.44.1
+  - @opengeni/tool-gateway@6.44.1
+  - @opengeni/vaults@6.44.1
+  - @opengeni/vaults-bitwarden@6.44.1
+  - @opengeni/vaults-keeper@6.44.1
+  - @opengeni/vaults-onepassword@6.44.1
+  - @opengeni/vaults-protonpass@6.44.1
+  - @opengeni/xai-subscription@6.44.1
+
 ## 6.44.0
 
 ### Patch Changes
