@@ -1,4 +1,5 @@
 import type { PersonalInstructionHistory, PersonalInstructions } from "@opengeni/sdk";
+import { OpenGeniApiError } from "@opengeni/sdk/browser";
 import {
   PERSONAL_INSTRUCTIONS_MAX_CHARS,
   personalInstructionChangeText,
@@ -65,10 +66,20 @@ export function usePersonalInstructions(
   }, [client, workspaceId, enabled, retry]);
   const save = useCallback(
     async (content: string) => {
-      const next = await client.savePersonalInstructions(workspaceId, {
-        content,
-        expectedVersion: value?.version ?? 0,
-      });
+      let next: PersonalInstructions;
+      try {
+        next = await client.savePersonalInstructions(workspaceId, {
+          content,
+          expectedVersion: value?.version ?? 0,
+        });
+      } catch (reason) {
+        if (!(reason instanceof OpenGeniApiError && reason.status === 409)) throw reason;
+        // Load the latest version; the draft stays, so saving again replaces it.
+        setRetry((count) => count + 1);
+        throw new Error("Your instructions changed elsewhere. We loaded the latest; save again.", {
+          cause: reason,
+        });
+      }
       setValue(next);
     },
     [client, workspaceId, value?.version],
