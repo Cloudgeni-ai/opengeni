@@ -591,7 +591,12 @@ async function resolveLocalhostReroute(
   }
   // Docker's and Podman's host names are private; a public answer (a search
   // domain's wildcard record) is not the computer the container runs on.
-  if (reroute.optional && addresses.some((entry) => !isNonPublicAddress(entry.address))) {
+  // Rootless Podman can map host.containers.internal to a public address.
+  if (
+    reroute.optional &&
+    host === "host.docker.internal" &&
+    addresses.some((entry) => !isNonPublicAddress(entry.address))
+  ) {
     return null;
   }
   return addresses;
@@ -603,6 +608,7 @@ async function resolveLocalhostReroute(
  * isn't running, or listens only on that computer's own localhost.
  */
 export class LocalhostRerouteUnreachableError extends Error {
+  readonly code: "ECONNREFUSED" | "ENOTFOUND";
   /** False when the container has no way to its computer (`host` doesn't resolve). */
   readonly hostFound: boolean;
   constructor(
@@ -617,6 +623,8 @@ export class LocalhostRerouteUnreachableError extends Error {
       options,
     );
     this.hostFound = options?.hostFound !== false;
+    // The person's endpoint is unreachable, as for any refused connection.
+    this.code = this.hostFound ? "ECONNREFUSED" : "ENOTFOUND";
     this.name = "LocalhostRerouteUnreachableError";
   }
 }
@@ -804,12 +812,14 @@ export async function pinnedFetch(
     request: string | URL | Request,
     addresses: readonly DnsAddress[],
     dialPinnedAddress: boolean,
+    body?: BodyInit,
   ): Promise<[Response, DispatcherLifecycle]> => {
     const dispatcher =
       options.agentFactory?.(addresses) ?? createPinnedAgent(addresses, dialPinnedAddress);
     try {
       const response = await fetchImpl(request, {
         ...init,
+        ...(body === undefined ? {} : { body }),
         redirect: "manual" as const,
         dispatcher: dispatcher.dispatcher ?? dispatcher,
       } as RequestInit & { dispatcher: DispatcherLifecycle });
@@ -833,6 +843,15 @@ export async function pinnedFetch(
   return responseWithDispatcherLifecycle(response, dispatcher, DISPATCHER_CLOSE_TIMEOUT_MS);
 }
 
+/**
+ * The fetch-init hook a model client sets when it can rebuild a streamed body
+ * for another attempt (see `@opengeni/runtime` replayable JSON bodies).
+ */
+const REPLAYABLE_REQUEST_BODY_FACTORY = Symbol.for("opengeni.replayable-request-body-factory");
+type ReplayableBodyInit = RequestInit & {
+  [REPLAYABLE_REQUEST_BODY_FACTORY]?: () => BodyInit;
+};
+
 /** A body that can be read only once (a stream or async iterable). */
 function isStreamedBody(body: unknown): boolean {
   return (
@@ -855,14 +874,20 @@ async function sendPinned(
     request: string | URL | Request,
     addresses: readonly DnsAddress[],
     dialPinnedAddress: boolean,
+    body?: BodyInit,
   ) => Promise<[Response, DispatcherLifecycle]>,
   dnsLookup: DnsLookup | undefined,
 ): Promise<[Response, DispatcherLifecycle]> {
   const reroute = destination.localhostReroute;
   if (!reroute) return send(input, destination.addresses, false);
   const port = destination.url.port || (destination.url.protocol === "https:" ? "443" : "80");
+  // A streamed body can be sent twice only when its client can rebuild it
+  // (the model clients' replayable JSON bodies).
+  const rebuildBody = (init as ReplayableBodyInit | undefined)?.[REPLAYABLE_REQUEST_BODY_FACTORY];
+  const streamed = isStreamedBody(init?.body);
   const tryLoopback =
-    !reroute.skipLoopbackPorts?.includes(Number(port)) && !isStreamedBody(init?.body);
+    !reroute.skipLoopbackPorts?.includes(Number(port)) &&
+    (!streamed || typeof rebuildBody === "function");
   let loopbackFailure: unknown;
   if (tryLoopback) {
     try {
@@ -886,7 +911,12 @@ async function sendPinned(
     });
   }
   try {
-    return await send(input, preferIpv4Addresses(hostAddresses), true);
+    return await send(
+      input,
+      preferIpv4Addresses(hostAddresses),
+      true,
+      tryLoopback && streamed && typeof rebuildBody === "function" ? rebuildBody() : undefined,
+    );
   } catch (error) {
     if (init?.signal?.aborted || !isConnectFailure(error)) throw error;
     // Nothing answered on loopback or on the computer: say where it looked.

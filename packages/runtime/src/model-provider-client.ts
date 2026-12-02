@@ -1146,6 +1146,8 @@ const ENDPOINT_TRANSPORT_ERROR_NAMES = new Set([
   "HeadersTimeoutError",
   "BodyTimeoutError",
   "SocketError",
+  // A localhost model URL that nothing answered, in the container or on its computer.
+  "LocalhostRerouteUnreachableError",
 ]);
 /** The endpoint's own hostname does not resolve to a usable public address.
  * A failed lookup (`dns_failed`) can be our resolver, so it stays platform. */

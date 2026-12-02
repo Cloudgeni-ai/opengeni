@@ -81,7 +81,7 @@ export function compatibleModelBaseUrlRefusal(
  */
 function compatibleModelLocalhostUnreachable(error: LocalhostRerouteUnreachableError): string {
   if (!error.hostFound)
-    return `Opengeni runs in a container, where localhost is the container itself, and it can't find your computer at ${error.host}. Add extra_hosts: ["host.docker.internal:host-gateway"] to Opengeni's containers, or use your computer's LAN address, then try again.`;
+    return `Opengeni runs in a container, where localhost is the container itself, and it can’t find your computer at ${error.host}. Add extra_hosts: ["${error.host}:host-gateway"] to Opengeni’s containers, or use your computer’s LAN address, then try again.`;
   return `Opengeni runs in a container and reaches localhost on your computer at ${error.host}, but nothing answered on port ${error.port}. Check that the model server is running and listens on all addresses, not only localhost (for Ollama, set OLLAMA_HOST=0.0.0.0), then try again.`;
 }
 
