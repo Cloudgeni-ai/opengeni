@@ -1,5 +1,49 @@
 # @opengeni/example-embedded-product
 
+## 0.0.115
+
+### Patch Changes
+
+- Updated dependencies [639ec54]
+- Updated dependencies [ea13790]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [909aa44]
+- Updated dependencies [c17019a]
+- Updated dependencies [c033fa6]
+- Updated dependencies [af24fd2]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [e572dda]
+- Updated dependencies [e897bec]
+- Updated dependencies [16258de]
+- Updated dependencies [da4e39d]
+- Updated dependencies [aea1fc7]
+- Updated dependencies [02a3f38]
+- Updated dependencies [8c2520c]
+- Updated dependencies [babace5]
+- Updated dependencies [e4ddb8a]
+- Updated dependencies [0a255a8]
+- Updated dependencies [e0a40f3]
+- Updated dependencies [14e743f]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [19a1880]
+- Updated dependencies [4b888c9]
+- Updated dependencies [8d995e6]
+- Updated dependencies [452b046]
+- Updated dependencies [8a1f973]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [93ab3bf]
+- Updated dependencies [c59e09a]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [3ca7987]
+- Updated dependencies [926b874]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/react@6.44.0
+  - @opengeni/sdk@6.44.0
+  - @opengeni/connect@6.44.0
+
 ## 0.0.114
 
 ### Patch Changes
