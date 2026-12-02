@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
-import { DestinationPolicyError } from "@opengeni/network";
+import { DestinationPolicyError, LocalhostRerouteUnreachableError } from "@opengeni/network";
 import {
   COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
   compatibleModelBaseUrlRefusal,
@@ -256,6 +256,12 @@ test("an endpoint without a key is checked and read with no Authorization header
 test("hosted deployments accept only public HTTPS base URLs; self-host also accepts local ones", () => {
   const cloud = { environment: "production", integrationsAllowPrivateNetworkTargets: false };
   const selfHost = { environment: "production", integrationsAllowPrivateNetworkTargets: true };
+  // The single-machine profile allows private addresses for model endpoints only.
+  const singleNode = {
+    ...cloud,
+    environment: "single-node",
+    modelEndpointsAllowPrivateNetworkTargets: true,
+  };
   for (const url of [
     "http://localhost:11434/v1",
     "https://localhost/v1",
@@ -273,6 +279,7 @@ test("hosted deployments accept only public HTTPS base URLs; self-host also acce
   ]) {
     expect(compatibleModelBaseUrlRefusal(url, cloud)).toBe(COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL);
     expect(compatibleModelBaseUrlRefusal(url, selfHost)).toBeNull();
+    expect(compatibleModelBaseUrlRefusal(url, singleNode)).toBeNull();
   }
   for (const url of ["http://api.example.com/v1", "https://8.8.8.8/v1"]) {
     expect(compatibleModelBaseUrlRefusal(url, cloud)).toContain("public HTTPS base URL");
@@ -301,4 +308,18 @@ test("hosted deployments accept only public HTTPS base URLs; self-host also acce
     COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
   );
   expect(COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL).toContain("localhost and private addresses");
+});
+
+test("a container that finds nothing at localhost on the computer says how to fix it", async () => {
+  const transport = (async () => {
+    throw new LocalhostRerouteUnreachableError("10.0.0.7", "11434");
+  }) as unknown as typeof fetch;
+  const error = await verifyDirectModelAccess(
+    { provider: "openai_compatible", model: "qwen2.5", baseUrl: "http://localhost:11434/v1" },
+    COMPATIBLE_MODEL_NO_API_KEY,
+    transport,
+  ).catch((caught: unknown) => caught);
+  expect(error).toMatchObject({ status: 422 });
+  expect((error as Error).message).toContain("at 10.0.0.7, and nothing answered on port 11434");
+  expect((error as Error).message).toContain("OLLAMA_HOST=0.0.0.0");
 });

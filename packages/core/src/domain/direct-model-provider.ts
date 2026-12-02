@@ -13,9 +13,10 @@ import {
   type CompatibleModelReasoning,
 } from "@opengeni/contracts";
 import {
-  allowsPrivateNetworkTargets,
   DestinationPolicyError,
   isNonPublicAddress,
+  LocalhostRerouteUnreachableError,
+  modelEndpointPrivateNetworkAllowed,
   type OutboundNetworkSettings,
 } from "@opengeni/network";
 import {
@@ -37,8 +38,10 @@ const COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL =
 
 /**
  * Why this deployment refuses an OpenAI-compatible endpoint's base URL, or
- * null when it accepts it. Where the operator allows private network targets
- * (self-host), http and private, LAN and localhost addresses are accepted;
+ * null when it accepts it. Where private model endpoints are allowed (the
+ * local deployment profiles, or the operator's setting on a self-hosted
+ * deployment; see modelEndpointPrivateNetworkAllowed), http and private, LAN
+ * and localhost addresses are accepted;
  * everywhere else only a public HTTPS hostname is (an operator-approved
  * private host only relaxes the DNS-answer check at call time).
  * Requests are still DNS-pinned by the same setting at call time, so a
@@ -54,7 +57,7 @@ export function compatibleModelBaseUrlRefusal(
   } catch {
     return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
   }
-  if (allowsPrivateNetworkTargets(settings)) return null;
+  if (modelEndpointPrivateNetworkAllowed(settings)) return null;
   const hostname = url.hostname
     .replace(/^\[|\]$/g, "")
     .replace(/\.$/, "")
@@ -69,6 +72,15 @@ export function compatibleModelBaseUrlRefusal(
   if (url.protocol !== "https:" || /^[\d.]+$/.test(hostname))
     return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
   return null;
+}
+
+/**
+ * Shown when Opengeni runs in a container, dialed localhost at the computer
+ * it runs on, and nothing answered: the model server listens only on that
+ * computer's own localhost.
+ */
+function compatibleModelLocalhostUnreachable(error: LocalhostRerouteUnreachableError): string {
+  return `Opengeni runs in a container, so it reaches localhost on your computer at ${error.host}, and nothing answered on port ${error.port}. Make the model server listen on all addresses, not only localhost (for Ollama, set OLLAMA_HOST=0.0.0.0), then try again.`;
 }
 
 /** Refuse, with a 422 the person can act on, a base URL this deployment doesn't accept. */
@@ -221,11 +233,13 @@ export async function verifyDirectModelAccess(
     // about the person's own endpoint or key, which they can act on.
     throw new HTTPException(422, {
       message: compatible
-        ? error instanceof DestinationPolicyError && error.reason === "private_or_special_use"
-          ? COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL
-          : error instanceof DestinationPolicyError && error.reason === "https_required"
-            ? COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL
-            : "We couldn’t reach your endpoint. Check the base URL and that the server is running, then try again."
+        ? error instanceof LocalhostRerouteUnreachableError
+          ? compatibleModelLocalhostUnreachable(error)
+          : error instanceof DestinationPolicyError && error.reason === "private_or_special_use"
+            ? COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL
+            : error instanceof DestinationPolicyError && error.reason === "https_required"
+              ? COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL
+              : "We couldn’t reach your endpoint. Check the base URL and that the server is running, then try again."
         : "We couldn’t reach your model provider. Check the endpoint and try again.",
     });
   }

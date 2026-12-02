@@ -363,15 +363,28 @@ line explaining that Opengeni's servers make the call (so `localhost` is the
 server, not the person's computer) and asking for a public HTTPS URL. Only
 the shape is checked in contracts and in the browser; the server decides with
 `compatibleModelBaseUrlRefusal` in `packages/core/src/domain/direct-model-provider.ts`.
-Where the operator allows private network targets
-(`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, or local/test), `http`
-and private, LAN and localhost base URLs are accepted and reached through the
-same pinned transport (`requireHttpsUnlessPrivateNetworkAllowed`), so a
-self-hosted deployment can use Ollama, LM Studio, vLLM or llama.cpp. An
-approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS` only
-lets a dotted HTTPS name resolve to a private address at call time, as for
-other integrations. Hosted deployments keep these off and stay
+Where private model endpoints are allowed (`modelEndpointPrivateNetworkAllowed`
+in `packages/network`: local/test, `OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`,
+or `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`, which covers
+model endpoints only and which the single-machine and local Kubernetes
+profiles turn on), `http` and private, LAN and localhost base URLs are
+accepted and reached through the same pinned transport (`modelEndpointFetch`),
+so a local or self-hosted deployment can use Ollama, LM Studio, vLLM or
+llama.cpp. An approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`
+only lets a dotted HTTPS name resolve to a private address at call time, as
+for other integrations. Hosted deployments keep these off and stay
 public-HTTPS-only.
+
+Inside a container `localhost` is the container, so a loopback base URL
+(`localhost`, `127.0.0.0/8`, `::1`) is dialed at the computer the container
+runs on, keeping its URL and `Host` header (`modelEndpointLocalhostReroute`):
+at `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` when set (the Kubernetes local
+profiles set the node's `status.hostIP`), else, in a Docker or Podman
+container, at `host.docker.internal` when it resolves. Elsewhere it stays on
+loopback. When nothing answers there, connecting says the model server must
+listen on more than the computer's own localhost (`OLLAMA_HOST=0.0.0.0`);
+Docker Desktop forwards `host.docker.internal` to the computer's localhost, so
+it needs no change there.
 
 Model IDs are `workspace-compatible-<connection id>/<version>/<model>`. The key
 is sent only to that base URL and only for that workspace's turns. Usage is

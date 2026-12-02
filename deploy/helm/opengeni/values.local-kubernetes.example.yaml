@@ -7,6 +7,13 @@ global:
   imageRegistry: ""
 
 api:
+  # A localhost model endpoint (Ollama, LM Studio) is reached on this machine:
+  # inside a pod, localhost is the pod.
+  extraEnv:
+    - name: OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS
+      valueFrom:
+        fieldRef:
+          fieldPath: status.hostIP
   replicaCount: 1
   image:
     repository: opengeni-api
@@ -19,6 +26,13 @@ api:
       maxUnavailable: 1
 
 worker:
+  # A localhost model endpoint (Ollama, LM Studio) is reached on this machine:
+  # inside a pod, localhost is the pod.
+  extraEnv:
+    - name: OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS
+      valueFrom:
+        fieldRef:
+          fieldPath: status.hostIP
   image:
     repository: opengeni-worker
     tag: local-k8s
@@ -67,6 +81,9 @@ secret:
 
 config:
   OPENGENI_ENVIRONMENT: local-kubernetes
+  # Model endpoints (only) may use http and private, LAN and localhost
+  # addresses, such as Ollama on this machine.
+  OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"
   OPENGENI_AUTH_REQUIRED: "true"
   OPENGENI_AUTH_ALLOW_HEALTH: "true"
   OPENGENI_AUTH_ALLOW_METRICS: "false"

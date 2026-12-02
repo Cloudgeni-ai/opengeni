@@ -9,6 +9,13 @@ priorityClasses:
   enabled: true
 
 api:
+  # A localhost model endpoint (Ollama, LM Studio) is reached on this machine:
+  # inside a pod, localhost is the pod.
+  extraEnv:
+    - name: OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS
+      valueFrom:
+        fieldRef:
+          fieldPath: status.hostIP
   replicaCount: 1
   resources: null
   topologySpreadConstraints:
@@ -28,6 +35,13 @@ api:
     nodePort: 30081
 
 worker:
+  # A localhost model endpoint (Ollama, LM Studio) is reached on this machine:
+  # inside a pod, localhost is the pod.
+  extraEnv:
+    - name: OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS
+      valueFrom:
+        fieldRef:
+          fieldPath: status.hostIP
   control:
     replicaCount: 1
     resources: null
@@ -89,6 +103,9 @@ secret:
 config:
   OPENGENI_SERVICE_NAME: opengeni
   OPENGENI_ENVIRONMENT: single-node
+  # Model endpoints (only) may use http and private, LAN and localhost
+  # addresses, such as Ollama on this machine.
+  OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"
   OPENGENI_DEPLOYMENT_REVISION: single-node
   OPENGENI_API_HOST: 0.0.0.0
   OPENGENI_API_PORT: "8000"
