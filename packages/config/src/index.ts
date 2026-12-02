@@ -906,6 +906,25 @@ const SettingsSchema = z.object({
   teamsAppName: z.string().trim().min(1).max(30).default("Opengeni"),
   integrationsStateSecret: z.string().optional(),
   integrationsAllowPrivateNetworkTargets: EnvBoolean.default(false),
+  // OpenAI-compatible model endpoints only: http and private, LAN and
+  // localhost base URLs (a model server on the same computer or network).
+  // The local deployment profiles turn it on; hosted deployments leave it off.
+  modelEndpointsAllowPrivateNetworkTargets: EnvBoolean.default(false),
+  // Where a localhost model endpoint is reached when Opengeni runs in a
+  // container: the computer the container runs on. The Kubernetes local
+  // profiles set the node's IP; Docker uses host.docker.internal by itself.
+  // A hostname or IP address only (no port, scheme or path).
+  modelEndpointsLocalhostAddress: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        isIP(value.replace(/^\[|\]$/g, "")) !== 0 ||
+        /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(value),
+      "OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS must be a hostname or IP address, without a port",
+    )
+    .optional(),
   integrationsPrivateNetworkAllowedHosts: z.preprocess(
     (value) =>
       typeof value === "string"
@@ -6583,6 +6602,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     integrationsAllowPrivateNetworkTargets: optional(
       "OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS",
     ),
+    modelEndpointsAllowPrivateNetworkTargets: optional(
+      "OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS",
+    ),
+    modelEndpointsLocalhostAddress: optional("OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS"),
     integrationsPrivateNetworkAllowedHosts: optional(
       "OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS",
     ),

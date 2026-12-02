@@ -199,16 +199,18 @@ async function listedHasKey(who: Human, endpointId: string): Promise<boolean | u
  * private target through, so the network policy is only visible outside it.
  */
 async function asDeployment<T>(
-  allowPrivateNetworkTargets: boolean,
+  allowPrivateNetworkTargets: boolean | "model endpoints only",
   use: () => Promise<T>,
 ): Promise<T> {
   const saved = {
     environment: settings.environment,
     integrationsAllowPrivateNetworkTargets: settings.integrationsAllowPrivateNetworkTargets,
+    modelEndpointsAllowPrivateNetworkTargets: settings.modelEndpointsAllowPrivateNetworkTargets,
   };
   Object.assign(settings, {
     environment: "production",
-    integrationsAllowPrivateNetworkTargets: allowPrivateNetworkTargets,
+    integrationsAllowPrivateNetworkTargets: allowPrivateNetworkTargets === true,
+    modelEndpointsAllowPrivateNetworkTargets: allowPrivateNetworkTargets !== false,
   });
   try {
     return await use();
@@ -529,6 +531,27 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       listPrice: null,
     });
     expect(stale.status).toBe(409);
+  });
+
+  test("a local deployment profile connects a model at localhost with no other setting", async () => {
+    const admin = await signIn("local-profile-owner", true);
+    checks.length = 0;
+    // The single-machine profile allows private addresses for model endpoints only.
+    const created = await asDeployment("model endpoints only", () =>
+      call(admin, "POST", endpointsPath(admin.accountId), {
+        operationId: crypto.randomUUID(),
+        baseUrl: "http://localhost:11434/v1",
+        model: "qwen2.5:1.5b",
+      }),
+    );
+    expect(created.status).toBe(201);
+    expect(checks).toEqual([
+      {
+        url: "http://localhost:11434/v1/chat/completions",
+        authorization: null,
+        model: "qwen2.5:1.5b",
+      },
+    ]);
   });
 
   test("a self-hosted deployment connects a local http endpoint without a key; a key can be added later", async () => {

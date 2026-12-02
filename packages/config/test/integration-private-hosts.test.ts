@@ -11,6 +11,28 @@ describe("operator private-network hosts", () => {
     expect(getSettings({ [env]: "  " }).integrationsPrivateNetworkAllowedHosts).toEqual([]);
   });
 
+  test("model endpoints alone can be allowed private addresses and a localhost address", () => {
+    const settings = getSettings({});
+    expect(settings.modelEndpointsAllowPrivateNetworkTargets).toBe(false);
+    expect(settings.modelEndpointsLocalhostAddress).toBeUndefined();
+    const local = getSettings({
+      OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true",
+      OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS: " 10.0.0.7 ",
+    });
+    expect(local.modelEndpointsAllowPrivateNetworkTargets).toBe(true);
+    expect(local.modelEndpointsLocalhostAddress).toBe("10.0.0.7");
+    expect(local.integrationsAllowPrivateNetworkTargets).toBe(false);
+    for (const address of ["host.docker.internal", "fd00::1", "[fd00::1]"])
+      expect(
+        getSettings({ OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS: address })
+          .modelEndpointsLocalhostAddress,
+      ).toBe(address);
+    for (const address of ["10.0.0.7:11434", "http://10.0.0.7", "host/path"])
+      expect(() => getSettings({ OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS: address })).toThrow(
+        "hostname or IP address",
+      );
+  });
+
   test("parses a comma-separated list of exact hosts and optional ports", () => {
     expect(
       getSettings({ [env]: " ADMIN-API.example.com:443, auth.example.com.:8443, example.com " })

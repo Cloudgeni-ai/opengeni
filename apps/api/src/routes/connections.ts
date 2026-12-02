@@ -143,7 +143,7 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { ConnectionMetadata as ConnectionMetadataRecord } from "@opengeni/contracts";
 import { KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE } from "@opengeni/contracts/knowledge-source-sync-retirement";
-import { pinnedFetch } from "@opengeni/network";
+import { modelEndpointFetch } from "@opengeni/network";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
@@ -357,13 +357,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       if (payload.verifyModelAccess) {
         const modelFetch =
           deps.directModelFetch ??
-          (config.data.provider === "openai_compatible"
-            ? (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-                pinnedFetch(input as string | URL | Request, init, settings, {
-                  label: "Model endpoint",
-                  requireHttpsUnlessPrivateNetworkAllowed: true,
-                })) as typeof fetch)
-            : undefined);
+          (config.data.provider === "openai_compatible" ? modelEndpointFetch(settings) : undefined);
         const { reportedModel } = await verifyDirectModelAccess(
           config.data,
           payload.credential.apiKey as string,

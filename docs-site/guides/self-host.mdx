@@ -126,15 +126,13 @@ If you run your own deployment and own the subscriptions you connect, you can le
 
 ## Connect a local model (Ollama, LM Studio)
 
-Your deployment can use a model server on your own network. Opengeni's API and workers call it, so it must be reachable from them, not only from your browser.
+Opengeni can use a model server on the same computer or your own network. Opengeni's API and workers call it, not your browser.
 
-1. Set `OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS=true` on the API and worker processes (with Helm, under `config`). Model endpoints can then use `http` and private, LAN and localhost addresses. It also lets every other integration (MCP servers, webhooks, OAuth and more) reach private, LAN, localhost and cloud-metadata addresses, so use it only on a trusted network.
-2. Start the server so those processes can reach it. Ollama listens only on `127.0.0.1` unless you set `OLLAMA_HOST=0.0.0.0`; in LM Studio, turn on serving on the local network.
-3. In **Organization settings → Models → Connect provider → Custom endpoint**, enter the base URL, such as `http://192.168.1.20:11434/v1` for Ollama or `http://192.168.1.20:1234/v1` for LM Studio, and the model ID it lists. Leave the API key empty unless your server asks for one.
+When you run Opengeni locally (`bun run dev`, Docker Desktop, or the single-machine Kubernetes profile), enter the model server's `localhost` URL: in **Organization settings → Models → Connect provider → Custom endpoint**, enter the base URL, such as `http://localhost:11434/v1` for Ollama or `http://localhost:1234/v1` for LM Studio, and the model ID it lists. Leave the API key empty unless your server asks for one. With `bun run dev` and Docker Desktop that's all; the single-machine profile also needs the server to listen beyond `localhost`, as below.
 
-`localhost` means the machine or container the API and workers run in. When Opengeni runs in Docker and the model server on the same computer, use `http://host.docker.internal:11434/v1` or the computer's LAN address; on Linux, `host.docker.internal` needs `extra_hosts: ["host.docker.internal:host-gateway"]` on those containers.
+When Opengeni runs in a container, `localhost` in a model URL still reaches your computer when nothing answers inside the container (or right away on Opengeni's own ports, such as 8000): the single-machine profile calls the node's address, Docker calls `host.docker.internal` and Podman `host.containers.internal`. With Docker Desktop that reaches a server listening only on `localhost`. Otherwise (the single-machine profile, or Docker Engine on Linux with `extra_hosts: ["host.docker.internal:host-gateway"]`) the server must also listen on your computer's other addresses: set `OLLAMA_HOST=0.0.0.0` for Ollama, or turn on serving on the local network in LM Studio (your firewall then decides who else can reach it). If it doesn't, or Docker can't find your computer, connecting says what to change.
 
-Without step 1, connecting refuses such an address and asks for a public HTTPS URL, as hosted Opengeni does.
+The single-machine profile does this with `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"` under `config`. Other deployments accept only public HTTPS model URLs, as hosted Opengeni does; set it to `true` on the API and worker processes to use a model server on your network there. Only model endpoints can then use `http` and private, LAN and localhost addresses (link-local and cloud metadata addresses stay blocked). Anyone who can add a model connection can then point Opengeni's servers at those addresses, including services inside your cluster, so turn it on only where you trust them, and set it to `"false"` in the single-machine profile if you don't. To have a localhost model URL reach a specific address, set `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` to a hostname or IP.
 
 ## Before you expose it
 

@@ -39,7 +39,7 @@ import {
   sharedAzureEntraAccessTokenSource,
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
-import { pinnedFetch } from "@opengeni/network";
+import { modelEndpointFetch } from "@opengeni/network";
 import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
 import {
   XAI_RESPONSE_SDK_OUTER_TIMEOUT_MS,
@@ -281,19 +281,13 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
 }
 
 /**
- * The transport for a workspace's own OpenAI-compatible endpoint. Its URL is
- * customer-chosen, so each request resolves the host once, refuses private
- * and special-use addresses (unless the operator allows private integration
- * targets), requires https (under the same exception, so a self-hosted
- * deployment can reach a local http server), pins the connection to the
- * vetted addresses and never follows a redirect.
+ * The transport for a workspace's own OpenAI-compatible endpoint (see
+ * modelEndpointFetch): DNS-pinned, redirect-refusing, public HTTPS only
+ * unless the deployment allows private model endpoints, and a localhost
+ * endpoint reaches the computer a container runs on.
  */
 export function compatibleModelEndpointFetch(settings: Settings): typeof globalThis.fetch {
-  return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-    pinnedFetch(input as string | URL | Request, init, settings, {
-      label: "Model endpoint",
-      requireHttpsUnlessPrivateNetworkAllowed: true,
-    })) as typeof globalThis.fetch;
+  return modelEndpointFetch(settings);
 }
 
 /**
@@ -1165,6 +1159,8 @@ const ENDPOINT_TRANSPORT_ERROR_NAMES = new Set([
   "HeadersTimeoutError",
   "BodyTimeoutError",
   "SocketError",
+  // A localhost model URL that nothing answered, in the container or on its computer.
+  "LocalhostRerouteUnreachableError",
 ]);
 /** The endpoint's own hostname does not resolve to a usable public address.
  * A failed lookup (`dns_failed`) can be our resolver, so it stays platform. */
