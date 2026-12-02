@@ -340,17 +340,29 @@ reads or writes it, and no workspace-wide or admin read can. The HTTP routes
 under `/v1/workspaces/:id/personal-instructions` always act on the caller's own
 subject; none names another person.
 
-The worker reads the text of the person the turn works for (the initiating
-human, which worker chats inherit from the chat that started them) and appends
-it to the governance block, after the workspace sections, under a heading that
-says a workspace rule wins on conflict and the agent should say so. It is
-outside the 131,072-byte governance limit and bounded by its own 8,000
-characters.
+The worker reads the text of the person the turn works for (the turn's
+initiating human, which worker chats inherit from the chat that started them;
+the agent's tools resolve the same person) and sends it in its own
+`<opengeni_personal_instructions>` developer item, after the governance item,
+appended before the first turn that sees a new value (an edit, or another
+person starting a turn in a shared chat). The item says the text has the
+authority of that person's own requests and that a workspace rule wins on
+conflict, which the agent then says. Personal text cannot open or close an
+Opengeni context block (`<opengeni_` is escaped). It is bounded by its own
+8,000 characters.
+
+They are preferences, not secrets: in a chat others can open, they can read
+the text there like the rest of the chat's context. When another member starts
+a turn in a shared chat, that member's own personal instructions apply.
 
 The agent changes it with `instruction_policy_get`/`instruction_policy_save`
 and target `"personal"`, under the Instructions learning mode: Automatic
 applies the change and the chat shows an Undo card, Review first saves a
-pending suggestion with Apply and Dismiss, Off saves nothing. Undo restores the
+pending suggestion with Apply and Dismiss (on the card and on the Personal
+tab; a suggestion made against text that changed since is shown as
+superseded), Off saves nothing and is reported as not saved, never turned into
+a Skill. The HTTP write routes need `sessions:create` and refuse agent tokens,
+so agents change the text only through those tools. Undo restores the
 replaced text as a new revision while the change is still current. Existing
 personal preference Skills are not moved; a person can ask the agent to move
 one.
@@ -360,7 +372,7 @@ one.
 Provider prompt caching keys on the exact bytes a chat already sent, so no
 instruction change rewrites a running chat's system prompt or earlier history:
 
-- governance (policies, learning settings, personal instructions), the Skill
+- governance (policies, learning settings), personal instructions, the Skill
   index, the filesystem layout and agent-revision instruction edits reach a
   running chat as developer history items appended before the next turn; the
   newest item of each kind replaces older ones, and compaction keeps only it;

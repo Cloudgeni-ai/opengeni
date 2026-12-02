@@ -45,6 +45,11 @@ export type KnowledgeGuidanceOptions = {
    * saved rather than widened into a workspace rule.
    */
   skillSaveRefused?: boolean | undefined;
+  /**
+   * The turn's Instructions learning mode is Off: a personal standing
+   * preference is reported as not saved, whatever the Skills mode is.
+   */
+  instructionSaveRefused?: boolean | undefined;
 };
 
 const RETRIEVAL_SCOPE =
@@ -54,11 +59,14 @@ function standingPreferenceSentence(
   skillSave: boolean,
   instructionSave: boolean,
   skillSaveRefused: boolean,
+  instructionSaveRefused: boolean,
 ): string | undefined {
   // Personal preferences are personal instructions, governed by the
   // Instructions learning mode; Skills learning does not decide them.
   if (instructionSave)
     return 'A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first; Review first saves it as pending.';
+  if (instructionSaveRefused)
+    return 'A "from now on" or "always" request about how to respond is a standing preference; report it as not saved.';
   if (skillSave)
     return 'A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with skill_save, without asking first; Review first saves it as pending.';
   return skillSaveRefused
@@ -105,6 +113,7 @@ export function knowledgeGuidance(
         options.skillSave === true,
         has("instruction_policy_save"),
         options.skillSaveRefused === true,
+        options.instructionSaveRefused === true,
       ),
       "A Skill description should say when it applies.",
       "Do not promise future behavior from a Knowledge save.",
@@ -154,9 +163,14 @@ function modularKnowledgeGuidance(context: AgentPromptContext): readonly string[
   const manage = context.capabilities.skills === "manage";
   const skillSaveRefused = manage && context.toolAvailability?.skillSaveRefused === true;
   const skillSave = manage && !skillSaveRefused;
+  const instructionSaveRefused = context.toolAvailability?.instructionSaveRefused === true;
   return skillSave && toolsAvailable(context, KNOWLEDGE_GUIDANCE_TOOLS)
     ? KNOWLEDGE_GUIDANCE
-    : knowledgeGuidance((name) => toolAvailable(context, name), { skillSave, skillSaveRefused });
+    : knowledgeGuidance((name) => toolAvailable(context, name), {
+        skillSave,
+        skillSaveRefused,
+        instructionSaveRefused,
+      });
 }
 
 export const knowledgeModule: AgentPromptModule = {

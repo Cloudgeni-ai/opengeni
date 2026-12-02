@@ -55,9 +55,21 @@ function KnowledgeFrame({
 
 const noop = () => undefined;
 
-function Panel({ content, changedAt }: { content: string; changedAt: string | null }) {
+function Panel({
+  content,
+  changedAt,
+  suggestion = false,
+}: {
+  content: string;
+  changedAt: string | null;
+  suggestion?: boolean;
+}) {
   return (
     <PersonalInstructionsPanel
+      suggestions={
+        suggestion ? [{ id: "s1", added: "Write dates as 2. desember 2026." }] : undefined
+      }
+      onDecide={noop}
       loading={false}
       error={null}
       content={content}
@@ -88,6 +100,15 @@ export default function PagePersonalInstructionsSection() {
             </KnowledgeFrame>
           </KitCanvas>
         </KitBlock>
+      ) : null}
+      {showPart("suggestion") ? (
+        <StatesGrid columns={1}>
+          <StateCell label="Review first: a suggestion waits" width="auto">
+            <div className="w-full max-w-[880px]">
+              <Panel content={TEXT} changedAt="2026-12-02T09:40:00Z" suggestion />
+            </div>
+          </StateCell>
+        </StatesGrid>
       ) : null}
       {showPart("empty") ? (
         <StatesGrid columns={1}>

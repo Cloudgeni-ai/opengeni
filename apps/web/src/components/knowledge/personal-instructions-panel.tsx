@@ -9,7 +9,16 @@ import { Section } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 
+import { PersonalInstructionReceiptCard } from "@opengeni/react/app/components/session/personal-instruction-receipt";
+
 import { Markdown } from "./knowledge-markdown";
+
+/** An agent suggestion waiting under Review first, as its added and removed text. */
+export interface PersonalInstructionSuggestion {
+  id: string;
+  added: string;
+  removed?: string | undefined;
+}
 
 /* ----------------------------------------------------------------------------
    Instructions > Personal: the signed-in person's own instructions, read as
@@ -28,6 +37,9 @@ export interface PersonalInstructionsPanelProps {
   onEdit: () => void;
   onOpenHistory: () => void;
   onRetry: () => void;
+  suggestions?: readonly PersonalInstructionSuggestion[] | undefined;
+  busySuggestion?: { id: string; action: "apply" | "dismiss" } | null | undefined;
+  onDecide?: ((id: string, decision: "apply" | "dismiss") => void) | undefined;
 }
 
 export type InstructionsScope = "workspace" | "personal";
@@ -67,11 +79,26 @@ export function PersonalInstructionsPanel({
   onEdit,
   onOpenHistory,
   onRetry,
+  suggestions = [],
+  busySuggestion = null,
+  onDecide,
 }: PersonalInstructionsPanelProps) {
   const written = content.trim().length > 0;
   const unreadable = Boolean(error) && !written;
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      {suggestions.map((suggestion) => (
+        <PersonalInstructionReceiptCard
+          key={suggestion.id}
+          state="pending"
+          added={suggestion.added}
+          removed={suggestion.removed}
+          canAct={Boolean(onDecide)}
+          busy={busySuggestion?.id === suggestion.id ? busySuggestion.action : null}
+          onApply={() => onDecide?.(suggestion.id, "apply")}
+          onDismiss={() => onDecide?.(suggestion.id, "dismiss")}
+        />
+      ))}
       <Section
         variant="group"
         title="Your instructions"
@@ -144,8 +171,9 @@ export function PersonalInstructionsPanel({
         </div>
       </Section>
       <InlineHelp>
-        Only you can see these. They're added to your chats and the agents they start. If a
-        workspace instruction says otherwise, the workspace instruction wins.
+        Only you can see these here. They're added to your chats and the agents they start, so
+        people you share a chat with can see them there. A workspace instruction wins if they
+        conflict.
       </InlineHelp>
     </div>
   );

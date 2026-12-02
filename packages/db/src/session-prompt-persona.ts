@@ -32,7 +32,8 @@ function parsePersona(value: unknown): SessionPromptWorkspacePersona | null {
  * since then reaches the chat as a note in its workspace governance item,
  * appended before the next turn, so the text earlier requests sent never
  * changes (prompt caching keys on that prefix). Concurrent first attempts
- * agree on whichever pin committed first.
+ * agree on whichever pin committed first: the losing update waits for the
+ * winner's row lock, skips the row, and reads the winner's pin.
  */
 export async function pinSessionPromptWorkspacePersona(
   db: Database,
@@ -51,22 +52,24 @@ export async function pinSessionPromptWorkspacePersona(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scoped) => {
-      const rows = (await scoped.execute(sql`
-        with pinned as (
-          update sessions
-            set prompt_workspace_persona = ${JSON.stringify(current)}::jsonb
-            where workspace_id = ${input.workspaceId}::uuid
-              and id = ${input.sessionId}::uuid
-              and prompt_workspace_persona is null
-            returning prompt_workspace_persona
-        )
-        select prompt_workspace_persona as persona from pinned
-        union all
-        select prompt_workspace_persona as persona from sessions
+      const pinned = (await scoped.execute(sql`
+        update sessions
+          set prompt_workspace_persona = ${JSON.stringify(current)}::jsonb
           where workspace_id = ${input.workspaceId}::uuid
             and id = ${input.sessionId}::uuid
-            and not exists (select 1 from pinned)
+            and prompt_workspace_persona is null
+          returning prompt_workspace_persona as persona
       `)) as unknown as Array<{ persona: unknown }>;
+      // Nothing pinned here: another attempt pinned first. A separate
+      // statement reads its committed pin (one statement's snapshot would
+      // still show the null the update skipped).
+      const rows = pinned.length
+        ? pinned
+        : ((await scoped.execute(sql`
+            select prompt_workspace_persona as persona from sessions
+              where workspace_id = ${input.workspaceId}::uuid
+                and id = ${input.sessionId}::uuid
+          `)) as unknown as Array<{ persona: unknown }>);
       // A pin this release cannot read (or a session that vanished) keeps
       // today's behavior: the prompt follows the current settings.
       return parsePersona(rows[0]?.persona) ?? current;

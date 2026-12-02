@@ -61,33 +61,4 @@ export function sessionPersonalInstructionReceipts(
   return [...receipts.values()];
 }
 
-/** What a change added and removed, for its one-line receipt. */
-export function personalInstructionChangeText(
-  previous: string,
-  next: string,
-): { added: string; removed: string } {
-  let start = 0;
-  while (start < previous.length && start < next.length && previous[start] === next[start])
-    start += 1;
-  let end = 0;
-  while (
-    end < previous.length - start &&
-    end < next.length - start &&
-    previous[previous.length - 1 - end] === next[next.length - 1 - end]
-  )
-    end += 1;
-  // Whole lines read better than a changed fragment.
-  // A pure append or prepend keeps its exact boundaries.
-  if (start < previous.length && start < next.length)
-    start = Math.max(0, previous.lastIndexOf("\n", start - 1) + 1);
-  const tail = (text: string) => {
-    const from = text.length - end;
-    if (end === 0 || from <= start) return from;
-    const newline = text.indexOf("\n", from);
-    return newline < 0 ? text.length : newline;
-  };
-  return {
-    added: next.slice(start, Math.max(start, tail(next))).trim(),
-    removed: previous.slice(start, Math.max(start, tail(previous))).trim(),
-  };
-}
+export { personalInstructionChangeText } from "@opengeni/contracts";

@@ -512,6 +512,11 @@ import {
   workspaceGovernanceContextItem,
   WORKSPACE_FILESYSTEM_CONTEXT_PREFIX,
   readWorkspaceFilesystemContext,
+  PERSONAL_INSTRUCTIONS_CONTEXT_PREFIX,
+  PERSONAL_INSTRUCTIONS_NONE,
+  personalInstructionsContextBody,
+  personalInstructionsContextItem,
+  readPersonalInstructionsContext,
   workspaceFilesystemContextItem,
   AGENT_INSTRUCTIONS_CONTEXT_PREFIX,
   agentInstructionsContextItem,
@@ -46230,6 +46235,14 @@ const WORKSPACE_FILESYSTEM_CHANNEL: SessionContextChannel = {
   item: workspaceFilesystemContextItem,
 };
 
+const PERSONAL_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
+  label: "Personal instructions",
+  metadataKey: "opengeniPersonalInstructionsHistoryId",
+  contentPrefix: PERSONAL_INSTRUCTIONS_CONTEXT_PREFIX,
+  read: readPersonalInstructionsContext,
+  item: personalInstructionsContextItem,
+};
+
 const AGENT_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
   label: "Agent instructions",
   metadataKey: "opengeniAgentInstructionsHistoryId",
@@ -46332,6 +46345,35 @@ export async function ensureSessionWorkspaceGovernance(
     WORKSPACE_GOVERNANCE_CHANNEL,
   );
   return visible === null || visible === WORKSPACE_GOVERNANCE_NONE ? null : visible;
+}
+
+/**
+ * Persist the personal instructions of the person this turn works for, once
+ * per logical turn, as a history item before the turn that first sees a new
+ * value (an edit, or another person starting a turn in a shared chat).
+ * Retries reuse the turn snapshot. With none, nothing is written unless an
+ * earlier block must be replaced. Returns the model-visible text, or null.
+ */
+export async function ensureSessionPersonalInstructions(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    expectedExecutionGeneration: number;
+    expectedAttemptId: string;
+    content: string | null;
+  },
+): Promise<string | null> {
+  const { content, ...scope } = input;
+  const body = personalInstructionsContextBody(content);
+  const visible = await ensureSessionContextSnapshot(
+    db,
+    { ...scope, text: body, omitWhenAbsent: body === PERSONAL_INSTRUCTIONS_NONE },
+    PERSONAL_INSTRUCTIONS_CHANNEL,
+  );
+  return visible === null || visible === PERSONAL_INSTRUCTIONS_NONE ? null : visible;
 }
 
 /**

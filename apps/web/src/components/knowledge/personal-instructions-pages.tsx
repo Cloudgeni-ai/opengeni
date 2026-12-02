@@ -1,5 +1,8 @@
 import type { PersonalInstructionHistory, PersonalInstructions } from "@opengeni/sdk";
-import { PERSONAL_INSTRUCTIONS_MAX_CHARS } from "@opengeni/contracts";
+import {
+  PERSONAL_INSTRUCTIONS_MAX_CHARS,
+  personalInstructionChangeText,
+} from "@opengeni/contracts";
 import { HistoryIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -27,6 +30,8 @@ export interface PersonalInstructionsState {
   reload: () => void;
   /** Saves the complete text against the version last read. */
   save: (content: string) => Promise<void>;
+  /** Applies or dismisses an agent suggestion, then reloads. */
+  decide: (revisionId: string, decision: "apply" | "dismiss") => Promise<void>;
 }
 
 export function usePersonalInstructions(
@@ -68,12 +73,23 @@ export function usePersonalInstructions(
     },
     [client, workspaceId, value?.version],
   );
+  const decide = useCallback(
+    async (revisionId: string, decision: "apply" | "dismiss") => {
+      try {
+        await client.decidePersonalInstructionChange(workspaceId, revisionId, decision);
+      } finally {
+        setRetry((count) => count + 1);
+      }
+    },
+    [client, workspaceId],
+  );
   return {
     loading: loading && !value,
     error,
     value,
     reload: () => setRetry((count) => count + 1),
     save,
+    decide,
   };
 }
 
@@ -86,8 +102,33 @@ export function PersonalInstructionsTabBody({
   onEdit: () => void;
   onOpenHistory: () => void;
 }) {
+  const [busy, setBusy] = useState<{ id: string; action: "apply" | "dismiss" } | null>(null);
+  const current = state.value?.content ?? "";
+  const suggestions = useMemo(
+    () =>
+      (state.value?.pending ?? []).map((revision) => {
+        const text = personalInstructionChangeText(current, revision.content);
+        return {
+          id: revision.id,
+          added: text.added || (text.removed ? "" : revision.content),
+          removed: text.removed || undefined,
+        };
+      }),
+    [state.value?.pending, current],
+  );
   return (
     <PersonalInstructionsPanel
+      suggestions={suggestions}
+      busySuggestion={busy}
+      onDecide={(id, action) => {
+        setBusy({ id, action });
+        void state
+          .decide(id, action)
+          .catch((reason: unknown) =>
+            toast.error("Couldn't update the suggestion", { description: errorText(reason) }),
+          )
+          .finally(() => setBusy(null));
+      }}
       loading={state.loading}
       error={state.error}
       content={state.value?.content ?? ""}
@@ -118,7 +159,6 @@ export function PersonalInstructionsEditPage({
   return (
     <FormPage
       title={current.trim() ? "Edit your instructions" : "Write your instructions"}
-      description="Only you can see these. They're added to your chats and the agents they start."
       back={{ label: "Instructions", onClick: onClose }}
       submitLabel="Save"
       pendingLabel="Saving…"
@@ -142,7 +182,7 @@ export function PersonalInstructionsEditPage({
     >
       <Field
         label="Your instructions"
-        hint="Short lines work best. A workspace instruction wins if they conflict."
+        hint="Short lines work best."
         error={tooLong ? `Keep them under ${limit} characters.` : undefined}
         aside={`${value.length.toLocaleString("en-US")} / ${limit}`}
       >
@@ -157,27 +197,28 @@ export function PersonalInstructionsEditPage({
   );
 }
 
-function historySummary(
-  revision: PersonalInstructionHistory["revisions"][number],
-  index: number,
-  all: PersonalInstructionHistory["revisions"],
-): string {
-  if (revision.status === "pending") return "Suggested by the agent";
-  if (revision.status === "dismissed") return "Dismissed a suggestion";
+function historySummary(revision: PersonalInstructionHistory["revisions"][number]): string {
   if (revision.source === "undo") return "Undid a change";
   if (revision.content === "") return "Cleared your instructions";
-  if (index === all.length - 1) return "Created your instructions";
+  if (revision.baseRevisionId === null) return "Created your instructions";
   return revision.source === "agent" ? "Added from a chat" : "Edited your instructions";
 }
 
+/**
+ * The versions that were current, newest first (the first is current).
+ * Suggestions that were never applied are not versions.
+ */
 export function personalInstructionRevisions(history: PersonalInstructionHistory): Revision[] {
-  return history.revisions.map((revision, index, all) => ({
-    id: revision.id,
-    author: revision.source === "human" ? "You" : "Opengeni",
-    createdAt: revision.createdAt,
-    summary: historySummary(revision, index, all),
-    content: revision.content,
-  }));
+  return history.revisions
+    .filter((revision) => revision.status === "applied")
+    .map((revision) => ({
+      id: revision.id,
+      // An Undo is always a person's click; an agent change was applied by its Automatic mode.
+      author: revision.source === "agent" ? "Opengeni" : "You",
+      createdAt: revision.decidedAt ?? revision.createdAt,
+      summary: historySummary(revision),
+      content: revision.content,
+    }));
 }
 
 export function PersonalInstructionsHistoryPage({

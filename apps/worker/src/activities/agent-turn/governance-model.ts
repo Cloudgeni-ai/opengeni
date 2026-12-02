@@ -22,7 +22,6 @@ import {
   hasActiveWorkspaceInstructionPolicy,
   renderWorkspaceGovernanceContext,
   renderPromptPersonaChangeNote,
-  renderPersonalInstructions,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import {
@@ -132,6 +131,12 @@ export type GovernanceModelOk = {
    */
   workspaceAgentIdentity: string | null;
   workspaceGovernance: ReturnType<typeof renderWorkspaceGovernanceContext>;
+  /**
+   * The personal instructions of the person this turn works for (its own
+   * history channel, so the governance item does not depend on who starts a
+   * turn); null when there are none.
+   */
+  personalInstructions: string | null;
   structuredWorkspacePolicyActive: boolean;
   /** False when the workspace turned Opengeni credits off (model policy). */
   workspaceCreditModelsAllowed: boolean;
@@ -337,8 +342,9 @@ export async function prepareGovernanceAndModel(
     },
   );
   // The person this turn works for (a worker's turn carries the person who
-  // started its chat) brings their own instructions; nobody else's apply.
-  const personalSubjectId = preferenceSnapshotHumanSubjectId(turn);
+  // started its chat) brings their own instructions; nobody else's apply. The
+  // agent's instruction tools resolve the same frozen person.
+  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
   const personalInstructions = personalSubjectId
     ? await readPersonalInstructionsForPrompt(db, {
         workspaceId: input.workspaceId,
@@ -346,9 +352,7 @@ export async function prepareGovernanceAndModel(
       })
     : null;
   const workspaceGovernance =
-    [renderedGovernance, renderPersonalInstructions(personalInstructions), promptPersonaChangeNote]
-      .filter(Boolean)
-      .join("\n\n") || null;
+    [renderedGovernance, promptPersonaChangeNote].filter(Boolean).join("\n\n") || null;
   // The pinned prompt keeps its earlier-settings instructions until the chat
   // ends; an instruction policy activated since then is in the governance item.
   const structuredWorkspacePolicyActive = workspaceAgentInstructions === null;
@@ -624,6 +628,7 @@ export async function prepareGovernanceAndModel(
       workspaceAgentInstructions,
       workspaceAgentIdentity,
       workspaceGovernance,
+      personalInstructions,
       structuredWorkspacePolicyActive,
       workspaceCreditModelsAllowed: workspaceModelPolicy?.allowCreditModels !== false,
       hostedToolsBillCredits,

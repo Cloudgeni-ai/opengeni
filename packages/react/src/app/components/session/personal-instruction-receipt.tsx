@@ -19,7 +19,7 @@ export type PersonalInstructionReceiptState =
 
 export interface PersonalInstructionReceiptCardProps {
   state: PersonalInstructionReceiptState;
-  /** The added or replacing text, as the agent wrote it. */
+  /** The added or replacing text, as the agent wrote it; empty for a removal. */
   added: string;
   /** Text the change removed or replaced, when it edited an existing rule. */
   removed?: string | undefined;
@@ -96,7 +96,8 @@ export function PersonalInstructionReceiptCard({
             </h3>
             <p className={statusClass}>
               <span className="line-clamp-1 min-w-0">
-                “{added.trim()}” · {error ?? STATUS[state]}
+                {added.trim() ? `“${added.trim()}”` : `Removed “${removed?.trim() ?? ""}”`} ·{" "}
+                {error ?? STATUS[state]}
               </span>
             </p>
           </div>
@@ -148,7 +149,7 @@ export function PersonalInstructionReceiptCard({
             {removed ? (
               <p className="m-0 text-og-fg-muted line-through decoration-og-fg-subtle">{removed}</p>
             ) : null}
-            <p className="m-0 whitespace-pre-wrap text-og-fg">{added}</p>
+            {added.trim() ? <p className="m-0 whitespace-pre-wrap text-og-fg">{added}</p> : null}
             {onOpenInstructions ? (
               <button
                 type="button"

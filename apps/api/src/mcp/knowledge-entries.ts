@@ -51,17 +51,18 @@ import {
   savePersonalInstructionForAgent,
 } from "./personal-instructions-tool";
 
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
 /** instruction_policy_get/save: a workspace policy target, or the person's own instructions. */
 const InstructionToolTarget = z.union([
   z
     .literal("personal")
     .describe(
-      "The personal instructions of the person you work for: only they see them, and they apply only to their own chats and the agents those start.",
+      "The personal instructions of the person you work for: only they edit them, and they apply only to the chats they start and the agents those start.",
     ),
   WorkspaceInstructionPolicyTarget,
 ]);
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
 
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
@@ -589,7 +590,7 @@ export function registerKnowledgeEntryTools(
   server.registerTool(
     "instruction_policy_save",
     {
-      description: `Change a concise standing instruction through this task's Agent learning policy. Use for short always-on behavior such as 'Keep replies concise; expand when asked'; active instructions enter applicable prompts without Knowledge retrieval. A workspace target applies to everyone in the workspace, also when saved from a private chat. A lasting preference of the person you work for ('write me shorter') goes to target "personal": only they see it, it applies to their own chats and the agents those start, and a workspace rule wins over it. Read the current instruction first and submit its exact baseline. Use editMode=append by default for a new rule; it preserves the current content and adds one blank-line separator. Use edit with a localized oldText that occurs exactly once and newText to update or remove only that passage. Agents cannot replace the complete instruction; direct the user to the manual editor for a whole rewrite. Each supplied text and the resulting workspace instruction are limited to ${WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters, the same limit as the human editor; personal instructions to ${PERSONAL_INSTRUCTIONS_MAX_CHARS}. Facts and incidents belong in knowledge_save and reusable procedures in skill_save. Review first saves the change as pending; continue the task without an approval question. A personal change shows the person an Undo or Apply card in chat. Report the actual receipt; Knowledge is not a workaround for Off, pending review, unavailable scope or size limits.`,
+      description: `Change a concise standing instruction through this task's Agent learning policy. Use for short always-on behavior such as 'Keep replies concise; expand when asked'; active instructions enter applicable prompts without Knowledge retrieval. A workspace target applies to everyone in the workspace, also when saved from a private chat. A lasting preference of the person you work for ('write me shorter') goes to target "personal": only they edit it, it applies to their own chats and the agents those start, and a workspace rule wins over it. Read the current instruction first and submit its exact baseline. Use editMode=append by default for a new rule; it preserves the current content and adds one blank-line separator. Use edit with a localized oldText that occurs exactly once and newText to update or remove only that passage. Agents cannot replace the complete instruction; direct the user to the manual editor for a whole rewrite. Each supplied text and the resulting workspace instruction are limited to ${WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters, the same limit as the human editor; personal instructions to ${PERSONAL_INSTRUCTIONS_MAX_CHARS}. Facts and incidents belong in knowledge_save and reusable procedures in skill_save. Review first saves the change as pending; continue the task without an approval question. A personal change shows the person an Undo or Apply card in chat. Report the actual receipt; Knowledge is not a workaround for Off, pending review, unavailable scope or size limits.`,
       inputSchema: { ...AgentInstructionSaveRequest.shape, target: InstructionToolTarget },
     },
     (input) =>
@@ -615,7 +616,7 @@ export function registerKnowledgeEntryTools(
     "task_note_promote_knowledge",
     {
       description:
-        "Retain one active task note as durable Knowledge with its exact text and origin, only for retrieval-only information. Do not promote behavior rules or preferences to Knowledge; use instruction_policy_save for short always-on workspace rules or skill_save for applicable procedures and preferences, under their own scope and learning policy. Omit entryId; the returned entryId identifies the new entry. The note stays temporary and unchanged; this creates one Knowledge entry in this task's scope, governed by the same learning policy. Pending review never pauses the task. Use knowledge_save for a selected or rewritten finding instead.",
+        "Retain one active task note as durable Knowledge with its exact text and origin, only for retrieval-only information. Do not promote behavior rules or preferences to Knowledge; use instruction_policy_save for short always-on rules (workspace, or the person's own lasting preferences) or skill_save for procedures and context-specific preferences, under their own scope and learning policy. Omit entryId; the returned entryId identifies the new entry. The note stays temporary and unchanged; this creates one Knowledge entry in this task's scope, governed by the same learning policy. Pending review never pauses the task. Use knowledge_save for a selected or rewritten finding instead.",
       inputSchema: KnowledgeTaskNotePromotionRequest.shape,
     },
     (input) =>

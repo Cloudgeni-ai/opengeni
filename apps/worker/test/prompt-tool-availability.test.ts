@@ -188,6 +188,15 @@ describe("worker prompt tool availability", () => {
       'save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first',
     );
     expect(skillsOff).toContain("knowledge_save");
+    // Instructions learning Off refuses personal preferences outright; they
+    // never fall back to a Skill.
+    const instructionsOff = withLearning({
+      knowledge: "automatic",
+      instructions: "off",
+      skills: "automatic",
+    });
+    expect(instructionsOff).toContain("standing preference; report it as not saved.");
+    expect(instructionsOff).not.toContain("standing preference: save it in the same turn");
   });
 
   test("a selection excluding goal and Knowledge functions stops naming them", () => {

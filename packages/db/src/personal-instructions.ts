@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type {
   PersonalInstructionChange,
   PersonalInstructionHistory,
@@ -109,22 +109,38 @@ async function moveHead(
   revisionId: string,
 ): Promise<number> {
   const version = (head?.version ?? 0) + 1;
-  await tx
-    .insert(schema.personalInstructionHeads)
-    .values({
-      accountId: input.accountId,
-      workspaceId: input.workspaceId,
-      subjectId: input.subjectId,
-      revisionId,
-      version,
-    })
-    .onConflictDoUpdate({
-      target: [
-        schema.personalInstructionHeads.workspaceId,
-        schema.personalInstructionHeads.subjectId,
-      ],
-      set: { revisionId, version, updatedAt: new Date() },
-    });
+  // Compare-and-set: with no head yet, FOR UPDATE locked nothing, so two
+  // first saves race on the insert; the loser conflicts instead of
+  // overwriting the winner (the caller's transaction rolls back its revision).
+  const moved = head
+    ? await tx
+        .update(schema.personalInstructionHeads)
+        .set({ revisionId, version, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.personalInstructionHeads.workspaceId, input.workspaceId),
+            eq(schema.personalInstructionHeads.subjectId, input.subjectId),
+            eq(schema.personalInstructionHeads.version, head.version),
+          ),
+        )
+        .returning({ version: schema.personalInstructionHeads.version })
+    : await tx
+        .insert(schema.personalInstructionHeads)
+        .values({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          subjectId: input.subjectId,
+          revisionId,
+          version,
+        })
+        .onConflictDoNothing({
+          target: [
+            schema.personalInstructionHeads.workspaceId,
+            schema.personalInstructionHeads.subjectId,
+          ],
+        })
+        .returning({ version: schema.personalInstructionHeads.version });
+  if (moved.length === 0) throw new PersonalInstructionsConflictError();
   return version;
 }
 
@@ -151,7 +167,10 @@ export async function getPersonalInstructions(
       revisionId: head?.revisionId ?? null,
       version: head?.version ?? 0,
       changedAt: head?.updatedAt.toISOString() ?? null,
-      pending: pending.map(mapRevision),
+      // Only suggestions made against the current text can still be applied.
+      pending: pending
+        .filter((row) => row.baseRevisionId === (head?.revisionId ?? null))
+        .map(mapRevision),
     };
   });
 }
@@ -178,7 +197,12 @@ export async function listPersonalInstructionHistory(
       .select()
       .from(schema.personalInstructionRevisions)
       .where(personWhere(schema.personalInstructionRevisions, input))
-      .orderBy(desc(schema.personalInstructionRevisions.createdAt))
+      // A suggestion applied later became current when it was decided.
+      .orderBy(
+        desc(
+          sql`coalesce(${schema.personalInstructionRevisions.decidedAt}, ${schema.personalInstructionRevisions.createdAt})`,
+        ),
+      )
       .limit(Math.min(Math.max(input.limit ?? 50, 1), 200));
     return { currentRevisionId: head?.revisionId ?? null, revisions: rows.map(mapRevision) };
   });
@@ -356,14 +380,18 @@ export async function getPersonalInstructionChange(
         ),
       )
       .limit(1);
+    // A suggestion made against text that has changed since can no longer be
+    // applied as is.
     const state: PersonalInstructionChange["state"] =
-      target.status !== "applied"
-        ? target.status
-        : head?.revisionId === target.id
-          ? "applied"
-          : undo
-            ? "undone"
-            : "superseded";
+      target.status === "pending" && (head?.revisionId ?? null) !== target.baseRevisionId
+        ? "superseded"
+        : target.status !== "applied"
+          ? target.status
+          : head?.revisionId === target.id
+            ? "applied"
+            : undo
+              ? "undone"
+              : "superseded";
     return { revision: mapRevision(target), state, previousContent: base?.content ?? "" };
   });
 }

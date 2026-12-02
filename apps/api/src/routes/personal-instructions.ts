@@ -28,10 +28,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
  * included, can read or change someone else's.
  */
 export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps): void {
-  async function person(c: Context) {
-    const workspaceId = c.req.param("workspaceId")!;
-    const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
-    return { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId };
+  type Grant = Awaited<ReturnType<typeof requireAccessGrant>>;
+  function person(c: Context, grant: Grant) {
+    return {
+      accountId: grant.accountId,
+      workspaceId: c.req.param("workspaceId")!,
+      subjectId: grant.subjectId,
+    };
+  }
+  /**
+   * Changes are the person's own. An agent changes them only through its
+   * instruction tools, which follow the Instructions learning mode, never
+   * with its delegated token here.
+   */
+  function personChanging(c: Context, grant: Grant) {
+    if (grant.principalKind === "agent_attempt")
+      throw new HTTPException(403, {
+        message: "Agents change personal instructions with instruction_policy_save.",
+      });
+    return person(c, grant);
   }
   function revisionId(c: Context): string {
     const id = c.req.param("revisionId") ?? "";
@@ -51,12 +66,14 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
   }
 
   app.get("/v1/workspaces/:workspaceId/personal-instructions", async (c) => {
-    const key = await person(c);
+    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "workspace:read");
+    const key = person(c, grant);
     return c.json(PersonalInstructions.parse(await getPersonalInstructions(deps.db, key)));
   });
 
   app.put("/v1/workspaces/:workspaceId/personal-instructions", async (c) => {
-    const key = await person(c);
+    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "sessions:create");
+    const key = personChanging(c, grant);
     const body = parseRequestBody(PersonalInstructionsSaveRequest, await c.req.json(), {
       status: 400,
       message: "invalid personal instructions",
@@ -74,14 +91,16 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
   });
 
   app.get("/v1/workspaces/:workspaceId/personal-instructions/history", async (c) => {
-    const key = await person(c);
+    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "workspace:read");
+    const key = person(c, grant);
     return c.json(
       PersonalInstructionHistory.parse(await listPersonalInstructionHistory(deps.db, key)),
     );
   });
 
   app.get("/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId", async (c) => {
-    const key = await person(c);
+    const grant = await requireAccessGrant(c, deps, c.req.param("workspaceId"), "workspace:read");
+    const key = person(c, grant);
     const id = revisionId(c);
     return c.json(
       PersonalInstructionChange.parse(
@@ -93,7 +112,13 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
   app.post(
     "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action{undo|apply|dismiss}",
     async (c) => {
-      const key = await person(c);
+      const grant = await requireAccessGrant(
+        c,
+        deps,
+        c.req.param("workspaceId"),
+        "sessions:create",
+      );
+      const key = personChanging(c, grant);
       const id = revisionId(c);
       const action = c.req.param("action") as "undo" | "apply" | "dismiss";
       const change = await mapErrors(() =>

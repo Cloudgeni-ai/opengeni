@@ -532,8 +532,11 @@ export const personalInstructionRevisions = pgTable(
     index("personal_instruction_revisions_subject_idx").on(
       table.workspaceId,
       table.subjectId,
-      table.createdAt,
+      table.createdAt.desc(),
     ),
+    uniqueIndex("personal_instruction_revisions_operation_idx")
+      .on(table.workspaceId, table.subjectId, table.operationId)
+      .where(sql`${table.operationId} is not null`),
     foreignKey({
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
@@ -555,6 +558,7 @@ export const personalInstructionHeads = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    index("personal_instruction_heads_revision_idx").on(table.revisionId),
     foreignKey({
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],

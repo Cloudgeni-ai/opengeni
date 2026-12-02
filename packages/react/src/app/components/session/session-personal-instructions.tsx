@@ -87,8 +87,8 @@ export function SessionPersonalInstructions({
           <PersonalInstructionReceiptCard
             key={id}
             state={change.state}
-            added={text.added || text.removed || change.revision.content}
-            removed={text.added && text.removed ? text.removed : undefined}
+            added={text.added || (text.removed ? "" : change.revision.content)}
+            removed={text.removed || undefined}
             canAct
             busy={busy?.id === id ? busy.action : null}
             error={errors.get(id) ?? null}

@@ -9,6 +9,7 @@ import {
   ensureSessionRepositorySkills,
   ensureSessionSkillCatalog,
   ensureSessionWorkspaceGovernance,
+  ensureSessionPersonalInstructions,
   ensureSessionWorkspaceFilesystem,
   type SessionAgentPrompt,
   SUBSCRIPTION_CORE_XAI,
@@ -167,6 +168,7 @@ export type BuildTurnAgentDeps = {
   workspaceAgentInstructions: GovernanceModelOk["workspaceAgentInstructions"];
   workspaceAgentIdentity: GovernanceModelOk["workspaceAgentIdentity"];
   workspaceGovernance: GovernanceModelOk["workspaceGovernance"];
+  personalInstructions: GovernanceModelOk["personalInstructions"];
   structuredWorkspacePolicyActive: GovernanceModelOk["structuredWorkspacePolicyActive"];
   workspaceCreditModelsAllowed: GovernanceModelOk["workspaceCreditModelsAllowed"];
   hostedToolsBillCredits: GovernanceModelOk["hostedToolsBillCredits"];
@@ -249,6 +251,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     workspaceAgentInstructions,
     workspaceAgentIdentity,
     workspaceGovernance,
+    personalInstructions,
     structuredWorkspacePolicyActive,
     workspaceMemory,
     rigVersion,
@@ -743,6 +746,17 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     expectedExecutionGeneration: turn.executionGeneration,
     expectedAttemptId: input.attemptId,
     governance: workspaceGovernance ?? null,
+  });
+  // The person's own instructions, in their own item after governance (which
+  // wins on conflict); another person starting a turn adds a short item.
+  await ensureSessionPersonalInstructions(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    turnId: turn.id,
+    expectedExecutionGeneration: turn.executionGeneration,
+    expectedAttemptId: input.attemptId,
+    content: personalInstructions,
   });
   // Where this turn's workspace is. The layout below and the agent's manifest
   // are both built from it, so the model reads the workspace the box applies.

@@ -35,11 +35,13 @@ import {
   formatModelContextTimestamp,
   isTransientSessionSystemUpdateBatch,
   latestAgentInstructionsContext,
+  latestPersonalInstructionsContext,
   latestRepositorySkillsContext,
   latestSkillCatalogContext,
   latestWorkspaceFilesystemContext,
   latestWorkspaceGovernanceContext,
   readAgentInstructionsContext,
+  readPersonalInstructionsContext,
   readRepositorySkillsContext,
   readSkillCatalogContext,
   readWorkspaceFilesystemContext,
@@ -2311,6 +2313,7 @@ function rebuildAroundCheckpoint(
   const currentRepositorySkills = latestRepositorySkillsContext(items);
   const currentGovernance = latestWorkspaceGovernanceContext(items);
   const currentFilesystem = latestWorkspaceFilesystemContext(items);
+  const currentPersonalInstructions = latestPersonalInstructionsContext(items);
   const carriedAgentInstructions = carriedAgentInstructionsContext(items, turns);
   const retained = collapseRepeatedSessionGoalContexts(retainedReversed.reverse());
   const attachmentCatalog = buildAttachmentCatalogItem(
@@ -2322,6 +2325,7 @@ function rebuildAroundCheckpoint(
     currentCatalog,
     currentRepositorySkills,
     currentGovernance,
+    currentPersonalInstructions,
     currentFilesystem,
     carriedAgentInstructions,
     attachmentCatalog,
@@ -2427,8 +2431,8 @@ function isTurnOperationalNotice(item: CompactionItem): boolean {
 }
 
 /**
- * Skill catalog, repository Skill index, workspace governance and workspace
- * filesystem snapshots
+ * Skill catalog, repository Skill index, workspace governance, personal
+ * instructions and workspace filesystem snapshots
  * are re-added as the latest copy only; agent instruction edits are folded
  * into the system prompt.
  */
@@ -2438,6 +2442,7 @@ function isSessionContextSnapshot(item: CompactionItem): boolean {
     readRepositorySkillsContext(item) !== null ||
     readWorkspaceGovernanceContext(item) !== null ||
     readWorkspaceFilesystemContext(item) !== null ||
+    readPersonalInstructionsContext(item) !== null ||
     readAgentInstructionsContext(item) !== null
   );
 }

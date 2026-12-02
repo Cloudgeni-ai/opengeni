@@ -95,8 +95,10 @@ BEGIN
 END
 $opengeni_personal_instruction_grants$;
 
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS prompt_workspace_persona jsonb;
-ALTER TABLE sessions DROP CONSTRAINT IF EXISTS sessions_prompt_workspace_persona_chk;
-ALTER TABLE sessions ADD CONSTRAINT sessions_prompt_workspace_persona_chk CHECK (
-  prompt_workspace_persona IS NULL OR jsonb_typeof(prompt_workspace_persona) = 'object'
-) NOT VALID;
+-- One statement, so the busy sessions table is locked once.
+ALTER TABLE sessions
+  ADD COLUMN IF NOT EXISTS prompt_workspace_persona jsonb,
+  DROP CONSTRAINT IF EXISTS sessions_prompt_workspace_persona_chk,
+  ADD CONSTRAINT sessions_prompt_workspace_persona_chk CHECK (
+    prompt_workspace_persona IS NULL OR jsonb_typeof(prompt_workspace_persona) = 'object'
+  ) NOT VALID;

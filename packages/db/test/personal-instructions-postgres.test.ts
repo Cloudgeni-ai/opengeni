@@ -192,4 +192,63 @@ describe("Personal instructions (real PostgreSQL + FORCE RLS)", () => {
     expect(dismissed.state).toBe("dismissed");
     expect(await readPersonalInstructionsForPrompt(db, ada)).toBe("Skip time estimates.");
   });
+
+  test("a suggestion made against text that changed since is superseded, not pending", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await workspace();
+    const ada = { accountId, workspaceId, subjectId: "user:ada" };
+    const suggestion = await savePersonalInstructions(db, {
+      ...ada,
+      content: "Suggested.",
+      expectedVersion: 0,
+      source: "agent",
+      status: "pending",
+      operationId: crypto.randomUUID(),
+    });
+    await savePersonalInstructions(db, {
+      ...ada,
+      content: "Edited by hand.",
+      expectedVersion: 0,
+      source: "human",
+      status: "applied",
+    });
+    expect((await getPersonalInstructions(db, ada)).pending).toEqual([]);
+    const change = await getPersonalInstructionChange(db, {
+      ...ada,
+      revisionId: suggestion.revision.id,
+    });
+    expect(change.state).toBe("superseded");
+    // History lists only versions that were current.
+    const history = await listPersonalInstructionHistory(db, ada);
+    expect(history.revisions.filter((each) => each.status === "applied")).toHaveLength(1);
+  });
+
+  test("two first saves at once: one wins, the other conflicts instead of overwriting it", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await workspace();
+    const ada = { accountId, workspaceId, subjectId: "user:ada" };
+    const results = await Promise.allSettled(
+      ["First.", "Second."].map((content) =>
+        savePersonalInstructions(db, {
+          ...ada,
+          content,
+          expectedVersion: 0,
+          source: "human",
+          status: "applied",
+        }),
+      ),
+    );
+    const won = results.filter((each) => each.status === "fulfilled");
+    const lost = results.filter((each) => each.status === "rejected");
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(1);
+    expect((lost[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+      PersonalInstructionsConflictError,
+    );
+    const state = await getPersonalInstructions(db, ada);
+    expect(state.version).toBe(1);
+    expect(state.content).toBe(
+      (won[0] as PromiseFulfilledResult<{ revision: { content: string } }>).value.revision.content,
+    );
+  });
 });

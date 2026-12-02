@@ -1747,7 +1747,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "PersonalInstructionChange"
-    ]
+    ],
+    "permission": "sessions:create"
   },
   {
     "id": "declineAgentCall",
@@ -4629,7 +4630,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "PersonalInstructionChange"
-    ]
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "getPersonalInstructions",
@@ -4638,7 +4640,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "PersonalInstructions"
-    ]
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "getPreferenceRegistry",
@@ -6917,7 +6920,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "PersonalInstructionHistory"
-    ]
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listPreferenceRegistry",
@@ -10111,7 +10115,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "PersonalInstructions"
-    ]
+    ],
+    "permission": "sessions:create"
   },
   {
     "id": "saveWorkspaceSkill",

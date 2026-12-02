@@ -68,10 +68,12 @@ export function promptToolAvailabilityForTurn(input: {
     ...(input.learning?.instructions === "off" ? INSTRUCTION_AUTHORING_TOOLS : []),
   ];
   const skillSaveRefused = input.learning?.skills === "off";
+  const instructionSaveRefused = input.learning?.instructions === "off";
   if (refused.length === 0 && !skillSaveRefused) return availability;
   return {
     ...availability,
     unavailable: [...new Set([...availability.unavailable, ...refused])].sort(),
     ...(skillSaveRefused ? { skillSaveRefused: true as const } : {}),
+    ...(instructionSaveRefused ? { instructionSaveRefused: true as const } : {}),
   };
 }
