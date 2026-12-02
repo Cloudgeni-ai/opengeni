@@ -71,6 +71,7 @@ import {
   UNKNOWN_MODEL_FINISH_REASON_CODE,
   IncompleteChatCompletionError,
   AnthropicRequestError,
+  AnthropicProtocolError,
   findAnthropicRequestSizeError,
   AnthropicSizeRecoveryExhaustedError,
   type AnthropicRequestSize,
@@ -2724,6 +2725,20 @@ function classifyAgentRunFailurePayload(
       ...(anthropic.request_id ? { requestId: anthropic.request_id } : {}),
     };
   }
+  // A malformed completed Claude response: keep what it held (stop reason,
+  // block types) so the failure explains itself.
+  const protocol =
+    error instanceof AnthropicProtocolError
+      ? error
+      : error instanceof Error && error.cause instanceof AnthropicProtocolError
+        ? error.cause
+        : undefined;
+  if (protocol?.detail)
+    return {
+      ...failure,
+      detail: protocol.detail,
+      ...(protocol.requestId ? { requestId: protocol.requestId } : {}),
+    };
   return diagnostic ? { ...failure, materializationDiagnostic: diagnostic } : failure;
 }
 
