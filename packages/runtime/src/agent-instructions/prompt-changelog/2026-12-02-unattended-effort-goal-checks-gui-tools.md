@@ -12,6 +12,11 @@ verification rule's "Stop optional verification once sufficiently verified"
 sentence and the two opening-update timing sentences (20 seconds, web search).
 Interactive sessions render the same bytes as before. The legacy composition
 (sessions without an agent config) is unchanged.
+An unattended chat whose asker still waits on each reply (an open Slack or
+Teams agent chat, frozen as `_opengeniReplyAwaited` in its metadata) keeps the
+interactive effort guidance. When a person writes in a chat that started
+unattended, the attendance note adds "They wait on your reply, so keep checks
+proportionate to the request." (+70 bytes, that turn's input only).
 
 Modular text with `noPersonWaiting` (all capabilities). The locked
 all-resources comparison with the legacy prompt is an attended session, so
@@ -37,12 +42,12 @@ verification bar, so an attended chat's continuation turns are not held to
 the interactive effort guidance either.
 
 `goal_complete` asks for each stated requirement or success criterion with how
-it was checked (`requirementChecks`); its description lost the evidence length
-note, which the schema states.
+it was checked (`requirementChecks`).
 
 Why it is general: the variant follows only whether a person waits on each
-reply, read from session state frozen at create (the unattended create option
-and the parent session), never from a task or workload.
+reply, read from session state frozen at create (the unattended create option,
+the open-agent chat surface and the parent session), never from a task or
+workload.
 
 Size: unattended sessions with every capability shrink by 492 bytes; child
 sessions shrink by the same profile swap. The continuation input grows by 110

@@ -44,6 +44,7 @@ import type {
   Permission,
   VaultPolicy,
 } from "@opengeni/contracts";
+import { SESSION_REPLY_AWAITED_METADATA_KEY } from "@opengeni/contracts";
 import {
   allowedFirstPartyMcpToolsForSession,
   type FirstPartyMcpToolPolicySettings,
@@ -130,11 +131,16 @@ export const OPEN_SLACK_AGENT_VAULT_POLICY: VaultPolicy = Object.freeze({
  * no Sandbox Environment or vault, and exactly the read-only Opengeni tools
  * and permissions above. Tools of the workspace's shared connections follow
  * the workspace tool policy; one that needs approval is refused, since nobody
- * is there to approve it.
+ * is there to approve it. The asker still waits on each reply, so the chat
+ * keeps the interactive effort guidance; `metadata` is kept alongside that fact.
  */
-export function openSlackAgentSessionOptions(settings: FirstPartyMcpToolPolicySettings) {
+export function openSlackAgentSessionOptions(
+  settings: FirstPartyMcpToolPolicySettings,
+  metadata: Record<string, unknown> = {},
+) {
   return {
     unattended: true,
+    metadata: { ...metadata, [SESSION_REPLY_AWAITED_METADATA_KEY]: true },
     sandboxBackend: "none",
     agentAccess: "session",
     memoryScope: "off",

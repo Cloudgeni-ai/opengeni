@@ -78,6 +78,7 @@ import { withSandboxStartupPhases } from "./sandbox-startup-phase";
 import {
   VideoGenerationRejectedResult,
   resolveAgentToolFamilies,
+  sessionMetadataReplyAwaited,
   type VideoGenerationPolicy,
 } from "@opengeni/contracts";
 import { sessionStartedUnattended, sessionUnattendedNow } from "./unattended";
@@ -950,6 +951,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         // Frozen at create: what the model is told and which tools it has.
         ...(sessionStartedUnattended(session) ? { unattended: true } : {}),
+        ...(sessionMetadataReplyAwaited(session.metadata) ? { replyAwaited: true } : {}),
         // The current setting: approvals and questions are refused, not awaited.
         ...(sessionUnattendedNow(session) ? { unattendedNow: true } : {}),
         secrets: {

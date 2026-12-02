@@ -453,6 +453,21 @@ export async function workspaceSessionEffectiveToolsContext(
       configured.map((session) => session.id),
     ),
   ]);
+  // Subject-scoped like the sandbox read: an organization or personal machine
+  // can be enrolled in another workspace. One read per machine.
+  const enrollmentAccess = { accountId: configured[0]!.accountId, workspaceId, subjectId };
+  const enrollments = new Map(
+    await Promise.all(
+      sortedIds(
+        sandboxes.flatMap(([, sandbox]) =>
+          sandbox?.kind === "selfhosted" && sandbox.enrollmentId ? [sandbox.enrollmentId] : [],
+        ),
+      ).map(
+        async (enrollmentId) =>
+          [enrollmentId, await getEnrollment(deps.db, enrollmentAccess, enrollmentId)] as const,
+      ),
+    ),
+  );
   return {
     ...baseline,
     settings: euOnly ? { ...catalog.settings, requiredModelGeography: "eu" } : catalog.settings,
@@ -465,17 +480,17 @@ export async function workspaceSessionEffectiveToolsContext(
       ),
     ),
     activeSandboxClosedEntryTools: new Map(
-      await Promise.all(
-        sandboxes.flatMap(([id, sandbox]) =>
-          sandbox?.kind === "selfhosted" && sandbox.enrollmentId
-            ? [
-                getEnrollment(deps.db, workspaceId, sandbox.enrollmentId).then(
-                  (enrollment) =>
-                    [id, interactionEntryToolsPlacementCannotOpen(enrollment)] as const,
+      sandboxes.flatMap(([id, sandbox]) =>
+        sandbox?.kind === "selfhosted" && sandbox.enrollmentId
+          ? [
+              [
+                id,
+                interactionEntryToolsPlacementCannotOpen(
+                  enrollments.get(sandbox.enrollmentId) ?? null,
                 ),
-              ]
-            : [],
-        ),
+              ] as const,
+            ]
+          : [],
       ),
     ),
     routerHistorySessionIds: routerHistory,

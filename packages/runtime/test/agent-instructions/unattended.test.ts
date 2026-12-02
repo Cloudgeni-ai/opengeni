@@ -89,6 +89,14 @@ describe("unattended sessions (model-free)", () => {
     expect(
       unattended.replace(`\n\n# Unattended session\n\n${UNATTENDED_SESSION_GUIDANCE}`, ""),
     ).toBe(noPersonWaiting);
+    // An unattended chat whose asker waits on each reply (an open Slack agent)
+    // keeps the interactive effort guidance.
+    expect(
+      composed({ ...base, unattended: true, replyAwaited: true }).replace(
+        `\n\n# Unattended session\n\n${UNATTENDED_SESSION_GUIDANCE}`,
+        "",
+      ),
+    ).toBe(interactive);
   });
 
   test("modular: with nobody waiting, the stated requirements set the verification bar", () => {

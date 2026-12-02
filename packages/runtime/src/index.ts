@@ -2801,6 +2801,12 @@ export type BuildAgentOptions = {
    */
   unattended?: boolean;
   /**
+   * Frozen at create: an unattended chat where a person still waits on each
+   * reply (an open Slack or Teams agent chat). It keeps the interactive
+   * effort guidance.
+   */
+  replyAwaited?: boolean;
+  /**
    * No person answers during this attempt (the chat's current setting, which
    * can change after it starts). Only call-time behaviour follows it: a call
    * that needs approval, a question and a hand-off to a person are refused
@@ -3468,6 +3474,7 @@ export function agentPromptResourcesFor(
     | "rig"
     | "secrets"
     | "unattended"
+    | "replyAwaited"
     | "subSession"
     | "personalGitHubLogin"
     | "skillCatalog"
@@ -3495,7 +3502,9 @@ export function agentPromptResourcesFor(
     ...(options.secrets?.referencesEnabled ? { secretReferences: true } : {}),
     ...(options.unattended ? { unattended: true } : {}),
     // Frozen at create like `unattended`: a child's result goes to its parent agent.
-    ...(options.unattended || options.subSession === true ? { noPersonWaiting: true } : {}),
+    ...((options.unattended && options.replyAwaited !== true) || options.subSession === true
+      ? { noPersonWaiting: true }
+      : {}),
     ...(settings.githubPersonalOauthEnabled ? { personalGitHub: true } : {}),
     // The worker attaches finished commands to later tool results whenever a
     // sandbox is active (see installCommandCompletionDelivery).

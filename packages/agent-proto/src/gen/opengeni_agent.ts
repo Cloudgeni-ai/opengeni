@@ -1077,8 +1077,8 @@ export interface Capabilities {
   opRelease: boolean;
   /**
    * The runner found no browser engine its managed browser controller could
-   * launch (Linux: no configured executable, no google-chrome or chromium on
-   * PATH, no Playwright browser download). The control plane then keeps
+   * launch (Linux: no configured executable, headless shell or Lightpanda, and
+   * no google-chrome or chromium on PATH). The control plane then keeps
    * browser_open out of the first request on this placement. False (absent)
    * means an engine was found or the runner does not check.
    */

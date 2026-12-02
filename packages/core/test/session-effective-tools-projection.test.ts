@@ -674,7 +674,7 @@ describe("server effectiveTools environment projection", () => {
         "computer_open",
       ]);
       expect(enrollment.mock.calls[0]?.slice(1)).toEqual([
-        row.workspaceId,
+        { accountId: row.accountId, workspaceId: row.workspaceId, subjectId: "human" },
         "66666666-6666-4666-8666-666666666666",
       ]);
       expect(result.routerHistorySessionIds?.has(row.id)).toBe(true);
@@ -704,6 +704,58 @@ describe("server effectiveTools environment projection", () => {
       skills.mockRestore();
       models.mockRestore();
       workspace.mockRestore();
+    }
+  });
+
+  test("a machine enrolled in another workspace is read once, scoped to the subject", async () => {
+    // An organization or personal machine is enrolled elsewhere: only the
+    // subject-scoped read finds it, so its capabilities reach the projection.
+    const [first, second] = [
+      "44444444-4444-4444-8444-444444444444",
+      "55555555-5555-4555-8555-555555555555",
+    ];
+    const rows = [
+      session("none", { activeSandboxId: first }),
+      session("none", { id: "77777777-7777-4777-8777-777777777777", activeSandboxId: second }),
+    ];
+    const envSettings = { ...settings, sandboxSelfhostedEnabled: true };
+    const spies = [
+      spyOn(db, "requireWorkspace").mockResolvedValue({
+        settings: {},
+      } as Awaited<ReturnType<typeof db.requireWorkspace>>),
+      spyOn(catalog, "resolveWorkspaceCatalogSettings").mockResolvedValue({
+        settings: envSettings,
+        source: "code",
+        version: null,
+        modelNotes: {},
+      }),
+      spyOn(db, "getSandbox").mockResolvedValue({
+        kind: "selfhosted",
+        enrollmentId: "66666666-6666-4666-8666-666666666666",
+      } as NonNullable<Awaited<ReturnType<typeof db.getSandbox>>>),
+      spyOn(db, "sessionsWithToolRouterHistory").mockResolvedValue(new Set()),
+      spyOn(db, "hasWorkspaceManagedSkill").mockResolvedValue(false),
+    ];
+    const enrollment = spyOn(db, "getEnrollment").mockImplementation(async (_db, access) =>
+      typeof access === "string"
+        ? null
+        : ({ hasDisplay: false, agentCapabilities: {} } as unknown as NonNullable<
+            Awaited<ReturnType<typeof db.getEnrollment>>
+          >),
+    );
+    try {
+      const result = await workspaceSessionEffectiveToolsContext(
+        { db: {} as db.Database, settings: envSettings },
+        rows[0]!.workspaceId,
+        "human",
+        rows,
+      );
+      expect(result.activeSandboxClosedEntryTools?.get(first)).toEqual(["computer_open"]);
+      expect(result.activeSandboxClosedEntryTools?.get(second)).toEqual(["computer_open"]);
+      expect(enrollment).toHaveBeenCalledTimes(1);
+    } finally {
+      enrollment.mockRestore();
+      for (const spy of spies) spy.mockRestore();
     }
   });
 

@@ -21411,6 +21411,24 @@ export function sessionMetadataUnattended(metadata: unknown): boolean {
   );
 }
 
+/**
+ * Session-metadata key for an unattended chat where a person still waits on
+ * each reply: an open Slack or Teams agent chat, where nobody can approve or
+ * answer but the asker reads the answer. Frozen with the create; it only keeps
+ * the interactive effort guidance and grants nothing.
+ */
+export const SESSION_REPLY_AWAITED_METADATA_KEY = "_opengeniReplyAwaited";
+
+/** True when session metadata records that a person waits on each reply. */
+export function sessionMetadataReplyAwaited(metadata: unknown): boolean {
+  return (
+    typeof metadata === "object" &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    (metadata as Record<string, unknown>)[SESSION_REPLY_AWAITED_METADATA_KEY] === true
+  );
+}
+
 /** `metadata` with the reserved unattended key set from `unattended` alone. */
 export function withSessionUnattendedMetadata(
   metadata: Record<string, unknown>,
