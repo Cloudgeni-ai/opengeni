@@ -102,9 +102,9 @@ export function ConsoleSessionRoute() {
   const current = detail?.key === key ? detail.value : null;
   const failure = error?.key === key ? error.error : null;
   const full = current?.reviewLevel === "full";
-  // Fetched from the first render, beside the session's details, so the
-  // transcript shows no later than when the page carried the timeline.
-  const view = useLoadedModule(transcriptView, true);
+  // Only full review shows the transcript: its code downloads then, beside
+  // the transcript's events. Metadata-only review never downloads it.
+  const view = useLoadedModule(transcriptView, full);
   const MessageTimeline = view.module?.MessageTimeline ?? null;
 
   const [transcript, setTranscript] = useState<{

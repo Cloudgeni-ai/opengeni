@@ -19,7 +19,10 @@ const MAX_DELIVERY_ATTEMPTS = 8;
 const MAX_DELIVERY_RETRY_MS = 5 * 60_000;
 const MAX_SLACK_MESSAGE_CHARS = 3_500;
 
-export async function drainMemorySlackPublicationsOnce(deps: ApiRouteDeps): Promise<boolean> {
+export async function drainMemorySlackPublicationsOnce(
+  deps: ApiRouteDeps,
+  onRetryAt?: (at: Date) => void,
+): Promise<boolean> {
   const claimHolderId = crypto.randomUUID();
   const publication = await claimMemorySlackPublication(deps.db, claimHolderId, DELIVERY_LEASE_MS);
   if (!publication) return false;
@@ -70,12 +73,14 @@ export async function drainMemorySlackPublicationsOnce(deps: ApiRouteDeps): Prom
         errorCode,
       }).catch(() => undefined);
     } else {
+      const retryAt = new Date(Date.now() + deliveryRetryMs(error, publication.attemptCount));
       await deferMemorySlackPublication(deps.db, {
         publication,
         claimHolderId,
         errorCode,
-        retryAt: new Date(Date.now() + deliveryRetryMs(error, publication.attemptCount)),
+        retryAt,
       }).catch(() => undefined);
+      onRetryAt?.(retryAt);
     }
   }
   return true;
@@ -91,10 +96,13 @@ export function startMemorySlackPublicationPump(
     queues: ["memory_slack"],
     source: sessionListChangesFor(deps.db),
     intervalMs: Math.max(250, options.intervalMs ?? 1_000),
-    pass: async () => {
+    pass: async (context) => {
       let delivered = 0;
       try {
-        while (delivered < maxPerTick && (await drainMemorySlackPublicationsOnce(deps))) {
+        while (
+          delivered < maxPerTick &&
+          (await drainMemorySlackPublicationsOnce(deps, (at) => context.retryAt(at)))
+        ) {
           delivered += 1;
         }
         return delivered > 0;

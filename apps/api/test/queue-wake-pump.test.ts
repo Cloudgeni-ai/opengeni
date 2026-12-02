@@ -174,4 +174,70 @@ describe("wakeable delivery pumps", () => {
     expect(passes).toBeGreaterThanOrEqual(5);
     await stop();
   });
+
+  test("a retry a pass scheduled is claimed when it comes due, not at the idle wait", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const passAt: number[] = [];
+    let scheduled = false;
+    const stop = startWakeablePump({
+      queues: ["native_push"],
+      source: hints.source,
+      intervalMs: 1_000,
+      idleMaxMs: 10_000,
+      timers: clock.timers,
+      pass: async (context) => {
+        passAt.push(clock.timers.now());
+        // At 40 s a send fails and is retried 8 s later.
+        if (!scheduled && clock.timers.now() >= 40_000) {
+          scheduled = true;
+          context.retryAt(clock.timers.now() + 8_000);
+          return true;
+        }
+        return false;
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(40_000);
+    hints.emit({ type: "wake", queue: "native_push" });
+    await clock.advance(0);
+    expect(passAt.at(-1)).toBe(40_000);
+    await clock.advance(20_000);
+    // Backing off (41 s, 43 s, 47 s, ...), it still claims the retry at 48 s.
+    expect(passAt.some((at) => at >= 48_000 && at <= 48_500)).toBe(true);
+    await stop();
+  });
+
+  test("hints in a steady stream are spaced, not claimed back-to-back", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const passAt: number[] = [];
+    const stop = startWakeablePump({
+      queues: ["memory_slack"],
+      source: hints.source,
+      intervalMs: 1_000,
+      minWakeGapMs: 200,
+      timers: clock.timers,
+      pass: async () => {
+        passAt.push(clock.timers.now());
+        return false;
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(20_000);
+    const before = passAt.length;
+    // A hint every 10 ms for one second.
+    for (let i = 0; i < 100; i += 1) {
+      hints.emit({ type: "wake", queue: "memory_slack" });
+      await clock.advance(10);
+    }
+    const during = passAt.slice(before);
+    // The first hint claims at once; the rest at most every 200 ms.
+    expect(during[0]).toBe(20_000);
+    expect(during.length).toBeLessThanOrEqual(6);
+    for (let i = 1; i < during.length; i += 1) {
+      expect(during[i]! - during[i - 1]!).toBeGreaterThanOrEqual(200);
+    }
+    await stop();
+  });
 });

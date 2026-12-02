@@ -78,7 +78,8 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * the inbox notice sync for a blocked automation with no chat (1562), and
  * the admins' inbox notice when a member asks for a connection (1599), and
  * the deployment-wide checks for connections sharing one provider OAuth
- * grant (1611, granted with the Google family pinned by 1694).
+ * grant (1611, granted with the Google family pinned by 1694), and the
+ * Slack answer pump's check whether any thread waits for an answer (1711).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -130,6 +131,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "request_setup_connection_v1(uuid, uuid, text, text, text, text)",
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
   "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
+  "slack_interaction_delivery_open_v1()",
 ] as const;
 
 /**
@@ -184,6 +186,9 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * is granted, a Slack callback keeps 1538's per-workspace probe.
  * 1599 withheld the admins' notice for a member's connection request and 1679
  * granted it.
+ * 1711 withholds the check whether any Slack thread waits for its chat's
+ * answer; until it is granted, the Slack answer pump claims every second (as
+ * before) instead of waiting for a hint while no thread is open.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -196,6 +201,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "sync_subscription_relogin_notice_v1(uuid)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
+  "slack_interaction_delivery_open_v1()",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -331,6 +337,7 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "workspaces",
   ],
   "nango_connections_in_use_v1(text[])": ["connections"],
+  "slack_interaction_delivery_open_v1()": ["slack_interactions"],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
     "connections",

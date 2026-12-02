@@ -4280,6 +4280,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "scheduled_tasks",
     "scheduled_task_blocker_reviews",
     "account_deletion_requests",
+    "slack_interactions",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4391,6 +4392,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "request_setup_connection_v1(uuid, uuid, text, text, text, text)",
       "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
       "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
+      "slack_interaction_delivery_open_v1()",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4403,6 +4405,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "sync_subscription_relogin_notice_v1(uuid)",
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
+      "slack_interaction_delivery_open_v1()",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

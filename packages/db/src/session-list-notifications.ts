@@ -15,13 +15,15 @@ export const WORKSPACE_FACTS_NOTIFICATION_CHANNEL = "opengeni_workspace_facts";
 /**
  * Work became due in a delivery queue the API drains (migration 1709): a
  * native push, Slack interaction or App Home refresh, memory Slack
- * publication or Temporal schedule cleanup. Pumps wait for it when idle.
+ * publication or Temporal schedule cleanup, or a Slack thread opened for its
+ * chat's answers (migration 1711). Pumps wait for it when idle.
  */
 export const QUEUE_WAKE_NOTIFICATION_CHANNEL = "opengeni_queue_wakes";
 export const QUEUE_WAKE_QUEUES = [
   "native_push",
   "slack_interaction",
   "slack_app_home",
+  "slack_delivery",
   "memory_slack",
   "temporal_schedule_cleanup",
 ] as const;

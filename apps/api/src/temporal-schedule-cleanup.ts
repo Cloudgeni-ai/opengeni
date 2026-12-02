@@ -33,10 +33,16 @@ function cleanupError(error: unknown): string {
   return String(error).slice(0, 2000);
 }
 
+/** When a failed cleanup is due again: the settlement's backoff (1 s doubling, at most 300 s). */
+function cleanupRetryMs(attemptCount: number): number {
+  return Math.min(300, Math.max(1, 2 ** Math.min(attemptCount - 1, 8))) * 1000;
+}
+
 /** Settle exact claims concurrently; every external delete is idempotent. */
 export async function processTemporalScheduleCleanupClaims(
   deps: TemporalScheduleCleanupDependencies,
   claims: readonly TemporalScheduleCleanupClaim[],
+  onRetryAt?: (at: number) => void,
 ): Promise<TemporalScheduleCleanupBatchResult> {
   const results = await Promise.all(
     claims.map(async (claim): Promise<"deleted" | "failed" | "stale"> => {
@@ -56,6 +62,7 @@ export async function processTemporalScheduleCleanupClaims(
             error: message,
           });
           if (!settled) return "stale";
+          onRetryAt?.(Date.now() + cleanupRetryMs(claim.attemptCount));
         } catch (settlementError) {
           deps.observability?.error("Temporal schedule cleanup settlement failed", {
             cleanupId: claim.id,
@@ -86,13 +93,14 @@ export async function processTemporalScheduleCleanupClaims(
 /** Claim and process one globally bounded batch. */
 export async function drainTemporalScheduleCleanupOutbox(
   deps: TemporalScheduleCleanupDependencies,
+  onRetryAt?: (at: number) => void,
 ): Promise<TemporalScheduleCleanupBatchResult> {
   const claims = await claimTemporalScheduleCleanups(deps.db, {
     claimId: randomUUID(),
     limit: CLEANUP_BATCH_SIZE,
     claimSeconds: CLEANUP_CLAIM_SECONDS,
   });
-  return await processTemporalScheduleCleanupClaims(deps, claims);
+  return await processTemporalScheduleCleanupClaims(deps, claims, onRetryAt);
 }
 
 /**
@@ -110,9 +118,9 @@ export function startTemporalScheduleCleanupPump(
     source: sessionListChangesFor(deps.db),
     intervalMs: Math.max(100, options.intervalMs ?? CLEANUP_POLL_INTERVAL_MS),
     ...(options.idleMaxMs === undefined ? {} : { idleMaxMs: options.idleMaxMs }),
-    pass: async () => {
+    pass: async (context) => {
       try {
-        const result = await drainTemporalScheduleCleanupOutbox(deps);
+        const result = await drainTemporalScheduleCleanupOutbox(deps, (at) => context.retryAt(at));
         if (result.claimed > 0) {
           deps.observability?.info("Temporal schedule cleanup batch settled", result);
         }

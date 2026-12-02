@@ -585,7 +585,7 @@ export function configuredNativePushSenders(
 
 export async function drainNativePushDeliveries(
   deps: NativePushDispatchDeps,
-): Promise<{ claimed: number; delivered: number }> {
+): Promise<{ claimed: number; delivered: number; retryAt?: number }> {
   const senders = deps.senders ?? configuredNativePushSenders(deps.settings);
   const claimId = randomUUID();
   const claimed = withNativePushLinkUrls(
@@ -600,6 +600,7 @@ export async function drainNativePushDeliveries(
     deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
   );
   let delivered = 0;
+  let retryAt: number | undefined;
   await Promise.all(
     claimed.map(async (delivery) => {
       const sender = senders[delivery.platform];
@@ -623,16 +624,21 @@ export async function drainNativePushDeliveries(
           outcome,
           error: result.error,
         });
+      const retrySeconds = Math.min(3600, 5 * 2 ** delivery.attempts);
       await settleNativePushDelivery(deps.db, {
         claimId,
         deliveryId: delivery.deliveryId,
         outcome,
         error: result.error ?? null,
-        retrySeconds: Math.min(3600, 5 * 2 ** delivery.attempts),
+        retrySeconds,
       });
+      if (outcome === "retry") {
+        const at = Date.now() + retrySeconds * 1000;
+        retryAt = retryAt === undefined ? at : Math.min(retryAt, at);
+      }
     }),
   );
-  return { claimed: claimed.length, delivered };
+  return { claimed: claimed.length, delivered, ...(retryAt === undefined ? {} : { retryAt }) };
 }
 
 /**
@@ -646,9 +652,10 @@ export function startNativePushDispatchPump(deps: NativePushDispatchDeps): () =>
     queues: ["native_push"],
     source: sessionListChangesFor(deps.db),
     intervalMs: POLL_INTERVAL_MS,
-    pass: async () => {
+    pass: async (context) => {
       try {
-        const { claimed } = await drainNativePushDeliveries({ ...deps, senders });
+        const { claimed, retryAt } = await drainNativePushDeliveries({ ...deps, senders });
+        if (retryAt !== undefined) context.retryAt(retryAt);
         if (claimed > 0) deps.observability?.info("Native push batch", { claimed });
         if (Date.now() - prunedAt >= PRUNE_EVERY_MS) {
           prunedAt = Date.now();

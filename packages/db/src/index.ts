@@ -17096,6 +17096,25 @@ export async function claimSlackInteractionDelivery(
   return rows[0] ? mapSlackInteraction(rows[0]) : null;
 }
 
+/**
+ * Whether any Slack thread waits for its chat's answer (migration 1711). The
+ * delivery pump claims every second while one does: an answer becomes due when
+ * the chat writes an event, which sends no queue hint. Null when the check is
+ * unavailable (not yet granted, or a database before 1711).
+ */
+export async function slackInteractionDeliveryOpen(db: Database): Promise<boolean | null> {
+  try {
+    const rows = await db.execute<{ open: boolean }>(
+      sql`select opengeni_private.slack_interaction_delivery_open_v1() as open`,
+    );
+    return rows[0]?.open ?? null;
+  } catch (error) {
+    const code = databaseErrorCode(error);
+    if (code === "42883" || code === "42501") return null;
+    throw error;
+  }
+}
+
 export async function reopenSlackInteractionDelivery(
   db: Database,
   input: Pick<SlackInteraction, "id" | "accountId" | "workspaceId">,

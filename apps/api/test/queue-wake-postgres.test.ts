@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import type { ApiRouteDeps } from "@opengeni/core";
 import { createDb, sessionListChangesFor, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { waitFor } from "@opengeni/testing/process";
+import { testSettings } from "@opengeni/testing/settings";
+import { startSlackInteractionPump } from "../src/integrations/slack-interactions";
 import { startTemporalScheduleCleanupPump } from "../src/temporal-schedule-cleanup";
 
 // The API's delivery pumps claimed every second on every replica, mostly
@@ -41,9 +44,132 @@ test("every API delivery queue hints when work is inserted", async () => {
     ["native_push_deliveries", "native_push"],
     ["slack_app_home_refreshes", "slack_app_home"],
     ["slack_interaction_inbox", "slack_interaction"],
+    ["slack_interactions", "slack_delivery"],
     ["temporal_schedule_cleanup_outbox", "temporal_schedule_cleanup"],
   ]);
 });
+
+/** A Slack thread bound to a chat. Fixture rows skip their foreign keys. */
+async function slackThread(state: "open" | "completed") {
+  const sessionId = crypto.randomUUID();
+  const interactionId = crypto.randomUUID();
+  await shared!.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into slack_interactions
+      (id, account_id, workspace_id, connection_id, slack_team_id, slack_channel_id,
+       slack_thread_ts, route_key, triggering_provider_event_id, owning_subject_id,
+       visibility, session_reservation_id, session_id, terminal_delivery_state)
+      values (${interactionId}, ${accountId}, ${workspaceId}, ${crypto.randomUUID()}, 'T1', 'C1',
+       ${`${Date.now()}.000`}, 'route', ${`event-${interactionId}`}, 'subject', 'workspace',
+       ${sessionId}, ${sessionId}, ${state})`;
+  });
+  return {
+    attempts: async () => {
+      const [row] = await shared!.admin<{ attempts: number }[]>`
+        select delivery_attempt_count as attempts from slack_interactions where id = ${interactionId}`;
+      return row!.attempts;
+    },
+    /** The chat answers. Writing its event sends no hint. */
+    answer: async () => {
+      await shared!.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
+          values (${accountId}, ${workspaceId}, ${sessionId}, 1, 'agent.message.completed',
+            ${tx.json({ text: "answer" } as never)})`;
+      });
+      return Date.now();
+    },
+    /** Reopened, as for a chat an automation wakes: this hints. */
+    reopen: async () => {
+      await shared!.admin`update slack_interactions set terminal_delivery_state = 'open'
+        where id = ${interactionId}`;
+    },
+    remove: async () => {
+      await shared!.admin`delete from slack_interactions where id = ${interactionId}`;
+    },
+  };
+}
+
+async function claimedWithin(thread: { attempts: () => Promise<number> }): Promise<number> {
+  const startedAt = Date.now();
+  let claimedAt = 0;
+  await waitFor(
+    async () => {
+      if ((await thread.attempts()) > 0) claimedAt ||= Date.now();
+      return claimedAt > 0;
+    },
+    { timeoutMs: 15_000, intervalMs: 20 },
+  );
+  return claimedAt - startedAt;
+}
+
+async function listening(): Promise<() => void> {
+  const source = sessionListChangesFor(client!.db)!;
+  let heard = false;
+  const release = source.subscribeQueueWakes!((event) => {
+    if (event.type !== "wake") heard = event.type === "connected";
+  });
+  await waitFor(() => heard, { timeoutMs: 10_000 });
+  return release;
+}
+
+test("an idle Slack pump claims a chat's new answer within one interval", async () => {
+  if (!shared || !client) return;
+  const release = await listening();
+  const thread = await slackThread("open");
+  const intervalMs = 300;
+  const stop = startSlackInteractionPump(
+    { db: client.db, settings: testSettings() } as unknown as ApiRouteDeps,
+    { intervalMs },
+  );
+  try {
+    // Idle for a while: nothing to post yet.
+    await Bun.sleep(intervalMs * 20);
+    expect(await thread.attempts()).toBe(0);
+    await thread.answer();
+    expect(await claimedWithin(thread)).toBeLessThanOrEqual(intervalMs + 250);
+  } finally {
+    stop();
+    release();
+    await thread.remove();
+  }
+}, 60_000);
+
+test("once the open-thread check is granted, the answer pump waits while no thread is open", async () => {
+  if (!shared || !client) return;
+  await shared.admin`grant execute on function opengeni_private.slack_interaction_delivery_open_v1() to opengeni_app`;
+  const release = await listening();
+  const thread = await slackThread("completed");
+  let checks = 0;
+  const db = client.db;
+  const execute = db.execute.bind(db);
+  db.execute = ((query: Parameters<typeof db.execute>[0]) => {
+    checks += 1;
+    return execute(query);
+  }) as typeof db.execute;
+  const intervalMs = 300;
+  const stop = startSlackInteractionPump(
+    { db, settings: testSettings() } as unknown as ApiRouteDeps,
+    { intervalMs },
+  );
+  try {
+    // No thread open: both pumps back off (fixed: 2 pumps x 21 passes, 4 claims each tick).
+    await Bun.sleep(intervalMs * 20);
+    expect(checks).toBeLessThanOrEqual(20);
+
+    // A thread reopens (hint), then its chat answers (no hint): claimed at the interval.
+    await thread.reopen();
+    await Bun.sleep(intervalMs * 3);
+    await thread.answer();
+    expect(await claimedWithin(thread)).toBeLessThanOrEqual(intervalMs + 250);
+  } finally {
+    stop();
+    release();
+    db.execute = execute;
+    await thread.remove();
+    await shared.admin`revoke execute on function opengeni_private.slack_interaction_delivery_open_v1() from opengeni_app`;
+  }
+}, 60_000);
 
 test("an idle pump claims rarely, and a queued cleanup still starts at once", async () => {
   if (!shared || !client) return;
