@@ -310,7 +310,11 @@ fn init_native_host_tracing(config_dir: Option<&Path>) {
 
 /// Routes a parsed CLI to its handler.
 async fn dispatch_command(cli: Cli) -> anyhow_lite::Result {
-    let explicit_api_url = cli.api_url.clone();
+    // `uninstall` only narrows its deployments to a `--api-url` typed on the
+    // command line; `$OPENGENI_API_URL` never changes where it sends anything.
+    let explicit_api_url = cli::api_url_on_command_line(std::env::args_os())
+        .then(|| cli.api_url.clone())
+        .flatten();
     let api_url = cli
         .api_url
         .clone()
@@ -1126,7 +1130,7 @@ type CarriedHandover = Option<()>;
 fn restart_after_verified_update(handover: &CarriedHandover) -> anyhow_lite::Result {
     let executable = update::installed_executable().map_err(string_err)?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    info!(path = %executable.display(), "starting verified self-update successor");
+    info!(path = %executable.display(), "starting the installed binary in this process");
     #[cfg(unix)]
     {
         use std::ffi::{CString, OsStr, OsString};
@@ -1724,9 +1728,12 @@ fn spawn_restart_handler(shutdown: supervisor::ShutdownSignal) -> bool {
         }
     };
     tokio::spawn(async move {
-        if restart.recv().await.is_some() {
-            info!("asked to restart; starting the installed binary in this process");
-            shutdown.request_update();
+        while restart.recv().await.is_some() {
+            if shutdown.request_update() {
+                info!("asked to restart; starting the installed binary in this process");
+                return;
+            }
+            info!("asked to restart while already stopping; stopping instead");
         }
     });
     true

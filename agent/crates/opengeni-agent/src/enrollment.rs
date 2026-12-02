@@ -401,11 +401,11 @@ pub(crate) enum OwnRemoval {
     Kept(String),
 }
 
-/// Removes this machine's enrollment behind `connection` from the deployment at
-/// `api_url`. The install key proves the request comes from the machine itself,
-/// as for renewal, under a removal-only proof domain.
+/// Removes this machine's enrollment behind `connection` from the deployment it
+/// was made with (its own `api_url`, never another: the request carries its
+/// credentials). The install key proves the request comes from the machine
+/// itself, as for renewal, under a removal-only proof domain.
 pub(crate) async fn remove_own_enrollment(
-    api_url: &str,
     connection: &crate::config::StoredConnection,
     identity: &InstallIdentity,
     now: u64,
@@ -417,7 +417,7 @@ pub(crate) async fn remove_own_enrollment(
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let response = client
-        .post(join_url(api_url, REMOVE_PATH))
+        .post(join_url(&connection.api_url, REMOVE_PATH))
         .json(&serde_json::json!({
             "bearer": bearer, "signedAt": now,
             "signature": identity.sign_base64(proof.as_bytes()),
@@ -426,11 +426,20 @@ pub(crate) async fn remove_own_enrollment(
         .await?;
     let status = response.status().as_u16();
     if !response.status().is_success() {
-        let body = match status {
+        let correlation = correlation_id(&response);
+        let refusal = response
+            .json::<wire::RemovalRefusal>()
+            .await
+            .ok()
+            .and_then(|refusal| refusal.code);
+        let body = match (status, refusal.as_deref()) {
             // An older deployment, or one without Connected Machines.
-            404 => "this deployment can't remove machines from the agent".to_owned(),
-            401 => "the deployment did not recognize this machine's connection".to_owned(),
-            _ => match correlation_id(&response) {
+            (404, _) => "this deployment can't remove machines from the agent".to_owned(),
+            (401, Some("enrollment_clock_skew")) => {
+                "refused because this machine's clock is wrong; fix the clock".to_owned()
+            }
+            (401, _) => "the deployment did not recognize this machine's connection".to_owned(),
+            _ => match correlation {
                 Some(id) => format!("machine removal unavailable (correlation id {id})"),
                 None => "machine removal unavailable".to_owned(),
             },
@@ -445,18 +454,22 @@ pub(crate) async fn remove_own_enrollment(
     Ok(match body.outcome.as_str() {
         "removed" => OwnRemoval::Removed,
         "already_removed" => OwnRemoval::AlreadyRemoved,
-        _ => OwnRemoval::Kept(printable_reason(&body.message)),
+        _ => OwnRemoval::Kept(kept_reason(&body.message, &body.action)),
     })
 }
 
-/// A server-supplied reason, only if it is short plain text.
-fn printable_reason(message: &str) -> String {
-    let message = message.trim();
-    if !message.is_empty() && message.len() <= 300 && !message.chars().any(char::is_control) {
-        message.to_owned()
-    } else {
-        "the deployment kept it".to_owned()
-    }
+/// Why a deployment kept the machine and what to do, from its own words when
+/// they are short plain text.
+fn kept_reason(message: &str, action: &str) -> String {
+    let message = printable(message).unwrap_or("the deployment kept it.");
+    let action = printable(action).unwrap_or("Remove it on the Machines page in Opengeni.");
+    format!("{message} {action}")
+}
+
+/// A server-supplied text, only if it is short plain text.
+fn printable(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty() && text.len() <= 300 && !text.chars().any(char::is_control)).then_some(text)
 }
 
 fn create_identity_file(
@@ -853,12 +866,21 @@ mod wire {
     }
 
     /// Response of `POST /v1/enrollments/remove` (the API's
-    /// `RevokeEnrollmentResponse`); only what the agent reports.
+    /// `RemoveOwnEnrollmentResponse`).
     #[derive(Debug, Deserialize)]
     pub(super) struct RemovalResponse {
         pub outcome: String,
         #[serde(default)]
         pub message: String,
+        #[serde(default)]
+        pub action: String,
+    }
+
+    /// A refused `POST /v1/enrollments/remove`: only its code is read.
+    #[derive(Debug, Deserialize)]
+    pub(super) struct RemovalRefusal {
+        #[serde(default)]
+        pub code: Option<String>,
     }
 
     /// The credentials sub-object on an authorized poll. Matches the API's
@@ -1314,41 +1336,63 @@ mod tests {
         let identity = InstallIdentity::generate();
         let key = identity.signing_key.verifying_key();
         let now = 10_000_000;
-        let removal = |outcome: &str, message: &str| {
-            serde_json::json!({ "revoked": outcome == "removed", "outcome": outcome, "message": message })
+        let removal = |outcome: &str, message: &str, action: &str| {
+            serde_json::json!({ "outcome": outcome, "code": null, "message": message, "action": action })
                 .to_string()
         };
         let cases = [
             (
                 "200 OK",
-                removal("removed", "Machine access was revoked."),
+                removal("removed", "Machine access was revoked.", ""),
                 Ok(OwnRemoval::Removed),
             ),
             (
                 "200 OK",
-                removal("already_removed", "x"),
+                removal("already_removed", "x", ""),
                 Ok(OwnRemoval::AlreadyRemoved),
             ),
+            // Blocked by work: the server's own action says what to do.
             (
                 "200 OK",
-                removal("blocked", "Machine still owns a live lease."),
-                Ok(OwnRemoval::Kept("Machine still owns a live lease.".into())),
+                removal("blocked", "Work is still running.", "Stop it, then retry."),
+                Ok(OwnRemoval::Kept(
+                    "Work is still running. Stop it, then retry.".into(),
+                )),
             ),
             (
                 "200 OK",
-                removal("blocked", "line\nbreak"),
-                Ok(OwnRemoval::Kept("the deployment kept it".into())),
+                removal("blocked", "line\nbreak", ""),
+                Ok(OwnRemoval::Kept(
+                    "the deployment kept it. Remove it on the Machines page in Opengeni.".into(),
+                )),
             ),
-            ("404 Not Found", String::new(), Err(404)),
-            ("401 Unauthorized", "DO-NOT-ECHO".into(), Err(401)),
-            ("503 Service Unavailable", "DO-NOT-ECHO".into(), Err(503)),
+            (
+                "404 Not Found",
+                String::new(),
+                Err((404, "can't remove machines")),
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"code":"enrollment_clock_skew","message":"DO-NOT-ECHO"}"#.into(),
+                Err((401, "fix the clock")),
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"code":"enrollment_not_recognized","message":"DO-NOT-ECHO"}"#.into(),
+                Err((401, "did not recognize")),
+            ),
+            (
+                "503 Service Unavailable",
+                "DO-NOT-ECHO".into(),
+                Err((503, "unavailable")),
+            ),
         ];
         for (status, body, expected) in cases {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/", listener.local_addr().unwrap());
             let server = tokio::spawn(serve_once(listener, status, body));
             let connection = crate::config::StoredConnection::new(
-                "https://elsewhere.example",
+                &url,
                 crate::config::StoredCredentials::from_proto(
                     EnrollmentCredentials {
                         agent_id: "agent".into(),
@@ -1359,9 +1403,9 @@ mod tests {
                     "stable",
                 ),
             );
-            let result = remove_own_enrollment(&url, &connection, &identity, now).await;
+            let result = remove_own_enrollment(&connection, &identity, now).await;
             let (line, request) = server.await.unwrap();
-            // Sent to the given server, not the connection's own.
+            // Sent to the connection's own deployment.
             assert_eq!(line, "POST /v1/enrollments/remove HTTP/1.1");
             assert_eq!(request["bearer"], "the-bearer");
             assert_eq!(request["signedAt"], now);
@@ -1383,8 +1427,9 @@ mod tests {
                 .is_err());
             match (result, expected) {
                 (Ok(outcome), Ok(expected)) => assert_eq!(outcome, expected),
-                (Err(EnrollmentError::Status { status, body, .. }), Err(expected)) => {
-                    assert_eq!(status, expected);
+                (Err(EnrollmentError::Status { status, body, .. }), Err((code, says))) => {
+                    assert_eq!(status, code);
+                    assert!(body.contains(says), "{body}");
                     assert!(!body.contains("DO-NOT-ECHO"));
                 }
                 (result, expected) => panic!("{status}: got {result:?}, expected {expected:?}"),

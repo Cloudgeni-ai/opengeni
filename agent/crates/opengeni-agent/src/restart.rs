@@ -5,8 +5,9 @@
 //! starts an agent that is not running.
 //!
 //! The running agent is the one holding the single-instance lock in this config
-//! dir. When the service manager runs it (systemd or launchd), the service is
-//! restarted as `start --restart` does. An agent started by hand (`run`, or a
+//! dir, and is checked to be a live `opengeni-agent` of this user before
+//! anything is sent to it. When the service manager runs it (systemd or
+//! launchd), the manager restarts the service. An agent started by hand (`run`, or a
 //! bare `opengeni-agent`) is asked with a signal to replace its own process
 //! image with the installed binary: it keeps its pid, terminal and arguments,
 //! as after a verified self-update, and announces the new image in the lock
@@ -53,20 +54,20 @@ pub async fn run() -> crate::anyhow_lite::Result {
                 .into(),
         ));
     };
+    crate::instance_lock::verify_holder(&dir, pid)
+        .map_err(|reason| message(format!("did not restart opengeni-agent: {reason}")))?;
     for scope in [ServiceScope::User, ServiceScope::System] {
         if crate::service::running_pid(scope) == Some(pid) {
             let system = scope == ServiceScope::System;
-            return crate::service::ensure_running(&crate::cli::StartArgs {
-                system,
-                restart: true,
-            })
-            .map_err(|error| {
+            crate::service::restart(scope).map_err(|error| {
                 message(if system {
                     format!("could not restart the system service ({error}); run `sudo opengeni-agent restart`.")
                 } else {
                     format!("could not restart the service: {error}")
                 })
-            });
+            })?;
+            println!("restarted the opengeni-agent service on the installed binary.");
+            return Ok(());
         }
     }
     if !holder.restarts {
@@ -87,7 +88,8 @@ pub async fn run() -> crate::anyhow_lite::Result {
         tokio::time::sleep(Duration::from_millis(250)).await;
         if let Ok(Some(now)) = crate::instance_lock::running_in(&dir) {
             if came_back(pid, before.as_deref(), &now) {
-                println!("restarted opengeni-agent (pid {pid}) on the installed binary.");
+                let version = now.version.map(|v| format!(" {v}")).unwrap_or_default();
+                println!("restarted opengeni-agent{version} (pid {pid}) on the installed binary.");
                 return Ok(());
             }
         }
@@ -126,6 +128,7 @@ mod tests {
             pid: Some(pid),
             restarts: true,
             image: image.map(str::to_owned),
+            version: None,
         }
     }
 
@@ -140,7 +143,8 @@ mod tests {
             &Holder {
                 pid: Some(7),
                 restarts: false,
-                image: None
+                image: None,
+                version: None,
             }
         ));
         // Another agent took over the lock.

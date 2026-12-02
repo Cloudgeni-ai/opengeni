@@ -513,11 +513,20 @@ impl ShutdownSignal {
         self.notify.notify_waiters();
     }
 
-    /// Requests process replacement after a verified self-update.
-    pub fn request_update(&self) {
-        self.reason.store(2, Ordering::Release);
+    /// Requests process replacement (a verified self-update, or a restart onto
+    /// the installed binary). A stop already requested wins: this returns
+    /// `false` and the process stops instead.
+    pub fn request_update(&self) -> bool {
+        if self
+            .reason
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return self.is_update();
+        }
         self.requested.store(true, Ordering::Release);
         self.notify.notify_waiters();
+        true
     }
 
     #[must_use]

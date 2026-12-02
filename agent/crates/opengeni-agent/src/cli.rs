@@ -37,6 +37,15 @@ pub struct Cli {
     pub api_url: Option<String>,
 }
 
+/// Whether `--api-url` was typed on the command line, rather than taken from
+/// `$OPENGENI_API_URL`.
+pub fn api_url_on_command_line(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    args.into_iter()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--api-url" || arg.to_string_lossy().starts_with("--api-url="))
+}
+
 /// The Runner subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -427,10 +436,10 @@ pub enum PermissionRequest {
 /// Arguments for the `uninstall` subcommand.
 #[derive(Debug, Default, clap::Args)]
 pub struct UninstallArgs {
-    /// Also remove this machine from every deployment it is connected to (each
-    /// at the server it was connected with, unless `--api-url` names one) and
-    /// delete its credentials. Without this the credentials are kept so a
-    /// re-install reconnects.
+    /// Also stop an agent started by hand, remove this machine from every
+    /// deployment it is connected to (each at the server it was connected
+    /// with; `--api-url` limits it to that one) and delete its credentials.
+    /// Without this the credentials are kept so a re-install reconnects.
     #[arg(long)]
     pub purge: bool,
 }
@@ -851,6 +860,26 @@ mod tests {
         ]);
         assert_eq!(cli.api_url.as_deref(), Some("https://staging.example"));
         assert!(matches!(cli.command, Some(Command::Uninstall(args)) if args.purge));
+    }
+
+    #[test]
+    fn only_a_typed_api_url_counts_as_given() {
+        let given = |args: &[&str]| api_url_on_command_line(args.iter().map(Into::into));
+        assert!(given(&[
+            "opengeni-agent",
+            "uninstall",
+            "--purge",
+            "--api-url",
+            "https://x"
+        ]));
+        assert!(given(&[
+            "opengeni-agent",
+            "--api-url=https://x",
+            "uninstall"
+        ]));
+        // `$OPENGENI_API_URL` alone, or the text after `--`, is not.
+        assert!(!given(&["opengeni-agent", "uninstall", "--purge"]));
+        assert!(!given(&["opengeni-agent", "run", "--", "--api-url"]));
     }
 
     #[test]

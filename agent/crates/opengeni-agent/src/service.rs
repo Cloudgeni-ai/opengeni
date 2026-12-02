@@ -140,6 +140,31 @@ fn systemd_main_pid(output: &str) -> Option<u32> {
         .filter(|pid| *pid != 0)
 }
 
+/// Restarts the running service in `install_scope` through its manager, so it
+/// starts again from the binary its definition names.
+///
+/// # Errors
+///
+/// The manager's error, or that this platform's service can't be restarted.
+pub fn restart(install_scope: ServiceScope) -> Result<(), String> {
+    match ServiceSpec::backend() {
+        ServiceBackend::Systemd => {
+            let mut args = if install_scope == ServiceScope::User {
+                vec!["--user"]
+            } else {
+                vec![]
+            };
+            args.extend(["restart", service::ids::SYSTEMD_UNIT]);
+            systemctl(&args)
+        }
+        ServiceBackend::Launchd if install_scope == ServiceScope::User => {
+            let target = format!("gui/{}/{}", unsafe_uid(), service::ids::LAUNCHD_LABEL);
+            run_tool("launchctl", &["kickstart", "-k", &target])
+        }
+        _ => Err("this service can't be restarted here".to_owned()),
+    }
+}
+
 /// The `pid = <pid>` line of a running job in `launchctl print`.
 fn launchd_pid(output: &str) -> Option<u32> {
     output.lines().find_map(|line| {

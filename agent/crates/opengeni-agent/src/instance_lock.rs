@@ -29,9 +29,14 @@
 //! On Unix the holder also says in the file whether it restarts onto its
 //! installed binary on [`RESTART_SIGNAL`], with a token that changes with every
 //! process image, so `opengeni-agent restart` can ask a hand-started agent to
-//! restart and see it come back (see [`running_in`]).
+//! restart and see it come back (see [`running_in`]). The file's contents are
+//! only a description: before a pid in it is signalled, [`verify_holder`]
+//! checks that it is a live `opengeni-agent` of the same user (and, on Linux,
+//! the process that holds the lock).
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -50,6 +55,21 @@ const RESTART_LINE: &str = "restart=SIGUSR2";
 /// The lock-file prefix of the token naming the holder's process image.
 #[cfg(unix)]
 const IMAGE_PREFIX: &str = "image=";
+
+/// The lock-file prefix of the holder's agent version.
+#[cfg(unix)]
+const VERSION_PREFIX: &str = "version=";
+
+/// The file name every agent binary is installed under.
+#[cfg(unix)]
+const AGENT_BINARY: &str = "opengeni-agent";
+
+/// How long `acquire_in` waits for a lock that this pid's previous process
+/// image still holds: an exec in place releases it with the old image's file
+/// descriptor, but a child forked at that moment, or a `restart` probe, can
+/// hold the same lock a little longer.
+#[cfg(unix)]
+const OWN_LOCK_GRACE: Duration = Duration::from_secs(2);
 
 /// Why a single-instance lock could not be taken.
 #[derive(Debug, Error)]
@@ -109,8 +129,9 @@ impl InstanceLock {
         write_holder(
             &mut self.flock,
             &format!(
-                "{}\n{RESTART_LINE}\n{IMAGE_PREFIX}{image}\n",
-                std::process::id()
+                "{}\n{RESTART_LINE}\n{IMAGE_PREFIX}{image}\n{VERSION_PREFIX}{}\n",
+                std::process::id(),
+                env!("CARGO_PKG_VERSION"),
             ),
         );
     }
@@ -126,6 +147,8 @@ pub struct Holder {
     pub restarts: bool,
     /// A token naming the holder's process image; a restart changes it.
     pub image: Option<String>,
+    /// The holder's agent version, if it recorded one.
+    pub version: Option<String>,
 }
 
 #[cfg(unix)]
@@ -133,32 +156,94 @@ impl Holder {
     fn parse(contents: &str) -> Self {
         let mut lines = contents.lines();
         let pid = lines.next().and_then(|line| line.trim().parse().ok());
-        let mut holder = Self {
-            pid,
-            restarts: false,
-            image: None,
-        };
+        let mut holder = Self::bare(pid);
         for line in lines {
             let line = line.trim();
             if line == RESTART_LINE {
                 holder.restarts = true;
             } else if let Some(image) = line.strip_prefix(IMAGE_PREFIX) {
                 holder.image = Some(image.to_owned());
+            } else if let Some(version) = line.strip_prefix(VERSION_PREFIX) {
+                holder.version = Some(version.to_owned());
             }
         }
         holder
     }
+
+    /// A holder known only by its pid.
+    fn bare(pid: Option<u32>) -> Self {
+        Self {
+            pid,
+            restarts: false,
+            image: None,
+            version: None,
+        }
+    }
 }
 
 /// The agent running from config dir `dir`, or `None` when none holds its lock.
-/// Probes with a non-blocking shared lock that is released at once; an agent
-/// starting in that same instant could find the lock taken and exit as a
-/// duplicate, which only a person or tool racing a start can cause.
+///
+/// On Linux the kernel's lock table names the holder, so nothing is locked and
+/// a pid the file records but that does not hold the lock is never returned.
+/// Elsewhere it probes with a non-blocking shared lock that is released at
+/// once; an agent starting in that instant retries (see [`acquire_in`]) only
+/// when it is the same process restarting, so a racing fresh start can still
+/// exit as a duplicate, which only a person or tool racing a start can cause.
 ///
 /// # Errors
 ///
 /// [`LockError::Io`] when the lock file exists but cannot be opened or probed.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+pub fn running_in(dir: &Path) -> Result<Option<Holder>, LockError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let path = dir.join(LOCK_FILE);
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(LockError::io(&path, error)),
+    };
+    let table = std::fs::read_to_string("/proc/locks")
+        .map_err(|error| LockError::io("/proc/locks", error))?;
+    let dev = metadata.dev();
+    let Some(pid) = flock_holder(
+        &table,
+        nix::sys::stat::major(dev),
+        nix::sys::stat::minor(dev),
+        metadata.ino(),
+    ) else {
+        return Ok(None);
+    };
+    let recorded = Holder::parse(&std::fs::read_to_string(&path).unwrap_or_default());
+    // A description written by another pid is not this holder's.
+    Ok(Some(if recorded.pid == Some(pid) {
+        recorded
+    } else {
+        Holder::bare(Some(pid))
+    }))
+}
+
+/// The pid holding a `flock` on the file `major:minor:inode`, from the
+/// kernel's lock table (`/proc/locks`). Waiters (`->` lines) hold nothing.
+#[cfg(target_os = "linux")]
+fn flock_holder(table: &str, major: u64, minor: u64, inode: u64) -> Option<u32> {
+    let file = format!("{major:02x}:{minor:02x}:{inode}");
+    table.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // `N: FLOCK ADVISORY WRITE <pid> <maj:min:ino> <start> <end>`
+        match fields.as_slice() {
+            [_, "FLOCK", _, _, pid, id, ..] if *id == file => pid.parse().ok(),
+            _ => None,
+        }
+    })
+}
+
+/// See the Linux [`running_in`].
+///
+/// # Errors
+///
+/// [`LockError::Io`] when the lock file exists but cannot be opened or probed.
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn running_in(dir: &Path) -> Result<Option<Holder>, LockError> {
     use nix::errno::Errno;
     use nix::fcntl::{Flock, FlockArg};
@@ -179,6 +264,78 @@ pub fn running_in(dir: &Path) -> Result<Option<Holder>, LockError> {
             std::io::Error::from_raw_os_error(errno as i32),
         )),
     }
+}
+
+/// Checks that `pid`, named as the holder of the lock in `dir`, may be
+/// signalled: a live `opengeni-agent` process of this user. As root it also
+/// requires a lock file root owns, so a user's file can't point root at a
+/// process.
+///
+/// # Errors
+///
+/// A human-facing reason the process must not be signalled.
+#[cfg(unix)]
+pub fn verify_holder(dir: &Path, pid: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let euid = nix::unistd::geteuid().as_raw();
+    let path = dir.join(LOCK_FILE);
+    let owner = std::fs::metadata(&path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?
+        .uid();
+    if euid == 0 && owner != 0 {
+        return Err(format!(
+            "{} belongs to another user; run this as that user, not as root.",
+            path.display()
+        ));
+    }
+    let (uid, executable) = process_identity(pid)
+        .ok_or_else(|| format!("process {pid} is not running or can't be inspected."))?;
+    if uid != euid {
+        return Err(format!("process {pid} belongs to another user."));
+    }
+    if !is_agent_binary(&executable) {
+        return Err(format!(
+            "process {pid} is not opengeni-agent ({executable})."
+        ));
+    }
+    Ok(())
+}
+
+/// Whether an executable path (as the OS reports it) is an agent binary.
+#[cfg(unix)]
+fn is_agent_binary(executable: &str) -> bool {
+    // Linux marks a replaced executable `… (deleted)`.
+    let executable = executable.trim().trim_end_matches(" (deleted)");
+    Path::new(executable)
+        .file_name()
+        .is_some_and(|name| name == AGENT_BINARY)
+}
+
+/// The owner uid and executable path of a live process.
+#[cfg(target_os = "linux")]
+fn process_identity(pid: u32) -> Option<(u32, String)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    let uid = std::fs::metadata(&proc_dir).ok()?.uid();
+    let executable = std::fs::read_link(proc_dir.join("exe")).ok()?;
+    Some((uid, executable.to_string_lossy().into_owned()))
+}
+
+/// The owner uid and executable path of a live process, from `ps` (on macOS
+/// its `comm` column is the executable path the kernel recorded at exec).
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_identity(pid: u32) -> Option<(u32, String)> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", "uid=", "-o", "comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (uid, executable) = text.trim().split_once(char::is_whitespace)?;
+    Some((uid.parse().ok()?, executable.trim().to_owned()))
 }
 
 /// Acquires the single-instance lock in the agent's config dir. Convenience over
@@ -222,25 +379,35 @@ pub fn acquire_in(dir: &Path) -> Result<InstanceLock, LockError> {
         use nix::errno::Errno;
         use nix::fcntl::{Flock, FlockArg};
 
-        match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-            Ok(mut flock) => {
-                record_pid(&mut flock);
-                Ok(InstanceLock { flock })
-            }
-            // A non-blocking exclusive lock that fails with EWOULDBLOCK/EAGAIN means
-            // another process holds it — that is our contention signal. (`Flock::lock`
-            // hands the file back on error; we drop it and re-read the pid from the
-            // path.) Any OTHER errno is a genuine IO failure, surfaced as such.
-            Err((_file, errno)) => {
-                if errno == Errno::EWOULDBLOCK {
-                    Err(LockError::Contended {
-                        holder_pid: read_holder_pid(&path),
-                    })
-                } else {
-                    Err(LockError::io(
-                        &path,
-                        std::io::Error::from_raw_os_error(errno as i32),
-                    ))
+        let deadline = std::time::Instant::now() + OWN_LOCK_GRACE;
+        let mut file = file;
+        loop {
+            match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+                Ok(mut flock) => {
+                    record_pid(&mut flock);
+                    return Ok(InstanceLock { flock });
+                }
+                // A non-blocking exclusive lock that fails with EWOULDBLOCK/EAGAIN
+                // means another process holds it — that is our contention signal.
+                // (`Flock::lock` hands the file back on error.) Any OTHER errno is a
+                // genuine IO failure, surfaced as such.
+                Err((returned, errno)) => {
+                    if errno != Errno::EWOULDBLOCK {
+                        return Err(LockError::io(
+                            &path,
+                            std::io::Error::from_raw_os_error(errno as i32),
+                        ));
+                    }
+                    let holder_pid = read_holder_pid(&path);
+                    // This pid's previous image (a restart in place) can still
+                    // hold it for a moment; anyone else is a second agent.
+                    if holder_pid != Some(std::process::id())
+                        || std::time::Instant::now() >= deadline
+                    {
+                        return Err(LockError::Contended { holder_pid });
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                    file = returned;
                 }
             }
         }
@@ -380,15 +547,80 @@ mod tests {
     /// Lock files written by earlier agents (a bare pid) still name the holder.
     #[test]
     fn earlier_lock_files_parse_as_a_holder_that_does_not_restart() {
-        assert_eq!(
-            Holder::parse("4242"),
-            Holder {
-                pid: Some(4242),
-                restarts: false,
-                image: None
-            }
-        );
+        assert_eq!(Holder::parse("4242"), Holder::bare(Some(4242)));
         assert_eq!(Holder::parse("garbage").pid, None);
+    }
+
+    #[test]
+    fn the_lock_file_records_the_version() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut held = acquire_in(dir.path()).expect("acquire");
+        held.advertise_restart();
+        let holder = Holder::parse(&std::fs::read_to_string(dir.path().join(LOCK_FILE)).unwrap());
+        assert_eq!(holder.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    }
+
+    /// A lock file naming another process, which holds no lock and is not an
+    /// agent, never gets it signalled.
+    #[test]
+    fn a_forged_lock_file_names_no_agent_to_signal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut victim = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        std::fs::write(
+            dir.path().join(LOCK_FILE),
+            format!("{}\n{RESTART_LINE}\n{IMAGE_PREFIX}forged\n", victim.id()),
+        )
+        .unwrap();
+        // On Linux the kernel's lock table shows nobody holds it.
+        #[cfg(target_os = "linux")]
+        assert_eq!(running_in(dir.path()).expect("probe"), None);
+        let refused = verify_holder(dir.path(), victim.id()).expect_err("not an agent");
+        assert!(refused.contains("is not opengeni-agent"), "{refused}");
+        // A pid nothing runs as is refused too.
+        victim.kill().unwrap();
+        victim.wait().unwrap();
+        assert!(verify_holder(dir.path(), victim.id()).is_err());
+    }
+
+    /// The holder found through the lock table is the locking process, whatever
+    /// pid the file's text names.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_holder_is_the_process_the_kernel_says_holds_the_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _held = acquire_in(dir.path()).expect("acquire");
+        std::fs::write(dir.path().join(LOCK_FILE), "1\nrestart=SIGUSR2\n").unwrap();
+        let holder = running_in(dir.path()).expect("probe").expect("held");
+        assert_eq!(holder, Holder::bare(Some(std::process::id())));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_lock_table_is_read_by_file() {
+        let table = "1: FLOCK  ADVISORY  WRITE 25577 fe:00:88 0 EOF\n\
+                     1: -> FLOCK  ADVISORY  WRITE 99 fe:00:88 0 EOF\n\
+                     2: POSIX  ADVISORY  WRITE 31 fe:00:90 0 EOF\n\
+                     3: FLOCK  ADVISORY  WRITE 668 fe:00:130823 0 EOF\n";
+        assert_eq!(flock_holder(table, 0xfe, 0, 88), Some(25577));
+        assert_eq!(flock_holder(table, 0xfe, 0, 130_823), Some(668));
+        assert_eq!(flock_holder(table, 0xfe, 0, 90), None);
+        assert_eq!(flock_holder(table, 0xfe, 1, 88), None);
+    }
+
+    #[test]
+    fn agent_binaries_are_recognized_by_name() {
+        assert!(is_agent_binary("/home/u/.local/bin/opengeni-agent"));
+        assert!(is_agent_binary(
+            "/home/u/.local/bin/opengeni-agent (deleted)"
+        ));
+        assert!(is_agent_binary(
+            "/Applications/Opengeni.app/Contents/MacOS/opengeni-agent"
+        ));
+        assert!(!is_agent_binary("/usr/bin/sleep"));
+        assert!(!is_agent_binary("/tmp/opengeni-agent-evil"));
     }
 }
 
