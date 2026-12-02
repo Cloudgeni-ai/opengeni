@@ -325,9 +325,16 @@ ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 # Artifact rasterization needs fonts; a bot's emoji avatar for Slack is drawn
 # with the colour emoji font. Documents upload parsing is queued to the
 # existing control worker, so LibreOffice and OCR data belong only in worker.
+# As in the worker image, dpkg leaves out the Mesa GPU driver libraries that
+# Debian's ffmpeg pulls in but nothing here loads.
 USER root
+RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
+    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client \
+  && ! ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep -F 'not found' \
+  && ffmpeg -hide_banner -version >/dev/null \
+  && ffprobe -hide_banner -version >/dev/null \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && chmod a+r /etc/apt/keyrings/docker.asc \
