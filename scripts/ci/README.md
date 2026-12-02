@@ -12,8 +12,13 @@ choice in the plan's `prBrowserE2e` summary:
   is not followed further. They select their browser acceptance lanes, and
   E2E files use up to `PR_E2E_BUDGET_SECONDS`; authored E2E files over the
   budget are named in a warning annotation;
-- then E2E tests whose own or declared workspaces a changed file belongs to,
-  cheapest first, within `PR_E2E_DIRECT_BUDGET_SECONDS` (about one shard);
+- then E2E tests related to the change, within `PR_E2E_DIRECT_BUDGET_SECONDS`
+  (about one shard): tests whose own or declared workspaces a changed file
+  belongs to, or that mention a symbol or phrase on a changed line
+  (`diff-mentions.ts`), or that import or name a changed file themselves
+  (`test-dependency-graph.ts`, which counts files a test names by path, so a
+  test reading `apps/web/dist` names `apps/web/vite.config.ts`). Mentions go
+  first, then the nearest by dependency distance, then the cheapest;
 - shard count is the estimate over `PR_E2E_SHARD_TARGET_SECONDS`, at most
   `PR_E2E_SHARD_CAP`. The target is half the shard deadline, because a shard
   has measured up to about 1.6 times its estimate; the whole budget is the
@@ -24,6 +29,21 @@ Batch impact is transitive, so most product PRs select nearly every browser
 test there. Running all of them on each PR push would add about eleven jobs
 per run; this selection keeps the PR cost near one job per run. Tests that
 do not fit are listed as deferred and still run in Batch.
+
+# PR unit selection
+
+`pr-fast-plan.ts` runs, from the impact plan's unit files, in every mode but
+docs: the PR's own added or changed test files (up to
+`PR_AUTHORED_UNIT_CAP`), the pinned inventory tests and closure suites
+(`PR_CLOSURE_SUITES`: aggregate locks such as the composed prompt, run when
+any file in their dependency closure changes), and a sample of
+`PR_UNIT_FILE_CAP`: tests mentioning the change (at most half), then by
+dependency distance, then the touched packages' tests. The distance weighs a
+step out of a file with `n` dependencies `1 + log2(n)`, so importing the
+changed module ranks above reaching it through a package index. When the
+graph or diff cannot be read, selection falls back to touched packages with a
+warning annotation. `pr-ci-escapes.test.ts` replays recorded escapes
+(`fixtures/pr-ci-escapes/`) through `impact.ts` and `pr-fast-plan.ts`.
 
 # Test shard timing profiles
 
