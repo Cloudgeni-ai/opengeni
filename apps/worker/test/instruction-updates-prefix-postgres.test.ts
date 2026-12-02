@@ -231,11 +231,11 @@ async function start(f: Fixture, sessionId: string) {
   });
 }
 
-async function sendNext(f: Fixture, sessionId: string, text: string) {
+async function sendNext(f: Fixture, sessionId: string, text: string, subjectId = f.subjectId) {
   const [trigger] = await appendSessionEvents(app.db, f.workspaceId, sessionId, [
     { type: "user.message", payload: { text } },
   ]);
-  await withSessionRlsActorContext({ subjectId: f.subjectId }, () =>
+  await withSessionRlsActorContext({ subjectId }, () =>
     enqueueSessionTurn(app.db, {
       accountId: f.accountId,
       workspaceId: f.workspaceId,
@@ -250,7 +250,7 @@ async function sendNext(f: Fixture, sessionId: string, text: string) {
       reasoningEffort: "medium",
       sandboxBackend: "none",
       metadata: {},
-      initiator: { kind: "subject", subjectId: f.subjectId },
+      initiator: { kind: "subject", subjectId },
     }),
   );
 }
@@ -291,6 +291,7 @@ test("instruction updates never rewrite a running chat's prompt; they are append
   expectPrefixKept(first!, second);
   const secondTail = JSON.stringify(second.input.slice(first!.input.length));
   expect(secondTail).toContain("LEGACY_PERSONA_B");
+  expect(secondTail).not.toContain("{{core}}");
   expect(secondTail).toContain("PERSONAL_RULE_B");
   expect(secondTail.indexOf("PERSONAL_RULE_B")).toBeLessThan(secondTail.indexOf("SECOND_QUESTION"));
 
@@ -388,4 +389,47 @@ test("personal instructions are the turn initiator's own and never another perso
   const sent = JSON.stringify(scripted.sent[0]);
   expect(sent).toContain("OTHER_QUESTION");
   expect(sent).not.toContain("OWNER_ONLY_RULE");
+});
+
+test("in a shared chat each turn brings its sender's own instructions, after the kept prefix", async () => {
+  const f = await fixture();
+  await f.savePersonal("OWNER_RULE");
+  const memberSubject = `user:instruction-prefix-member:${crypto.randomUUID()}`;
+  await savePersonalInstructions(app.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspaceId,
+    subjectId: memberSubject,
+    content: "MEMBER_RULE",
+    expectedVersion: 0,
+    source: "human",
+    status: "applied",
+  });
+  const session = await f.newSession();
+  await start(f, session.id);
+  const scripted = new RecordingModel([
+    { output: [assistantMessage("owner done")] },
+    { output: [assistantMessage("member done")] },
+    { output: [assistantMessage("owner again done")] },
+  ]);
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const first = scripted.sent[0]!;
+  expect(JSON.stringify(first.input)).toContain("OWNER_RULE");
+
+  await sendNext(f, session.id, "MEMBER_QUESTION", memberSubject);
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const second = scripted.sent[1]!;
+  expectPrefixKept(first, second);
+  const secondTail = JSON.stringify(second.input.slice(first.input.length));
+  expect(secondTail).toContain("MEMBER_RULE");
+  expect(secondTail).not.toContain("OWNER_RULE");
+  expect(secondTail.indexOf("MEMBER_RULE")).toBeLessThan(secondTail.indexOf("MEMBER_QUESTION"));
+
+  await sendNext(f, session.id, "OWNER_QUESTION");
+  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
+  const third = scripted.sent[2]!;
+  expectPrefixKept(second, third);
+  const thirdTail = JSON.stringify(third.input.slice(second.input.length));
+  expect(thirdTail).toContain("OWNER_RULE");
+  expect(thirdTail).not.toContain("MEMBER_RULE");
+  expect(thirdTail.indexOf("OWNER_RULE")).toBeLessThan(thirdTail.indexOf("OWNER_QUESTION"));
 });

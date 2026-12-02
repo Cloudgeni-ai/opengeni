@@ -82,11 +82,12 @@ export function renderPromptPersonaChangeNote(input: {
       : "# Workspace agent identity changed\n\nThe workspace agent identity was removed after this chat started; disregard the one in your system prompt.";
   }
   if (input.pinned.template === input.current.template) return null;
-  if (!input.current.template)
+  const template = input.current.template?.split("{{core}}").join("").trim() ?? "";
+  if (!template)
     return "# Workspace instructions changed\n\nThe workspace instructions in your system prompt were replaced after this chat started; follow the workspace governance in this item instead.";
   return input.pinned.template
-    ? `# Workspace instructions changed\n\nThe workspace instructions in your system prompt were edited after this chat started. Follow this version instead:\n\n${input.current.template}`
-    : `# Workspace instructions changed\n\nThese workspace instructions apply since this chat started:\n\n${input.current.template}`;
+    ? `# Workspace instructions changed\n\nThe workspace instructions in your system prompt were edited after this chat started. Follow this version instead:\n\n${template}`
+    : `# Workspace instructions changed\n\nThese workspace instructions apply since this chat started:\n\n${template}`;
 }
 
 /**

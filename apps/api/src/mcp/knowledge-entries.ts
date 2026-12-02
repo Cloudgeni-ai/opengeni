@@ -47,7 +47,9 @@ import {
 } from "@opengeni/db";
 import {
   getPersonalInstructionForAgent,
+  PERSONAL_WORKSPACE_POLICY_TARGET,
   PersonalInstructionToolError,
+  personalTargetIsWorkspacePolicy,
   savePersonalInstructionForAgent,
 } from "./personal-instructions-tool";
 
@@ -575,17 +577,17 @@ export function registerKnowledgeEntryTools(
       inputSchema: { target: InstructionToolTarget },
     },
     (input) =>
-      run(
-        (context, attempt) =>
-          input.target === "personal"
-            ? getPersonalInstructionForAgent(deps.db, {
-                accountId: context.accountId,
-                workspaceId: context.workspaceId,
-                subjectId: attempt.initiatingHumanSubjectId,
-              })
-            : getAgentInstruction(deps.db, context, input.target),
-        "instruction",
-      ),
+      run(async (context, attempt) => {
+        if (input.target !== "personal") return getAgentInstruction(deps.db, context, input.target);
+        const person = {
+          accountId: context.accountId,
+          workspaceId: context.workspaceId,
+          subjectId: attempt.initiatingHumanSubjectId,
+        };
+        return (await personalTargetIsWorkspacePolicy(deps.db, person))
+          ? getAgentInstruction(deps.db, context, PERSONAL_WORKSPACE_POLICY_TARGET)
+          : getPersonalInstructionForAgent(deps.db, person);
+      }, "instruction"),
   );
   server.registerTool(
     "instruction_policy_save",
@@ -595,19 +597,21 @@ export function registerKnowledgeEntryTools(
     },
     (input) =>
       run(
-        (context, attempt) =>
-          input.target === "personal"
-            ? savePersonalInstructionForAgent(
-                deps.db,
-                context,
-                {
-                  accountId: context.accountId,
-                  workspaceId: context.workspaceId,
-                  subjectId: attempt.initiatingHumanSubjectId,
-                },
-                input,
-              )
-            : saveAgentInstruction(deps.db, context, { ...input, target: input.target }),
+        async (context, attempt) => {
+          if (input.target !== "personal")
+            return saveAgentInstruction(deps.db, context, { ...input, target: input.target });
+          const person = {
+            accountId: context.accountId,
+            workspaceId: context.workspaceId,
+            subjectId: attempt.initiatingHumanSubjectId,
+          };
+          return (await personalTargetIsWorkspacePolicy(deps.db, person))
+            ? saveAgentInstruction(deps.db, context, {
+                ...input,
+                target: PERSONAL_WORKSPACE_POLICY_TARGET,
+              })
+            : savePersonalInstructionForAgent(deps.db, context, person, input);
+        },
         "instruction",
         "write",
       ),

@@ -291,6 +291,9 @@ describe("organization MCP action catalog", () => {
         // The web app's confirmation step: an agent redeems a reset in one call.
         "POST /v1/organizations/:organizationId/codex/accounts/:accountId/reset-credits/prepare",
         "POST /v1/workspaces/:workspaceId/codex/accounts/:accountId/reset-credits/prepare",
+        // A person's own instructions: agents change them under the Instructions learning mode.
+        "PUT /v1/workspaces/:workspaceId/personal-instructions",
+        "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action{undo|apply|dismiss}",
       ].sort(),
     );
     // Every rule still names a real action.

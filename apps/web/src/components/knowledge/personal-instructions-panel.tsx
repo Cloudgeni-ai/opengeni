@@ -20,6 +20,8 @@ export interface PersonalInstructionSuggestion {
   removed?: string | undefined;
 }
 
+const NO_SUGGESTIONS: readonly PersonalInstructionSuggestion[] = [];
+
 /* ----------------------------------------------------------------------------
    Instructions > Personal: the signed-in person's own instructions, read as
    they are, with Edit and History. Only they can read them; they are added to
@@ -79,7 +81,7 @@ export function PersonalInstructionsPanel({
   onEdit,
   onOpenHistory,
   onRetry,
-  suggestions = [],
+  suggestions = NO_SUGGESTIONS,
   busySuggestion = null,
   onDecide,
 }: PersonalInstructionsPanelProps) {
@@ -171,9 +173,8 @@ export function PersonalInstructionsPanel({
         </div>
       </Section>
       <InlineHelp>
-        Only you can see these here. They're added to your chats and the agents they start, so
-        people you share a chat with can see them there. A workspace instruction wins if they
-        conflict.
+        Only you can see this page. People you share a chat with can see these there. Workspace
+        instructions win if they conflict.
       </InlineHelp>
     </div>
   );

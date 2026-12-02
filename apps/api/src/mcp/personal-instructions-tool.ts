@@ -32,6 +32,28 @@ export class PersonalInstructionToolError extends Error {
 
 type Person = { accountId: string; workspaceId: string; subjectId: string | null };
 
+/**
+ * In the person's own personal workspace the workspace instructions are
+ * already theirs, so target "personal" means its global workspace policy.
+ */
+export async function personalTargetIsWorkspacePolicy(
+  db: Database,
+  person: Person,
+): Promise<boolean> {
+  if (!person.subjectId) return false;
+  return isSubjectOwnPersonalWorkspace(db, {
+    accountId: person.accountId,
+    workspaceId: person.workspaceId,
+    subjectId: person.subjectId,
+  });
+}
+
+export const PERSONAL_WORKSPACE_POLICY_TARGET = {
+  kind: "policy",
+  scope: "global",
+  roleKey: null,
+} as const;
+
 async function requirePerson(db: Database, person: Person): Promise<string> {
   if (!person.subjectId)
     throw new PersonalInstructionToolError(

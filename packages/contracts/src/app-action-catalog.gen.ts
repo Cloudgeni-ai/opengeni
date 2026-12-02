@@ -1748,6 +1748,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "PersonalInstructionChange"
     ],
+    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
     "permission": "sessions:create"
   },
   {
@@ -10116,6 +10118,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "PersonalInstructions"
     ],
+    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
     "permission": "sessions:create"
   },
   {
