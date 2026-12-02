@@ -509,7 +509,7 @@ export const workspaceMemberExecutionDefaults = pgTable(
   ],
 );
 
-// Personal instructions (1712): one person's own instruction text per
+// Personal instructions (1713): one person's own instruction text per
 // workspace. RLS: own subject only.
 export const personalInstructionRevisions = pgTable(
   "personal_instruction_revisions",
