@@ -384,8 +384,11 @@ sent again, dialed at the computer the container runs on, keeping its URL and
 `Host` header (`modelEndpointLocalhostReroute`): at
 `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` when set (the single-machine
 profile sets the node's `status.hostIP`), else, in a Docker or Podman
-container, at `host.docker.internal` when it resolves. A model server inside
-the container or sharing its network (a sidecar) therefore still wins.
+container, at `host.docker.internal` (Podman: `host.containers.internal`)
+when it resolves, looked up only after loopback fails. A model server inside
+the container or sharing its network (a sidecar) therefore still wins, except
+on Opengeni's own ports (`apiPort`, `apiMetricsPort`, `workerHttpPort`), which
+go straight to the computer so vLLM on 8000 isn't shadowed by the API.
 Outside a container it stays on loopback. When nothing answers either way,
 connecting says to check the server is running and listens on more than the
 computer's own localhost (`OLLAMA_HOST=0.0.0.0`); Docker Desktop forwards

@@ -40,6 +40,13 @@ export type OutboundNetworkSettings = {
    * {@link modelEndpointLocalhostReroute}).
    */
   modelEndpointsLocalhostAddress?: string | undefined;
+  /**
+   * This deployment's own listening ports: a localhost model URL on one of
+   * them means the computer, not Opengeni itself ({@link LocalhostReroute}).
+   */
+  apiPort?: number | undefined;
+  apiMetricsPort?: number | undefined;
+  workerHttpPort?: number | undefined;
 };
 
 export type PinnedDestination = {
@@ -49,9 +56,9 @@ export type PinnedDestination = {
   addresses: readonly DnsAddress[];
   /**
    * Where a loopback URL is dialed when nothing answers on loopback itself
-   * ({@link LocalhostReroute}).
+   * ({@link LocalhostReroute}); looked up only then.
    */
-  localhostReroute?: { host: string; addresses: readonly DnsAddress[] };
+  localhostReroute?: LocalhostReroute;
 };
 
 export type DispatcherLifecycle = {
@@ -88,7 +95,15 @@ export type PinnedFetchOptions = {
  * there the request is dialed at this host, keeping its URL and Host header.
  * With `optional`, a host that doesn't resolve leaves the URL on loopback.
  */
-export type LocalhostReroute = { host: string; optional: boolean };
+export type LocalhostReroute = {
+  host: string;
+  optional: boolean;
+  /**
+   * Ports Opengeni itself listens on: loopback is skipped for them, so a model
+   * server on the computer at the same port (vLLM's 8000) isn't shadowed.
+   */
+  skipLoopbackPorts?: readonly number[];
+};
 
 const DISPATCHER_CLOSE_TIMEOUT_MS = 100;
 
@@ -496,20 +511,7 @@ export async function resolvePinnedDestination(
           { address: "127.0.0.1", family: 4 },
           { address: "::1", family: 6 },
         ];
-    const rerouted = await resolveLocalhostReroute(options.localhostReroute, options.dnsLookup);
-    return {
-      url,
-      hostname,
-      addresses: loopback,
-      ...(rerouted
-        ? {
-            localhostReroute: {
-              host: options.localhostReroute.host,
-              addresses: preferIpv4Addresses(rerouted),
-            },
-          }
-        : {}),
-    };
+    return { url, hostname, addresses: loopback, localhostReroute: options.localhostReroute };
   }
   let addresses: readonly DnsAddress[];
   try {
@@ -599,10 +601,10 @@ export class LocalhostRerouteUnreachableError extends Error {
   constructor(
     readonly host: string,
     readonly port: string,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; loopbackTried?: boolean },
   ) {
     super(
-      `Nothing answered on localhost or at ${host}:${port}, where this container reaches the computer it runs on`,
+      `Nothing answered ${options?.loopbackTried === false ? "" : "on localhost or "}at ${host}:${port}, where this container reaches the computer it runs on`,
       options,
     );
     this.name = "LocalhostRerouteUnreachableError";
@@ -611,6 +613,8 @@ export class LocalhostRerouteUnreachableError extends Error {
 
 const CONNECT_FAILURE_CODES = new Set([
   "ECONNREFUSED",
+  "EADDRNOTAVAIL",
+  "EAFNOSUPPORT",
   "EHOSTUNREACH",
   "ENETUNREACH",
   "ETIMEDOUT",
@@ -618,13 +622,15 @@ const CONNECT_FAILURE_CODES = new Set([
 ]);
 
 /** Whether an error (or one it wraps) is a failure to connect at all. */
-function isConnectFailure(error: unknown): boolean {
-  for (let current = error, depth = 0; current && depth < 5; depth++) {
-    const code = (current as { code?: unknown }).code;
-    if (typeof code === "string" && CONNECT_FAILURE_CODES.has(code)) return true;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return false;
+function isConnectFailure(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== "object" || depth > 5) return false;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === "string" && CONNECT_FAILURE_CODES.has(code)) return true;
+  // Happy Eyeballs reports every address's failure in an AggregateError.
+  const errors = (error as { errors?: unknown }).errors;
+  if (Array.isArray(errors) && errors.some((entry) => isConnectFailure(entry, depth + 1)))
+    return true;
+  return isConnectFailure((error as { cause?: unknown }).cause, depth + 1);
 }
 
 /**
@@ -657,6 +663,13 @@ export function runsInContainer(): boolean {
   return containerRuntime;
 }
 
+/** The name a container reaches its host computer by: Podman's own, else Docker's. */
+function containerHostName(): string {
+  return existsSync("/run/.containerenv") && !existsSync("/.dockerenv")
+    ? "host.containers.internal"
+    : "host.docker.internal";
+}
+
 /**
  * Where a model endpoint at localhost is dialed: inside a container
  * localhost is the container, not the computer the person runs the model on.
@@ -669,9 +682,14 @@ export function modelEndpointLocalhostReroute(
   settings: OutboundNetworkSettings,
   inContainer: boolean = runsInContainer(),
 ): LocalhostReroute | undefined {
+  const skipLoopbackPorts = [
+    settings.apiPort,
+    settings.apiMetricsPort,
+    settings.workerHttpPort,
+  ].filter((port): port is number => typeof port === "number");
   const configured = settings.modelEndpointsLocalhostAddress?.trim();
-  if (configured) return { host: configured, optional: false };
-  return inContainer ? { host: "host.docker.internal", optional: true } : undefined;
+  if (configured) return { host: configured, optional: false, skipLoopbackPorts };
+  return inContainer ? { host: containerHostName(), optional: true, skipLoopbackPorts } : undefined;
 }
 
 /**
@@ -769,42 +787,33 @@ export async function pinnedFetch(
 ): Promise<Response> {
   const rawUrl = input instanceof Request ? input.url : input;
   const destination = await resolvePinnedDestination(rawUrl, settings, options);
-  const reroute = destination.localhostReroute;
-  // Loopback first, then (when nothing answers and the request can be sent
-  // again) the container's host computer.
-  const attempts: { addresses: readonly DnsAddress[]; dialPinnedAddress: boolean }[] = [
-    ...(reroute && !replayableRequest(input, init)
-      ? []
-      : [{ addresses: destination.addresses, dialPinnedAddress: false }]),
-    ...(reroute ? [{ addresses: reroute.addresses, dialPinnedAddress: true }] : []),
-  ];
   const fetchImpl = options.fetchImpl ?? pinnedRequestFetch;
-  let response: Response | undefined;
-  let dispatcher: DispatcherLifecycle | undefined;
-  for (const [index, attempt] of attempts.entries()) {
-    dispatcher =
-      options.agentFactory?.(attempt.addresses) ??
-      createPinnedAgent(attempt.addresses, attempt.dialPinnedAddress);
+  const send = async (
+    request: string | URL | Request,
+    addresses: readonly DnsAddress[],
+    dialPinnedAddress: boolean,
+  ): Promise<[Response, DispatcherLifecycle]> => {
+    const dispatcher =
+      options.agentFactory?.(addresses) ?? createPinnedAgent(addresses, dialPinnedAddress);
     try {
-      response = await fetchImpl(input, {
+      const response = await fetchImpl(request, {
         ...init,
         redirect: "manual" as const,
         dispatcher: dispatcher.dispatcher ?? dispatcher,
       } as RequestInit & { dispatcher: DispatcherLifecycle });
-      break;
+      return [response, dispatcher];
     } catch (error) {
       await destroyDispatcher(dispatcher, error);
-      if (!reroute || init?.signal?.aborted || !isConnectFailure(error)) throw error;
-      if (index < attempts.length - 1) continue;
-      // Nothing answered on loopback or on the computer: say where it looked.
-      throw new LocalhostRerouteUnreachableError(
-        reroute.host,
-        destination.url.port || (destination.url.protocol === "https:" ? "443" : "80"),
-        { cause: error },
-      );
+      throw error;
     }
-  }
-  if (!response || !dispatcher) throw new Error("pinnedFetch made no attempt");
+  };
+  const [response, dispatcher] = await sendPinned(
+    input,
+    init,
+    destination,
+    send,
+    options.dnsLookup,
+  );
   if (!response.body) {
     await closeDispatcher(dispatcher, DISPATCHER_CLOSE_TIMEOUT_MS);
     return response;
@@ -812,10 +821,57 @@ export async function pinnedFetch(
   return responseWithDispatcherLifecycle(response, dispatcher, DISPATCHER_CLOSE_TIMEOUT_MS);
 }
 
-/** Whether a request's body (if any) can be sent a second time. */
-function replayableRequest(input: string | URL | Request, init: RequestInit | undefined): boolean {
-  if (input instanceof Request && input.body !== null) return false;
-  return !(init?.body instanceof ReadableStream);
+/**
+ * Send a pinned request. A loopback URL in a container goes to loopback first
+ * (a server in the container or sharing its network), then, when nothing
+ * answers there, to the computer the container runs on. Loopback is skipped
+ * on Opengeni's own ports and for a streamed body that can't be sent twice.
+ */
+async function sendPinned(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+  destination: PinnedDestination,
+  send: (
+    request: string | URL | Request,
+    addresses: readonly DnsAddress[],
+    dialPinnedAddress: boolean,
+  ) => Promise<[Response, DispatcherLifecycle]>,
+  dnsLookup: DnsLookup | undefined,
+): Promise<[Response, DispatcherLifecycle]> {
+  const reroute = destination.localhostReroute;
+  if (!reroute) return send(input, destination.addresses, false);
+  const port = destination.url.port || (destination.url.protocol === "https:" ? "443" : "80");
+  const tryLoopback =
+    !reroute.skipLoopbackPorts?.includes(Number(port)) && !(init?.body instanceof ReadableStream);
+  let loopbackFailure: unknown;
+  if (tryLoopback) {
+    try {
+      return await send(
+        input instanceof Request ? input.clone() : input,
+        destination.addresses,
+        false,
+      );
+    } catch (error) {
+      if (init?.signal?.aborted || !isConnectFailure(error)) throw error;
+      loopbackFailure = error;
+    }
+  }
+  const hostAddresses = await resolveLocalhostReroute(reroute, dnsLookup);
+  if (!hostAddresses) {
+    // No way to the computer (Docker Engine without host-gateway): loopback it is.
+    if (tryLoopback) throw loopbackFailure;
+    return send(input, destination.addresses, false);
+  }
+  try {
+    return await send(input, preferIpv4Addresses(hostAddresses), true);
+  } catch (error) {
+    if (init?.signal?.aborted || !isConnectFailure(error)) throw error;
+    // Nothing answered on loopback or on the computer: say where it looked.
+    throw new LocalhostRerouteUnreachableError(reroute.host, port, {
+      cause: error,
+      loopbackTried: tryLoopback,
+    });
+  }
 }
 
 export function isLocalTestEnvironment(environment: string): boolean {
@@ -1069,8 +1125,13 @@ function isLinkLocalOrMetadataAddress(address: string): boolean {
   if (ipv4 !== null) return ipv4.startsWith("169.254.") || ipv4 === "100.100.100.200";
   const value = parseIpv6(normalized);
   if (value === null) return false;
-  const mapped = ipv4FromMappedIpv6(value);
-  if (mapped !== null) return mapped.startsWith("169.254.") || mapped === "100.100.100.200";
+  // IPv4-mapped (::ffff:a.b.c.d) and NAT64 (64:ff9b::a.b.c.d) forms embed an IPv4 address.
+  const embedded =
+    ipv4FromMappedIpv6(value) ??
+    (hasIpv6Prefix(value, IPV6_NAT64_PREFIX, 96)
+      ? ipv4FromMappedIpv6((value & 0xffffffffn) | (0xffffn << 32n))
+      : null);
+  if (embedded !== null) return embedded.startsWith("169.254.") || embedded === "100.100.100.200";
   return hasIpv6Prefix(value, IPV6_LINK_LOCAL_PREFIX, 10) || value === IPV6_AWS_METADATA;
 }
 
@@ -1161,6 +1222,7 @@ function inIpv4Range(value: number, start: number, end: number): boolean {
 const IPV6_GLOBAL_UNICAST_PREFIX = ipv6Constant("2000::");
 const IPV6_LINK_LOCAL_PREFIX = ipv6Constant("fe80::");
 const IPV6_AWS_METADATA = ipv6Constant("fd00:ec2::254");
+const IPV6_NAT64_PREFIX = ipv6Constant("64:ff9b::");
 
 const IPV6_SPECIAL_PREFIXES: readonly [bigint, number][] = [
   [ipv6Constant("::"), 96],

@@ -847,6 +847,15 @@ Temporal, NATS, and Garage process. It disables HPAs, disruption budgets, and
 topology spreading. Container resource requests and limits are omitted, so a
 busy role may use otherwise-idle CPU and memory on the machine.
 
+The profile lets OpenAI-compatible model endpoints use `http` and private,
+LAN and localhost addresses (`OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`),
+and sends a `localhost` model URL that nothing in the pod answers to the
+node (`OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` from `status.hostIP`), so a
+model server on the machine works with `http://localhost:<port>/v1`. Anyone
+who can add a model connection can then reach private addresses, including
+in-cluster services, from the API and workers; set the setting to `"false"`
+where you don't trust them.
+
 The single-node profile creates four non-preempting Pod priority tiers. Under
 kubelet-managed node pressure, presentation (web and relay) is evicted before
 turn execution, then live control (API, control worker, and NATS), while

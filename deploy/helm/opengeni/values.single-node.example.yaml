@@ -106,7 +106,9 @@ config:
   OPENGENI_SERVICE_NAME: opengeni
   OPENGENI_ENVIRONMENT: single-node
   # Model endpoints (only) may use http and private, LAN and localhost
-  # addresses, such as Ollama on this machine.
+  # addresses, such as Ollama on this machine. Anyone who can add a model
+  # connection can then reach private addresses (including in-cluster
+  # services) from the API and workers; set "false" if you don't trust them.
   OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"
   OPENGENI_DEPLOYMENT_REVISION: single-node
   OPENGENI_API_HOST: 0.0.0.0

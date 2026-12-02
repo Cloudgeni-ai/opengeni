@@ -132,6 +132,74 @@ describe("model endpoints on local deployments", () => {
     expect(attempts).toEqual([[{ address: "10.0.0.7", family: 4 }]]);
   });
 
+  test("a localhost URL on Opengeni's own port goes straight to the computer", async () => {
+    const withPorts = { ...singleNode, apiPort: 8000, workerHttpPort: 8001 };
+    const { attempts } = await dial("http://localhost:8000/v1/models", withPorts);
+    expect(attempts).toEqual([[{ address: "10.0.0.7", family: 4 }]]);
+    const error = await dial("http://localhost:8001/v1/models", withPorts, {
+      listening: [],
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(LocalhostRerouteUnreachableError);
+    expect((error as Error).message).not.toContain("on localhost");
+    // Other ports still try the container first.
+    expect((await dial("http://localhost:11434/v1/models", withPorts)).attempts).toHaveLength(1);
+    expect((await dial("http://localhost:11434/v1/models", withPorts)).pinned).toContainEqual({
+      address: "127.0.0.1",
+      family: 4,
+    });
+  });
+
+  test("the computer's address is looked up only when loopback doesn't answer", async () => {
+    const lookups: string[] = [];
+    const dnsLookup: DnsLookup = async (host) => {
+      lookups.push(host);
+      return [{ address: "172.17.0.1", family: 4 }];
+    };
+    const local = { ...hosted, environment: "local" };
+    await dial("http://localhost:11434/v1/models", local, { inContainer: true, dnsLookup });
+    expect(lookups).toEqual([]);
+    const { pinned } = await dial("http://localhost:11434/v1/models", local, {
+      inContainer: true,
+      dnsLookup,
+      listening: ["172.17.0.1"],
+    });
+    expect(lookups).toEqual(["host.docker.internal"]);
+    expect(pinned).toEqual([{ address: "172.17.0.1", family: 4 }]);
+  });
+
+  test("a Request with a body is tried on loopback first and sent whole to the computer", async () => {
+    const bodies: string[] = [];
+    let attempt = 0;
+    const response = await modelEndpointFetch(singleNode, {
+      inContainer: false,
+      agentFactory: () => ({ close: () => {}, destroy: () => {} }),
+      fetchImpl: async (input) => {
+        bodies.push(await (input as Request).text());
+        if (attempt++ === 0) throw refused();
+        return Response.json({ ok: true });
+      },
+    })(new Request("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" }));
+    expect(await response.json()).toEqual({ ok: true });
+    expect(bodies).toEqual(["{}", "{}"]);
+  });
+
+  test("a Happy Eyeballs AggregateError of refused connections counts as nothing answering", async () => {
+    const aggregate = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new AggregateError([refused().cause, refused().cause]), {
+        code: undefined,
+      }),
+    });
+    let attempt = 0;
+    const response = await modelEndpointFetch(singleNode, {
+      agentFactory: () => ({ close: () => {}, destroy: () => {} }),
+      fetchImpl: async () => {
+        if (attempt++ === 0) throw aggregate;
+        return Response.json({ ok: true });
+      },
+    })("http://localhost:11434/v1/models");
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
   test("in a Docker container, localhost goes to host.docker.internal when it resolves", async () => {
     const local = { ...hosted, environment: "local" };
     const dockerDesktop: DnsLookup = async (host) =>
@@ -184,6 +252,7 @@ describe("model endpoints on local deployments", () => {
       "http://[fd00:ec2::254]/v1/models",
       "http://100.100.100.200/v1/models",
       "http://[::ffff:169.254.169.254]/v1/models",
+      "http://[64:ff9b::a9fe:a9fe]/v1/models",
     ])
       await expect(dial(url, singleNode)).rejects.toMatchObject({
         reason: "private_or_special_use",
