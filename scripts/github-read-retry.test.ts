@@ -108,7 +108,8 @@ test("network retries are bounded and the last error is thrown", async () => {
 
 test("other failures are not retried", async () => {
   const aborted = new DOMException("aborted", "AbortError");
-  for (const error of [aborted, new Error("bad certificate"), "not an error"]) {
+  const programming = new TypeError("Cannot read properties of undefined (reading 'json')");
+  for (const error of [aborted, new Error("bad certificate"), programming, "not an error"]) {
     const { request, calls } = failing([error]);
     await expect(
       fetchGitHubRead("https://api.github.com/x", {}, { fetch: request, sleep: async () => {} }),
@@ -118,4 +119,14 @@ test("other failures are not retried", async () => {
   expect(transientNetworkError(Object.assign(new Error("x"), { code: "ConnectionRefused" }))).toBe(
     true,
   );
+});
+
+test("a TypeError is transient only when fetch failed to connect", () => {
+  expect(transientNetworkError(new TypeError("fetch failed"))).toBe(true);
+  const reset = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+  expect(transientNetworkError(new TypeError("terminated", { cause: reset }))).toBe(true);
+  const undici = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+  expect(transientNetworkError(new TypeError("terminated", { cause: undici }))).toBe(true);
+  expect(transientNetworkError(new TypeError("Invalid URL"))).toBe(false);
+  expect(transientNetworkError(new TypeError("terminated", { cause: new Error("x") }))).toBe(false);
 });

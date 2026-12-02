@@ -1222,27 +1222,75 @@ describe("historical producer protocol", () => {
     return run(root, ["hash-object", "--stdin"], body);
   }
 
-  test("a source with a listed earlier admission script is still reconciled", () => {
+  test("a listed earlier admission script is reconciled only against its paired controller", () => {
     const earlier = "// an earlier, compatible admission script\n";
     const { root, source, controller: later } = history(earlier);
-    const compatible = { [admission]: [blob(root, earlier)] };
-    expect(historicalCohort(root, source, later, compatible).packages.length).toBeGreaterThan(0);
+    const current = blob(root, readFileSync(join(repository, admission), "utf8"));
+    const pair = { source: blob(root, earlier), controller: current };
+    expect(
+      historicalCohort(root, source, later, { [admission]: [pair] }).packages.length,
+    ).toBeGreaterThan(0);
+    // Once the controller's admission script changes again, the pair no longer applies.
+    expect(() =>
+      historicalCohort(root, source, later, {
+        [admission]: [{ ...pair, controller: "0".repeat(40) }],
+      }),
+    ).toThrow("Historical publisher protocol unsupported");
     expect(() => historicalCohort(root, source, later, {})).toThrow(
       "Historical publisher protocol unsupported",
     );
   });
 
-  test("the listed admission script is the one before its GitHub reads retried", () => {
-    const [previous] = COMPATIBLE_HISTORICAL_PRODUCERS[admission]!;
-    const published = spawnSync(
-      "git",
-      ["log", "-1", "--format=%H", "--find-object", previous!, "--", admission],
-      { cwd: repository },
+  test("the listed pair is this admission script and the one before its GitHub reads retried", () => {
+    const [pair] = COMPATIBLE_HISTORICAL_PRODUCERS[admission]!;
+    const root = directory();
+    run(root, ["init", "-q"]);
+    const current = readFileSync(join(repository, admission), "utf8");
+    // Fails when the admission script changes: re-judge the pair then.
+    expect(blob(root, current)).toBe(pair!.controller);
+    // The earlier script, rebuilt without git history by undoing the retry wiring.
+    const header = {
+      accept: "application/vnd.github+json",
+      authorization: "Bearer ${env.GH_TOKEN}",
+    };
+    const headers = `headers: { accept: "${header.accept}", authorization: \`${header.authorization}\` },`;
+    const earlier = current
+      .replace('import { fetchGitHubRead } from "./github-read-retry";\n', "")
+      .replace(
+        `    const response = await fetchGitHubRead(
+      \`https://api.github.com/repos/\${repository}/\${path}\`,
+      {
+        ${headers}
+        redirect: "error",
+      },
+      { timeoutMs: 30_000 },
+    );`,
+        `    const response = await fetch(\`https://api.github.com/repos/\${repository}/\${path}\`, {
+      ${headers}
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });`,
+      )
+      .replace(
+        `    const response = await fetchGitHubRead(
+      \`https://api.github.com/repos/\${repository}/actions/runs/`,
+        `    const response = await fetch(
+      \`https://api.github.com/repos/\${repository}/actions/runs/`,
+      )
+      .replace(
+        `        redirect: "error",
+      },
+      { timeoutMs: 30_000 },
     );
-    // Shallow CI checkouts may not hold the earlier blob; a full clone must.
-    if (published.status !== 0 || published.stdout.toString().trim() === "") return;
-    const earlier = spawnSync("git", ["cat-file", "-p", previous!], { cwd: repository });
-    expect(earlier.stdout.toString()).not.toContain("fetchGitHubRead");
+    requireThat(response.ok, \`Canary CI jobs read failed`,
+        `        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    requireThat(response.ok, \`Canary CI jobs read failed`,
+      );
+    expect(earlier).not.toContain("fetchGitHubRead");
+    expect(blob(root, earlier)).toBe(pair!.source);
   });
 
   test("any other changed producer file is refused", () => {

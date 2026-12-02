@@ -49,17 +49,26 @@ export async function fetchGitHubRead(
   }
 }
 
-/** A failed request that never got an answer: a reset, refused or timed-out connection. */
+const NETWORK_ERROR_CODE =
+  /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ConnectionRefused|ConnectionClosed|UND_ERR_\w+)$/;
+
+function networkErrorCode(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && NETWORK_ERROR_CODE.test(code);
+}
+
+/**
+ * A failed request that never got an answer: a reset, refused or timed-out
+ * connection. A TypeError counts only as fetch's own "fetch failed" or when
+ * its cause is such a connection error, never a programming error.
+ */
 export function transientNetworkError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  if (error.name === "TimeoutError" || error instanceof TypeError) return true;
-  const code = (error as { code?: unknown }).code;
-  return (
-    typeof code === "string" &&
-    /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ConnectionRefused|ConnectionClosed|UND_ERR_\w+)$/.test(
-      code,
-    )
-  );
+  if (error.name === "TimeoutError" || networkErrorCode(error)) return true;
+  if (error instanceof TypeError) {
+    return error.message === "fetch failed" || networkErrorCode(error.cause);
+  }
+  return false;
 }
 
 /** Whether a failed `gh api` call was GitHub answering with a 5xx. */

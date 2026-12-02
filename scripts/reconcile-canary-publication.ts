@@ -50,13 +50,22 @@ import { npmTarballStem } from "./publishable-workspaces";
 export type Controller = { source: string; runId: string; attempt: string };
 
 /**
- * Earlier versions of a producer file that publish exactly like the current
- * one, by git blob ID. A source that carries one of them is still reconciled
- * with the controller's version.
+ * A producer file changed only in ways that publish exactly as before: a
+ * source carrying the `source` blob is reconciled while the controller still
+ * carries the `controller` blob it was judged against. Blob IDs are git's.
  */
-export const COMPATIBLE_HISTORICAL_PRODUCERS: Readonly<Record<string, readonly string[]>> = {
-  // Before its GitHub reads retried a 5xx; admission decisions are unchanged.
-  "scripts/canary-source-admission.ts": ["e37c312f870fb65e6b3504dd570026e6c42a3bec"],
+export type CompatibleProducer = { source: string; controller: string };
+export const COMPATIBLE_HISTORICAL_PRODUCERS: Readonly<
+  Record<string, readonly CompatibleProducer[]>
+> = {
+  // Its GitHub reads started retrying a 5xx or dropped connection; admission
+  // decisions are unchanged.
+  "scripts/canary-source-admission.ts": [
+    {
+      source: "e37c312f870fb65e6b3504dd570026e6c42a3bec",
+      controller: "993a5d3927d8f6ab7b0f81642ef33c4f77b61ba5",
+    },
+  ],
 };
 export type FileReference = { file: string; bytes: number; sha256: string };
 const REGISTRY = "https://registry.npmjs.org";
@@ -570,7 +579,7 @@ export function historicalCohort(
   source: string,
   controller: string,
   compatibleProducers: Readonly<
-    Record<string, readonly string[]>
+    Record<string, readonly CompatibleProducer[]>
   > = COMPATIBLE_HISTORICAL_PRODUCERS,
 ): {
   tree: string;
@@ -593,15 +602,17 @@ export function historicalCohort(
   ]) {
     const sourceBytes = git(root, ["show", `${source}:${path}`]);
     const compatible = compatibleProducers[path] ?? [];
-    if (
-      compatible.length > 0 &&
-      compatible.includes(
-        git(root, ["rev-parse", `${source}:${path}`])
+    if (compatible.length > 0) {
+      const blob = (commit: string) =>
+        git(root, ["rev-parse", `${commit}:${path}`])
           .toString()
-          .trim(),
-      )
-    ) {
-      continue;
+          .trim();
+      const [sourceBlob, controllerBlob] = [blob(source), blob(controller)];
+      if (
+        compatible.some((pair) => pair.source === sourceBlob && pair.controller === controllerBlob)
+      ) {
+        continue;
+      }
     }
     equal(
       sourceBytes,
