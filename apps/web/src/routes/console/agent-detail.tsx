@@ -27,14 +27,9 @@ import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { DelayedSkeleton } from "@opengeni/react/ui/content-swap";
 
 import type { ConsoleAgentSearch, ConsoleAgentTab } from "@/lib/console-route";
-import {
-  definitionOfVersion,
-  downloadOrgAgentFiles,
-  exportedVersion,
-} from "@/lib/organization-agents";
-import { AgentEditor } from "./agent-editor";
+import { definitionOfVersion, exportedVersion, loadOrgAgentFiles } from "@/lib/organization-agents";
+import { moduleLoader, useLoadedModule } from "@/lib/use-loaded-module";
 import { AgentSessions } from "./agent-sessions";
-import { AgentTestChat } from "./agent-test-chat";
 import { AgentVersions, PublishDialog, usePublishOperation } from "./agent-versions";
 import {
   ConsoleLoadError,
@@ -55,6 +50,19 @@ const TABS: { id: ConsoleAgentTab; label: string }[] = [
 ];
 
 export const MANAGED_BY_CODE = "Managed by code";
+
+/**
+ * The Test tab is a chat (about 1.5 MB of chat code). It loads after the page
+ * shows, for people who can test, so opening the tab is still immediate.
+ */
+const testChat = moduleLoader(() => import("./agent-test-chat"));
+
+/**
+ * The Settings tab's editor draws the chat's model picker, so its code is
+ * the chat's too. It downloads beside the agent's details, and the page keeps
+ * its one loading state until both are in.
+ */
+const agentEditor = moduleLoader(() => import("./agent-editor"));
 
 /** Whether the signed-in person owns this organization (who manages an agent is owner-only). */
 export function useIsOrganizationOwner(): boolean {
@@ -111,9 +119,21 @@ function AgentDetail() {
   const full = useConsoleCan("full");
   const tabs = canEdit ? TABS : TABS.filter((entry) => entry.id !== "test");
   const shownTab = tabs.some((entry) => entry.id === tab) ? tab : "settings";
+  const test = useLoadedModule(testChat, canEdit);
+  const AgentTestChat = test.module?.AgentTestChat ?? null;
+  const editor = useLoadedModule(agentEditor, true);
+  const AgentEditor = editor.module?.AgentEditor ?? null;
+  // Opened on Settings, the page shows once the editor can: one loading
+  // state. After that, a tab waits for its own code in place.
+  const waitForEditor = shownTab === "settings" && !AgentEditor && !editor.error;
   const loaded = useConsoleQuery((signal) => api.getAgent(agentId, signal), [api, agentId]);
   const toolServers = useConsoleRead("tool-servers", [], (signal) => api.listToolServers(signal));
   const [agent, setAgent] = useState<OrgAgent | null>(null);
+  const [pageShown, setPageShown] = useState(false);
+  const showPage = agent !== null && (pageShown || !waitForEditor);
+  useEffect(() => {
+    if (showPage) setPageShown(true);
+  }, [showPage]);
   const invalidate = useInvalidateConsoleReads();
   // A change here shows on the Agents list too.
   const changed = useCallback(
@@ -126,6 +146,11 @@ function AgentDetail() {
   useEffect(() => {
     if (loaded.data) setAgent(loaded.data);
   }, [loaded.data]);
+  // Export as YAML needs the YAML writer; fetch it while the page shows, so
+  // the menu item downloads at once.
+  useEffect(() => {
+    void loadOrgAgentFiles().catch(() => undefined);
+  }, []);
   const [dirty, setDirty] = useState(false);
   const [publishing, setPublishing] = useState<number | null>(null);
   const [startedOperation, setStartedOperation] = useState<OrgAgentPublishOperation | null>(null);
@@ -154,7 +179,7 @@ function AgentDetail() {
       </DetailPage>
     );
   }
-  if (!agent) {
+  if (!agent || !showPage) {
     return (
       <DetailPage back={back} className="px-0 pt-0 max-sm:px-0">
         <DelayedSkeleton>
@@ -208,10 +233,17 @@ function AgentDetail() {
               {exported ? (
                 <DropdownMenuItem
                   onSelect={() => {
-                    const files = downloadOrgAgentFiles(agent.key, definitionOfVersion(exported));
-                    toast.success(`Exported v${exported.version}`, {
-                      description: files.join(", "),
-                    });
+                    const definition = definitionOfVersion(exported);
+                    void loadOrgAgentFiles().then(
+                      ({ downloadOrgAgentFiles }) => {
+                        const files = downloadOrgAgentFiles(agent.key, definition);
+                        toast.success(`Exported v${exported.version}`, {
+                          description: files.join(", "),
+                        });
+                      },
+                      (error: unknown) =>
+                        toast.error("Couldn't export", { description: userErrorText(error) }),
+                    );
                   }}
                 >
                   Export v{exported.version} as YAML
@@ -267,20 +299,40 @@ function AgentDetail() {
       ) : null}
 
       {shownTab === "settings" ? (
-        <AgentEditor
-          agent={agent}
-          api={api}
-          toolServers={toolServers.data?.toolServers ?? null}
-          onSaved={changed}
-          onDirtyChange={setDirty}
-        />
+        AgentEditor ? (
+          <AgentEditor
+            agent={agent}
+            api={api}
+            toolServers={toolServers.data?.toolServers ?? null}
+            onSaved={changed}
+            onDirtyChange={setDirty}
+          />
+        ) : editor.error ? (
+          <div className="mt-6">
+            <ConsoleLoadError error={editor.error} onRetry={editor.retry} />
+          </div>
+        ) : (
+          <DelayedSkeleton>
+            <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
+          </DelayedSkeleton>
+        )
       ) : shownTab === "test" ? (
-        <AgentTestChat
-          agent={agent}
-          api={api}
-          toolServers={toolServers.data?.toolServers ?? null}
-          unsaved={dirty}
-        />
+        AgentTestChat ? (
+          <AgentTestChat
+            agent={agent}
+            api={api}
+            toolServers={toolServers.data?.toolServers ?? null}
+            unsaved={dirty}
+          />
+        ) : test.error ? (
+          <div className="mt-6">
+            <ConsoleLoadError error={test.error} onRetry={test.retry} />
+          </div>
+        ) : (
+          <DelayedSkeleton>
+            <Skeleton className="mt-6 h-[420px] w-full rounded-lg" />
+          </DelayedSkeleton>
+        )
       ) : shownTab === "versions" ? (
         <AgentVersions
           agent={agent}

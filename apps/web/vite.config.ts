@@ -547,8 +547,10 @@ const config = defineConfig({
               // pages call them, but the contracts index reaches both, so
               // entry-aware grouping put them (and YAML) beside always-loaded
               // list helpers and every first load downloaded the parser.
+              // The Console agent file helpers (YAML export) load on demand
+              // and join the parser here.
               name: "skill-frontmatter",
-              test: /(?:(?:node_modules|\.bun)[\\/]yaml(?:@|[\\/])|packages[\\/]contracts[\\/]src[\\/](?:skill-metadata|app-package)\.tsx?$)/,
+              test: /(?:(?:node_modules|\.bun)[\\/]yaml(?:@|[\\/])|packages[\\/]contracts[\\/]src[\\/](?:skill-metadata|app-package)\.tsx?$|apps[\\/]web[\\/]src[\\/]lib[\\/]organization-agent-files\.ts$)/,
               includeDependenciesRecursively: false,
               priority: 23,
             },
@@ -558,6 +560,60 @@ const config = defineConfig({
               // it made that page download every Models and settings page.
               name: "api-key-status",
               test: /apps[\\/]web[\\/]src[\\/]lib[\\/]api-key-status\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Small modules Console pages share with the chat and the
+              // settings pages: the Members page lays out with ModelsFormPage
+              // and the agent editor names payers with payerShortLabel (both
+              // in models-ui), and the Usage page listens for credit balance
+              // changes. Inside settings-pages, or in the chat chunks
+              // entry-aware merging put them in, each made its Console page
+              // download that code (up to 3 MB).
+              name: "console-shared-leaves",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]models[\\/](?:models-ui|model-settings-placeholder)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Credit balance events: the chat and the Usage page both listen.
+              // Kept apart from the models UI so the chat doesn't load it.
+              name: "credit-balance-events",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]credit-balance-events\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Model marks: the chat's composer and timeline draw them, and so
+              // does the Console's Usage page (which models credits cover).
+              // Left to the session group they sat in a chat chunk, and the
+              // Usage and Members pages downloaded the chat (about 1.5 MB).
+              name: "model-marks",
+              test: /packages[\\/]react[\\/]src[\\/](?:app[\\/]components[\\/]model-identity\.tsx|components[\\/](?:model-mark|claude-mark|grok-mark)\.tsx|model-mark-paths\.ts)$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The rail surface: the Console shell and the chat rail draw it.
+              // Left to entry-aware merging it shared a chunk with the command
+              // menu's keycaps, which pulled the shortcut chords and chat
+              // directory onto every Console page.
+              name: "rail-surface",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]rail[\\/]rail-surface\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The embedded conversation's hooks and the new-chat model level
+              // picker: new chats, embedded chats and Console tests use them,
+              // a chat opened directly does not. Entry-aware merging folds
+              // them into the direct chat's chunk whenever an unrelated lazy
+              // import shifts its subgroups (GK round 21: the Console's
+              // on-demand YAML helpers added 72 KB to every direct chat), so
+              // they keep a leaf of their own.
+              name: "conversation-hooks",
+              test: /packages[\\/]react[\\/]src[\\/](?:hooks[\\/]use-(?:session-control|available-models|client-config-flags|session-conversation|foreground-visibility|session-read-acknowledgement|realtime-voice-models|new-conversation)\.ts|model-levels\.ts|components[\\/](?:model-level-picker\.tsx|conversation-render-boundary\.tsx|saved-tool-reviews\.ts|conversation-capability-connect\.tsx|this-computer[\\/](?:browser-device\.ts|this-computer-card\.tsx)))$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -928,8 +984,11 @@ const config = defineConfig({
     // 115,578. Both are mostly management-ui-primitives the shell loads.
     // The Console (console.* hosts open it on every path) loaded 3.6 MB of
     // chat code it never imports until the barrel-shared-helpers leaf; its
-    // overview now loads about 288 KB unused, mostly the management form
-    // primitives its other pages use.
+    // overview now loads about 293 KB unused, mostly the management form
+    // primitives its other pages use. On 2 Dec 2026 (GK round 21) a session,
+    // an agent and the Members and Usage pages opened directly loaded 1.28,
+    // 2.93 and 2.63 MB unused (the chat, through small shared modules); they
+    // now load about 234, 164 and 158 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -954,12 +1013,27 @@ const config = defineConfig({
         {
           name: "Console opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-          allowanceBytes: 304 * 1024,
+          allowanceBytes: 296 * 1024,
         },
         {
           name: "Console API keys opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-          allowanceBytes: 304 * 1024,
+          allowanceBytes: 240 * 1024,
+        },
+        {
+          name: "Console session opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
+          allowanceBytes: 232 * 1024,
+        },
+        {
+          name: "Console agent opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
+          allowanceBytes: 164 * 1024,
+        },
+        {
+          name: "Console members or usage opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
+          allowanceBytes: 160 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,
