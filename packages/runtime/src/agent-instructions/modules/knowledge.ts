@@ -57,7 +57,7 @@ function standingPreferenceSentence(
 ): string | undefined {
   if (!skillSave && skillSaveRefused)
     return instructionSave
-      ? 'A "from now on" or "always" request about how to respond is a standing preference: save a workspace rule in the same turn with instruction_policy_save, without asking first, and report a personal preference as not saved; Review first saves it as pending.'
+      ? 'A "from now on" or "always" request about how to respond is a standing preference: save a workspace rule in the same turn with instruction_policy_save, without asking first, and report a personal preference as not saved; Review first saves the rule as pending.'
       : 'A "from now on" or "always" request about how to respond is a standing preference; report it as not saved.';
   const destination =
     skillSave && instructionSave

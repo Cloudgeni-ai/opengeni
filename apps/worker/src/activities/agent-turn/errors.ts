@@ -3495,11 +3495,6 @@ export function codexUsageLimitFailurePayload(
   };
 }
 
-// A usage cap that won't reset for a long time should not pin a Temporal timer
-// open indefinitely for a goal-bearing session; cap the continuation hold so the
-// goal re-evaluates at most this far out (it will re-pause if still capped).
-export const CODEX_USAGE_LIMIT_MAX_RESUME_MS = 60 * 60_000; // 1h
-
 /**
  * Claude's classification of a failed model request as a shared provider
  * outcome (the adapter's `classifyError`, Claude track C1b), for a request

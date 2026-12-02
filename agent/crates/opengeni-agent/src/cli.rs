@@ -14,8 +14,9 @@
 //! * [`Command::Codemode`] — call the exact attempt-scoped programmatic tool
 //!   catalog already exposed to the model, without requiring a JS runtime.
 //! * [`Command::Restart`] — restart a running agent onto the installed binary.
-//! * [`Command::Uninstall`] — stop any service, remove the binary, and (with
-//!   `--purge`) remove the machine from Opengeni + delete credentials.
+//! * [`Command::Uninstall`] — stop any service and (with `--purge`) remove the
+//!   machine from Opengeni + delete credentials. The binary stays;
+//!   `uninstall.sh` deletes it.
 
 use std::path::PathBuf;
 
@@ -83,8 +84,8 @@ pub enum Command {
     /// dependency-free fallback for Connected Machine commands; it uses the
     /// same public Codemode API and execution journal as `@opengeni/codemode`.
     Codemode(CodemodeArgs),
-    /// Remove the Runner: stop any service, delete the binary, and (with `--purge`)
-    /// remove this machine from Opengeni + delete its credentials.
+    /// Remove the Runner: stop any service and (with `--purge`) remove this
+    /// machine from Opengeni + delete its credentials. The binary stays.
     Uninstall(UninstallArgs),
     /// Chrome Native Messaging stdio proxy. Installed and invoked by Chrome;
     /// not an operator command.

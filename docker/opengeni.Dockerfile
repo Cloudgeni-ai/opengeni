@@ -240,9 +240,12 @@ ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 # GL/GBM driver dlopen, which a headless worker never does, so dpkg leaves
 # their files out while the packages stay installed. After the installs, ldd
 # proves every library and program under /usr/lib and /usr/bin still resolves
-# what it links, except the Mesa driver modules that only GL/GBM dlopen. The
-# exclude file is removed at the end so a later apt-get install, here or in an
-# image built FROM this one, gets complete packages.
+# what it links, except the Mesa driver modules that only GL/GBM dlopen. ldd
+# gets /dev/null first so every find batch, even one holding a single file,
+# prints a header per file, and the scan must flag libGLX_mesa: that proves it
+# ran and the exclude applied. The exclude file is removed at the end so a
+# later apt-get install, here or in an image built FROM this one, gets
+# complete packages.
 USER root
 RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
@@ -258,7 +261,9 @@ RUN apt-get update \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
   && /usr/bin/python3 -c 'import pty' \
-  && unresolved="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u | grep -vE '/(libGLX_mesa\.so\.0[.0-9]*|gbm/dri_gbm\.so|caca/libgl_plugin\.so[.0-9]*)$' || true)" \
+  && flagged="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd /dev/null {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u)" \
+  && if ! printf '%s\n' "$flagged" | grep -qE '/libGLX_mesa\.so\.0[.0-9]*$'; then echo "the ldd scan did not flag libGLX_mesa, so it did not run or the driver exclude did not apply" >&2; exit 1; fi \
+  && unresolved="$(printf '%s\n' "$flagged" | grep -vE '/(libGLX_mesa\.so\.0[.0-9]*|gbm/dri_gbm\.so|caca/libgl_plugin\.so[.0-9]*)$' || true)" \
   && if [ -n "$unresolved" ]; then echo "unresolved shared libraries in: $unresolved" >&2; exit 1; fi \
   && ffmpeg -hide_banner -version >/dev/null \
   && ffprobe -hide_banner -version >/dev/null \
@@ -345,7 +350,9 @@ RUN apt-get update \
   && apt-get update \
   && apt-get install -y --no-install-recommends docker-ce-cli \
   && docker --version \
-  && unresolved="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u | grep -vE '/(libGLX_mesa\.so\.0[.0-9]*|gbm/dri_gbm\.so|caca/libgl_plugin\.so[.0-9]*)$' || true)" \
+  && flagged="$(find /usr/lib /usr/bin -type f \( -name '*.so*' -o -perm -u+x \) -exec ldd /dev/null {} + 2>/dev/null | awk '/^[^\t]/ { file = $0; sub(/:$/, "", file) } /not found/ { print file }' | sort -u)" \
+  && if ! printf '%s\n' "$flagged" | grep -qE '/libGLX_mesa\.so\.0[.0-9]*$'; then echo "the ldd scan did not flag libGLX_mesa, so it did not run or the driver exclude did not apply" >&2; exit 1; fi \
+  && unresolved="$(printf '%s\n' "$flagged" | grep -vE '/(libGLX_mesa\.so\.0[.0-9]*|gbm/dri_gbm\.so|caca/libgl_plugin\.so[.0-9]*)$' || true)" \
   && if [ -n "$unresolved" ]; then echo "unresolved shared libraries in: $unresolved" >&2; exit 1; fi \
   && ffmpeg -hide_banner -version >/dev/null \
   && ffprobe -hide_banner -version >/dev/null \

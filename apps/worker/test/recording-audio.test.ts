@@ -16,6 +16,7 @@ import {
   SPEECH_PCM_FORMAT,
   startsAdtsFrame,
   startsContainer,
+  transcodeRecordingAudio,
 } from "../src/activities/recording-audio";
 import { readPcmWav } from "../src/activities/dictation-pieces";
 import {
@@ -36,6 +37,21 @@ import {
   loudnessAt,
   opusWebm,
 } from "./recording-audio-fixtures";
+
+/**
+ * A WebM/Opus fixture as the worker hands a meeting track to sound detection:
+ * decoded to speech PCM first. Opus in WebM starts after its encoder delay,
+ * so ffmpeg places its first sample a few milliseconds in, and the PCM the
+ * worker decodes starts at zero.
+ */
+async function speechPcm(bytes: Uint8Array): Promise<{ bytes: Uint8Array; extension: string }> {
+  const pcm = await transcodeRecordingAudio({
+    audio: { bytes, extension: "webm" },
+    format: SPEECH_PCM_FORMAT,
+    ffmpegPath,
+  });
+  return { bytes: pcm.bytes, extension: pcm.extension };
+}
 
 function split(bytes: Uint8Array, parts: number): Uint8Array[] {
   const size = Math.ceil(bytes.length / parts);
@@ -712,7 +728,7 @@ describe("recording audio", () => {
     const soundOf = async (bytes: Uint8Array, durationMilliseconds: number) =>
       (
         await detectRecordingSound({
-          audio: { bytes, extension: "webm" },
+          audio: await speechPcm(bytes),
           durationMilliseconds,
           ffmpegPath,
         })
@@ -756,15 +772,14 @@ describe("recording audio", () => {
         expect(Math.abs(actual - expected)).toBeLessThan(300);
       // Talk with a 2 s and a 1 s pause, and a 0.2 s gap too short to cut in.
       const detected = await detectRecordingSound({
-        audio: {
-          bytes: gatedOpusWebm(30, [
+        audio: await speechPcm(
+          gatedOpusWebm(30, [
             [0, 8],
             [10, 15],
             [16, 20],
             [20.2, 30],
           ]),
-          extension: "webm",
-        },
+        ),
         durationMilliseconds: 30_000,
         ffmpegPath,
       });
