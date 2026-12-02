@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "73a98b52303a10636aaff60081ed5cb7150989132b98e790788836e2bc8639d2"
+      "sha256": "44f1f6bb637420a91eb2bdf2071c253c1b3299869d9e687c51f0410eea9b3624"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -90,7 +90,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "97e5baa5a7d7399142157db8501808c1ab41c016241352dfcf203f5a68fd002b"
+      "sha256": "eee32065caa45e0012ef51590d63d3ab92cce9e1ebffe9b64c3697e0ff01d287"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1576,8 +1576,8 @@
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
-      "step": "Bind current exact PR head and docs-only paths",
-      "sha256": "d7cd33fcb3adc1ad968873c0a2f6e437a76c051885f4e0aa2af73d94878f78d6"
+      "step": "Bind current exact PR head, docs-only and agent paths",
+      "sha256": "8fcb6716e74fbdd0ba2834b5ae3d556ba3339459a9d8536011b91bdadf85d25a"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
@@ -1589,7 +1589,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "ba6fb054dcca72c08e36915f6965c60a5afa1c85550a37ea40e68eff3302c05b"
+      "sha256": "795703b0a2901d1b1495983df0f1f133b2ccde15931bb739ce88f73626a2ece0"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",

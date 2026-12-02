@@ -168,9 +168,25 @@ describe("worker prompt tool availability", () => {
     const allOff = withLearning({ knowledge: "off", instructions: "off", skills: "off" });
     expect(allOff).not.toContain("instruction_policy_save");
     expect(allOff).not.toContain("knowledge_save");
+    expect(allOff).not.toContain("skill_save");
     expect(allOff).toContain("# Knowledge and durable storage");
     // Skills learning Off does not disable installed Skills: reading guidance stays.
     expect(allOff).toContain("# Using skills");
+
+    // With Skills learning Off, a personal preference is reported as not
+    // saved instead of widened into a workspace rule.
+    expect(allOff).toContain("standing preference; report it as not saved.");
+    const skillsOff = withLearning({
+      knowledge: "automatic",
+      instructions: "automatic",
+      skills: "off",
+    });
+    expect(skillsOff).not.toContain("skill_save");
+    expect(skillsOff).not.toContain("save it in the same turn with instruction_policy_save");
+    expect(skillsOff).toContain(
+      "save a workspace rule in the same turn with instruction_policy_save, without asking first, and report a personal preference as not saved",
+    );
+    expect(skillsOff).toContain("knowledge_save");
   });
 
   test("a selection excluding goal and Knowledge functions stops naming them", () => {

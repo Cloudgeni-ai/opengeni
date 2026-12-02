@@ -34,8 +34,17 @@ export const KNOWLEDGE_GUIDANCE_TOOLS = [
 ] as const satisfies readonly FirstPartyMcpToolName[];
 
 export type KnowledgeGuidanceOptions = {
-  /** skill_save may be available (Skills capability "manage"). */
+  /**
+   * skill_save may succeed: Skills capability "manage" and Skills learning
+   * not Off for the turn.
+   */
   skillSave?: boolean | undefined;
+  /**
+   * Skills capability "manage" but the turn's Skills learning mode is Off:
+   * a personal standing preference cannot be saved, so it is reported as not
+   * saved rather than widened into a workspace rule.
+   */
+  skillSaveRefused?: boolean | undefined;
 };
 
 const RETRIEVAL_SCOPE =
@@ -44,7 +53,12 @@ const RETRIEVAL_SCOPE =
 function standingPreferenceSentence(
   skillSave: boolean,
   instructionSave: boolean,
+  skillSaveRefused: boolean,
 ): string | undefined {
+  if (!skillSave && skillSaveRefused)
+    return instructionSave
+      ? 'A "from now on" or "always" request about how to respond is a standing preference: save a workspace rule in the same turn with instruction_policy_save, without asking first, and report a personal preference as not saved; Review first saves it as pending.'
+      : 'A "from now on" or "always" request about how to respond is a standing preference; report it as not saved.';
   const destination =
     skillSave && instructionSave
       ? "with skill_save, or instruction_policy_save for a workspace rule"
@@ -94,7 +108,11 @@ export function knowledgeGuidance(
         ? "Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short workspace rules, Skills for procedures and behavioral preferences, task_note_save for temporary coordination."
         : "Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short workspace rules, Skills for procedures and behavioral preferences.",
       "Do not save behavioral preferences as Knowledge or widen personal guidance to the workspace.",
-      standingPreferenceSentence(options.skillSave === true, has("instruction_policy_save")),
+      standingPreferenceSentence(
+        options.skillSave === true,
+        has("instruction_policy_save"),
+        options.skillSaveRefused === true,
+      ),
       "A Skill description should say when it applies.",
       "Do not promise future behavior from a Knowledge save.",
     ),
@@ -140,10 +158,12 @@ export function knowledgeGuidance(
 }
 
 function modularKnowledgeGuidance(context: AgentPromptContext): readonly string[] {
-  const skillSave = context.capabilities.skills === "manage";
+  const manage = context.capabilities.skills === "manage";
+  const skillSaveRefused = manage && context.toolAvailability?.skillSaveRefused === true;
+  const skillSave = manage && !skillSaveRefused;
   return skillSave && toolsAvailable(context, KNOWLEDGE_GUIDANCE_TOOLS)
     ? KNOWLEDGE_GUIDANCE
-    : knowledgeGuidance((name) => toolAvailable(context, name), { skillSave });
+    : knowledgeGuidance((name) => toolAvailable(context, name), { skillSave, skillSaveRefused });
 }
 
 export const knowledgeModule: AgentPromptModule = {

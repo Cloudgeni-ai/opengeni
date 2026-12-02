@@ -2588,6 +2588,12 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} is not on PATH"))
     }
 
+    /// A shell command that prints the working directory as the OS names it.
+    /// Windows runs shell commands through cmd.exe, where `pwd` can only be a
+    /// POSIX tool printing a `/c/...` path the OS can't resolve; `cd` is the
+    /// cmd.exe built-in.
+    const PRINT_CWD: &str = if cfg!(windows) { "cd" } else { "pwd" };
+
     /// Regression: a chat moved `/workspace` away on a compute box, and every
     /// command failed with "not found: exec working directory /workspace"
     /// until a later turn's setup made it again. A missing workspace root or
@@ -2600,7 +2606,7 @@ mod tests {
         let mut platform = NativePlatform::with_root(&root);
         platform.home_dir = Some(home.clone());
         let pwd = |cwd: &str| ExecRequest {
-            command: vec!["pwd".to_string()],
+            command: vec![PRINT_CWD.to_string()],
             shell: true,
             cwd: cwd.to_string(),
             ..Default::default()
@@ -2817,7 +2823,7 @@ mod tests {
         let root = parent.path().join("gone").join("too").join("workspace");
         let platform = NativePlatform::with_root(&root);
         let request = ExecRequest {
-            command: vec!["pwd".to_string()],
+            command: vec![PRINT_CWD.to_string()],
             shell: true,
             ..Default::default()
         };

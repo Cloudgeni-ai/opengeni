@@ -105,6 +105,18 @@ function isBatchRun(run: Pick<Run, "path" | "event" | "head_branch">): boolean {
     run.head_branch.startsWith("batch/")
   );
 }
+/** The paths that run Agent CI on main, from its own trigger. */
+export function agentCiPaths(): string[] {
+  const workflow = Bun.YAML.parse(readFileSync(".github/workflows/agent-ci.yml", "utf8")) as {
+    on: { push: { paths: string[] } };
+  };
+  return workflow.on.push.paths;
+}
+/** Whether a PR changes a path that runs Agent CI on main. */
+export function agentChanged(paths: string[], patterns: string[] = agentCiPaths()): boolean {
+  const globs = patterns.map((pattern) => new Bun.Glob(pattern));
+  return paths.some((path) => globs.some((glob) => glob.match(path)));
+}
 export function docsOnly(paths: string[]): boolean {
   return paths.length > 0 && paths.every((p) => /^(?:docs\/.+\.mdx?|[^/]+\.md)$/.test(p));
 }
@@ -327,20 +339,15 @@ export async function runPrCiCommand(
     )
       throw Error("Dispatched PR CI must run the exact head of a same-repository automation PR");
     const files = await pages(`pulls/${number}/files`);
+    const paths: string[] = files.flatMap((f) => [
+      f.filename,
+      ...(f.previous_filename ? [f.previous_filename] : []),
+    ]);
     output("head", head);
     output("base", p.base.sha);
-    output(
-      "docs_only",
-      String(
-        files.length === p.changed_files &&
-          docsOnly(
-            files.flatMap((f) => [
-              f.filename,
-              ...(f.previous_filename ? [f.previous_filename] : []),
-            ]),
-          ),
-      ),
-    );
+    // An incomplete file list could hide an agent change: run it then.
+    output("agent", String(files.length !== p.changed_files || agentChanged(paths)));
+    output("docs_only", String(files.length === p.changed_files && docsOnly(paths)));
     return;
   }
   if (action === "queue-version") {

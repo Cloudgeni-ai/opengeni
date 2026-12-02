@@ -7505,7 +7505,15 @@ mod tests {
             resource_policy: None,
             op: Some(v1::control_request::Op::OpStart(v1::OpStart {
                 op: Some(v1::op_start::Op::Exec(v1::ExecRequest {
-                    command: vec!["touch renewal-started; sleep 1; printf renewed".into()],
+                    // Windows runs shell commands through cmd.exe, which has
+                    // no `;` separator: there `touch` would get the rest of
+                    // the line as file names and the marker never appear.
+                    command: vec![if cfg!(windows) {
+                        "echo started> renewal-started && ping -n 2 127.0.0.1 > nul && printf renewed"
+                    } else {
+                        "touch renewal-started; sleep 1; printf renewed"
+                    }
+                    .into()],
                     shell: true,
                     ..Default::default()
                 })),
