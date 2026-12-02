@@ -15,7 +15,6 @@ import {
   appendWorkspaceMemory,
   agentInstructionsLayerContent,
   agentPromptResourcesFor,
-  agentPromptExperimentsFor,
   composeAgentInstructions,
   inspectPersistentAgentInstructions,
   requestRemoteCompactionV2,
@@ -255,7 +254,6 @@ export function standaloneCompactionInstructions(input: {
       : (input.workspaceAgentInstructions ?? input.settings.agentInstructionsTemplate),
     undefined,
     input.rig,
-    agentPromptExperimentsFor(input.settings).experiments,
     unattended ? { unattended: true } : undefined,
   );
   // As in the turn, the agent layer follows the persona as its own section,

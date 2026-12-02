@@ -51,6 +51,7 @@ import {
   withAccountRls,
   listWorkspacesForSubject,
   findActiveApiKeyByHash,
+  entraSsoApiKeyRefusal,
   getWorkspaceGrant,
   subjectHasLiveWorkspaceAuthorityInScope,
   requireWorkspace,
@@ -71,7 +72,11 @@ import {
 } from "../managed-session";
 import type { ManagedAuthSessionAdapter } from "../managed-auth-session-sets";
 import type { UserPresenceRecorder } from "../user-presence";
-import { AuthenticationRequiredRefusal, MissingPermissionRefusal } from "./permission-refusal";
+import {
+  AuthenticationRequiredRefusal,
+  ClassifiedRefusal,
+  MissingPermissionRefusal,
+} from "./permission-refusal";
 import { serviceInitiatorFromHeaders } from "./service-initiator";
 import { rethrowExternalWorkspaceOperation } from "./external-membership-refusal";
 import { releaseAdmissionBlocksAfterAccessChange } from "../application/admission-release";
@@ -560,6 +565,23 @@ export async function stampPersonalApiKeyRequest(
     await sha256Hex(authorization.slice(bearerPrefix.length)),
   );
   if (!apiKey || apiKey.credentialKind !== "personal" || !apiKey.ownerSubjectId) return false;
+  // Entra SSO: Microsoft refused the owner at the daily check, or Require SSO
+  // covers them and they haven't signed in through it. Their next Microsoft
+  // sign-in through the organization restores the key.
+  if (apiKey.ownerSubjectId.startsWith("user:")) {
+    const refusal = await entraSsoApiKeyRefusal(
+      deps.db,
+      apiKey.ownerSubjectId.slice("user:".length),
+    );
+    if (refusal) {
+      throw new HTTPException(403, {
+        message:
+          refusal === "paused"
+            ? "This API key is paused because Microsoft no longer confirms its owner. Sign in to Opengeni with Microsoft to restore it."
+            : "Your organization requires single sign-on. Sign in to Opengeni with Microsoft to use this API key.",
+      });
+    }
+  }
   // A suspended organization's API keys stop working (its people can still
   // sign in and buy credit).
   await assertOrganizationNotSuspended(deps.db, {
@@ -1983,21 +2005,31 @@ async function accessGrantAuthorization(
       (candidate) => candidate.workspaceId === workspaceId,
     );
     if (!grant)
-      throw new HTTPException(403, { message: "delegated human workspace access denied" });
+      throw new ClassifiedRefusal(
+        403,
+        "delegated human workspace access denied",
+        "delegated_workspace_grant_missing",
+      );
     if (permission) requirePermission(grant, permission);
     return accessGrantAuthorizationFromContext(context, grant);
   }
   const external = externalActorContexts.get(context);
   if (external) {
     if (!organizationWorkspaceInScope(external.workspaceScope, workspaceId)) {
-      throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+      throw new ClassifiedRefusal(
+        403,
+        "workspace is outside organization key scope",
+        "external_workspace_out_of_scope",
+      );
     }
     if (external.permissionMode === "explicit") {
       const workspace = await requireWorkspace(deps.db, workspaceId);
       if (workspace.kind !== "shared" || workspace.accountId !== external.identity.accountId)
-        throw new HTTPException(403, {
-          message: "organization policy requires a shared workspace",
-        });
+        throw new ClassifiedRefusal(
+          403,
+          "organization policy requires a shared workspace",
+          "external_shared_workspace_required",
+        );
     }
     const personal =
       workspaceId ===
@@ -2040,7 +2072,11 @@ async function accessGrantAuthorization(
       grant = await membershipGrant();
     }
     if (!grant || grant.accountId !== external.identity.accountId) {
-      throw new HTTPException(403, { message: "external workspace access denied" });
+      throw new ClassifiedRefusal(
+        403,
+        "external workspace access denied",
+        "external_workspace_grant_missing",
+      );
     }
     // Intersect effective permissions using the existing wildcard/literal
     // semantics on each side independently. Never return workspace:admin
@@ -2066,12 +2102,16 @@ async function accessGrantAuthorization(
   if (organizationKey) {
     const workspace = await getWorkspace(deps.db, workspaceId);
     if (!workspace) throw new HTTPException(404, { message: "workspace not found" });
-    if (
-      workspace.accountId !== organizationKey.accountId ||
-      workspace.kind !== "shared" ||
-      !organizationWorkspaceInScope(organizationKey.workspaceScope, workspace.id)
-    ) {
-      throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+    const outOfScope =
+      workspace.accountId !== organizationKey.accountId
+        ? "organization_key_other_account"
+        : workspace.kind !== "shared"
+          ? "organization_key_shared_workspace_required"
+          : !organizationWorkspaceInScope(organizationKey.workspaceScope, workspace.id)
+            ? "organization_key_workspace_out_of_scope"
+            : null;
+    if (outOfScope) {
+      throw new ClassifiedRefusal(403, "workspace is outside organization key scope", outOfScope);
     }
     const grant: AccessGrant = {
       accountId: workspace.accountId,
@@ -2099,9 +2139,11 @@ async function accessGrantAuthorization(
     const authority = accountScopedApiKeyWorkspaceAuthority(context);
     const workspace = await requireWorkspace(deps.db, workspaceId);
     if (!authority || workspace.accountId !== authority.accountId || workspace.kind !== "shared") {
-      throw new HTTPException(403, {
-        message: "Developer setup requires a shared organization workspace",
-      });
+      throw new ClassifiedRefusal(
+        403,
+        "Developer setup requires a shared organization workspace",
+        "developer_setup_shared_workspace_required",
+      );
     }
     // A persisted creator/membership grant cannot widen the authenticated key
     // ceiling, including literal secret reads and inherited session authority.
@@ -2140,7 +2182,9 @@ async function accessGrantAuthorization(
         ...apiKeyServiceContexts.get(context),
       };
     } else {
-      throw new HTTPException(403, { message: "workspace access denied" });
+      // No grant for this subject here, and no organization key that reaches
+      // it: a key or person from another workspace, or a removed member.
+      throw new ClassifiedRefusal(403, "workspace access denied", "workspace_grant_missing");
     }
   }
   if (permission) {

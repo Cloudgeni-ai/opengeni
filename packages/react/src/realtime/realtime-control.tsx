@@ -68,6 +68,7 @@ import {
   useSessionRealtime,
 } from "./session-realtime";
 import { type MicrophoneAccess, useMicrophoneAccess } from "./microphone-access";
+import { realtimeErrorText } from "./microphone-failure-text";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
 import { isRegionRestricted, regionRestrictedText } from "../inference-region";
@@ -857,7 +858,7 @@ export function RealtimeVoiceControl(props: {
       </span>
       {props.snapshot.error ? (
         <span className="sr-only" role="alert">
-          {props.snapshot.error}
+          {realtimeErrorText(t, props.snapshot, "browser")}
         </span>
       ) : null}
     </div>
@@ -1333,7 +1334,8 @@ function statusContent(
         phase: "reconnecting",
         label: t("realtime.realtimeControl.reconnecting"),
         detail:
-          snapshot.error ?? t("realtime.realtimeControl.keepingThisVoiceConversationConnected"),
+          realtimeErrorText(t, snapshot, "browser") ??
+          t("realtime.realtimeControl.keepingThisVoiceConversationConnected"),
       };
     case "lost_owner":
       return {
@@ -1351,13 +1353,17 @@ function statusContent(
           detail:
             !showPurchasePrompts && snapshot.refusal.code === "insufficient_credits"
               ? t("realtime.sessionRealtime.thisVoiceModelIsUnavailable")
-              : snapshot.refusal.message,
+              : snapshot.failureCode
+                ? (realtimeErrorText(t, snapshot, "browser") ?? snapshot.refusal.message)
+                : snapshot.refusal.message,
         };
       }
       return {
         phase: "error",
         label: t("realtime.realtimeControl.voiceUnavailable"),
-        detail: snapshot.error ?? t("realtime.realtimeControl.theConnectionCouldNotBe"),
+        detail:
+          realtimeErrorText(t, snapshot, "browser") ??
+          t("realtime.realtimeControl.theConnectionCouldNotBe"),
       };
     case "idle":
       if (microphone !== "unknown") {

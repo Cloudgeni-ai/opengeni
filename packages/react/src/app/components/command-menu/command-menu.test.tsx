@@ -111,6 +111,7 @@ function env(overrides: Partial<ActionEnv> = {}): ActionEnv {
     workspacePanel: true,
     workspaces: [{ id: workspaceId, name: "Product", organization: "Acme", personal: false }],
     canForkCurrentChat: false,
+    toggleModelPicker: null,
     meetings: null,
     meetingPages: null,
     newChat: noop,
@@ -647,6 +648,18 @@ test("without meetings, neither recording action is listed", async () => {
   const options = groups().flatMap((group) => group.options);
   expect(options).not.toContain("Start recording");
   expect(options).not.toContain("Stop recording");
+});
+
+test("Choose model is listed while a composer is on screen, and found by model or effort", async () => {
+  await openMenu();
+  await type("model");
+  expect(groups().flatMap((group) => group.options)).not.toContain("Choose model");
+  await act(async () => root?.unmount());
+  host?.remove();
+  currentEnv = env({ toggleModelPicker: () => {} });
+  await openMenu();
+  await type("effort");
+  expect(groups().find((group) => group.label === "Actions")?.options).toContain("Choose model");
 });
 
 type MeetingListCall = Parameters<NonNullable<ActionEnv["meetingPages"]>["list"]>[0];

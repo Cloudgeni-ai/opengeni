@@ -5,6 +5,7 @@ import type { ManagedAuth } from "@opengeni/core";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import { decryptOAuthToken } from "better-auth/oauth2";
 import { z } from "zod";
+import { microsoftCredentials } from "./microsoft-sign-in";
 
 const APPLE_ISSUER = "https://appleid.apple.com";
 const APPLE_CALLBACK = "/v1/auth/callback/apple";
@@ -45,6 +46,8 @@ export function managedSocialClientId(settings: Settings, provider: ManagedSignI
         : undefined;
     case "apple":
       return appleCredentials(settings)?.clientId;
+    case "microsoft":
+      return microsoftCredentials(settings)?.clientId;
   }
 }
 

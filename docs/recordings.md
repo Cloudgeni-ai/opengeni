@@ -164,6 +164,15 @@ the server has them, and resumes on the next start of the app, or when a
 page creates the uploader again. A failure retrying can't fix stays in its
 status as `failed`, with the chunks kept; `retry(recordingId)` tries it again,
 and the React recorder offers that as **Try again** on the meeting's page.
+Storage refusing the upload (an HTTP error from the presigned `PUT`, or a
+cross-origin refusal, which reaches the page as a failed fetch) is retried
+the same way and never drops a chunk. While it retries, the status's
+`retryingWhileOnline` says whether anything answered: true for an HTTP error,
+or for storage that couldn't be reached right after the API answered; false
+when nothing did. `uploadWait` in `@opengeni/react/recordings` turns that and
+the browser's `navigator.onLine` into `offline` or `blocked`, so the recorder
+says Offline only when the device is, and "Can't upload right now" (the audio
+is kept on this device and keeps retrying) otherwise.
 
 Chunk start times are milliseconds from the recording's start. A new capture
 session on the same track (after a reload, say) simply continues the chunk
@@ -313,7 +322,10 @@ the console uses:
   even when a live model is connected; `recordingOff` to show why this person
   can't record here instead of the recorder, such as a setting an
   administrator has to turn on, while the meetings stay listed; and
-  `header={false}` when the list sits inside a page of your own.
+  `header={false}` when the list sits inside a page of your own. To make the
+  list's empty and error states match your other lists, pass
+  `renderEmpty({ query, recordingOff })` and
+  `renderError({ error, retry })`; without them the page shows its own.
 - `MeetingDetailPage`: one meeting, with its player, speaker naming,
   versions and sharing, and Summary · Transcript · Notepad tabs under the
   title. It opens on Summary when the meeting has written `notes`, otherwise
@@ -475,8 +487,11 @@ Native screens:
   even when `workspaceId` changes. A host without an `OpenGeniProvider` above
   its screens passes its SDK `client`, and `workspaceId={null}` until it
   knows the workspace.
-- `MeetingsList`: the recorder plus the list. `useMeetingView`: one
-  meeting's transcript, player and actions, for a screen of your own.
+- `MeetingsList`: the recorder plus the list. Like `MeetingsListPage` it
+  takes `renderEmpty({ recordingOff })` and `renderError({ error, retry })`
+  for your own empty and error states; `retry` reloads the list and calls
+  `onRefresh`, as pulling the list does. `useMeetingView`: one meeting's
+  transcript, player and actions, for a screen of your own.
 - Meetings from audio recorded elsewhere. A phone app can't record the other
   side of a phone call, but the phone's own call recording can be brought in:
   on iPhone the Phone app's record button saves the call to Notes, and on
@@ -744,9 +759,38 @@ Each transcript has a time budget, counted from when it was asked for and
 including waiting and retries: half an hour plus three times the audio's
 length, at most twelve hours. Past it the version fails as `timed_out`
 rather than staying in progress, and can be transcribed again.
+The recording's owner, or whoever asked for the version, can transcribe again
+while it is still being made, for example with a faster model: the pending
+version fails as `superseded` at once and its worker stops at its next lease
+check (every 15 seconds), saving and charging nothing. Anyone else gets
+`409 transcript_pending`, as does a replace that lands while the version is
+being charged and saved (the worker marks the version `finishing_at` right
+before it charges, so a charged version is always kept).
 A transcript that is already made and being charged and saved when the
 budget runs out is still saved, and a brief database error while saving it
 is retried at once.
+
+A track whose speakers don't come from the model (our diarizer finds them,
+or the model doesn't diarize) is sent in pieces of at most 20 minutes, four
+at a time, even when the model takes hours in one request: a long request is
+one long wait, and lost whole when it fails. Each cut falls in the middle of
+the longest pause (half a second of quiet or more) in the last quarter of its
+window, found in the same pass that finds the track's quiet stretches; with
+no pause there, the window is cut at its full length. Pieces overlap by ten
+seconds and each word is kept from the one piece it starts in. A track whose
+speakers come from the model is still sent whole, since its speakers don't
+carry across pieces.
+
+Provider requests are sent again on the provider's own schedule (Azure
+Speech: five more times after 2 to 32 seconds). When a piece still times
+out after that, the version fails as `provider_timeout` at once, since the
+same audio times out the same way; other transient failures (no connection,
+server errors, rate limits) are retried by the job a few more times. Each
+provider request is bounded by its own timeout only: on Bun, the runtime's
+own idle timeout (about five minutes, reported as
+`TimeoutError: The operation timed out.`) is turned off with
+`timeout: false`, so a slow answer isn't cut off early and misreported as a
+network failure.
 
 A retry never pays the provider twice for the same audio. Each piece of a
 track is kept with its version the moment the provider answers, before a
@@ -926,6 +970,27 @@ leaves the crosstalk out; their low `score` marks them. Alignment takes
 about 0.6 CPU-seconds per second of sounding audio on 8 threads and 0.3 on
 one (about 70 or 36 CPU-minutes for two hours with no quiet stretches), and
 about 0.95 GB of memory whatever the length.
+
+Alignment runs on the control worker with one thread for each CPU its limit
+allows but one, which stays free for the worker's own workflow tasks, and
+the aligner and speaker detection run at a lower CPU priority (`nice` 10) so
+those tasks get the CPU first. Its time falls almost in step with the
+threads. On a 2.8 GHz Xeon, 16 minutes of read speech took 632 s on one
+thread, 326 s on two and
+about 200 s on four, for 630 to 800 CPU-seconds either way, with the same
+word timings and about 815 MB of memory each time. The chart therefore lets
+the control worker use up to 4 CPUs (`worker.control.resources.limits.cpu`)
+while requesting only 250m, so the aligner gets 3 threads; with a limit of
+one CPU an hour-long text-only meeting would take about 40 minutes to align
+(extrapolated from the 16 minutes). Speaker detection on that worker gets
+its default 4 threads under the same limit. A namespace `ResourceQuota` or
+`LimitRange` must allow 4 CPUs (`limits.cpu`) and 2Gi (`limits.memory`) per
+control worker pod, and the control worker's optional CPU autoscaler counts
+a long alignment as high use of its 250m request.
+The control worker's memory limit is 2Gi in the default and small profiles:
+the worker keeps about 640 MiB for itself and the loaded aligner peaks near
+900 MiB, so a 1Gi limit would stop the worker for running out of memory
+during an alignment.
 
 `opengeni-speakers align --words FILE` reads a JSON array of words and 16
 kHz mono f32 audio on stdin or from `--input`, and prints each word's
@@ -1313,7 +1378,9 @@ Recording events go out through the existing signed
 `recording.transcript.failed`, `recording.transcript.current_changed`,
 `recording.speakers.updated`, `recording.notes.updated` and
 `recording.deleted`. The payload carries ids and states (plus the product's
-own `externalRef`), never a title, audio, transcript or note text:
+own `externalRef`), never a title, audio, transcript or note text. A
+`recording.transcript.failed` whose `errorCode` is `superseded` is a version
+someone replaced on purpose, not a failure to retry:
 
 ```json
 { "id": "…", "type": "recording.transcript.ready", "lane": "workspace", "workspaceId": "…",

@@ -7,7 +7,9 @@ import {
   DEFAULT_EVENT_RUNS_PER_HOUR,
   EVENT_TRIGGER_TYPES_MAX,
   MAX_EVENT_RUNS_PER_HOUR,
+  automationEventsPatch,
   byteSizeLabel,
+  newAutomationDraft,
   createEventSourceRequest,
   deliveryEventsLabel,
   deliveryTitle,
@@ -151,6 +153,45 @@ describe("event trigger drafts and requests", () => {
   });
 });
 
+describe("a new automation's first event", () => {
+  test("replaces a blank automation's default schedule once an event is picked", () => {
+    const initial = newAutomationDraft();
+    expect(initial.cadence).not.toBeNull();
+    const added = { ...emptyEventTriggersDraft(), triggers: [newEventTriggerDraft()] };
+    // Add an event alone keeps the schedule: nothing is picked yet.
+    expect(automationEventsPatch(initial, added, initial, true)).toEqual({ events: added });
+    const withAdded = { ...initial, events: added };
+    const events = {
+      ...added,
+      triggers: [{ ...added.triggers[0]!, eventTypes: ["recording.transcript.ready"] }],
+    };
+    expect(automationEventsPatch(withAdded, events, initial, true)).toEqual({
+      events,
+      cadence: null,
+    });
+    // Removing the event brings the schedule back.
+    const picked = { ...initial, cadence: null, events };
+    expect(automationEventsPatch(picked, emptyEventTriggersDraft(), initial, true)).toEqual({
+      events: emptyEventTriggersDraft(),
+      cadence: initial.cadence,
+    });
+    // A schedule the person changed, or a second event, keep what is there.
+    const changed = { ...withAdded, cadence: { ...initial.cadence! } };
+    expect(automationEventsPatch(changed, events, initial, true)).toEqual({ events });
+    const two = { ...events, triggers: [...events.triggers, newEventTriggerDraft()] };
+    expect(automationEventsPatch(picked, two, initial, true)).toEqual({ events: two });
+  });
+
+  test("keeps the schedule of a saved, duplicated or template automation", () => {
+    const initial = newAutomationDraft();
+    const events = {
+      ...emptyEventTriggersDraft(),
+      triggers: [{ ...newEventTriggerDraft(), eventTypes: ["turn.completed"] }],
+    };
+    expect(automationEventsPatch(initial, events, initial, false)).toEqual({ events });
+  });
+});
+
 describe("event trigger validation", () => {
   test("a complete draft has no issues", () => {
     const issues = validateEventTriggers(t, eventTriggersDraftFrom(savedEvents), sources);
@@ -248,10 +289,41 @@ describe("event trigger words", () => {
   test("types read as a short phrase with wildcards spelled out", () => {
     expect(eventTypesLabel(t, [])).toBe("No events picked");
     expect(eventTypesLabel(t, ["*"])).toBe("Every event");
-    expect(eventTypesLabel(t, ["pull_request.*", "issues.opened"])).toBe(
-      "Every pull_request event or issues.opened",
+    expect(eventTypesLabel(t, ["pull_request.*", "issues.opened"], { kind: "github" })).toBe(
+      "Every pull request event or issue opened",
     );
-    expect(eventTypesLabel(t, ["a", "b", "c"])).toBe("a and 2\u00a0more");
+    expect(eventTypesLabel(t, ["a", "b", "c"])).toBe("A and 2\u00a0more");
+  });
+
+  test("types read as what happened, never as the raw type", () => {
+    const workspace = { kind: "workspace" };
+    expect(eventTypesLabel(t, ["recording.transcript.ready"], workspace)).toBe(
+      "Meeting transcript ready",
+    );
+    expect(eventTypesLabel(t, ["turn.completed", "app.record.added"], workspace)).toBe(
+      "Chat finished or app record added",
+    );
+    // Without a source that names it, a type reads as its words.
+    expect(eventTypesLabel(t, ["deployment_status.created"])).toBe("Deployment status created");
+    expect(eventTypesLabel(t, ["nodeKeyExpired"])).toBe("Node key expired");
+    // A Linear webhook names Linear's types; a hand-written one doesn't borrow GitHub's.
+    expect(
+      eventTypesLabel(t, ["Issue.create"], {
+        kind: "webhook",
+        adapter: "custom",
+        format: { preset: "linear" },
+      }),
+    ).toBe("Issue created");
+    expect(eventTypesLabel(t, ["push"], { kind: "webhook", adapter: "standard" })).toBe("Push");
+  });
+
+  test("acronyms keep their case mid-sentence, and a meeting wildcard says meeting", () => {
+    expect(eventTypesLabel(t, ["deploy.done", "PR.opened"])).toBe("Deploy done or PR opened");
+    expect(eventTypesLabel(t, ["deploy.done", "API.*"])).toBe("Deploy done or every API event");
+    expect(eventTypesLabel(t, ["recording.*"], { kind: "workspace" })).toBe("Every meeting event");
+    expect(eventTypesLabel(t, ["check_run.completed", "PR.opened"], null, { quoted: true })).toBe(
+      "“Check run completed” or “PR opened”",
+    );
   });
 
   test("conditions read as one only-when clause", () => {
@@ -271,13 +343,13 @@ describe("event trigger words", () => {
     const hidden = { sourceId: "hidden", eventTypes: ["push"], conditions: [] };
     expect(eventTriggerWords(t, hidden, sources)).toEqual({
       source: "A source you can't see",
-      events: "push",
+      events: "Push",
       conditions: null,
-      short: "push from a source you can't see",
+      short: "Push from a source you can't see",
     });
     expect(eventTriggersShortLabel(t, [], sources)).toBeNull();
     expect(eventTriggersShortLabel(t, [savedEvents.triggers[0]!, hidden], sources)).toBe(
-      "pull_request.opened or pull_request.reopened from Acme GitHub · 1\u00a0more",
+      "Pull request opened or pull request reopened from Acme GitHub · 1\u00a0more",
     );
   });
 
@@ -559,19 +631,28 @@ describe("event sources", () => {
     expect(deliveryEventsLabel(t, { eventIds: ["a"] })).toBe("1\u00a0event");
     expect(deliveryEventsLabel(t, { eventIds: ["a", "b"] })).toBe("2\u00a0events");
     expect(deliveryTitle(t, { eventIds: [], eventTypes: [] })).toBe("No events");
-    expect(deliveryTitle(t, { eventIds: ["a"], eventTypes: ["push"] })).toBe("push");
+    const github = { kind: "github" };
+    expect(deliveryTitle(t, { eventIds: ["a"], eventTypes: ["push"] }, github)).toBe(
+      "Commits pushed",
+    );
     expect(
-      deliveryTitle(t, {
-        eventIds: ["a", "b"],
-        eventTypes: ["issues.opened", "issue_comment.created"],
-      }),
-    ).toBe("issues.opened and issue_comment.created");
+      deliveryTitle(
+        t,
+        { eventIds: ["a", "b"], eventTypes: ["issues.opened", "issue_comment.created"] },
+        github,
+      ),
+    ).toBe("Issue opened and comment on an issue or pull request");
     expect(
-      deliveryTitle(t, {
-        eventIds: ["a", "b", "c"],
-        eventTypes: ["push", "check_run.completed", "release.published"],
-      }),
-    ).toBe("push and 2\u00a0more");
+      deliveryTitle(
+        t,
+        {
+          eventIds: ["a", "b", "c"],
+          eventTypes: ["push", "check_run.completed", "release.published"],
+        },
+        github,
+      ),
+    ).toBe("Commits pushed and 2\u00a0more");
+    expect(deliveryTitle(t, { eventIds: ["a"], eventTypes: ["push"] })).toBe("Push");
     // A server that does not name the types still gets a count.
     expect(deliveryTitle(t, { eventIds: ["a", "b"] })).toBe("2\u00a0events");
     expect(byteSizeLabel(t, 512)).toBe("512\u00a0B");

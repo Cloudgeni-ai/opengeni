@@ -47,7 +47,7 @@ import { Input } from "../ui/input";
 import { Notice } from "../ui/notice";
 import { cn } from "../app/lib/utils";
 
-import { formatClock, microphoneSilenceWatch, ownerLiveLaneName } from "../recordings";
+import { formatClock, microphoneSilenceWatch, ownerLiveLaneName, uploadWait } from "../recordings";
 import type { MeetingRecorder, MeetingStartRequest } from "./recorder-context";
 import { canStartRecording } from "./recorder-state";
 import { LiveTranscript, liveStatus, type LiveTranscriptLine } from "./live-transcript";
@@ -160,10 +160,18 @@ export function uploadLine(
     return msg("meetings.recorderPanel.uploadFailedMessage", { message: upload.failed.message });
   if (upload?.finalized) return msg("meetings.recorderPanel.uploaded");
   if (upload?.discarded) return msg("meetings.recorderPanel.nothingWasRecordedSoNo");
-  if (!online || upload?.retryingAfterError) {
+  // Offline only when it is; an upload refused while online is kept here and
+  // retried, and never blamed on the connection.
+  const waiting = uploadWait(upload, online);
+  if (waiting === "offline") {
     return capturing
       ? msg("meetings.recorderPanel.notUploadingNoConnectionRecording")
       : msg("meetings.recorderPanel.notUploadingNoConnectionThe");
+  }
+  if (waiting === "blocked") {
+    return capturing
+      ? msg("meetings.recorderPanel.cantUploadRightNowRecording")
+      : msg("meetings.recorderPanel.cantUploadRightNowThe");
   }
   if (recorder.state === "paused")
     return msg("meetings.recorderPanel.nothingIsRecordedWhilePaused");
@@ -507,11 +515,9 @@ function errorMessageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** True while audio is waiting on this device because the connection is down. */
+/** True while audio is waiting on this device: offline, or online but refused for now. */
 export function uploadStalled(recorder: MeetingRecorder, online: boolean): boolean {
-  const upload = recorder.upload;
-  if (upload?.failed || upload?.finalized || upload?.discarded) return false;
-  return !online || Boolean(upload?.retryingAfterError);
+  return uploadWait(recorder.upload, online) !== null;
 }
 
 /** Whether the browser says it's online, kept current. */

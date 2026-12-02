@@ -108,7 +108,7 @@ pages or guarantee graceful completion for a permanently stuck controller.
   on the host. `OPENGENI_MINISIGN_BOOTSTRAP_BASE_URL` may point to a mirror of those
   exact archives; it cannot override their checksum pins.
   [`install/uninstall.sh`](install/uninstall.sh)
-  removes it (`--purge` also deletes credentials + deactivates the enrollment).
+  removes it (`--purge` also stops a running agent (through its service manager when one runs it), removes the machine from each deployment it is connected to, at that deployment, and deletes credentials).
 - **Signing key** — the minisign **public** key is committed at
   [`install/opengeni-agent-minisign.pub`](install/opengeni-agent-minisign.pub) and
   embedded in both install scripts + `opengeni-agent-update` (one key, one verify
@@ -140,7 +140,11 @@ pages or guarantee graceful completion for a permanently stuck controller.
   systemd user/system unit, a macOS LaunchAgent, or a per-user Windows logon task
   that runs in the user's desktop session (so computer use works). Repeated `start`
   repairs the definition without disrupting a running same-version process;
-  `start --restart` activates a real binary upgrade once. The generated service
+  `start --restart` activates a real binary upgrade once. `restart` restarts a
+  running agent onto the installed binary, through its service or, for a
+  hand-started `run`, in place (same pid and terminal), after checking the lock's
+  holder is a live `opengeni-agent` of the same user; it starts nothing when no
+  agent runs (exit status 3). Re-running `install.sh` uses it after replacing the binary. The generated service
   preserves the installer's command `PATH`; agent commands retain that normal
   machine environment, while the lifecycle CLI resolves the operating system's
   real systemd tools ahead of unrelated user shims. `service install --print` is the dry run.

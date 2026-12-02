@@ -149,7 +149,15 @@ The chat Archive action is the same archive, started at once instead of after
 the idle period. `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/archive`
 with `{ "archived": true }` (session control; `updateSessionArchive` in the SDK)
 sets `sessions.archived_at` and `archive_requested_by` on the root chat and its
-sub-chats. From then on the chat is listed as archived for everyone
+sub-chats. In a shared workspace, session control is the only authority it needs: Archive is a
+session-control action for the whole workspace, so a workspace or organization
+API key with `sessions:control` archives and restores any chat there, as it can
+message, pause or cancel it, without a workspace membership. `archive_requested_by`
+records that key's subject, and the stop step after the Undo window cancels
+work as it. A Personal workspace still takes its owner's verified proof, as every session
+surface there does (403, `rejectionReason=personal_workspace_owner_required`).
+Pins and read state stay personal and keep their membership check.
+From then on the chat is listed as archived for everyone
 (`archiveStatus=archived`), and new messages, steers and agent sends to it are
 refused. `{ "archived": false }` within ten seconds (a few seconds' grace for
 the request itself) undoes it exactly; after that it restores the chat (see

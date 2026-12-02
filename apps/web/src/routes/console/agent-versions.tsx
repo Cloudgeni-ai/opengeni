@@ -23,7 +23,7 @@ import {
   versionSourceLabel,
   type OrgAgentsApi,
 } from "@/lib/organization-agents";
-import { ConsoleLoadError, formatCount, useConsoleCan, useConsoleQuery } from "./console-shared";
+import { ConsoleQueryState, formatCount, useConsoleCan, useConsoleRead } from "./console-shared";
 
 export const MOVE_COST_NOTE = "Moving breaks the prompt cache and can raise cost slightly.";
 
@@ -193,9 +193,11 @@ export function AgentVersions({
   onPublish: (version: number) => void;
   operation: OrgAgentPublishOperation | null;
 }) {
-  const versions = useConsoleQuery(
+  const versions = useConsoleRead(
+    "agent-versions",
+    [agent.latestVersion, agent.publishedVersion],
     (signal) => api.listVersions(agent.id, signal),
-    [api, agent.id, agent.latestVersion, agent.publishedVersion],
+    { scope: agent.id },
   );
   const rows = [...(versions.data?.versions ?? [])].sort((a, b) => b.version - a.version);
   const canEdit = useConsoleCan("editor");
@@ -231,11 +233,7 @@ export function AgentVersions({
         </Notice>
       ) : null}
       <DetailSection title="Versions">
-        {versions.error ? (
-          <ConsoleLoadError error={versions.error} onRetry={versions.reload} />
-        ) : versions.loading && rows.length === 0 ? (
-          <ListRowSkeleton count={3} />
-        ) : (
+        <ConsoleQueryState query={versions} skeleton={<ListRowSkeleton count={3} />}>
           <RowList
             variant="table"
             label="Versions"
@@ -296,7 +294,7 @@ export function AgentVersions({
               );
             })}
           </RowList>
-        )}
+        </ConsoleQueryState>
       </DetailSection>
       {rows.length > 1 && left !== undefined && right !== undefined ? (
         <DetailSection

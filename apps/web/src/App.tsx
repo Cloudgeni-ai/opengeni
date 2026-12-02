@@ -62,6 +62,7 @@
 //   /dev/ui-kit                              → DEV-only component studio (src/dev/ui-kit)
 // The shared session UI renders through this app's router and API helpers.
 import "./app-host";
+import { useEffect } from "react";
 import {
   Navigate,
   RouterProvider,
@@ -83,6 +84,8 @@ import {
 } from "@opengeni/contracts";
 import { PASSKEY_STEP_UP_HANDOFF_PATH } from "@opengeni/contracts/managed-sign-in-methods";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
+import { thisComputerSearchForOldLink } from "@/lib/this-computer-link";
+import { INSIGHTS_SEARCH_KEYS, type InsightsRawSearch } from "@/lib/insights-search-keys";
 import { NotFoundPanel, RootRouteErrorPanel, routerErrorOptions } from "@/components/route-error";
 import { ROUTER_PENDING_OPTIONS } from "@/components/route-pending";
 import { routePatternFromMatches, routePatternFromRoutes } from "@/lib/client-error-reporting";
@@ -224,9 +227,9 @@ const LazyToolApprovalRoute = lazyRouteComponent(
   "ToolApprovalRoute",
 );
 const LazyMachinesRoute = lazyRouteComponent(() => import("@/routes/machines"), "MachinesRoute");
-const LazyComputerUseRoute = lazyRouteComponent(
-  () => import("@/routes/computer-use"),
-  "ComputerUseRoute",
+const LazyThisComputerRoute = lazyRouteComponent(
+  () => import("@/routes/this-computer"),
+  "ThisComputerRoute",
 );
 const LazyInsightsRoute = lazyRouteComponent(() => import("@/routes/insights"), "InsightsRoute");
 const LazyOrgSettingsRoute = lazyRouteComponent(
@@ -397,6 +400,10 @@ const LazySiteViewRoute = lazyRouteComponent(
 const LazyRetainedArtifactRoute = lazyRouteComponent(
   () => import("@opengeni/react/app/routes/retained-artifact"),
   "RetainedArtifactRoute",
+);
+const LazyRetainedFileView = lazyRouteComponent(
+  () => import("@opengeni/react/app/routes/retained-artifact"),
+  "RetainedFileView",
 );
 const LazyIdentityLinkRoute = lazyRouteComponent(
   () => import("@/routes/identity-link"),
@@ -682,6 +689,12 @@ const nativeEditableArtifactViewRoute = createRoute({
   path: "native-view/workspaces/$workspaceId/artifacts/editable/$artifactId",
   component: NativeEditableArtifactView,
 });
+// A saved file alone (an HTML file shows as its page), for the app's viewer.
+const nativeRetainedFileViewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "native-view/workspaces/$workspaceId/artifacts/files/$artifactId",
+  component: NativeRetainedFileView,
+});
 // Where Opengeni Console, on its own host, sends a signed-out person: sign in
 // here if needed, then go back to Console with a one-time code (code + PKCE).
 const consoleSignInRoute = createRoute({
@@ -844,6 +857,11 @@ const consoleSettingsRoute = createRoute({
 const workspaceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "workspaces/$workspaceId",
+  // Start the shell's code with the page's other chunks, not after the router
+  // has matched and rendered; rendering is unchanged.
+  beforeLoad: () => {
+    preloadPage(LazyWorkspaceShellRoute);
+  },
   component: WorkspaceShell,
 });
 const workspaceIndexRoute = createRoute({
@@ -869,11 +887,20 @@ const workspaceSessionsRoute = createRoute({
   path: "sessions",
   validateSearch: (search: Record<string, unknown>): ComposerLaunchSearch =>
     parseComposerLaunchSearch(search),
+  beforeLoad: () => {
+    preloadPage(LazySessionsIndexRoute);
+  },
   component: SessionsIndex,
 });
 const workspaceSessionRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "sessions/$sessionId",
+  // The chat's code is its own chunk group: start fetching it with the
+  // workspace shell's, not after the shell has loaded and rendered. This only
+  // starts the download; the page renders exactly as before.
+  beforeLoad: () => {
+    preloadPage(LazySessionRoute);
+  },
   validateSearch: (search: Record<string, unknown>): ComposerLaunchSearch & SessionSearchRoute => ({
     ...parseComposerLaunchSearch(search),
     ...parseSessionSearchRoute(search),
@@ -950,34 +977,28 @@ const workspaceToolApprovalRoute = createRoute({
   path: "tool-approval",
   component: ToolApproval,
 });
+// Settings > You > This computer: what Opengeni may do on the computer the
+// desktop app runs on. `view=dictation` opens Dictation's own page.
+const workspaceThisComputerRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "this-computer",
+  validateSearch: (search: Record<string, unknown>): { view?: "dictation" } =>
+    search.view === "dictation" ? { view: "dictation" } : {},
+  component: LazyThisComputerRoute,
+});
+// Computer use was this page's earlier name; its links (and #dictation) still open it.
 const workspaceComputerUseRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "computer-use",
-  component: LazyComputerUseRoute,
+  beforeLoad: ({ params, location }) => {
+    throw redirect({
+      to: "/workspaces/$workspaceId/this-computer",
+      params: { workspaceId: params.workspaceId },
+      search: thisComputerSearchForOldLink(location.hash),
+      replace: true,
+    });
+  },
 });
-// Mirrors the UsageSearch keys in components/insights/usage-search.ts (kept here
-// so the route table doesn't import the lazy Insights chunk).
-const INSIGHTS_SEARCH_KEYS = [
-  "view",
-  "range",
-  "group",
-  "metric",
-  "split",
-  "tab",
-  "ws",
-  "prov",
-  "model",
-  "payer",
-  "proj",
-  "who",
-  "root",
-  "sched",
-  "agent",
-  "src",
-  "start",
-  "end",
-] as const;
-type InsightsRawSearch = Partial<Record<(typeof INSIGHTS_SEARCH_KEYS)[number], string>>;
 const workspaceInsightsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "insights",
@@ -1270,7 +1291,7 @@ const workspaceSettingsRoute = createRoute({
   ): {
     section?: WorkspaceSettingsSection | "plugins";
     account?: string;
-    view?: ModelsView | AccessUrlView | DeveloperView | "agent-defaults";
+    view?: ModelsView | AccessUrlView | DeveloperView | "agent-defaults" | "meetings";
     key?: string;
     member?: string;
     webhook?: string;
@@ -1287,8 +1308,9 @@ const workspaceSettingsRoute = createRoute({
         ? parseModelsView(search.view)
         : section === "developer"
           ? parseDeveloperView(search.view)
-          : (section ?? "general") === "general" && search.view === "agent-defaults"
-            ? ("agent-defaults" as const)
+          : (section ?? "general") === "general" &&
+              (search.view === "agent-defaults" || search.view === "meetings")
+            ? search.view
             : undefined;
     const key = section === "api-keys" ? parseApiKeyParam(search.key) : undefined;
     const webhook = section === "developer" ? parseWebhookParam(search.webhook) : undefined;
@@ -1492,6 +1514,7 @@ const routeTree = rootRoute.addChildren([
   nativeSignInRoute,
   nativeSiteViewRoute,
   nativeEditableArtifactViewRoute,
+  nativeRetainedFileViewRoute,
   consoleSignInRoute,
   siteAuthorizeRoute,
   ...(import.meta.env.DEV
@@ -1541,6 +1564,7 @@ const routeTree = rootRoute.addChildren([
     workspaceLegacyReadOnlyChatsRoute,
     workspaceInboxRoute,
     workspaceMachinesRoute,
+    workspaceThisComputerRoute,
     workspaceComputerUseRoute,
     workspaceInsightsRoute,
     workspaceCapabilitiesRoute,
@@ -1668,7 +1692,29 @@ function WorkspaceIndexRedirect() {
 
 function WorkspaceShell() {
   const { workspaceId } = workspaceRoute.useParams();
+  // Once a signed-in workspace is up, fetch the chat's code in the background,
+  // so opening a chat from the list doesn't wait for it.
+  useEffect(() => whenIdle(() => preloadPage(LazySessionRoute)), []);
   return <LazyWorkspaceShellRoute workspaceId={workspaceId} />;
+}
+
+/** Start loading a lazy page's code; a failure loads (and reports) on its first visit. */
+function preloadPage(page: { preload?: (() => unknown) | undefined }): void {
+  try {
+    void Promise.resolve(page.preload?.()).catch(() => undefined);
+  } catch {
+    // As above.
+  }
+}
+
+/** Run `work` once the browser is idle (within 3 s); returns a cancel. */
+function whenIdle(work: () => void): () => void {
+  if (typeof window.requestIdleCallback === "function") {
+    const handle = window.requestIdleCallback(work, { timeout: 3_000 });
+    return () => window.cancelIdleCallback(handle);
+  }
+  const timer = window.setTimeout(work, 1_500);
+  return () => window.clearTimeout(timer);
 }
 
 function SessionsIndex() {
@@ -2063,7 +2109,9 @@ function WorkspaceSettings() {
       workspaceId={workspaceId}
       section={section ?? "general"}
       generalView={
-        (section ?? "general") === "general" && view === "agent-defaults" ? view : undefined
+        (section ?? "general") === "general" && (view === "agent-defaults" || view === "meetings")
+          ? view
+          : undefined
       }
       apiKey={key}
       developer={
@@ -2177,6 +2225,15 @@ function NativeEditableArtifactView() {
   return (
     <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
       <LazyEditableArtifactRoute {...params} embedded />
+    </div>
+  );
+}
+
+function NativeRetainedFileView() {
+  const params = nativeRetainedFileViewRoute.useParams();
+  return (
+    <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
+      <LazyRetainedFileView {...params} />
     </div>
   );
 }

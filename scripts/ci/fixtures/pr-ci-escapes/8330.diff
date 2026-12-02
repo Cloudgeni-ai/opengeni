@@ -1,0 +1,1084 @@
+diff --git a/.changeset/turn-start-warm-pool.md b/.changeset/turn-start-warm-pool.md
+new file mode 100644
+index 00000000..c0e06281
+--- /dev/null
++++ b/.changeset/turn-start-warm-pool.md
+@@ -0,0 +1,7 @@
++---
++"@opengeni/db": patch
++"@opengeni/config": patch
++"@opengeni/worker-bundle": patch
++---
++
++Turns start faster. The turn worker keeps at least 4 database connections open between turns (`OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS`; the control worker keeps none). It is a floor, not extra connections: connections in use count toward it, so a worker holds max(its peak concurrent use, 4), never more than the pool maximum. It warms them because a new connection plans every query from scratch: a session read took 61 ms on a new connection and 5 ms on a warm one, and turns usually arrive less often than the 30-second idle timeout. The claim also starts loading provider credentials as soon as the capability settings are read, alongside the session read, and starts the human-input and approval resume reads as soon as the trigger is read; results and errors are unchanged. New worker metrics show pool behaviour: `opengeni_database_pool_connections_opened_total`, `opengeni_database_pool_connection_open_seconds` and `opengeni_database_pool_transaction_admission_seconds` (pool wait, any connection open, and BEGIN). `createDb` takes `poolObserver` and `warmConnections` for the same.
+diff --git a/apps/worker/src/activities/agent-turn/claim.ts b/apps/worker/src/activities/agent-turn/claim.ts
+index 6575d2d4..747591b1 100644
+--- a/apps/worker/src/activities/agent-turn/claim.ts
++++ b/apps/worker/src/activities/agent-turn/claim.ts
+@@ -367,11 +367,51 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
+-  const [loadedSession, mcpSettings, preparedPolicy, trigger] = await Promise.allSettled([
+-    measureTurnStartupPhase(
+-      observability,
+-      {
+-        phase: "claim_session_read",
+-        provider: "unresolved",
+-        backend: turn.sandboxBackend,
+-      },
+-      () => requireSession(db, input.workspaceId, input.sessionId),
+-    ),
+-    measureTurnStartupPhase(
++  // Two reads depend on one of these only, so each starts when its input
++  // resolves: provider credentials on the capability settings, and the
++  // human-input and intervention resumes on the trigger. Each failure is
++  // still raised at its original position below, after every earlier one.
++  let sessionReadFailed = false;
++  const sessionRead = measureTurnStartupPhase(
++    observability,
++    {
++      phase: "claim_session_read",
++      provider: "unresolved",
++      backend: turn.sandboxBackend,
++    },
++    () => requireSession(db, input.workspaceId, input.sessionId),
++  );
++  void sessionRead.catch(() => {
++    sessionReadFailed = true;
++  });
++  const capabilitiesRead = measureTurnStartupPhase(
++    observability,
++    {
++      phase: "claim_capability_settings",
++      provider: "unresolved",
++      backend: turn.sandboxBackend,
++    },
++    () =>
++      settingsWithEnabledCapabilityMcpServers(db, input.workspaceId, deploymentCatalogSettings, {
++        accountId: input.accountId,
++        ...(credentialSubjectId
++          ? { subjectId: credentialSubjectId }
++          : {
++              personalConnectionDelegations: turn.personalConnectionDelegations,
++            }),
++        onResolvedApiIntegrations: (integrations) => {
++          installedApiIntegrations = integrations;
++        },
++        onResolvedCapabilityServers: (servers) => {
++          for (const server of servers)
++            if (server.category) capabilityServerCategories.set(server.id, server.category);
++        },
++        codexApps: codexAppsDesignationRead,
++      }),
++  );
++  const providerRead = capabilitiesRead.then((mcpSettings) => {
++    // The claim already fails with the session error; skip the credentials.
++    if (sessionReadFailed) return null;
++    // Read the active-credential flag once for the runtime capability overlay.
++    // Accepted billing/provider identity comes from the turn policy below,
++    // never from this mutable health snapshot.
++    // Shared-core placement decides accepted-turn availability; the catalog
++    // overlay is installed for every turn model.
++    return measureTurnStartupPhase(
+@@ -379,5 +419 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
+-      {
+-        phase: "claim_capability_settings",
+-        provider: "unresolved",
+-        backend: turn.sandboxBackend,
+-      },
++      { phase: "claim_provider_settings", provider: "unresolved", backend: turn.sandboxBackend },
+@@ -385 +421 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
+-        settingsWithEnabledCapabilityMcpServers(db, input.workspaceId, deploymentCatalogSettings, {
++        settingsWithModelProviderCredentials(db, {
+@@ -387,13 +423,5 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
+-          ...(credentialSubjectId
+-            ? { subjectId: credentialSubjectId }
+-            : {
+-                personalConnectionDelegations: turn.personalConnectionDelegations,
+-              }),
+-          onResolvedApiIntegrations: (integrations) => {
+-            installedApiIntegrations = integrations;
+-          },
+-          onResolvedCapabilityServers: (servers) => {
+-            for (const server of servers)
+-              if (server.category) capabilityServerCategories.set(server.id, server.category);
+-          },
+-          codexApps: codexAppsDesignationRead,
++          workspaceId: input.workspaceId,
++          settings: mcpSettings,
++          productModelId:
++            claimedPolicy.kind === "valid" ? claimedPolicy.policy.productModelId : turn.model,
++          codexSubscriptionActive: mcpSettings.codexSubscriptionEnabled,
+@@ -401 +429,3 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
+-    ),
++    );
++  });
++  const policyRead =
+@@ -412,13 +442,17 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
+-      : Promise.resolve(null),
+-    getSessionEvent(db, input.workspaceId, turn.triggerEventId),
+-  ]).then(([sessionRead, capabilitiesRead, policyRead, triggerRead]) => {
+-    if (sessionRead.status === "rejected") throw sessionRead.reason;
+-    if (capabilitiesRead.status === "rejected") throw capabilitiesRead.reason;
+-    if (policyRead.status === "rejected") throw policyRead.reason;
+-    if (triggerRead.status === "rejected") throw triggerRead.reason;
+-    return [
+-      sessionRead.value,
+-      capabilitiesRead.value,
+-      policyRead.value,
+-      triggerRead.value,
+-    ] as const;
++      : Promise.resolve(null);
++  const triggerRead = getSessionEvent(db, input.workspaceId, turn.triggerEventId);
++  const resumeReads = triggerRead.then(async (event) => {
++    if (!event) return null;
++    const humanInputResume = await getHumanInputResumeForEvent(
++      db,
++      input.workspaceId,
++      input.sessionId,
++      event,
++    );
++    const interactionInterventionResume = await getInteractionInterventionResumeForEvent(
++      db,
++      input.workspaceId,
++      input.sessionId,
++      event,
++    );
++    return { humanInputResume, interactionInterventionResume };
+@@ -425,0 +460,23 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
++  // The capability settings reach the claim only through provider settings.
++  const [loadedSession, , preparedPolicy, trigger, providerSettingsRead, resumeRead] =
++    await Promise.allSettled([
++      sessionRead,
++      capabilitiesRead,
++      policyRead,
++      triggerRead,
++      providerRead,
++      resumeReads,
++    ]).then(([session, capabilities, policy, triggerEvent, provider, resumes]) => {
++      if (session.status === "rejected") throw session.reason;
++      if (capabilities.status === "rejected") throw capabilities.reason;
++      if (policy.status === "rejected") throw policy.reason;
++      if (triggerEvent.status === "rejected") throw triggerEvent.reason;
++      return [
++        session.value,
++        capabilities.value,
++        policy.value,
++        triggerEvent.value,
++        provider,
++        resumes,
++      ] as const;
++    });
+@@ -427,19 +484,4 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
+-  // Read the active-credential flag once for the runtime capability overlay.
+-  // Accepted billing/provider identity comes from the turn policy below,
+-  // never from this mutable health snapshot.
+-  // Shared-core placement decides accepted-turn availability; the catalog
+-  // overlay is installed for every turn model.
+-  const codexSubscriptionActive = mcpSettings.codexSubscriptionEnabled;
+-  let capabilitySettings = await measureTurnStartupPhase(
+-    observability,
+-    { phase: "claim_provider_settings", provider: "unresolved", backend: turn.sandboxBackend },
+-    () =>
+-      settingsWithModelProviderCredentials(db, {
+-        accountId: input.accountId,
+-        workspaceId: input.workspaceId,
+-        settings: mcpSettings,
+-        productModelId:
+-          claimedPolicy.kind === "valid" ? claimedPolicy.policy.productModelId : turn.model,
+-        codexSubscriptionActive,
+-      }),
+-  );
++  if (providerSettingsRead.status === "rejected") throw providerSettingsRead.reason;
++  // Started once the capability settings resolved and the session read had
++  // not failed; both succeeded to reach here.
++  let capabilitySettings = providerSettingsRead.value!;
+@@ -596,12 +638,2 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
+-  const humanInputResume = await getHumanInputResumeForEvent(
+-    db,
+-    input.workspaceId,
+-    input.sessionId,
+-    trigger,
+-  );
+-  const interactionInterventionResume = await getInteractionInterventionResumeForEvent(
+-    db,
+-    input.workspaceId,
+-    input.sessionId,
+-    trigger,
+-  );
++  if (resumeRead.status === "rejected") throw resumeRead.reason;
++  const { humanInputResume, interactionInterventionResume } = resumeRead.value!;
+diff --git a/apps/worker/src/database-pool.ts b/apps/worker/src/database-pool.ts
+new file mode 100644
+index 00000000..a16466bd
+--- /dev/null
++++ b/apps/worker/src/database-pool.ts
+@@ -0,0 +1,59 @@
++import type { Settings } from "@opengeni/config";
++import type { DatabasePoolObserver } from "@opengeni/db";
++
++type PoolMetrics = {
++  incrementCounter(input: { name: string; help?: string; labels?: Record<string, string> }): void;
++  observeHistogram(input: {
++    name: string;
++    help?: string;
++    labels?: Record<string, string>;
++    value: number;
++    buckets?: number[];
++  }): void;
++};
++
++/** Connection opens include TLS and login; admission includes BEGIN. */
++const POOL_SECONDS_BUCKETS = [
++  0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
++];
++
++/** Turn workers keep enough warm connections for one claim's parallel reads. */
++export const TURN_WORKER_DATABASE_WARM_CONNECTIONS = 4;
++
++export function workerDatabaseWarmConnections(
++  role: "control" | "turn",
++  settings: Pick<Settings, "workerDatabaseWarmConnections">,
++): number {
++  return (
++    settings.workerDatabaseWarmConnections ??
++    (role === "turn" ? TURN_WORKER_DATABASE_WARM_CONNECTIONS : 0)
++  );
++}
++
++/** Pool wait and connection churn, so a slow first query can be attributed. */
++export function observeDatabasePool(metrics: PoolMetrics, pool: string): DatabasePoolObserver {
++  return (observation) => {
++    if (observation.kind === "connection_opened") {
++      metrics.incrementCounter({
++        name: "opengeni_database_pool_connections_opened_total",
++        help: "Physical database connections the pool opened (after login).",
++        labels: { pool },
++      });
++      metrics.observeHistogram({
++        name: "opengeni_database_pool_connection_open_seconds",
++        help: "Time to open one physical database connection, including TLS and login.",
++        labels: { pool },
++        value: observation.durationMs / 1_000,
++        buckets: POOL_SECONDS_BUCKETS,
++      });
++      return;
++    }
++    metrics.observeHistogram({
++      name: "opengeni_database_pool_transaction_admission_seconds",
++      help: "Time from starting a top-level transaction to its callback: pool wait, any connection open, and BEGIN.",
++      labels: { pool, outcome: observation.outcome },
++      value: observation.durationMs / 1_000,
++      buckets: POOL_SECONDS_BUCKETS,
++    });
++  };
++}
+diff --git a/apps/worker/src/index.ts b/apps/worker/src/index.ts
+index 5b98dd00..b65b1ce2 100644
+--- a/apps/worker/src/index.ts
++++ b/apps/worker/src/index.ts
+@@ -57,0 +58 @@ import { closeNativeExternalVaultProviders } from "./external-vault-providers";
++import { observeDatabasePool, workerDatabaseWarmConnections } from "./database-pool";
+@@ -1304,0 +1306,4 @@ export async function startWorker() {
++    poolObserver: observeDatabasePool(observability, "worker"),
++    // Turns arrive less often than the idle timeout, so without warm
++    // connections each claim's parallel reads open new, cold backends.
++    warmConnections: workerDatabaseWarmConnections(role, settings),
+diff --git a/docs/deployment.md b/docs/deployment.md
+index bbecd384..c16c518d 100644
+--- a/docs/deployment.md
++++ b/docs/deployment.md
+@@ -3485,0 +3486,14 @@ pool keeps its own fixed settings.
++- `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` (default 4 on the turn worker,
++  0 on the control worker) keeps at least that many worker connections open
++  between turns by pinging idle ones before the idle timeout. It is a floor,
++  not extra connections: connections in use count toward it, so each worker
++  pool holds max(its peak concurrent use, the floor), never more than the pool
++  maximum of 10. With an idle timeout of 0 or 1 second there is nothing to
++  ping ahead of, so only the first ping runs. A new backend plans every
++  statement against a cold catalog cache, which made a session read about ten
++  times slower (61 ms instead of 5 ms locally) and turns usually arrive less
++  often than the idle timeout. The lifetime still recycles these connections.
++  `opengeni_database_pool_connections_opened_total`,
++  `opengeni_database_pool_connection_open_seconds` and
++  `opengeni_database_pool_transaction_admission_seconds` show how often the
++  worker opens connections and how long a transaction waits to start.
+diff --git a/packages/config/src/index.ts b/packages/config/src/index.ts
+index 4840c8c9..11acc192 100644
+--- a/packages/config/src/index.ts
++++ b/packages/config/src/index.ts
+@@ -538,0 +539,3 @@ const SettingsSchema = z.object({
++  // Worker main pool connections kept open between turns (pinged before the
++  // idle timeout). Unset → 4 for the turn worker, 0 for the control worker.
++  workerDatabaseWarmConnections: z.coerce.number().int().nonnegative().max(100).optional(),
+@@ -6508,0 +6512 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
++    workerDatabaseWarmConnections: optional("OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS"),
+diff --git a/packages/db/src/database.ts b/packages/db/src/database.ts
+index b535c39b..65dc785b 100644
+--- a/packages/db/src/database.ts
++++ b/packages/db/src/database.ts
+@@ -312,0 +313,17 @@ export type CreateDbOptions = {
++  /**
++   * Content-free pool diagnostics: each physical connection the pool opens
++   * (login included) and each top-level transaction's admission (waiting for
++   * a free connection, opening one if needed, and BEGIN). Unset → none.
++   */
++  poolObserver?: DatabasePoolObserver;
++  /**
++   * Keep at least this many connections open between bursts: the pool pings
++   * idle ones before the idle timeout closes them. A new backend plans every
++   * statement against a cold catalog cache, which costs a single-row read under
++   * RLS about ten times its warm duration; a pool whose work arrives less often
++   * than the idle timeout otherwise pays that on nearly every burst. This is a
++   * floor on total connections, not extra ones: connections in use count toward
++   * it, so the pool holds max(peak concurrent use, floor), capped at `max`. The
++   * connection lifetime still recycles them. Unset or 0 → none.
++   */
++  warmConnections?: number;
+@@ -314,0 +332,108 @@ export type CreateDbOptions = {
++export type DatabasePoolObservation =
++  | { kind: "connection_opened"; durationMs: number }
++  | {
++      kind: "transaction_admission";
++      outcome: "completed" | "failed";
++      durationMs: number;
++    };
++export type DatabasePoolObserver = (observation: DatabasePoolObservation) => void;
++
++function observePool(observer: DatabasePoolObserver, observation: DatabasePoolObservation) {
++  try {
++    observer(observation);
++  } catch {
++    // Diagnostics must not replace database results or the original error.
++  }
++}
++
++/** Time each top-level BEGIN from the call to its callback's entry. */
++function observingPoolAdmission<T extends postgres.Sql>(
++  client: T,
++  observer: DatabasePoolObserver,
++): T {
++  return new Proxy(client, {
++    get(base, property) {
++      const value = Reflect.get(base, property) as unknown;
++      if (property !== "begin" || typeof value !== "function") return value;
++      return (...args: unknown[]) => {
++        const started = performance.now();
++        let admitted = false;
++        const tracked = args.map((arg) =>
++          typeof arg === "function"
++            ? (scoped: unknown) => {
++                if (!admitted) {
++                  admitted = true;
++                  observePool(observer, {
++                    kind: "transaction_admission",
++                    outcome: "completed",
++                    durationMs: performance.now() - started,
++                  });
++                }
++                return (arg as (scoped: unknown) => unknown)(scoped);
++              }
++            : arg,
++        );
++        const pending = (value as (...args: unknown[]) => Promise<unknown>).apply(base, tracked);
++        void Promise.resolve(pending).catch(() => {
++          if (admitted) return;
++          admitted = true;
++          observePool(observer, {
++            kind: "transaction_admission",
++            outcome: "failed",
++            durationMs: performance.now() - started,
++          });
++        });
++        return pending;
++      };
++    },
++  });
++}
++
++/**
++ * Ping interval that keeps a connection inside the idle timeout, or null when
++ * no timer is needed: connections never idle out (0), or the timeout is too
++ * short for a ping to land inside it.
++ */
++export function warmDatabaseConnectionIntervalMs(idleTimeoutSeconds: number): number | null {
++  if (idleTimeoutSeconds <= 0) return null;
++  const intervalMs = Math.min(60_000, Math.max(1_000, (idleTimeoutSeconds * 1_000) / 2));
++  return intervalMs >= idleTimeoutSeconds * 1_000 ? null : intervalMs;
++}
++
++/**
++ * Hold total connections at `floor`: each tick sends one `select 1` per
++ * connection missing from the floor (those in use count toward it), all at
++ * once so each goes to its own connection. The pool hands a query to an idle
++ * connection first and opens one only when none is idle, so warming opens a
++ * connection only while the total is below the floor.
++ */
++function keepDatabaseConnectionsWarm(
++  client: postgres.Sql,
++  floor: number,
++  intervalMs: number | null,
++): () => void {
++  let stopped = false;
++  let running = false;
++  const ping = () => {
++    if (stopped || running) return;
++    const pings = Math.max(0, floor - client.poolStats().active);
++    if (pings === 0) return;
++    running = true;
++    void Promise.allSettled(Array.from({ length: pings }, () => client`select 1`)).finally(() => {
++      running = false;
++    });
++  };
++  ping();
++  if (intervalMs === null) {
++    return () => {
++      stopped = true;
++    };
++  }
++  const timer = setInterval(ping, intervalMs);
++  (timer as { unref?: () => void }).unref?.();
++  return () => {
++    stopped = true;
++    clearInterval(timer);
++  };
++}
++
+@@ -893,0 +1019,2 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
++  const poolObserver = options.poolObserver;
++  const poolMax = options.max ?? 10;
+@@ -895 +1022 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
+-    max: options.max ?? 10,
++    max: poolMax,
+@@ -904,0 +1032,7 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
++    // Our postgres.js patch reports each physical connection once it logs in.
++    ...(poolObserver
++      ? {
++          onconnect: ({ durationMs }: { durationMs: number }) =>
++            observePool(poolObserver, { kind: "connection_opened", durationMs }),
++        }
++      : {}),
+@@ -941 +1075,7 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
+-    preparingUnsafe(client, preparedStatements, false, credential, (options.max ?? 10) + 1),
++    preparingUnsafe(
++      poolObserver ? observingPoolAdmission(client, poolObserver) : client,
++      preparedStatements,
++      false,
++      credential,
++      poolMax + 1,
++    ),
+@@ -942,0 +1083,9 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
++  const warmConnections = Math.min(poolMax, Math.max(0, Math.floor(options.warmConnections ?? 0)));
++  const stopWarming =
++    warmConnections > 0
++      ? keepDatabaseConnectionsWarm(
++          client,
++          warmConnections,
++          warmDatabaseConnectionIntervalMs(idleTimeoutSeconds),
++        )
++      : undefined;
+@@ -969,0 +1119 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
++      stopWarming?.();
+diff --git a/packages/db/src/index.ts b/packages/db/src/index.ts
+index d71041b8..cae138ac 100644
+--- a/packages/db/src/index.ts
++++ b/packages/db/src/index.ts
+@@ -1639,0 +1640 @@ export {
++  warmDatabaseConnectionIntervalMs,
+@@ -1661,0 +1663,2 @@ export {
++  type DatabasePoolObservation,
++  type DatabasePoolObserver,
+diff --git a/patches/postgres@3.4.9.patch b/patches/postgres@3.4.9.patch
+index 2580dc2a..cc8ed036 100644
+--- a/patches/postgres@3.4.9.patch
++++ b/patches/postgres@3.4.9.patch
+@@ -1,4 +1,13 @@
+-diff --git a/src/connection.js b/src/connection.js
+---- a/src/connection.js
+-+++ b/src/connection.js
+-@@ -106,6 +106,7 @@
++diff --git a/cjs/src/connection.js b/cjs/src/connection.js
++index 07f6716702ac888215c86ad6e0071aaf55ae519c..575f7547795128f4c4301100bb9323b640e56996 100644
++--- a/cjs/src/connection.js
+++++ b/cjs/src/connection.js
++@@ -87,6 +87,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
++     , statementId = Math.random().toString(36).slice(2)
++     , statementCount = 1
++     , closedTime = 0
+++    , connectStartedAt = null
++     , remaining = 0
++     , hostIndex = 0
++     , retries = 0
++@@ -106,6 +107,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -12 +21 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -157,6 +158,13 @@
++@@ -157,6 +159,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -26 +35 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -240,6 +248,17 @@
++@@ -240,6 +249,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -44 +53 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -252,10 +271,16 @@
++@@ -252,10 +272,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -63 +72 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -287,6 +312,11 @@
++@@ -287,6 +313,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -75 +84,9 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -364,6 +394,10 @@
++@@ -335,6 +366,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
++   async function connect() {
++     terminated = false
++     backendParameters = {}
+++    connectStartedAt = performance.now()
++     socket || (socket = await createSocket())
++ 
++     if (!socket)
++@@ -364,6 +396,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -86 +103 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -438,6 +472,7 @@
++@@ -438,6 +474,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -94 +111 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -447,10 +482,20 @@
++@@ -447,10 +484,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -117 +134 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -548,6 +593,8 @@
++@@ -548,10 +595,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -126 +143,11 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -561,7 +608,12 @@
++     if (initial) {
+++      // Logged in: report how long this physical connection took to open.
+++      if (connectStartedAt !== null) {
+++        const durationMs = performance.now() - connectStartedAt
+++        connectStartedAt = null
+++        try { options.onconnect && options.onconnect({ durationMs }) } catch (_) { /* diagnostics only */ }
+++      }
++       if (target_session_attrs) {
++         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
++           return fetchState()
++@@ -561,7 +616,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -140 +167 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -748,7 +800,7 @@
++@@ -748,7 +808,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -149 +176 @@ diff --git a/src/connection.js b/src/connection.js
+-@@ -814,13 +866,23 @@
++@@ -814,13 +874,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -175,4 +202,183 @@ diff --git a/src/connection.js b/src/connection.js
+-diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+---- a/cjs/src/connection.js
+-+++ b/cjs/src/connection.js
+-@@ -106,6 +106,7 @@
++diff --git a/cjs/src/index.js b/cjs/src/index.js
++index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe41652709 100644
++--- a/cjs/src/index.js
+++++ b/cjs/src/index.js
++@@ -78,7 +78,13 @@ function Postgres(a, b) {
++     listen,
++     begin,
++     close,
++-    end
+++    end,
+++    // Idle connections, and those opening or in use (queries, transactions,
+++    // reserved), so a caller can keep a warm floor without adding to it.
+++    poolStats: () => ({
+++      idle: open.length,
+++      active: connecting.length + reserved.length + busy.length + full.length
+++    })
++   })
++ 
++   return sql
++@@ -202,14 +208,17 @@ function Postgres(a, b) {
++ 
++   async function reserve() {
++     const queue = Queue()
+++    // Most recently idle first: see handler().
++     const c = open.length
++-      ? open.shift()
+++      ? open.pop()
++       : await new Promise((resolve, reject) => {
++         const query = { reserve: resolve, reject }
++         queries.push(query)
++         closed.length && connect(closed.shift(), query)
++       })
++ 
+++    let closedError = null
+++    c.onclose = err => closedError = err
++     move(c, reserved)
++     c.reserved = () => queue.length
++       ? c.execute(queue.shift())
++@@ -218,6 +227,8 @@ function Postgres(a, b) {
++ 
++     const sql = Sql(handler)
++     sql.release = () => {
+++      if (closedError) return
+++      c.onclose = null
++       c.reserved = null
++       onopen(c)
++     }
++@@ -225,6 +236,7 @@ function Postgres(a, b) {
++     return sql
++ 
++     function handler(q) {
+++      if (closedError) return q.reject(closedError)
++       c.queue === full
++         ? queue.push(q)
++         : c.execute(q) || move(c, full)
++@@ -236,13 +248,17 @@ function Postgres(a, b) {
++     const queries = Queue()
++     let savepoints = 0
++       , connection
+++      , connectionError = null
++       , prepare = null
++ 
++     try {
++       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
++       return await Promise.race([
++         scope(connection, fn),
++-        new Promise((_, reject) => connection.onclose = reject)
+++        new Promise((_, reject) => connection.onclose = err => {
+++          connectionError = err
+++          reject(err)
+++        })
++       ])
++     } catch (error) {
++       throw error
++@@ -289,6 +305,9 @@ function Postgres(a, b) {
++       }
++ 
++       function handler(q) {
+++        // A failed transaction callback may finish after this physical
+++        // connection has been reused. Never send its rollback/commit there.
+++        if (connectionError) return q.reject(connectionError)
++         q.catch(e => uncaughtError || (uncaughtError = e))
++         c.queue === full
++           ? queries.push(q)
++@@ -330,8 +349,14 @@ function Postgres(a, b) {
++     if (ending)
++       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
++ 
+++    // Reuse the most recently idle connection first. Taking the longest idle one
+++    // rotates work across every slot, so no connection ever reaches idle_timeout
+++    // and the pool stays at max even when one or two queries are in flight; each
+++    // backend then pays its own catalog and plan-cache warmup for every
+++    // statement. Most-recent-first keeps a small warm set busy and lets the
+++    // surplus close after idle_timeout.
++     if (open.length)
++-      return go(open.shift(), query)
+++      return go(open.pop(), query)
++ 
++     if (closed.length)
++       return connect(closed.shift(), query)
++@@ -492,6 +517,7 @@ function parseOptions(a, b) {
++     onnotify        : o.onnotify,
++     onclose         : o.onclose,
++     onparameter     : o.onparameter,
+++    onconnect       : o.onconnect,
++     socket          : o.socket,
++     transform       : parseTransform(o.transform || { undefined: undefined }),
++     parameters      : {},
++diff --git a/cjs/src/query.js b/cjs/src/query.js
++index 45327f2fabcdbf8f8ec5020675012c310c04fee6..870ade5a697f9c4564d20844fb0b31bcb4ad6a65 100644
++--- a/cjs/src/query.js
+++++ b/cjs/src/query.js
++@@ -23,8 +23,8 @@ const Query = module.exports.Query = class Query extends Promise {
++     this.state = null
++     this.statement = null
++ 
++-    this.resolve = x => (this.active = false, resolve(x))
++-    this.reject = x => (this.active = false, reject(x))
+++    this.resolve = x => (this.settled = true, this.active = false, resolve(x))
+++    this.reject = x => (this.settled = true, this.active = false, reject(x))
++ 
++     this.active = false
++     this.cancelled = null
++@@ -50,7 +50,11 @@ const Query = module.exports.Query = class Query extends Promise {
++   }
++ 
++   cancel() {
++-    return this.canceller && (this.canceller(this), this.canceller = null)
+++    if (this.cancelPromise) return this.cancelPromise
+++    if (this.settled || !this.canceller) return Promise.resolve()
+++    const canceller = this.canceller
+++    this.canceller = null
+++    return this.cancelPromise = canceller(this)
++   }
++ 
++   simple() {
++@@ -96,8 +100,8 @@ const Query = module.exports.Query = class Query extends Promise {
++               resolve({ value, done: false })
++               return new Promise(r => prev = r)
++             }
++-            this.resolve = () => (this.active = false, resolve({ done: true }))
++-            this.reject = x => (this.active = false, reject(x))
+++            this.resolve = () => (this.settled = true, this.active = false, resolve({ done: true }))
+++            this.reject = x => (this.settled = true, this.active = false, reject(x))
++           })
++           this.execute()
++           return promise
++diff --git a/cjs/src/queue.js b/cjs/src/queue.js
++index 8438f5da92cf7637d98a33491d75c75b1c817c25..7d11966fd83793abaa846ad7e40e274f9ddb1f84 100644
++--- a/cjs/src/queue.js
+++++ b/cjs/src/queue.js
++@@ -15,6 +15,18 @@ function Queue(initial = []) {
++         : (xs.splice(index, 1), x)
++     },
++     push: (x) => (xs.push(x), x),
+++    pop: () => {
+++      if (xs.length - index === 0)
+++        return undefined
+++
+++      const out = xs.pop()
+++      if (index >= xs.length) {
+++        index = 0
+++        xs = []
+++      }
+++
+++      return out
+++    },
++     shift: () => {
++       const out = xs[index++]
++ 
++diff --git a/src/connection.js b/src/connection.js
++index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..610d1d6cacb9857509fd0e26851a054da1cd1f16 100644
++--- a/src/connection.js
+++++ b/src/connection.js
++@@ -87,6 +87,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
++     , statementId = Math.random().toString(36).slice(2)
++     , statementCount = 1
++     , closedTime = 0
+++    , connectStartedAt = null
++     , remaining = 0
++     , hostIndex = 0
++     , retries = 0
++@@ -106,6 +107,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -186 +392 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -157,6 +158,13 @@
++@@ -157,6 +159,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -200 +406 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -240,6 +248,17 @@
++@@ -240,6 +249,17 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -218 +424 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -252,10 +271,16 @@
++@@ -252,10 +272,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -237 +443 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -287,6 +312,11 @@
++@@ -287,6 +313,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -249 +455,9 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -364,6 +394,10 @@
++@@ -335,6 +366,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
++   async function connect() {
++     terminated = false
++     backendParameters = {}
+++    connectStartedAt = performance.now()
++     socket || (socket = await createSocket())
++ 
++     if (!socket)
++@@ -364,6 +396,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -260 +474 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -438,6 +472,7 @@
++@@ -438,6 +474,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -268 +482 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -447,10 +482,20 @@
++@@ -447,10 +484,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -291 +505 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -548,6 +593,8 @@
++@@ -548,10 +595,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -300 +514,11 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -561,7 +608,12 @@
++     if (initial) {
+++      // Logged in: report how long this physical connection took to open.
+++      if (connectStartedAt !== null) {
+++        const durationMs = performance.now() - connectStartedAt
+++        connectStartedAt = null
+++        try { options.onconnect && options.onconnect({ durationMs }) } catch (_) { /* diagnostics only */ }
+++      }
++       if (target_session_attrs) {
++         if (!backendParameters.in_hot_standby || !backendParameters.default_transaction_read_only)
++           return fetchState()
++@@ -561,7 +616,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -314 +538 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -748,7 +800,7 @@
++@@ -748,7 +808,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -323 +547 @@ diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+-@@ -814,13 +866,23 @@
++@@ -814,13 +874,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -349,0 +574 @@ diff --git a/src/index.js b/src/index.js
++index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4c6b02f5c 100644
+@@ -352,85 +577,16 @@ diff --git a/src/index.js b/src/index.js
+-@@ -202,14 +202,17 @@
+- 
+-   async function reserve() {
+-     const queue = Queue()
+-+    // Most recently idle first: see handler().
+-     const c = open.length
+--      ? open.shift()
+-+      ? open.pop()
+-       : await new Promise((resolve, reject) => {
+-         const query = { reserve: resolve, reject }
+-         queries.push(query)
+-         closed.length && connect(closed.shift(), query)
+-       })
+- 
+-+    let closedError = null
+-+    c.onclose = err => closedError = err
+-     move(c, reserved)
+-     c.reserved = () => queue.length
+-       ? c.execute(queue.shift())
+-@@ -218,6 +221,8 @@
+- 
+-     const sql = Sql(handler)
+-     sql.release = () => {
+-+      if (closedError) return
+-+      c.onclose = null
+-       c.reserved = null
+-       onopen(c)
+-     }
+-@@ -225,6 +230,7 @@
+-     return sql
+- 
+-     function handler(q) {
+-+      if (closedError) return q.reject(closedError)
+-       c.queue === full
+-         ? queue.push(q)
+-         : c.execute(q) || move(c, full)
+-@@ -236,13 +242,17 @@
+-     const queries = Queue()
+-     let savepoints = 0
+-       , connection
+-+      , connectionError = null
+-       , prepare = null
+- 
+-     try {
+-       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
+-       return await Promise.race([
+-         scope(connection, fn),
+--        new Promise((_, reject) => connection.onclose = reject)
+-+        new Promise((_, reject) => connection.onclose = err => {
+-+          connectionError = err
+-+          reject(err)
+-+        })
+-       ])
+-     } catch (error) {
+-       throw error
+-@@ -289,6 +299,9 @@
+-       }
+- 
+-       function handler(q) {
+-+        // A failed transaction callback may finish after this physical
+-+        // connection has been reused. Never send its rollback/commit there.
+-+        if (connectionError) return q.reject(connectionError)
+-         q.catch(e => uncaughtError || (uncaughtError = e))
+-         c.queue === full
+-           ? queries.push(q)
+-@@ -330,8 +343,14 @@
+-     if (ending)
+-       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
+- 
+-+    // Reuse the most recently idle connection first. Taking the longest idle one
+-+    // rotates work across every slot, so no connection ever reaches idle_timeout
+-+    // and the pool stays at max even when one or two queries are in flight; each
+-+    // backend then pays its own catalog and plan-cache warmup for every
+-+    // statement. Most-recent-first keeps a small warm set busy and lets the
+-+    // surplus close after idle_timeout.
+-     if (open.length)
+--      return go(open.shift(), query)
+-+      return go(open.pop(), query)
+- 
+-     if (closed.length)
+-       return connect(closed.shift(), query)
+-diff --git a/cjs/src/index.js b/cjs/src/index.js
+---- a/cjs/src/index.js
+-+++ b/cjs/src/index.js
+-@@ -202,14 +202,17 @@
++@@ -78,7 +78,13 @@ function Postgres(a, b) {
++     listen,
++     begin,
++     close,
++-    end
+++    end,
+++    // Idle connections, and those opening or in use (queries, transactions,
+++    // reserved), so a caller can keep a warm floor without adding to it.
+++    poolStats: () => ({
+++      idle: open.length,
+++      active: connecting.length + reserved.length + busy.length + full.length
+++    })
++   })
++ 
++   return sql
++@@ -202,14 +208,17 @@ function Postgres(a, b) {
+@@ -455 +611 @@ diff --git a/cjs/src/index.js b/cjs/src/index.js
+-@@ -218,6 +221,8 @@
++@@ -218,6 +227,8 @@ function Postgres(a, b) {
+@@ -464 +620 @@ diff --git a/cjs/src/index.js b/cjs/src/index.js
+-@@ -225,6 +230,7 @@
++@@ -225,6 +236,7 @@ function Postgres(a, b) {
+@@ -472 +628 @@ diff --git a/cjs/src/index.js b/cjs/src/index.js
+-@@ -236,13 +242,17 @@
++@@ -236,13 +248,17 @@ function Postgres(a, b) {
+@@ -491 +647 @@ diff --git a/cjs/src/index.js b/cjs/src/index.js
+-@@ -289,6 +299,9 @@
++@@ -289,6 +305,9 @@ function Postgres(a, b) {
+@@ -501 +657 @@ diff --git a/cjs/src/index.js b/cjs/src/index.js
+-@@ -330,8 +343,14 @@
++@@ -330,8 +349,14 @@ function Postgres(a, b) {
+@@ -517,22 +673,8 @@ diff --git a/cjs/src/index.js b/cjs/src/index.js
+-diff --git a/src/queue.js b/src/queue.js
+---- a/src/queue.js
+-+++ b/src/queue.js
+-@@ -15,6 +15,18 @@
+-         : (xs.splice(index, 1), x)
+-     },
+-     push: (x) => (xs.push(x), x),
+-+    pop: () => {
+-+      if (xs.length - index === 0)
+-+        return undefined
+-+
+-+      const out = xs.pop()
+-+      if (index >= xs.length) {
+-+        index = 0
+-+        xs = []
+-+      }
+-+
+-+      return out
+-+    },
+-     shift: () => {
+-       const out = xs[index++]
+- 
++@@ -492,6 +517,7 @@ function parseOptions(a, b) {
++     onnotify        : o.onnotify,
++     onclose         : o.onclose,
++     onparameter     : o.onparameter,
+++    onconnect       : o.onconnect,
++     socket          : o.socket,
++     transform       : parseTransform(o.transform || { undefined: undefined }),
++     parameters      : {},
+@@ -539,0 +682 @@ diff --git a/src/query.js b/src/query.js
++index 0d44a15cd9e42beaf11d4be6ccde60223e09508a..3a61ac58c67fd6e781774b63b2d868b222531dc8 100644
+@@ -542 +685 @@ diff --git a/src/query.js b/src/query.js
+-@@ -23,8 +23,8 @@
++@@ -23,8 +23,8 @@ export class Query extends Promise {
+@@ -545,39 +688 @@ diff --git a/src/query.js b/src/query.js
+-
+--    this.resolve = x => (this.active = false, resolve(x))
+--    this.reject = x => (this.active = false, reject(x))
+-+    this.resolve = x => (this.settled = true, this.active = false, resolve(x))
+-+    this.reject = x => (this.settled = true, this.active = false, reject(x))
+-
+-     this.active = false
+-     this.cancelled = null
+-@@ -50,7 +50,11 @@
+-   }
+-
+-   cancel() {
+--    return this.canceller && (this.canceller(this), this.canceller = null)
+-+    if (this.cancelPromise) return this.cancelPromise
+-+    if (this.settled || !this.canceller) return Promise.resolve()
+-+    const canceller = this.canceller
+-+    this.canceller = null
+-+    return this.cancelPromise = canceller(this)
+-   }
+-
+-   simple() {
+-@@ -97,8 +101,8 @@
+-               return new Promise(r => prev = r)
+-             }
+--            this.resolve = () => (this.active = false, resolve({ done: true }))
+--            this.reject = x => (this.active = false, reject(x))
+-+            this.resolve = () => (this.settled = true, this.active = false, resolve({ done: true }))
+-+            this.reject = x => (this.settled = true, this.active = false, reject(x))
+-           })
+-           this.execute()
+-           return promise
+-         },
+-diff --git a/cjs/src/query.js b/cjs/src/query.js
+---- a/cjs/src/query.js
+-+++ b/cjs/src/query.js
+-@@ -23,8 +23,8 @@
+-     this.state = null
+-     this.statement = null
+-
++ 
+@@ -588 +693 @@ diff --git a/cjs/src/query.js b/cjs/src/query.js
+-
++ 
+@@ -591 +696 @@ diff --git a/cjs/src/query.js b/cjs/src/query.js
+-@@ -50,7 +50,11 @@
++@@ -50,7 +50,11 @@ export class Query extends Promise {
+@@ -593 +698 @@ diff --git a/cjs/src/query.js b/cjs/src/query.js
+-
++ 
+@@ -602 +707 @@ diff --git a/cjs/src/query.js b/cjs/src/query.js
+-
++ 
+@@ -604 +709,2 @@ diff --git a/cjs/src/query.js b/cjs/src/query.js
+-@@ -97,8 +101,8 @@
++@@ -96,8 +100,8 @@ export class Query extends Promise {
++               resolve({ value, done: false })
+@@ -614 +720,23 @@ diff --git a/cjs/src/query.js b/cjs/src/query.js
+-         },
++diff --git a/src/queue.js b/src/queue.js
++index c4ef97164f057db99dce1b9af3401dbb1af37e31..3f91f5b4ccc50bc11c03af18d8c71b722c273fe6 100644
++--- a/src/queue.js
+++++ b/src/queue.js
++@@ -15,6 +15,18 @@ function Queue(initial = []) {
++         : (xs.splice(index, 1), x)
++     },
++     push: (x) => (xs.push(x), x),
+++    pop: () => {
+++      if (xs.length - index === 0)
+++        return undefined
+++
+++      const out = xs.pop()
+++      if (index >= xs.length) {
+++        index = 0
+++        xs = []
+++      }
+++
+++      return out
+++    },
++     shift: () => {
++       const out = xs[index++]
++ 
+@@ -615,0 +744 @@ diff --git a/types/index.d.ts b/types/index.d.ts
++index 13c3432f761e2c2ee5b7dc1bdafe93e49f993dc7..0050d2abfb2cdc57bd6be47b80109992b23a436d 100644
+@@ -618 +747,10 @@ diff --git a/types/index.d.ts b/types/index.d.ts
+-@@ -354,9 +354,12 @@
++@@ -74,6 +74,8 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
++   onnotice: (notice: postgres.Notice) => void;
++   /** (key; value) when a server param change */
++   onparameter: (key: string, value: any) => void;
+++  /** Called once per physical connection after login, with its open duration. */
+++  onconnect: (connection: { durationMs: number }) => void;
++   /** Is called with (connection; query; parameters) */
++   debug: boolean | ((connection: number, query: string, parameters: any[], paramTypes: any[]) => void);
++   /** Transform hooks */
++@@ -354,9 +356,12 @@ declare namespace postgres {
+@@ -632 +770 @@ diff --git a/types/index.d.ts b/types/index.d.ts
+-@@ -605,7 +608,7 @@
++@@ -605,7 +610,7 @@ declare namespace postgres {
+@@ -641,16 +779,6 @@ diff --git a/types/index.d.ts b/types/index.d.ts
+-diff --git a/cjs/src/queue.js b/cjs/src/queue.js
+---- a/cjs/src/queue.js
+-+++ b/cjs/src/queue.js
+-@@ -15,6 +15,18 @@
+-         : (xs.splice(index, 1), x)
+-     },
+-     push: (x) => (xs.push(x), x),
+-+    pop: () => {
+-+      if (xs.length - index === 0)
+-+        return undefined
+-+
+-+      const out = xs.pop()
+-+      if (index >= xs.length) {
+-+        index = 0
+-+        xs = []
+-+      }
++@@ -714,6 +719,9 @@ declare namespace postgres {
++ 
++     largeObject(oid?: number | undefined, /** @default 0x00020000 | 0x00040000 */ mode?: number | undefined): Promise<LargeObject>;
++ 
+++    /** Idle connections, and those opening or in use. */
+++    poolStats(): { idle: number; active: number };
+@@ -658,4 +786,2 @@ diff --git a/cjs/src/queue.js b/cjs/src/queue.js
+-+      return out
+-+    },
+-     shift: () => {
+-       const out = xs[index++]
++     begin<T>(cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
++     begin<T>(options: string, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;

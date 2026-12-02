@@ -145,7 +145,7 @@ export { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { errorMessage } from "@opengeni/contracts/values";
+import { errorMessage, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
 
 /** Parsed settings JSON per parser, keyed by raw text (see memoizedSettingsJson). */
 const settingsJsonParseCaches = new Map<(raw: string) => unknown, Map<string, unknown>>();
@@ -536,6 +536,20 @@ const SettingsSchema = z.object({
   // runtime can arm (2^31 - 1 ms); a longer one would fire after 1 ms.
   databasePoolIdleTimeoutSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
   databasePoolMaxLifetimeSeconds: z.coerce.number().int().nonnegative().max(2_147_483).optional(),
+  // Worker main pool connections kept open between turns (pinged before the
+  // idle timeout). Unset → 4 for the turn worker, 0 for the control worker.
+  workerDatabaseWarmConnections: z.coerce.number().int().nonnegative().max(100).optional(),
+  // Scheduled-run start pacing per organization (docs/scheduled-task-
+  // access.md, "Start pacing"). Unset → 2000 ms spacing, 60000 ms cap; a
+  // spacing of 0 turns pacing off. The cap may not exceed the workflow's own
+  // clamp, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS (120000 ms).
+  scheduledTaskStartSpacingMs: z.coerce.number().int().nonnegative().max(60_000).optional(),
+  scheduledTaskStartMaxDelayMs: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .max(SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS)
+    .optional(),
   // Step I (§7.8 runtime half). Dedicated Postgres schema for the EMBEDDED
   // topology. Default "" → standalone: no search_path scoping, server default
   // (`public`). When set (e.g. "opengeni"), the db handle + the managed-auth
@@ -753,21 +767,6 @@ const SettingsSchema = z.object({
   // holder of stream:control gets 403 until this flips. Keeps stream:control a
   // declared-but-inert permission so later hardening is a flag flip.
   streamControlEnabled: EnvBoolean.default(false),
-  // Provider-neutral advisory work discovery rollout. Disabling this keeps
-  // ordinary session listings available while rejecting relevance discovery
-  // and omitting claim evidence from their compact projections.
-  workDiscoveryEnabled: EnvBoolean.default(true),
-  // Exact-attempt claim mutations are independently reversible. Turning this
-  // off removes the first-party mutation tools; durable claims and lifecycle
-  // settlement evidence remain readable.
-  workClaimMutationsEnabled: EnvBoolean.default(true),
-  // Human presentation is a separate rollout stage from the read API. The
-  // topology response carries this decision so clients can hide advisory UI
-  // without inventing authorization or ownership semantics.
-  workDiscoveryHumanAdvisoriesEnabled: EnvBoolean.default(true),
-  // Automatic overlap nudges are deliberately unshipped and default OFF until
-  // an evaluated precision threshold and operator runbook approve them.
-  workDiscoveryAutomaticNudgesEnabled: EnvBoolean.default(false),
   // Optional release-coherent bootstrap hint for custom rigs/connected machines
   // that do not carry the stock-image ogtool binary. Exact stable versions only:
   // the agent must never guess a tag or silently install `latest`.
@@ -1218,7 +1217,6 @@ const SettingsSchema = z.object({
   // Durable long-form capture uploads bounded chunks to object storage, then
   // normalizes them into provider-safe segments. It is advertised only when
   // object storage and the configured ffmpeg executable are both available.
-  voiceInputResumableEnabled: EnvBoolean.default(true),
   voiceInputResumableMaxDurationSeconds: z.coerce
     .number()
     .int()
@@ -1367,11 +1365,6 @@ const SettingsSchema = z.object({
   // deployment-funded provider without any pricing is not offered at all.
   voiceInputOpenaiPricingJson: z.string().optional(),
   voiceInputAzurePricingJson: z.string().optional(),
-  // Legacy opt-in for undocumented ChatGPT /backend-api/transcribe. When
-  // OPENGENI_CODEX_SUBSCRIPTION_ENABLED is true, Codex STT is included without
-  // this flag. Set false and omit codex-subscription from PROVIDER_ORDER to
-  // keep subscription model routing while disabling Codex voice input.
-  voiceInputCodexExperimentalEnabled: EnvBoolean.default(false),
   /** Deployment-wide override for every credit price calculated from a provider rate. */
   creditMarginBpsOverride: z.coerce.number().int().min(0).max(10_000).optional(),
   modelPricingJson: z.string().default("{}"),
@@ -1458,16 +1451,6 @@ const SettingsSchema = z.object({
   // subscription is injected as a synthetic "codex-subscription" registry
   // provider whose models route through the ChatGPT backend (@opengeni/codex).
   codexSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_CODEX_SUBSCRIPTION_ENABLED
-  // Cache the session-independent system-prompt prefix (on by default after an A/B
-  // comparison; set false to disable) separately on Anthropic Messages requests.
-  experimentSystemPromptCacheSplit: EnvBoolean.default(true), // OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT
-  // Honor a model-requested foreground shell wait up to 4 minutes instead of 30
-  // seconds, returning early for quiet servers and input prompts (on by default
-  // after an A/B halved command polls; set false to disable).
-  experimentCutPolling: EnvBoolean.default(true), // OPENGENI_EXPERIMENT_CUT_POLLING
-  // Lean non-strict `exec_command` schema: only `cmd` and `max_output_tokens`
-  // are required (on by default after an A/B; set false to disable).
-  experimentOutputCost: EnvBoolean.default(true), // OPENGENI_EXPERIMENT_OUTPUT_COST
   // The function `apply_patch` package (on by default; set false to restore the
   // plain tool): an optional `then` command run once after the patch applies,
   // through exec_command, with its result in the same tool output; one prompt
@@ -1579,19 +1562,8 @@ const SettingsSchema = z.object({
   publicDecisionModelBaseUrl: z.string().url().optional(),
   publicDecisionModelEndpoint: z.string().url().optional(),
   publicDecisionModelAuth: z.enum(["api_key", "deployment_identity"]).optional(),
-  // Decision-observability fence. When enabled, the worker emits one
-  // bounded, metadata-only adaptive-policy replay record alongside the unchanged
-  // sticky-sharded decision. It never changes placement/admission/failover.
-  codexFleetPolicyShadowEnabled: EnvBoolean.default(false),
-  // Shared subscription core shadow. After the legacy Codex, Claude or
-  // SuperGrok selection, the worker reads a read-only legacy world and records
-  // content-free metrics comparing the core's decision. Fail-open and bounded by
-  // the timeout; it never changes placement.
-  // OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED, OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS
-  subscriptionCoreShadowEnabled: EnvBoolean.default(true),
   // D-43: dormant until the failover hooks and serving-model notice ship.
   subscriptionCrossProviderFailoverEnabled: EnvBoolean.default(false),
-  subscriptionCoreShadowTimeoutMs: z.coerce.number().int().min(10).max(1_000).default(250),
   // Multi-account P3 (auto-rotation): an account is "near exhaustion" — ineligible to be
   // rotated TO — when EITHER usage window (5h/weekly) is at/over this percent. Default 90 to
   // match the UI danger flip (UsageBar danger at pct >= 90). OPENGENI_CODEX_ROTATION_NEAR_EXHAUSTION_PCT.
@@ -1685,9 +1657,6 @@ const SettingsSchema = z.object({
   // default pinned by runtime tests.
   agentInstructionsTemplate: z.string().default(DEFAULT_AGENT_INSTRUCTIONS),
   deploymentAgentInstructions: z.string().optional(),
-  // Knowledge retrieval, correction and standing-preference guidance (on by default after the
-  // instruction-following A/B; set false to disable).
-  experimentKnowledgeRetrievalGuidance: EnvBoolean.default(true), // OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE
   azureOpenaiBaseUrl: z.string().optional(),
   azureOpenaiEndpoint: z.string().optional(),
   azureOpenaiDeployment: z.string().optional(),
@@ -2056,14 +2025,6 @@ const SettingsSchema = z.object({
   // z.coerce.boolean(), which coerces "false" -> true). Flipped per-environment via
   // the deploy-staging IaC secret/configmap pattern.
   sandboxSelfhostedEnabled: EnvBoolean.default(false),
-  // Gates the op-stream (streaming exec) transport to Connected Machines. The
-  // runner must ALSO advertise Capabilities.op_stream. Streaming is the default
-  // because it is the only transport that can keep a command alive without an
-  // arbitrary request/reply wall while still supporting replay and cancellation.
-  // Exec fails closed when the deployment or runner does not provide op-stream.
-  // EnvBoolean (NOT
-  // z.coerce.boolean(), which coerces "false" -> true).
-  agentOpStreamEnabled: EnvBoolean.default(true),
   // In-chat app actions (admin_action_call without full access): a change
   // waits for the person's confirmation in the chat, but only when they sent
   // the message signed in to this app itself (its managed or local sign-in).
@@ -2661,6 +2622,10 @@ const SettingsSchema = z.object({
   managedAuthAppleKeyId: z.string().optional(),
   managedAuthApplePrivateKey: z.string().optional(),
   managedAuthAppleAppBundleIdentifier: z.string().optional(),
+  managedAuthMicrosoftClientId: z.string().optional(),
+  managedAuthMicrosoftPrivateKey: z.string().optional(),
+  managedAuthMicrosoftCertificateThumbprint: z.string().optional(),
+  managedAuthMicrosoftClientSecret: z.string().optional(),
   // Rolling browser login-slot compatibility. Repository/deployment default is
   // deliberately legacy; changing to broker is an operator-authorized rollout.
   allowedUserEmails: z
@@ -6506,6 +6471,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     databasePreparedStatements: optional("OPENGENI_DATABASE_PREPARED_STATEMENTS"),
     databasePoolIdleTimeoutSeconds: optional("OPENGENI_DATABASE_POOL_IDLE_TIMEOUT_SECONDS"),
     databasePoolMaxLifetimeSeconds: optional("OPENGENI_DATABASE_POOL_MAX_LIFETIME_SECONDS"),
+    workerDatabaseWarmConnections: optional("OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS"),
+    scheduledTaskStartSpacingMs: optional("OPENGENI_SCHEDULED_TASK_START_SPACING_MS"),
+    scheduledTaskStartMaxDelayMs: optional("OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS"),
     dbSchema: optional("OPENGENI_DB_SCHEMA"),
     rlsStrategy: optional("OPENGENI_RLS_STRATEGY"),
     runtimeDatabaseRole: optional("OPENGENI_RUNTIME_DATABASE_ROLE"),
@@ -6588,14 +6556,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     artifactMaterializerDeployed: optional("OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED"),
     streamTokenSecret: optional("OPENGENI_STREAM_TOKEN_SECRET"),
     streamControlEnabled: optional("OPENGENI_STREAM_CONTROL_ENABLED"),
-    workDiscoveryEnabled: optional("OPENGENI_WORK_DISCOVERY_ENABLED"),
-    workClaimMutationsEnabled: optional("OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED"),
-    workDiscoveryHumanAdvisoriesEnabled: optional(
-      "OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED",
-    ),
-    workDiscoveryAutomaticNudgesEnabled: optional(
-      "OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED",
-    ),
     ogtoolPackageSpec: optional("OPENGENI_OGTOOL_PACKAGE_SPEC"),
     environmentsEncryptionKey: optional("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY"),
     onePasswordFakeTokens: optional("OPENGENI_ONEPASSWORD_FAKE_TOKENS"),
@@ -6716,7 +6676,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     voiceInputMaxDurationSeconds: optional("OPENGENI_VOICE_INPUT_MAX_DURATION_SECONDS"),
     voiceInputMaxSizeBytes: optional("OPENGENI_VOICE_INPUT_MAX_SIZE_BYTES"),
-    voiceInputResumableEnabled: optional("OPENGENI_VOICE_INPUT_RESUMABLE_ENABLED"),
     voiceInputResumableMaxDurationSeconds: optional(
       "OPENGENI_VOICE_INPUT_RESUMABLE_MAX_DURATION_SECONDS",
     ),
@@ -6760,7 +6719,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     voiceInputAzureModel: optional("OPENGENI_VOICE_INPUT_AZURE_MODEL"),
     voiceInputOpenaiPricingJson: optional("OPENGENI_VOICE_INPUT_OPENAI_PRICING_JSON"),
     voiceInputAzurePricingJson: optional("OPENGENI_VOICE_INPUT_AZURE_PRICING_JSON"),
-    voiceInputCodexExperimentalEnabled: optional("OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL"),
     creditMarginBpsOverride: optional("OPENGENI_CREDIT_MARGIN_BPS_OVERRIDE"),
     modelPricingJson: optional("OPENGENI_MODEL_PRICING_JSON"),
     modelCatalogSource,
@@ -6778,9 +6736,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     builtinModelResidencyJson: optional("OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON"),
     sideFeatureResidencyJson: optional("OPENGENI_SIDE_FEATURE_RESIDENCY_JSON"),
     codexSubscriptionEnabled: optional("OPENGENI_CODEX_SUBSCRIPTION_ENABLED"),
-    experimentSystemPromptCacheSplit: optional("OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT"),
-    experimentCutPolling: optional("OPENGENI_EXPERIMENT_CUT_POLLING"),
-    experimentOutputCost: optional("OPENGENI_EXPERIMENT_OUTPUT_COST"),
     experimentApplyPatchThen: optional("OPENGENI_EXPERIMENT_APPLY_PATCH_THEN"),
     supergrokSubscriptionEnabled: optional("OPENGENI_SUPERGROK_SUBSCRIPTION_ENABLED"),
     claudeSubscriptionEnabled: optional("OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED"),
@@ -6808,12 +6763,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     publicDecisionModelBaseUrl: optional("OPENGENI_PUBLIC_DECISION_MODEL_BASE_URL"),
     publicDecisionModelEndpoint: optional("OPENGENI_PUBLIC_DECISION_MODEL_ENDPOINT"),
     publicDecisionModelAuth: optional("OPENGENI_PUBLIC_DECISION_MODEL_AUTH"),
-    codexFleetPolicyShadowEnabled: optional("OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED"),
-    subscriptionCoreShadowEnabled: optional("OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED"),
     subscriptionCrossProviderFailoverEnabled: optional(
       "OPENGENI_SUBSCRIPTION_CROSS_PROVIDER_FAILOVER_ENABLED",
     ),
-    subscriptionCoreShadowTimeoutMs: optional("OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS"),
     codexProductSku: optional("OPENGENI_CODEX_PRODUCT_SKU"),
     reasoningConfigurationUpdatesEnabled: optional(
       "OPENGENI_REASONING_CONFIGURATION_UPDATES_ENABLED",
@@ -6846,9 +6798,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     codeSearchMode: optional("OPENGENI_CODE_SEARCH_MODE"),
     agentInstructionsTemplate: optional("OPENGENI_AGENT_INSTRUCTIONS_TEMPLATE"),
     deploymentAgentInstructions: optional("OPENGENI_DEPLOYMENT_AGENT_INSTRUCTIONS"),
-    experimentKnowledgeRetrievalGuidance: optional(
-      "OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE",
-    ),
     azureOpenaiBaseUrl: optional("OPENGENI_AZURE_OPENAI_BASE_URL"),
     azureOpenaiEndpoint: optional("OPENGENI_AZURE_OPENAI_ENDPOINT"),
     azureOpenaiDeployment: optional("OPENGENI_AZURE_OPENAI_DEPLOYMENT"),
@@ -6979,7 +6928,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     sandboxLazyProvisionEnabled: optional("OPENGENI_SANDBOX_LAZY_PROVISION"),
     sandboxSelfhostedEnabled: optional("OPENGENI_SANDBOX_SELFHOSTED_ENABLED"),
-    agentOpStreamEnabled: optional("OPENGENI_AGENT_OP_STREAM_ENABLED"),
     delegatedSignInAppActionChangesEnabled: optional(
       "OPENGENI_DELEGATED_SIGN_IN_APP_ACTION_CHANGES",
     ),
@@ -7223,6 +7171,12 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     managedAuthAppleAppBundleIdentifier: optional(
       "OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER",
     ),
+    managedAuthMicrosoftClientId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID"),
+    managedAuthMicrosoftPrivateKey: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY"),
+    managedAuthMicrosoftCertificateThumbprint: optional(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
+    ),
+    managedAuthMicrosoftClientSecret: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET"),
     allowedUserEmails:
       source.OPENGENI_ALLOWED_USER_EMAILS === undefined
         ? undefined
@@ -7351,18 +7305,100 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
 /**
  * Former deployment switches that are now accepted and ignored. Deployments
  * that still set one keep booting; a one-time warning tells the operator to
- * delete it.
+ * delete it. `retiredIn` is the date the switch stopped being read.
  */
-const RETIRED_DEPLOYMENT_SWITCHES: ReadonlyArray<{ name: string; reason: string }> = [
+// Remove an entry once it has shipped in two minor releases after `retiredIn`.
+const RETIRED_DEPLOYMENT_SWITCHES: ReadonlyArray<{
+  name: string;
+  retiredIn: string;
+  reason: string;
+}> = [
   {
     name: "OPENGENI_ORGANIZATION_TENANCY_CANONICAL_ACTIVATION_ENABLED",
+    retiredIn: "2026-10-04",
     reason: "every organization is session-tenancy activated (migration 0611)",
   },
   {
     name: "OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED",
+    retiredIn: "2026-10-14",
     reason: "MCP OAuth always sends the short reference state (migration 0507)",
   },
+  {
+    name: "OPENGENI_AGENT_OP_STREAM_ENABLED",
+    retiredIn: "2026-12-01",
+    reason: "Connected Machine exec always uses op-stream when the runner advertises it",
+  },
+  {
+    name: "OPENGENI_VOICE_INPUT_RESUMABLE_ENABLED",
+    retiredIn: "2026-12-01",
+    reason: "resumable voice capture is offered whenever object storage and ffmpeg are available",
+  },
+  {
+    name: "OPENGENI_WORK_DISCOVERY_ENABLED",
+    retiredIn: "2026-12-01",
+    reason: "work discovery is always on",
+  },
+  {
+    name: "OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED",
+    retiredIn: "2026-12-01",
+    reason: "the work claim tools are always registered",
+  },
+  {
+    name: "OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED",
+    retiredIn: "2026-12-01",
+    reason: "work discovery advisories are always shown",
+  },
+  {
+    name: "OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED",
+    retiredIn: "2026-12-01",
+    reason: "no automatic nudge producer exists",
+  },
+  {
+    name: "OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED",
+    retiredIn: "2026-12-01",
+    reason: "the subscription core shadow was removed when the core took over selection",
+  },
+  {
+    name: "OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS",
+    retiredIn: "2026-12-01",
+    reason: "the subscription core shadow was removed when the core took over selection",
+  },
+  {
+    name: "OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED",
+    retiredIn: "2026-12-01",
+    reason: "the Codex fleet policy shadow was removed",
+  },
+  {
+    name: "OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL",
+    retiredIn: "2026-12-01",
+    reason: "Codex voice input follows OPENGENI_CODEX_SUBSCRIPTION_ENABLED",
+  },
+  {
+    name: "OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT",
+    retiredIn: "2026-12-01",
+    reason: "the session-independent system-prompt prefix is always cached separately",
+  },
+  {
+    name: "OPENGENI_EXPERIMENT_CUT_POLLING",
+    retiredIn: "2026-12-01",
+    reason: "long model-requested shell waits are always honored",
+  },
+  {
+    name: "OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE",
+    retiredIn: "2026-12-02",
+    reason: "the Knowledge retrieval, correction and standing-preference guidance is always on",
+  },
+  {
+    name: "OPENGENI_EXPERIMENT_OUTPUT_COST",
+    retiredIn: "2026-12-01",
+    reason: "exec_command always uses the lean schema",
+  },
 ];
+
+/** Env names that are accepted and ignored with a one-time warning. */
+export function retiredDeploymentSwitchNames(): string[] {
+  return RETIRED_DEPLOYMENT_SWITCHES.map(({ name }) => name);
+}
 
 const warnedRetiredDeploymentSwitches = new Set<string>();
 
@@ -7613,8 +7649,10 @@ export function effectiveSandboxDrainProviderSnapshotTimeoutMs(
  * time (pending owner quiescence, sibling attempts that do not hold the box,
  * in-flight requests whose holders are gone, commands that ignored their stop
  * request) instead of letting the provider kill it uncaptured. It leaves the
- * legacy command stop grace, the full drain capture budget and two reaper
- * periods before the deadline, and never exceeds the rotation lead.
+ * legacy command stop grace, the full provider-side drain snapshot budget (a
+ * slow snapshot keeps running past one attempt's wait and publishes late, so
+ * the wait alone is not how long a save may need), its settlement grace and
+ * two reaper periods before the deadline, and never exceeds the rotation lead.
  */
 export function sandboxDeadlineMandatoryCaptureLeadMs(
   settings: Pick<
@@ -7622,15 +7660,22 @@ export function sandboxDeadlineMandatoryCaptureLeadMs(
     | "sandboxRotationLeadMs"
     | "sandboxSnapshotTimeoutMs"
     | "sandboxDrainSnapshotTimeoutMs"
+    | "sandboxDrainProviderSnapshotTimeoutMs"
     | "sandboxLeaseReaperPeriodMs"
   >,
 ): number {
   return Math.min(
     settings.sandboxRotationLeadMs,
     SANDBOX_DEADLINE_COMMAND_STOP_GRACE_MS +
-      sandboxArchiveCaptureTimeoutMs({
-        sandboxSnapshotTimeoutMs: effectiveSandboxDrainSnapshotTimeoutMs(settings),
-      }) +
+      Math.max(
+        sandboxArchiveCaptureTimeoutMs({
+          sandboxSnapshotTimeoutMs: effectiveSandboxDrainSnapshotTimeoutMs(settings),
+        }),
+        effectiveSandboxDrainProviderSnapshotTimeoutMs(
+          settings,
+          settings.sandboxSnapshotTimeoutMs,
+        ) + SANDBOX_ARCHIVE_CAPTURE_SETTLEMENT_GRACE_MS,
+      ) +
       2 * settings.sandboxLeaseReaperPeriodMs,
   );
 }
@@ -8622,7 +8667,8 @@ export function withDirectModelProviders(
     if (spec.provider === "openai_compatible") {
       // A workspace's own OpenAI-compatible server (see
       // compatibleModelCapabilities). Its requests are DNS-pinned to public
-      // addresses by the runtime.
+      // addresses by the runtime, unless the deployment allows private
+      // network targets.
       providers.push({
         kind: "direct-compatible-workspace",
         id: spec.providerId,
@@ -14299,8 +14345,33 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID, OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID, OPENGENI_MANAGED_AUTH_APPLE_KEY_ID, and OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY must be configured together",
     );
   }
+  const microsoftCertificate = Boolean(
+    settings.managedAuthMicrosoftPrivateKey || settings.managedAuthMicrosoftCertificateThumbprint,
+  );
+  const microsoftConfigured =
+    Boolean(settings.managedAuthMicrosoftClientId) &&
+    (microsoftCertificate
+      ? Boolean(
+          settings.managedAuthMicrosoftPrivateKey &&
+          settings.managedAuthMicrosoftCertificateThumbprint &&
+          !settings.managedAuthMicrosoftClientSecret,
+        )
+      : Boolean(settings.managedAuthMicrosoftClientSecret));
+  if (
+    !microsoftConfigured &&
+    (settings.managedAuthMicrosoftClientId ||
+      microsoftCertificate ||
+      settings.managedAuthMicrosoftClientSecret)
+  ) {
+    throw new Error(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY with OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT, or OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET (not both)",
+    );
+  }
   const managedSocialAuthConfigured = Boolean(
-    settings.managedAuthGoogleClientId || settings.managedAuthGithubClientId || appleConfigured,
+    settings.managedAuthGoogleClientId ||
+    settings.managedAuthGithubClientId ||
+    appleConfigured ||
+    microsoftConfigured,
   );
   if (managedSocialAuthConfigured) {
     if (settings.productAccessMode !== "managed") {
@@ -15177,9 +15248,6 @@ export function computeSettingsIssues(settings: Settings): string[] {
     issues.push(
       "OPENGENI_SELFHOSTED_RELAY_URL and the relay token secret are required (terminal, desktop and ports)",
     );
-  }
-  if (settings.agentOpStreamEnabled !== true) {
-    issues.push("OPENGENI_AGENT_OP_STREAM_ENABLED must stay true (agent exec needs op-stream)");
   }
   if (
     settings.computeMemoryRequestMib !== undefined &&

@@ -1,5 +1,23 @@
 # @opengeni/vaults-onepassword
 
+## 6.44.0
+
+### Patch Changes
+
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/vaults@6.44.0
+
 ## 6.43.0
 
 ### Patch Changes

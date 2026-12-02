@@ -89,9 +89,11 @@ export const englishMessages = {
   "artifacts.artifactChrome.loadSitePreview": "Load app preview",
   "artifacts.artifactChrome.openingArtifact": "Opening artifact…",
   "artifacts.artifactChrome.openSite": "Open app",
+  "artifacts.artifactChrome.openPageFullScreen": "Open page full screen",
   "artifacts.artifactChrome.openSiteFullScreen": "Open app full screen",
   "artifacts.artifactChrome.preview": "Preview",
   "artifacts.artifactChrome.referenceId": "Reference: {id}",
+  "artifacts.artifactChrome.reloadPage": "Reload page",
   "artifacts.artifactChrome.reloadSite": "Reload app",
   "artifacts.artifactChrome.retry": "Retry",
   "artifacts.artifactChrome.savedVersion": "Saved version",
@@ -390,6 +392,7 @@ export const englishMessages = {
   "automations.editor.triggersMax": "An automation can listen for up to {max} events.",
   "automations.eventType.every": "Every event",
   "automations.eventType.everyPrefix": "Every {prefix} event",
+  "automations.eventType.quoted": "“{label}”",
   "automations.eventTypes.either": "{first} or {second}",
   "automations.eventTypes.firstAndMore_other": "{first} and {count} more",
   "automations.eventTypes.none": "No events picked",
@@ -570,7 +573,7 @@ export const englishMessages = {
   "automations.run.error.duplicateAgentRun":
     "Skipped because another automation of the same agent took this event.",
   "automations.run.error.ownerOnlyEvent":
-    "Skipped the owner's private events because this automation's chat is shared. Run it in a new chat each time to include later ones.",
+    "Skipped the owner's private events because this automation's chat is shared. Make its chat Only me, or run it in a new chat each time, to include later ones.",
   "automations.run.error.chatPaused":
     "Skipped because the chat was paused. Resume the chat to let later runs start; skipped runs aren't replayed.",
   "automations.run.error.machineUnavailable":
@@ -620,7 +623,7 @@ export const englishMessages = {
     "New messages in your connected mailbox. Only you can see them.",
   "automations.source.kind.appWebhook": "{app} webhook",
   "automations.source.kind.webhook": "Webhook",
-  "automations.source.kind.workspace": "Workspace events",
+  "automations.source.kind.workspace": "Chats, meetings, apps and usage",
   "automations.source.linear.description":
     "Issues, comments and projects. You paste a webhook URL into Linear once.",
   "automations.source.mcp.description":
@@ -638,7 +641,7 @@ export const englishMessages = {
     "Anything that can send a signed webhook, using the Standard Webhooks format.",
   "automations.source.webhook.name": "Your own app",
   "automations.source.workspace.description":
-    "Meetings recorded in {product}: when one ends and when its transcript is ready. You only see meetings you may open.",
+    "Chats, meetings and apps in {product}, such as when a meeting's transcript is ready or a chat finishes. You only see what you may open.",
   "automations.source.workspace.name": "This workspace",
   "automations.statusReason.accountChanged":
     "The connection for {source} now signs in as {account}. Reconnect the original account.",
@@ -2044,6 +2047,8 @@ export const englishMessages = {
   "humanInputForm.thisQuestionCanTBe": "This question can't be answered here.",
   "humanInputForm.typeYourAnswer": "Type your answer…",
   "humanInputModel.accessToken": "Access token",
+  "humanInputModel.agentSuggestedSaveTo":
+    "The agent suggested {requested}. This will be saved to {actual} instead.",
   "humanInputModel.apiKey": "API key",
   "humanInputModel.aStrongPasswordWillBe": "A strong password will be generated",
   "humanInputModel.chooseAtLeastMin": "Choose at least {min}.",
@@ -2060,6 +2065,7 @@ export const englishMessages = {
   "humanInputModel.enterAValueForOther": "Enter a value for Other.",
   "humanInputModel.expand": "Expand",
   "humanInputModel.expires": "Expires",
+  "humanInputModel.forSite": "For {site}",
   "humanInputModel.generate": "Generate",
   "humanInputModel.hide": "Hide",
   "humanInputModel.inputRequired": "Input required",
@@ -2070,6 +2076,8 @@ export const englishMessages = {
   "humanInputModel.note": "Note",
   "humanInputModel.oneTimeCode": "One-time code",
   "humanInputModel.onlyMe": "Only me",
+  "humanInputModel.onlyMeDescription":
+    "Your private vault. Your agents can reuse it in other chats.",
   "humanInputModel.optional": "Optional",
   "humanInputModel.other": "Other",
   "humanInputModel.password": "Password",
@@ -2078,9 +2086,10 @@ export const englishMessages = {
   "humanInputModel.savedToVaultnameItemname": "Saved to {vaultName} › {itemName}",
   "humanInputModel.savesToTheVaultVault": "Saves to the {vault} vault",
   "humanInputModel.savesToTheWorkspaceVault": "Saves to the workspace vault",
-  "humanInputModel.savesToThisTask": "Saves to this task",
+  "humanInputModel.savesToThisTask": "Saves to this chat",
   "humanInputModel.savesToYourPrivateVault": "Saves to your private vault",
   "humanInputModel.saveTo": "Save to",
+  "humanInputModel.saveToRequested": "Suggested",
   "humanInputModel.sendAnswer": "Send answer",
   "humanInputModel.sendAnswers": "Send answers",
   "humanInputModel.sharedVaultName": "Shared",
@@ -2092,17 +2101,21 @@ export const englishMessages = {
   "humanInputModel.thisDoesnTMatchThe":
     "This doesn't match the expected format. You can still send it.",
   "humanInputModel.thisQuestionIsRequired": "This question is required.",
-  "humanInputModel.thisTask": "this task",
+  "humanInputModel.thisTask": "this chat",
   "humanInputModel.taskVaultName": "Task",
-  "humanInputModel.thisTask2": "This task",
+  "humanInputModel.thisTask2": "This chat",
+  "humanInputModel.thisTaskDescription": "Only this chat and the agents it starts can use it.",
   "humanInputModel.thisWorkspace": "this workspace",
-  "humanInputModel.thisWorkspace2": "This workspace",
+  "humanInputModel.thisWorkspace2": "Whole workspace",
+  "humanInputModel.thisWorkspaceDescription":
+    "Everyone in this workspace and their agents can use it.",
   "humanInputModel.token": "Token",
   "humanInputModel.undo": "Undo",
   "humanInputModel.username": "Username",
   "humanInputModel.youCanTSaveTo":
     "You can't save to {requested}, so it will be saved to {actual}.",
   "humanInputModel.yourAgentIsDeciding": "Your agent is deciding",
+  "humanInputModel.yourLoginForSite": "Your login for {site}",
   "identityLinkAccounts.couldNotUpdateAccountLinks":
     "Could not update account links. Reload to see current access.",
   "identityLinkAccounts.expiresLocalestring": "Expires {localeString}.",
@@ -2326,6 +2339,62 @@ export const englishMessages = {
     "The workspace machine couldn't start programs, so it was restarted",
   "lib.providerRecovery.tryAgainInAFew": "Try again in a few minutes, or switch to another model.",
   "lib.providerRecovery.tryAgainInAFew2": "Try again in a few minutes.",
+  "lib.subscriptionFailure.acceptedAuthorityUnavailable":
+    "This work was accepted before the account move and its account access couldn’t be carried. Send it again.",
+  "lib.subscriptionFailure.accountAccessLost":
+    "This session lost access to the account it was running on. Send a new message to continue on an account it can use.",
+  "lib.subscriptionFailure.accountNeedsSignIn":
+    "The account serving this session needs a new sign-in. Reconnect it or choose another account, then send a new message.",
+  "lib.subscriptionFailure.accountPlanExcludesModel":
+    "The account serving this session can’t use this model on its current plan. Choose another model or account, then send a new message.",
+  "lib.subscriptionFailure.accountRefusedRequest":
+    "The account serving this session refused this request. Check the account’s access or choose another account, then send a new message.",
+  "lib.subscriptionFailure.codexPlanNoCapacity":
+    "The ChatGPT plans available to this chat don’t provide Codex capacity for this model. Connect an account with access or switch to another model.",
+  "lib.subscriptionFailure.codexReloginRequired":
+    "The Codex account needs a new sign-in. It must be reconnected.",
+  "lib.subscriptionFailure.codexRateLimited":
+    "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
+  "lib.subscriptionFailure.coreUnsupported":
+    "This isn’t available for subscriptions on this server yet.",
+  "lib.subscriptionFailure.failoverExhausted":
+    "Accounts refused this turn too many times in a row. Send a new message after checking the accounts’ health or capacity.",
+  "lib.subscriptionFailure.includedUsageExhausted":
+    "This account’s included Codex usage is used up. Extra credits are protected.",
+  "lib.subscriptionFailure.leaseBusyExhausted":
+    "A previous attempt of this turn kept holding its account, so the turn stopped. Send a new message to try again.",
+  "lib.subscriptionFailure.modelAccountFailoverExhausted":
+    "Model accounts reached this turn’s failover limit. Send a new message after checking the accounts’ health or capacity.",
+  "lib.subscriptionFailure.modelNotAllowed":
+    "This model isn’t allowed for the subscriptions available here.",
+  "lib.subscriptionFailure.noEligibleCapacity":
+    "No subscription has capacity for this turn right now. Send a new message once an account is available again.",
+  "lib.subscriptionFailure.noSubscriptionPlanIncludesModel":
+    "None of the subscriptions available to this turn can run {model}. Choose another model or connect a subscription whose plan includes it.",
+  "lib.subscriptionFailure.pinnedAccountDisabled":
+    "The account pinned to this chat is turned off. Turn it back on, choose another account, or switch the chat to automatic. Waiting alone won’t fix this.",
+  "lib.subscriptionFailure.pinnedAccountIneligible":
+    "The account chosen for this session can no longer serve this work. Choose another account or switch the session back to automatic.",
+  "lib.subscriptionFailure.pinnedAccountUnavailable":
+    "This chat is pinned to an account that has no capacity right now. Switch the chat back to automatic account choice to continue on another account, or send a new message once that account has room again.",
+  "lib.subscriptionFailure.providerLocked":
+    "This session is tied to a provider that has no capacity right now. Send a new message once an account is available again.",
+  "lib.subscriptionFailure.usageLimitReached":
+    "The ChatGPT/Codex subscription usage limit has been reached. You can switch this session to a different model in the meantime, or wait for the limit to reset.",
+  "lib.subscriptionFailure.usageLimitReachedResetsAt":
+    "The ChatGPT/Codex subscription usage limit has been reached. Access resets at {time}. You can switch this session to a different model in the meantime, or wait for the limit to reset.",
+  "lib.subscriptionFailure.waitAcceptedAuthorityUnavailable":
+    "This work was accepted before the account move and its account access couldn’t be carried. Send it again to continue.",
+  "lib.subscriptionFailure.waitModelNotAllowed":
+    "This model isn’t allowed for the subscriptions available here. This turn continues if that changes.",
+  "lib.subscriptionFailure.waitNoEligibleCapacity":
+    "No subscription has capacity for this turn right now. It continues automatically when an account is available.",
+  "lib.subscriptionFailure.waitPinnedAccountIneligible":
+    "The account chosen for this session can no longer serve this work. This turn continues once another account is chosen or the session is switched back to automatic.",
+  "lib.subscriptionFailure.waitPinnedAccountUnavailable":
+    "This chat is pinned to an account that has no capacity right now. It continues by itself when that account has room again, or sooner on another account once the chat is switched back to automatic account choice.",
+  "lib.subscriptionFailure.waitProviderLocked":
+    "This session is tied to a provider that has no capacity right now. It continues automatically when an account is available.",
   "lib.transientRetry.actionMayNotHaveGoneThrough":
     "{product} is updating, so that may not have gone through. Try again in a moment.",
   "lib.transientRetry.opengeniIsUpdatingWeLl":
@@ -2711,6 +2780,8 @@ export const englishMessages = {
   "meetings.detailPage.loadingMeeting": "Loading meeting",
   "meetings.detailPage.makesANewTranscriptNotesToo":
     "Makes a new transcript from the audio. Speaker names carry over, and notes written automatically that no one has changed are written again. Corrected words don't carry over.",
+  "meetings.detailPage.replacesTheTranscriptBeingMade":
+    "Stops the transcript being made now and makes a new one from the audio.",
   "meetings.detailPage.numberOfSpeakers": "Number of speakers",
   "meetings.detailPage.me": "Me",
   "meetings.detailPage.meetings": "Meetings",
@@ -3004,6 +3075,10 @@ export const englishMessages = {
     "Offline. Recording continues and uploads when you're back online.",
   "meetings.recorderPanel.notUploadingNoConnectionThe":
     "Offline. The audio uploads when you're back online.",
+  "meetings.recorderPanel.cantUploadRightNowRecording":
+    "Can't upload right now. Recording continues, and the audio is kept on this device and keeps retrying.",
+  "meetings.recorderPanel.cantUploadRightNowThe":
+    "Can't upload right now. The audio is kept on this device and keeps retrying.",
   "meetings.recorderPanel.pause": "Pause",
   "meetings.recorderPanel.paused": "Paused",
   "meetings.recorderPanel.pausedComputerAudio":
@@ -3146,6 +3221,7 @@ export const englishMessages = {
     "Transcribing took too long and was stopped. Try again, or try another model.",
   "meetings.recordings.errorWorkerStopped":
     "The server kept stopping while it transcribed this meeting, most likely for lack of memory. Try again later, or ask whoever runs this server.",
+  "meetings.recordings.errorSuperseded": "Replaced by a newer transcript before it finished.",
   "meetings.recordings.errorUnknown":
     "Something went wrong while transcribing. Try again, or pick another model.",
   /** A speaker nobody has named yet. */
@@ -3582,6 +3658,12 @@ export const englishMessages = {
   "modelPolicy.external": "External",
   "modelPolicy.externalProviderNoOpengeniCredits": "External provider · no {product} credits",
   "modelPolicy.extraHigh": "Extra high",
+  "modelPolicy.effortNone": "None",
+  "modelPolicy.effortMinimal": "Minimal",
+  "modelPolicy.effortLow": "Low",
+  "modelPolicy.effortMedium": "Medium",
+  "modelPolicy.effortHigh": "High",
+  "modelPolicy.effortMax": "Max",
   "modelPolicy.fast": "Fast",
   "modelPolicy.freeCredits": "Free credits",
   "modelPolicy.freeInThisDeployment": "Free in this deployment",
@@ -3762,8 +3844,8 @@ export const englishMessages = {
   /** While imported recordings upload, before they show in the list. */
   "native.meetings.audioImport.uploading_one": "Uploading the imported recording…",
   "native.meetings.audioImport.uploading_other": "Uploading {count} imported recordings…",
-  "native.meetings.meetingView.aNewTranscriptAndNotesToo":
-    "Makes a new transcript from the audio. Speaker names carry over, and notes written automatically that no one has changed are written again.",
+  "native.meetings.meetingView.aNewTranscriptFromTheAudio":
+    "Makes a new transcript from the audio. Speaker names carry over.",
   "native.meetings.meetingView.delete": "Delete",
   "native.meetings.meetingView.makePrivate": "Make private",
   "native.meetings.meetingView.nameSpeaker": "Name speaker",
@@ -3818,6 +3900,10 @@ export const englishMessages = {
     "Offline. Recording continues and uploads when you're back online.",
   "native.meetings.phoneText.noConnectionTheAudioStays":
     "Offline. The audio uploads when you're back online.",
+  "native.meetings.phoneText.cantUploadRightNowRecording":
+    "Can't upload right now. Recording continues, and the audio is kept on this phone and keeps retrying.",
+  "native.meetings.phoneText.cantUploadRightNowThe":
+    "Can't upload right now. The audio is kept on this phone and keeps retrying.",
   "native.meetings.phoneText.pausedWhileAnotherAppUses":
     "Paused while a call or another app uses the microphone. It resumes by itself.",
   "native.meetings.phoneText.reconnecting": "Reconnecting…",
@@ -3829,6 +3915,7 @@ export const englishMessages = {
     "Turn on the microphone for this app in Settings, then start again.",
   "native.meetings.phoneText.updateTheAppToRecord":
     "Update the app to record meetings on this phone.",
+  "native.realtime.agentCall.callFailed": "Call failed",
   "native.realtime.agentCall.canTCallThisSession": "Can't call this session",
   "native.realtime.agentCall.connecting": "Connecting…",
   "native.realtime.agentCall.couldnTStartTheCall": "Couldn't start the call",
@@ -3837,12 +3924,15 @@ export const englishMessages = {
   "native.realtime.agentCall.onCall": "On call",
   "native.realtime.agentCall.statusTitleReturnToCall": "{status}: {title}. Return to call",
   "native.realtime.callView.backToChat": "Back to chat",
+  "native.realtime.callView.close": "Close",
   "native.realtime.callView.connecting": "Connecting…",
   "native.realtime.callView.end": "End",
   "native.realtime.callView.ending": "Ending…",
+  "native.realtime.callView.failed": "Call failed",
   "native.realtime.callView.listening": "Listening",
   "native.realtime.callView.mute": "Mute",
   "native.realtime.callView.muted": "Muted",
+  "native.realtime.callView.openSettings": "Open settings",
   "native.realtime.callView.reconnecting": "Reconnecting…",
   "native.realtime.callView.speaker": "Speaker",
   "native.realtime.callView.unmute": "Unmute",
@@ -4125,23 +4215,32 @@ export const englishMessages = {
   "native.timeline.primitives.showFullOutputLengthLines": "show full output ({length} lines)",
   "native.timeline.secretFieldModel.aStrongPasswordWillBe": "A strong password will be generated",
   "native.timeline.secretFieldModel.code": "Code",
+  "native.timeline.secretFieldModel.forSite": "For {site}",
   "native.timeline.secretFieldModel.generate": "Generate",
   "native.timeline.secretFieldModel.hideSecret": "Hide secret",
   "native.timeline.secretFieldModel.looksLikeExample": "Looks like {example}",
   "native.timeline.secretFieldModel.newPassword": "New password",
   "native.timeline.secretFieldModel.onlyMe": "Only me",
+  "native.timeline.secretFieldModel.onlyMeDescription":
+    "Your private vault. Your agents can reuse it in other chats.",
   "native.timeline.secretFieldModel.password": "Password",
   "native.timeline.secretFieldModel.savedToVaultnameItemname": "Saved to {vaultName} › {itemName}",
   "native.timeline.secretFieldModel.savesToTheVaultVault": "Saves to the {vault} vault",
   "native.timeline.secretFieldModel.saveTo": "Save to",
   "native.timeline.secretFieldModel.setupKeyOrOtpauthLink": "Setup key or otpauth:// link",
   "native.timeline.secretFieldModel.showSecret": "Show secret",
+  "native.timeline.secretFieldModel.suggested": "Suggested",
   "native.timeline.secretFieldModel.thisDoesnTMatchThe":
     "This doesn't match the expected format. You can still send it.",
-  "native.timeline.secretFieldModel.thisTask": "This task",
+  "native.timeline.secretFieldModel.thisTask": "This chat",
+  "native.timeline.secretFieldModel.thisTaskDescription":
+    "Only this chat and the agents it starts can use it.",
   "native.timeline.secretFieldModel.undo": "Undo",
   "native.timeline.secretFieldModel.value": "Value",
-  "native.timeline.secretFieldModel.workspace": "Workspace",
+  "native.timeline.secretFieldModel.workspace": "Whole workspace",
+  "native.timeline.secretFieldModel.workspaceDescription":
+    "Everyone in this workspace and their agents can use it.",
+  "native.timeline.secretFieldModel.yourLoginForSite": "Your login for {site}",
   "native.timeline.sessionActions.renameChat": "Rename chat",
   "native.timeline.sessionList.cancel": "Cancel",
   "native.timeline.sessionScreen.removeName": "Remove {name}",
@@ -4315,6 +4414,39 @@ export const englishMessages = {
   "queuePresentationModel.contentOmittedAtSafeBoundary":
     "Content omitted at safe boundary · ref {reference}",
   "queuePresentationModel.end": "End",
+  "recordingsModel.language.ar": "Arabic",
+  "recordingsModel.language.cs": "Czech",
+  "recordingsModel.language.da": "Danish",
+  "recordingsModel.language.de": "German",
+  "recordingsModel.language.el": "Greek",
+  "recordingsModel.language.en": "English",
+  "recordingsModel.language.es": "Spanish",
+  "recordingsModel.language.fi": "Finnish",
+  "recordingsModel.language.fr": "French",
+  "recordingsModel.language.he": "Hebrew",
+  "recordingsModel.language.hi": "Hindi",
+  "recordingsModel.language.hu": "Hungarian",
+  "recordingsModel.language.id": "Indonesian",
+  "recordingsModel.language.is": "Icelandic",
+  "recordingsModel.language.it": "Italian",
+  "recordingsModel.language.ja": "Japanese",
+  "recordingsModel.language.ko": "Korean",
+  "recordingsModel.language.nb": "Norwegian Bokmål",
+  "recordingsModel.language.nl": "Dutch",
+  "recordingsModel.language.nn": "Norwegian Nynorsk",
+  "recordingsModel.language.no": "Norwegian",
+  "recordingsModel.language.pl": "Polish",
+  "recordingsModel.language.pt": "Portuguese",
+  "recordingsModel.language.ro": "Romanian",
+  "recordingsModel.language.ru": "Russian",
+  "recordingsModel.language.sv": "Swedish",
+  "recordingsModel.language.th": "Thai",
+  "recordingsModel.language.tr": "Turkish",
+  "recordingsModel.language.uk": "Ukrainian",
+  "recordingsModel.language.vi": "Vietnamese",
+  "recordingsModel.language.zh": "Chinese",
+  "queuePresentationModel.attachments_one": "{count} attachment",
+  "queuePresentationModel.attachments_other": "{count} attachments",
   "queuePresentationModel.keepCurrentDraft": "Keep current draft",
   "queuePresentationModel.omittedReference": "Omitted · {reference}",
   "queuePresentationModel.remainingVoiceContext": "Remaining voice context",
@@ -4423,6 +4555,16 @@ export const englishMessages = {
   "queueSurfaceState.retryLoadingTheQueue": "Retry loading the queue",
   "queueSurfaceState.stoppingCurrentAttempt": "Stopping current attempt…",
   "queueSurfaceState.stoppingPreviousAttempt": "Stopping previous attempt…",
+  "realtime.microphoneFailure.acquisitionFailed": "The microphone could not start. Try again.",
+  "realtime.microphoneFailure.deviceNotFound":
+    "No microphone was found. Connect one, then try again.",
+  "realtime.microphoneFailure.deviceUnavailable":
+    "Your microphone is busy or unavailable. Close other apps using it, then try again.",
+  "realtime.microphoneFailure.permissionDeniedApp":
+    "Microphone access is off for this app. Allow it in Settings, then try again.",
+  "realtime.microphoneFailure.permissionDeniedBrowser":
+    "Microphone access is blocked. Allow it in site settings, then try again.",
+  "realtime.microphoneFailure.trackEnded": "The microphone was disconnected.",
   "realtime.realtimeControl.audioMuted": "audio muted",
   "realtime.realtimeControl.audioOutputBlocked": "Audio output blocked",
   "realtime.realtimeControl.billedToYourAiGateway": "Billed to your AI Gateway",
@@ -4530,6 +4672,27 @@ export const englishMessages = {
   "realtime.sessionRealtime.voiceIsAlreadyActiveFor": "Voice is already active for this session.",
   "realtime.sessionRealtime.waitForTheCurrentSession":
     "Wait for the current session transition to finish.",
+  "realtime.startFailure.accountUnavailable":
+    "This voice model's account isn't available. Check the connection in settings, or choose another voice model.",
+  "realtime.startFailure.alreadyActive":
+    "Voice is already on for this chat somewhere else. End it there, or try again in a minute.",
+  "realtime.startFailure.busy": "Voice calls are busy right now. Try again in a minute.",
+  "realtime.startFailure.chatCancelled": "This chat was cancelled, so voice can't start.",
+  "realtime.startFailure.chatPaused": "Resume this chat to start voice.",
+  "realtime.startFailure.chosenVoiceUnavailable":
+    "The chosen voice can't be used. Choose another voice in voice settings.",
+  "realtime.startFailure.generic": "The call couldn't start. Try again.",
+  "realtime.startFailure.insufficientCredits": "Voice calls need credits. Add credits to continue.",
+  "realtime.startFailure.reconnectSubscription": "Reconnect your subscription to use voice calls.",
+  "realtime.startFailure.regionRestricted":
+    "Voice calls aren't available in this workspace's region.",
+  "realtime.startFailure.serviceUnreachable": "The voice service couldn't be reached.",
+  "realtime.startFailure.subscriptionNotSupported":
+    "Your connected subscription doesn't include voice calls.",
+  "realtime.startFailure.subscriptionVoiceOff":
+    "Voice calls are turned off for your connected subscription.",
+  "realtime.startFailure.usageLimitReached": "You've reached the usage limit for voice calls.",
+  "realtime.startFailure.voiceUnavailable": "Voice calls aren't available right now.",
   "sandboxFiles.bytes": "bytes).",
   "sandboxFiles.bytesLoadedEditingIsDisabled":
     "bytes loaded). Editing is disabled to avoid corrupting the file.",
@@ -4836,11 +4999,11 @@ export const englishMessages = {
     "Reconnect this connected tool to use its tools in this conversation.",
   "sessionAuthRecommendation.reviewPermissionToUseYour":
     "Review permission to use your personal account in this conversation.",
+  "sessionCapabilityFrame.checking": "Checking…",
   "sessionCapabilityFrame.closeConnectionSetup": "Close connection setup",
-  "sessionCapabilityFrame.connectedAvailableInThisConversation":
-    "Connected · Available in this conversation",
+  "sessionCapabilityFrame.connected": "Connected",
   "sessionCapabilityFrame.guidanceOnlyNoAccountAccess": "Guidance only · no account access",
-  "sessionCapabilityFrame.installedWorkspace": "Installed · Workspace",
+  "sessionCapabilityFrame.installed": "Installed",
   "sessionCapabilityFrame.nameSetup": "{name} setup",
   "sessionCapabilityFrame.youChooseWhatToAuthorize": "You choose what to authorize",
   "sessionCapabilityPolicy.chatAccessChangedClickAdd":
@@ -5123,6 +5286,7 @@ export const englishMessages = {
   "sessionListModel.previous7Days": "Previous 7 days",
   "sessionListModel.today": "Today",
   "sessionListModel.yesterday": "Yesterday",
+  "sessionMcpCapabilityCard.checkingConnection": "Checking connection…",
   "sessionMcpCapabilityCard.connectADifferentAccount": "Connect a different account",
   "sessionMcpCapabilityCard.connectAnAccountForEveryone": "Connect an account for everyone instead",
   "sessionMcpCapabilityCard.connected": "Connected",
@@ -5185,10 +5349,9 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.onlyMe": "Only me",
   "sessionMcpCapabilityCard.preparingYourConnection": "Preparing your connection…",
   "sessionMcpCapabilityCard.retry": "Retry",
-  "sessionMcpCapabilityCard.reviewAccessBeforeSigningIn":
-    "Review access before signing in. You'll return to this conversation after authorization.",
-  "sessionMcpCapabilityCard.reviewAccessBeforeSigningIn2":
-    "Review access before signing in. You'll return here after authorization.",
+  "sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn":
+    "You'll return to this conversation after signing in.",
+  "sessionMcpCapabilityCard.returnHereAfterSigningIn": "You'll return here after signing in.",
   "sessionMcpCapabilityCard.signInDidNotFinish":
     "Sign-in did not finish. You can try connecting again.",
   "sessionMcpCapabilityCard.signInWasCancelledYou":
@@ -5532,6 +5695,7 @@ export const englishMessages = {
   "timeline.chip.blocked": "blocked",
   "timeline.chip.declined": "declined",
   "timeline.chip.error": "error",
+  "timeline.chip.exitCode": "exit {code}",
   "timeline.chip.expired": "expired",
   "timeline.chip.failed": "failed",
   "timeline.chip.interrupted": "interrupted",
@@ -6144,6 +6308,10 @@ export const englishMessages = {
   "timeline.toolPresentation.renameFailed": "Rename failed",
   "timeline.toolPresentation.result": "Result",
   "timeline.toolPresentation.running": "Running…",
+  "timeline.toolPresentation.outputLines_one": "{count} line",
+  "timeline.toolPresentation.outputLines_other": "{count} lines",
+  "timeline.toolPresentation.sendingInput": "Sending…",
+  "timeline.toolPresentation.inputSent": "Sent",
   "timeline.toolPresentation.runOn": "Run on",
   "timeline.toolPresentation.runOnTargetname": "Run on {targetName}",
   "timeline.toolPresentation.lookedForMachines": "Looked for machines",
@@ -6552,6 +6720,7 @@ export const englishMessages = {
   "timeline.turnSummary.contextCompactedExpandForDetails": "Context compacted; expand for details",
   "timeline.turnSummary.copyTurn": "Copy turn",
   "timeline.turnSummary.interrupted": "· interrupted",
+  "timeline.turnSummary.interruptedAlone": "Interrupted",
   "timeline.turnSummary.failed": "Failed",
   "timeline.turnSummary.paused": "Paused",
   "timeline.turnSummary.preparation": "Preparation",

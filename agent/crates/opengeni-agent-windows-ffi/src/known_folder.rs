@@ -20,7 +20,12 @@ pub(crate) fn profile() -> Option<PathBuf> {
     // SAFETY: FOLDERID_Profile is a static GUID, a null token selects the
     // calling process's user, and `path` is a valid out pointer.
     let status = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_Profile, DEFAULT_FLAGS, ptr::null_mut(), &raw mut path)
+        SHGetKnownFolderPath(
+            &FOLDERID_Profile,
+            DEFAULT_FLAGS,
+            ptr::null_mut(),
+            &raw mut path,
+        )
     };
     let profile = if status >= 0 && !path.is_null() {
         // SAFETY: on success `path` is a NUL-terminated UTF-16 string that

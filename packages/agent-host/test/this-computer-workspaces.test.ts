@@ -3,6 +3,8 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ComputerNotListedError } from "@opengeni/sdk/this-computer";
+
 import { ThisComputer, type ThisComputerDeps } from "../src/this-computer";
 
 const SERVER = "https://agents.example.test";
@@ -17,7 +19,13 @@ type Call = [kind: string, workspaceId: string, enrollmentId: string];
  * connections from a file and removes one when told to disconnect it.
  */
 async function connectedComputer(
-  options: { allowFails?: string[]; screenControlRequests?: boolean } = {},
+  options: {
+    /** Workspaces that don't list the connection as the person's. */
+    allowFails?: string[];
+    /** What letting agents in throws instead, in every workspace. */
+    allowThrows?: unknown;
+    screenControlRequests?: boolean;
+  } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "og-this-computer-ws-"));
   const list = join(dir, "connections.txt");
@@ -56,8 +64,9 @@ async function connectedComputer(
     },
     allowAgents: (_account: string, workspaceId: string, enrollmentId: string) => {
       calls.push(["allow", workspaceId, enrollmentId]);
+      if (options.allowThrows !== undefined) return Promise.reject(options.allowThrows);
       return options.allowFails?.includes(workspaceId)
-        ? Promise.reject(new Error("not allowed here"))
+        ? Promise.reject(new ComputerNotListedError())
         : Promise.resolve();
     },
     disallowAgents: (_account: string, workspaceId: string, enrollmentId: string) => {
@@ -156,6 +165,33 @@ describe("one computer in several workspaces", () => {
       ["allow", SECOND, MACHINE],
       ["mint", SECOND, ""],
     ]);
+  });
+
+  test("the not-listed code alone, as a host rebuilds it from its server's answer, also sets the computer up as new", async () => {
+    const { computer, calls } = await connectedComputer({
+      allowThrows: { status: 404, code: "computer_not_listed", message: "not listed" },
+    });
+
+    await expect(
+      computer.connect("account", SERVER, SECOND, { screenControl: false }),
+    ).rejects.toThrow();
+    expect(calls).toEqual([
+      ["allow", SECOND, MACHINE],
+      ["mint", SECOND, ""],
+    ]);
+  });
+
+  test("any other failure to let agents in is reported, never turned into a new setup", async () => {
+    const { computer, calls, connectedIn } = await connectedComputer({
+      allowThrows: Object.assign(new Error("Internal server error"), { status: 500 }),
+    });
+
+    await expect(
+      computer.connect("account", SERVER, SECOND, { screenControl: false }),
+    ).rejects.toThrow("Couldn't use the existing agent");
+    expect(calls).toEqual([["allow", SECOND, MACHINE]]);
+    expect(await connectedIn(SECOND)).toBe(false);
+    expect(await connectedIn(FIRST)).toBe(true);
   });
 
   test("asking for screen control in another workspace gives it to the existing connection", async () => {

@@ -46,6 +46,7 @@ export * from "./turn-serving-policy";
 import {
   AzureOpenAIEndpoint,
   CompatibleModelApi,
+  CompatibleModelApiKey,
   CompatibleModelBaseUrl,
   CompatibleModelName,
   DirectModelName,
@@ -4356,18 +4357,20 @@ export type OrganizationCompatibleEndpointModel = z.infer<
 
 /**
  * An organization's own OpenAI-compatible endpoint: an organization model
- * account like its OpenAI key, of which it can connect several. Its key is
- * write-only; its base URL, API format and name are non-secret.
+ * account like its OpenAI key, of which it can connect several. Its key (if
+ * it has one) is write-only; its base URL, API format and name are non-secret.
  */
 export const OrganizationCompatibleEndpoint = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
     status: z.enum(["active", "revoked"]),
     version: primitives.positiveInteger,
-    /** The public HTTPS base URL, usually ending in `/v1`. */
+    /** The base URL, usually ending in `/v1`. */
     baseUrl: z.string().url(),
     api: CompatibleModelApi,
     label: primitives.nullableString,
+    /** Whether requests carry an API key; false for an endpoint that needs none. */
+    hasKey: z.boolean(),
     /** The endpoint's active models. */
     models: z.array(OrganizationCompatibleEndpointModel),
     createdAt: primitives.dateTime,
@@ -4389,14 +4392,19 @@ export type OrganizationCompatibleEndpointsResponse = z.infer<
  * Connect an OpenAI-compatible endpoint with its first model. The API checks
  * the model with a short test request to the endpoint before saving. Without
  * `reasoning`, the model's reasoning levels are read from the endpoint's
- * model listing when it publishes them; `null` declares none.
+ * model listing when it publishes them; `null` declares none. Omit `apiKey`
+ * (or send it empty) for an endpoint that needs none, such as a local
+ * Ollama or LM Studio server: its requests then carry no Authorization
+ * header. `baseUrl` must be public HTTPS unless the deployment allows
+ * private network targets (self-host), where http and private, LAN and
+ * localhost addresses work too.
  */
 export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       operationId: primitives.uuid,
       baseUrl: CompatibleModelBaseUrl,
-      apiKey: primitives.string.trim().min(1).max(8192),
+      apiKey: CompatibleModelApiKey.optional(),
       model: CompatibleModelName,
       api: CompatibleModelApi.default("chat"),
       label: primitives.string
@@ -4412,13 +4420,17 @@ export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defin
 export type CreateOrganizationCompatibleEndpointRequest = z.input<
   typeof CreateOrganizationCompatibleEndpointRequest
 >;
-/** Replace an endpoint's key; the API checks it against one of the endpoint's models first. */
+/**
+ * Replace an endpoint's key, add one to an endpoint connected without a key,
+ * or (with an empty key) stop sending one; the API checks it against one of
+ * the endpoint's models first.
+ */
 export const ReplaceOrganizationCompatibleEndpointKeyRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       operationId: primitives.uuid,
       expectedVersion: primitives.positiveInteger,
-      apiKey: primitives.string.trim().min(1).max(8192),
+      apiKey: CompatibleModelApiKey,
     })
     .strict(),
 );
@@ -5119,9 +5131,9 @@ export const USER_SETUP_BLOCKERS: readonly UserSetupBlocker[] = [
     code: "attached_browser_unavailable",
     capabilityId: "api:connected-machine",
     purpose: "chrome",
-    problem: "No Chrome profile is connected through the browser extension.",
+    problem: "Their own Chrome isn't connected yet, so you can't use it.",
     rationale: "Connect your Chrome so the agent can use it.",
-    nextStep: `connect their computer as a Connected Machine, then add the browser extension to Chrome: ${OPENGENI_BROWSER_EXTENSION_URL}`,
+    nextStep: "connect their computer for agents, then add the browser extension to their Chrome",
   },
   {
     code: "personal_machine_permission_required",
@@ -5129,7 +5141,7 @@ export const USER_SETUP_BLOCKERS: readonly UserSetupBlocker[] = [
     problem:
       "This is a personal (Only me) machine, and its owner has not turned it on for agents in this workspace yet.",
     rationale: "Let your agents use your computer in this workspace.",
-    nextStep: "open this chat in Opengeni and allow their machine in this workspace",
+    nextStep: "allow their machine for agents in this workspace, from this chat",
   },
 ];
 
@@ -5140,24 +5152,76 @@ export function userSetupBlocker(code: string | null | undefined): UserSetupBloc
 }
 
 /**
+ * Where the person who should use a setup card reads the chat, judged from the
+ * product surface the turn entered through. `here`: they read this chat where
+ * its cards show (the web app, a host app embedding the chat, a Site, voice, or
+ * the host's own API, whose user can't open the console anyway). `elsewhere`:
+ * they read it somewhere the card does not show (Slack, a worker, scheduled or
+ * automation chat, an MCP client). `unknown`: no surface was recorded. Used for
+ * wording only, never to decide what anyone may do.
+ *
+ * A turn no person entered (scheduled, automation, another agent) in a chat a
+ * person last wrote to from a host app (`personSurface` embedded, api_key or
+ * site) is also `here`: that person reads the result in the host app, where
+ * the card shows and the console link would not open. In a chat a person last
+ * wrote to from the console (web, Slack, voice), or that no person wrote to,
+ * such a turn stays `elsewhere`.
+ */
+export type SetupCardReader = "here" | "elsewhere" | "unknown";
+
+export function setupCardReader(
+  surface: SessionTurnSurface | null | undefined,
+  personSurface?: SessionTurnSurface | null | undefined,
+): SetupCardReader {
+  const hostChat =
+    personSurface === "embedded" || personSurface === "api_key" || personSurface === "site";
+  switch (surface) {
+    case "web":
+    case "embedded":
+    case "site":
+    case "voice":
+    case "api_key":
+      return "here";
+    case "slack":
+      return "elsewhere";
+    case "scheduled":
+    case "automation":
+    case "agent":
+    case "mcp":
+    case "system":
+      return hostChat ? "here" : "elsewhere";
+    default:
+      return hostChat ? "here" : "unknown";
+  }
+}
+
+/**
  * What the agent reads once the setup card is posted. The card is in this
- * chat's timeline, but the person may be reading the chat elsewhere (Slack, a
- * worker or scheduled chat), so the text names the chat link rather than
- * promising the card is in front of them. Finishing the card sends a message
- * that continues the chat, so the agent has nothing to wait for or retry.
+ * chat's timeline. When the person reads the chat there, the agent only points
+ * to the card. When they may read it elsewhere (Slack, a worker or scheduled
+ * chat), it hands them the chat link, if the deployment has one. The text never
+ * names a product, because a host app embedding the chat has its own name.
+ * Finishing the card sends a message that continues the chat, so the agent has
+ * nothing to wait for or retry.
  */
 export function userSetupCardShownMessage(
   blocker: UserSetupBlocker,
-  chatUrl: string | null = null,
+  where: { reader: SetupCardReader; chatUrl?: string | null | undefined } = { reader: "unknown" },
 ): string {
-  const elsewhere = chatUrl
-    ? `If they are reading this chat somewhere else (for example Slack, or this is a worker or scheduled chat), give them this link to it: ${chatUrl}. `
-    : "If they are reading this chat somewhere else (for example Slack, or this is a worker or scheduled chat), tell them to open this chat in Opengeni to use it. ";
+  const plain =
+    "do not describe its buttons or steps, do not use technical terms, and do not post another card. ";
+  const open = where.chatUrl
+    ? `give them this link to it: ${where.chatUrl}`
+    : "tell them to open this chat to use it";
+  const point =
+    where.reader === "here"
+      ? `They are reading this chat where the card shows: tell them in one short, plain sentence to use it; ${plain}`
+      : where.reader === "elsewhere"
+        ? `They are reading this chat somewhere else (for example Slack, or this is a worker or scheduled chat), so ${open}, in one short, plain sentence; ${plain}`
+        : `If they are reading this chat where the card shows, tell them in one short, plain sentence to use it; ${plain}` +
+          `If they are reading it somewhere else (for example Slack, or this is a worker or scheduled chat), ${open}. `;
   return (
-    `${blocker.problem} ` +
-    "A card that fixes this is now posted in this chat in Opengeni. " +
-    "If they are reading this chat in Opengeni, tell them in one short sentence to use it there; do not describe its buttons or steps, and do not post another card. " +
-    elsewhere +
+    `${blocker.problem} A card that fixes this is now posted in this chat. ${point}` +
     "Do not wait for it and do not retry: finishing the card sends a message that continues this chat."
   );
 }
@@ -5166,18 +5230,21 @@ export function userSetupCardShownMessage(
  * What the agent reads when the setup card could not be posted for it.
  * `cardTool` says whether the agent has capability_authorization_request:
  * the message names that tool only when it may exist (undefined: unknown).
+ * `installUrl` is where this deployment's browser extension installs from.
  */
 export function userSetupCardUnpostedMessage(
   blocker: UserSetupBlocker,
   cardTool?: boolean,
+  installUrl?: string,
 ): string {
   const card =
     cardTool === false
       ? ""
       : `post the setup card with capability_authorization_request (capabilityId ${blocker.capabilityId})${cardTool ? "" : " if that tool is available"}, and `;
+  const install = blocker.purpose === "chrome" && installUrl ? ` (${installUrl})` : "";
   return (
     `${blocker.problem} The person can fix this. Offer the fix in this reply: ${card}` +
-    `tell them the exact next step: ${blocker.nextStep}. ` +
+    `tell them the exact next step: ${blocker.nextStep}${install}. ` +
     "Do not only report that it is unavailable."
   );
 }
@@ -21721,14 +21788,10 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
               "modelContext requires an initialMessage; attach it to a realtime entry instead",
           });
         }
-        if (value.startMode === "realtime" && value.connectionAccounts.length > 0) {
-          context.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ["connectionAccounts"],
-            message:
-              "connectionAccounts require an accepted initial turn and are not supported by realtime session staging",
-          });
-        }
+        // A realtime create keeps its connectionAccounts: the server checks
+        // them exactly as for a typed create, and the creator's first voice
+        // call carries them. A personal-resource attachment still needs a
+        // typed first turn, which accepts it with the person's fresh consent.
         if (value.startMode === "realtime" && value.personalResourceAttachment !== undefined) {
           context.addIssue({
             code: z.ZodIssueCode.custom,
@@ -22643,8 +22706,8 @@ export const ClientAuthConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       session: z.literal("cookie"),
       emailVerificationRequired: primitives.boolean.default(true),
       socialProviders: z
-        .array(z.enum(["google", "github", "apple"]))
-        .max(3)
+        .array(z.enum(["google", "github", "apple", "microsoft"]))
+        .max(4)
         .default([]),
       // False while the deployment has paused new account creation (launch-load
       // safety switch). Sign-in for existing accounts stays available.
@@ -23014,6 +23077,27 @@ export type RenewEnrollmentRequest = z.infer<typeof RenewEnrollmentRequest>;
 export function enrollmentRenewalProof(bearer: string, signedAt: number): string {
   return `opengeni:enrollment-renew:v1\n${signedAt}\n${bearer}`;
 }
+
+/** POST /v1/enrollments/remove: the same signed install-key proof as renewal,
+ * with its own domain so a renewal signature can never remove a machine. */
+export const RemoveOwnEnrollmentRequest = RenewEnrollmentRequest;
+export type RemoveOwnEnrollmentRequest = RenewEnrollmentRequest;
+
+export function enrollmentRemovalProof(bearer: string, signedAt: number): string {
+  return `opengeni:enrollment-remove:v1\n${signedAt}\n${bearer}`;
+}
+
+/** What an uninstalling machine learns about its own removal: no session
+ * details, only the outcome and what the person should do. */
+export const RemoveOwnEnrollmentResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    outcome: z.enum(["removed", "already_removed", "blocked"]),
+    code: primitives.nullableString,
+    message: primitives.string,
+    action: primitives.string,
+  }),
+);
+export type RemoveOwnEnrollmentResponse = z.infer<typeof RemoveOwnEnrollmentResponse>;
 
 export const DeviceEnrollmentApproveResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({

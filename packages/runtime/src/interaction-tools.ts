@@ -7,6 +7,7 @@ import {
   ComputerNativeReceipt,
   type UserSetupBlocker,
   userSetupBlocker,
+  type SetupCardReader,
   userSetupCardShownMessage,
   userSetupCardUnpostedMessage,
   userSetupUnavailableMessage,
@@ -1884,6 +1885,7 @@ export function createInteractionAttemptToolDefinitions(
                 options.name,
                 input.postSetupCard,
                 selected.has("capability_authorization_request"),
+                extension.installUrl,
               );
             }
           },
@@ -4992,7 +4994,7 @@ function chooseAttachedProfile(
   if (!chosen) {
     throw new OpenGeniApiError(
       409,
-      `No Chrome profile is connected through the browser extension. The person needs a Connected Machine, then the extension: ${extensionUrl}`,
+      `Their own Chrome isn't connected yet, so you can't use it. The person needs to connect their computer for agents, then add the browser extension to their Chrome: ${extensionUrl}`,
       { code: "attached_browser_unavailable", retryable: false },
     );
   }
@@ -5000,7 +5002,8 @@ function chooseAttachedProfile(
 }
 
 /**
- * Posts a blocker's setup card. Resolves the chat link once it is posted,
+ * Posts a blocker's setup card. Once it is posted, resolves where the person
+ * reads this chat and, when they may read it elsewhere, the chat link;
  * "unavailable" when the card's capability is off on this deployment, or null
  * when it could not be posted.
  */
@@ -5009,7 +5012,7 @@ export type UserSetupCardPoster = (
   toolName: string,
   /** The machine the refused call asked for, so its card can lead with it. */
   options?: { requestedSandboxId?: string },
-) => Promise<{ chatUrl: string | null } | "unavailable" | null>;
+) => Promise<{ reader: SetupCardReader; chatUrl: string | null } | "unavailable" | null>;
 
 /**
  * A tool was refused for something the person can fix themselves (a missing
@@ -5027,6 +5030,8 @@ async function withUserSetupCard(
   post: UserSetupCardPoster | undefined,
   /** Whether this agent has capability_authorization_request to post it itself. */
   cardTool: boolean,
+  /** Where this deployment's browser extension installs from. */
+  installUrl: string,
 ): Promise<unknown> {
   if (!(error instanceof OpenGeniApiError)) return error;
   const blocker = userSetupBlocker(error.code);
@@ -5050,8 +5055,8 @@ async function withUserSetupCard(
     posted === "unavailable"
       ? userSetupUnavailableMessage(blocker)
       : posted
-        ? userSetupCardShownMessage(blocker, posted.chatUrl)
-        : userSetupCardUnpostedMessage(blocker, cardTool),
+        ? userSetupCardShownMessage(blocker, posted)
+        : userSetupCardUnpostedMessage(blocker, cardTool, installUrl),
     // Not retryable: finishing the card continues the chat, so a retry only
     // repeats the refusal. The reference ID stays for support.
     { code: blocker.code, retryable: false, correlationId: error.correlationId },

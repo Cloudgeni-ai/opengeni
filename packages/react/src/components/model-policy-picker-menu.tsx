@@ -441,7 +441,10 @@ export function ModelPolicyPickerPopover(
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (!outside.current) props.anchor.current?.focus();
+            if (outside.current) return;
+            // Back where the host's key opened the menu (typing in the composer), else the trigger.
+            const opener = props.returnFocusRef?.current;
+            (opener?.isConnected ? opener : props.anchor.current)?.focus();
           }}
           className={cn(
             MENU_SURFACE_CLASS,
@@ -450,6 +453,7 @@ export function ModelPolicyPickerPopover(
           )}
           style={{ ...props.portalStyle, ...props.contentStyle }}
           data-testid="model-picker-content"
+          data-og-model-picker=""
         >
           <ModelPolicyPickerMenu {...props} />
         </Popover.Content>

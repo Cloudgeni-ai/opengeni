@@ -3,8 +3,11 @@ import { describe, expect, test } from "bun:test";
 import type { UserResourceAuthorityGrant, UserResourceAuthoritySummary } from "../src/types";
 
 import {
+  COMPUTER_NOT_LISTED_CODE,
+  ComputerNotListedError,
   allowAgentsOnComputer,
   disallowAgentsOnComputer,
+  isComputerNotListedError,
   type ComputerGrantClient,
 } from "../src/this-computer";
 
@@ -104,10 +107,54 @@ describe("allowAgentsOnComputer", () => {
 
   test("says so when the computer isn't listed", async () => {
     const h = client([[authority("other")]]);
-    await expect(allowAgentsOnComputer(h.api, WORKSPACE, MACHINE)).rejects.toThrow(
-      "isn't listed as yours yet",
+    const caught = await allowAgentsOnComputer(h.api, WORKSPACE, MACHINE).then(
+      () => null,
+      (error: unknown) => error,
     );
+    expect(caught).toBeInstanceOf(ComputerNotListedError);
+    expect(caught).toMatchObject({
+      name: "ComputerNotListedError",
+      code: COMPUTER_NOT_LISTED_CODE,
+      message: "This computer isn't listed as yours yet. Try again.",
+    });
+    expect(isComputerNotListedError(caught)).toBe(true);
     expect(h.issued).toHaveLength(0);
+  });
+
+  test("a failure to list the computer is not mistaken for it not being listed", async () => {
+    const api: ComputerGrantClient = {
+      listUserResourceAuthorities: async () => {
+        throw new Error("server unavailable");
+      },
+      issueUserResourceGrant: async () => {
+        throw new Error("must not grant");
+      },
+    };
+    const caught = await allowAgentsOnComputer(api, WORKSPACE, MACHINE).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect((caught as Error).message).toBe("server unavailable");
+    expect(isComputerNotListedError(caught)).toBe(false);
+  });
+});
+
+describe("isComputerNotListedError", () => {
+  test("recognizes the code on an error rebuilt from a response", () => {
+    expect(isComputerNotListedError({ status: 404, code: "computer_not_listed" })).toBe(true);
+    expect(
+      isComputerNotListedError(Object.assign(new Error("x"), { code: "computer_not_listed" })),
+    ).toBe(true);
+  });
+
+  test("rejects everything else", () => {
+    expect(isComputerNotListedError(new Error("This computer isn't listed as yours yet."))).toBe(
+      false,
+    );
+    expect(isComputerNotListedError({ code: "not_found" })).toBe(false);
+    expect(isComputerNotListedError("computer_not_listed")).toBe(false);
+    expect(isComputerNotListedError(null)).toBe(false);
+    expect(isComputerNotListedError(undefined)).toBe(false);
   });
 });
 

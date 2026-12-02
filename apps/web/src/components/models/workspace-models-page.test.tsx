@@ -2867,6 +2867,38 @@ describe("One Models page for the organization and the workspace", () => {
           }),
         }),
       );
+
+      // A key is optional: a local model server often needs none, and the
+      // server decides whether this deployment can reach a local address.
+      await act(async () => navigateTo({ view: "connect:openai_compatible" }));
+      await flush();
+      await typeInto(
+        view.container.querySelector<HTMLInputElement>(
+          'input[placeholder="https://api.example.com/v1"]',
+        )!,
+        "http://localhost:11434/v1",
+      );
+      await typeInto(
+        view.container.querySelector<HTMLInputElement>('input[placeholder="provider/model-name"]')!,
+        "llama3.2",
+      );
+      expect(view.container.textContent).toContain("Leave it empty if your endpoint needs no key.");
+      await act(async () => button(view.container, "Connect endpoint")!.click());
+      await flush();
+      await flush();
+      expect(client.createConnection).toHaveBeenLastCalledWith(
+        "workspace-a",
+        expect.objectContaining({
+          providerDomain: "localhost",
+          credential: { apiKey: "" },
+          metadata: expect.objectContaining({
+            directModelProvider: expect.objectContaining({
+              baseUrl: "http://localhost:11434/v1",
+              model: "llama3.2",
+            }),
+          }),
+        }),
+      );
       expect(client.listOrganizationCompatibleEndpoints).not.toHaveBeenCalled();
     } finally {
       await cleanup(view);

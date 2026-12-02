@@ -244,7 +244,11 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/lib/mount-read-reuse.ts"))).toBe(true);
     // The one relative-time rule the compact timeline stamps share (pure, no React).
     expect(reactSources.some((id) => id.endsWith("/src/ui/time-format.ts"))).toBe(true);
-    expect(reactSources.length).toBe(71);
+    // Pure host wording for subscription and capacity failures, from their codes.
+    expect(reactSources.some((id) => id.endsWith("/src/lib/subscription-failure-text.ts"))).toBe(
+      true,
+    );
+    expect(reactSources.length).toBe(72);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

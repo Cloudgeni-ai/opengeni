@@ -141,9 +141,13 @@ describe("browser controller image build contract", () => {
 
     expect(dockerfile).toContain("FROM scratch AS chrome-assets");
     expect(dockerfile).toContain(
-      "ADD --checksum=sha256:a656b2db00a8cb7f13a1d754f6aad91f84014906452c6dfb7f3ead93035da03b https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.88-1_amd64.deb /google-chrome-stable.deb",
+      "ADD --checksum=sha256:fad824640cf22c30d0107952e4fa725da307e249e3401ffce67106e9229d6c78 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.107-1_amd64.deb /google-chrome-stable.deb",
     );
-    expect(dockerfile).toContain("/tmp/google-chrome-stable.deb");
+    expect(dockerfile).toContain(
+      "RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target=/tmp/google-chrome-stable.deb",
+    );
+    // A copied package stays in its own layer even after it is deleted.
+    expect(dockerfile).not.toMatch(/^COPY --from=chrome-assets /mu);
     expect(dockerfile).not.toContain("google-chrome-stable=${OPENGENI_GOOGLE_CHROME_VERSION}");
     expect(dockerfile).not.toContain("https://dl.google.com/linux/chrome/deb/ stable main");
     expect(dockerfile).toContain("at-spi2-core libgtk-3-bin python3-gi gir1.2-gtk-3.0");

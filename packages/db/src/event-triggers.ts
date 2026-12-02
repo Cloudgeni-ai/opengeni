@@ -1688,6 +1688,64 @@ export async function listDueEventTriggerTasks(
   return rows.map((row) => ({ taskId: row.task_id, workspaceId: row.workspace_id }));
 }
 
+/** How the triggers of running automations on one source fare. */
+export type EventSourceTriggerHealth = {
+  /** Triggers of active automations that still listen (a run-once one that ran doesn't) and aren't turned off. */
+  live: number;
+  /** Of those, the blocked ones, newest first. */
+  blocked: Array<{ statusReason: string | null; code: string | null; detail: string | null }>;
+};
+
+/** Per source, its live triggers and why the blocked ones are blocked. */
+export async function listEventSourceTriggerHealth(
+  db: Database,
+  workspaceId: string,
+  sourceIds: readonly string[],
+): Promise<Map<string, EventSourceTriggerHealth>> {
+  const health = new Map<string, EventSourceTriggerHealth>();
+  if (sourceIds.length === 0) return health;
+  const rows = await withWorkspaceRls(db, workspaceId, (scoped) =>
+    rawRows<{
+      source_id: string;
+      status: string;
+      status_reason: string | null;
+      status_reason_code: string | null;
+      status_reason_detail: string | null;
+    }>(
+      scoped,
+      sql`select trigger.source_id, trigger.status, trigger.status_reason,
+          trigger.status_reason_code, trigger.status_reason_detail
+        from event_triggers trigger
+        join scheduled_tasks task
+          on task.id = trigger.task_id and task.workspace_id = trigger.workspace_id
+        join scheduled_task_event_settings settings
+          on settings.task_id = trigger.task_id and settings.workspace_id = trigger.workspace_id
+        where trigger.workspace_id = ${workspaceId} and trigger.status <> 'disabled'
+          and task.status = 'active' and task.deleted_at is null
+          -- A run-once automation that has run no longer listens.
+          and settings.completed_at is null
+          and trigger.source_id in (${sql.join(
+            sourceIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )})
+        order by trigger.updated_at desc, trigger.id`,
+    ),
+  );
+  for (const row of rows) {
+    const entry = health.get(row.source_id) ?? { live: 0, blocked: [] };
+    entry.live += 1;
+    if (row.status === "blocked") {
+      entry.blocked.push({
+        statusReason: row.status_reason,
+        code: row.status_reason_code,
+        detail: row.status_reason_detail,
+      });
+    }
+    health.set(row.source_id, entry);
+  }
+  return health;
+}
+
 /** At most this many events are carried into one run; the rest are counted. */
 export const EVENT_OCCURRENCE_CARRIED_EVENTS_MAX = 50;
 const EVENT_OCCURRENCE_SUMMARIES_MAX_BYTES = 60 * 1024;
@@ -1716,6 +1774,11 @@ export type EventTriggerDispatch = {
   throttleNotice: EventThrottleNotice | null;
   /** The chain limit left events out; tell the owner once each time it engages. */
   chainLimitNotice: EventChainLimitNotice | null;
+  /**
+   * Events only the owner may see were left out because the run's chat is
+   * shared; tell the owner once per streak, so they aren't lost unnoticed.
+   */
+  ownerOnlyNotice: EventOwnerOnlyNotice | null;
 };
 
 /** Default deepest chain of automations waking each other; see the design doc. */
@@ -1729,6 +1792,15 @@ export type EventChainLimitNotice = {
   sessionId: string;
   maxChainDepth: number;
   limitedEvents: number;
+};
+
+/** Owner-only events left out of an automation whose chat is shared with the workspace. */
+export type EventOwnerOnlyNotice = {
+  taskId: string;
+  taskName: string;
+  /** The chat the owner opens from the notice. */
+  sessionId: string;
+  withheldEvents: number;
 };
 
 /** The producer key of the skipped run that records one engagement of the chain limit. */
@@ -1808,6 +1880,7 @@ export async function claimEventTriggerDispatch(
         start: [],
         throttleNotice: null,
         chainLimitNotice: null,
+        ownerOnlyNotice: null,
       };
       const locked = await rawRows<{ task_id: string }>(
         tx,
@@ -1910,7 +1983,12 @@ export async function claimEventTriggerDispatch(
           );
         }
         await clearDue();
-        return { start: retry, throttleNotice: null, chainLimitNotice: null };
+        return {
+          start: retry,
+          throttleNotice: null,
+          chainLimitNotice: null,
+          ownerOnlyNotice: null,
+        };
       }
       const queued = await tx
         .select({
@@ -1949,21 +2027,30 @@ export async function claimEventTriggerDispatch(
         .orderBy(schema.scheduledTaskEventInbox.occurredAt, schema.scheduledTaskEventInbox.id);
       if (queued.length === 0) {
         await clearDue();
-        return { start: retry, throttleNotice: null, chainLimitNotice: null };
+        return {
+          start: retry,
+          throttleNotice: null,
+          chainLimitNotice: null,
+          ownerOnlyNotice: null,
+        };
       }
       // A run is one level deeper than its deepest event: leave out the
       // events that would take it past the limit, before the storm guard
       // counts anything, so a loop of automations stops here.
       const limited = queued.filter((entry) => entry.event.chainDepth >= maxChainDepth);
       // An event only the owner may see runs only in an Only me chat of the
-      // owner: a new one, or the Only me automation's own chat while that is
-      // still Only me. Any other automation that keeps one chat leaves it out
+      // owner. The chat the run lands in decides: a new chat per run is
+      // created Only me; a kept chat (reusable or existing) must itself be
+      // Only me, whatever the automation's visibility, as the worker checks
+      // at dispatch; and an automation that has no kept chat yet creates one
+      // with its own visibility. Any other automation leaves the event out
       // here, before it is batched or counted, with one skipped run receipt
-      // per streak.
+      // and one notice to the owner per streak.
       const ownerOnlyHere =
         facts.task_run_mode === "new_session_per_run" ||
-        (facts.task_visibility === "user_private" &&
-          (facts.kept_chat_visibility === null || facts.kept_chat_visibility === "user_private"));
+        (facts.kept_chat_visibility === null
+          ? facts.task_visibility === "user_private"
+          : facts.kept_chat_visibility === "user_private");
       const withheld = ownerOnlyHere
         ? []
         : queued.filter(
@@ -1974,6 +2061,7 @@ export async function claimEventTriggerDispatch(
       const pending = queued.filter(
         (entry) => entry.event.chainDepth < maxChainDepth && !withheld.includes(entry),
       );
+      let ownerOnlyNotice: EventOwnerOnlyNotice | null = null;
       if (withheld.length > 0) {
         await tx
           .update(schema.scheduledTaskEventInbox)
@@ -1984,7 +2072,7 @@ export async function claimEventTriggerDispatch(
               withheld.map((entry) => entry.inbox.id),
             ),
           );
-        await recordSkippedEventRun(tx, {
+        const recorded = await recordSkippedEventRun(tx, {
           accountId: facts.account_id,
           workspaceId,
           taskId,
@@ -1994,6 +2082,14 @@ export async function claimEventTriggerDispatch(
           reason: EVENT_OWNER_ONLY_REASON,
           oncePerStreak: true,
         });
+        if (recorded && facts.session_id !== null) {
+          ownerOnlyNotice = {
+            taskId,
+            taskName: facts.task_name,
+            sessionId: facts.session_id,
+            withheldEvents: withheld.length,
+          };
+        }
       }
       let chainLimitNotice: EventChainLimitNotice | null = null;
       if (limited.length > 0) {
@@ -2027,7 +2123,7 @@ export async function claimEventTriggerDispatch(
       }
       if (pending.length === 0) {
         await clearDue();
-        return { start: retry, throttleNotice: null, chainLimitNotice };
+        return { start: retry, throttleNotice: null, chainLimitNotice, ownerOnlyNotice };
       }
       if (facts.recent_occurrences >= facts.max_runs_per_hour) {
         const oldest = facts.oldest_recent_occurrence_at
@@ -2054,6 +2150,7 @@ export async function claimEventTriggerDispatch(
               }
             : null,
           chainLimitNotice,
+          ownerOnlyNotice,
         };
       }
       const summaries: InboundEventSummary[] = [];
@@ -2140,6 +2237,7 @@ export async function claimEventTriggerDispatch(
         ],
         throttleNotice: null,
         chainLimitNotice,
+        ownerOnlyNotice,
       };
     }),
   );

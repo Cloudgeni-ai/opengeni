@@ -30,7 +30,7 @@ ADD --checksum=sha256:8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb
 
 FROM scratch AS chrome-assets
 
-ADD --checksum=sha256:a656b2db00a8cb7f13a1d754f6aad91f84014906452c6dfb7f3ead93035da03b https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.88-1_amd64.deb /google-chrome-stable.deb
+ADD --checksum=sha256:fad824640cf22c30d0107952e4fa725da307e249e3401ffce67106e9229d6c78 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.107-1_amd64.deb /google-chrome-stable.deb
 
 # The pinned rg builds the agent embeds and appends to every command's PATH,
 # with the static musl jq committed under agent/vendor/jq/. Pins equal
@@ -490,9 +490,12 @@ ARG OPENGENI_BROWSER_BIN_ARM64=/usr/lib/chromium/chromium
 COPY docker/desktop/opengeni-browser.sh            /usr/local/bin/opengeni-browser
 COPY docker/desktop/opengeni-browser.helper.desktop /usr/share/xfce4/helpers/opengeni-browser.desktop
 COPY docker/desktop/opengeni-browser.app.desktop    /usr/share/applications/opengeni-browser.desktop
-COPY --from=chrome-assets /google-chrome-stable.deb /tmp/google-chrome-stable.deb
 
-RUN set -eux; \
+# Bind-mount the pinned Chrome package for its install instead of copying it:
+# a COPY keeps the 146 MB .deb in its own image layer even after the RUN
+# below deletes it.
+RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target=/tmp/google-chrome-stable.deb \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     if [ "${arch}" = "amd64" ]; then \
@@ -513,7 +516,6 @@ RUN set -eux; \
         done; \
         BROWSER_BIN="${OPENGENI_BROWSER_BIN_ARM64}"; \
     fi; \
-    rm -f /tmp/google-chrome-stable.deb; \
     rm -rf /var/lib/apt/lists/*; \
     # Persist the resolved per-architecture engine. Docker ENV cannot retain a shell
     # variable chosen inside this RUN layer, so both launchers read this immutable file.
@@ -575,6 +577,8 @@ RUN set -eux; \
 RUN set -eux; \
     python3 -m venv /opt/checkov; \
     /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"; \
+    # Bytecode for the bundled libraries' own test suites, which checkov never imports.
+    find /opt/checkov -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
     ln -s /opt/checkov/bin/checkov /usr/local/bin/checkov; \
     checkov --version
 # Desktop only: the noVNC bridge's websockify optionally imports numpy, so on
@@ -627,6 +631,9 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     python3 /tmp/office-export-smoke.py; \
     python3 -c 'import psycopg; assert psycopg.pq.__impl__ == "binary", psycopg.pq.__impl__'; \
     pytest --version; \
+    # Bytecode keeps first imports fast on a fresh box, but the libraries' own
+    # test suites (pandas/tests and the like) are never imported.
+    find /usr/local/lib -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
     rm -rf /root/.cache /var/cache/pip /var/cache/uv
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \

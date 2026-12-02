@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
+import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
+import { DestinationPolicyError } from "@opengeni/network";
 import {
+  COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
+  compatibleModelBaseUrlRefusal,
   discoverCompatibleModelReasoning,
   verifyDirectModelAccess,
 } from "../src/domain/direct-model-provider";
@@ -213,7 +217,88 @@ test("OpenAI-compatible check failures are actionable and never reflect the endp
   const unreachable = await verifyDirectModelAccess(config, "private-test-key", refused).catch(
     (caught: unknown) => caught as Error & { status?: number },
   );
-  expect(unreachable?.message).toContain("public HTTPS address");
+  expect(unreachable?.message).toContain("couldn’t reach your endpoint");
   // Shown to the person as is: the API replaces every 502 with a generic outage message.
   expect(unreachable?.status).toBe(422);
+  // A public name that the pinned transport finds private gets the cloud explanation.
+  const pinned = (async () => {
+    throw new DestinationPolicyError("private_or_special_use", "Model endpoint may not target");
+  }) as typeof fetch;
+  await expect(verifyDirectModelAccess(config, "private-test-key", pinned)).rejects.toThrow(
+    COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
+  );
+});
+
+test("an endpoint without a key is checked and read with no Authorization header", async () => {
+  const seen: (string | null)[] = [];
+  const transport = (async (url: string, init: RequestInit) => {
+    seen.push(new Headers(init.headers).get("authorization"));
+    return String(url).endsWith("/chat/completions")
+      ? Response.json({ choices: [{ message: { content: "OK" } }] })
+      : Response.json({ data: [] });
+  }) as typeof fetch;
+  const config = {
+    provider: "openai_compatible" as const,
+    baseUrl: "http://localhost:11434/v1",
+    model: "llama3.2",
+  };
+  await verifyDirectModelAccess(config, COMPATIBLE_MODEL_NO_API_KEY, transport);
+  await discoverCompatibleModelReasoning(config, COMPATIBLE_MODEL_NO_API_KEY, transport);
+  expect(seen.length).toBeGreaterThan(1);
+  expect(seen.every((header) => header === null)).toBe(true);
+  // An endpoint that does want a key says so instead of blaming a key that was never sent.
+  const locked = (async () => new Response(null, { status: 401 })) as typeof fetch;
+  await expect(
+    verifyDirectModelAccess(config, COMPATIBLE_MODEL_NO_API_KEY, locked),
+  ).rejects.toThrow("asks for an API key");
+});
+
+test("hosted deployments accept only public HTTPS base URLs; self-host also accepts local ones", () => {
+  const cloud = { environment: "production", integrationsAllowPrivateNetworkTargets: false };
+  const selfHost = { environment: "production", integrationsAllowPrivateNetworkTargets: true };
+  for (const url of [
+    "http://localhost:11434/v1",
+    "https://localhost/v1",
+    "http://127.0.0.1:1234/v1",
+    "https://10.0.0.8/v1",
+    "http://192.168.1.20:11434/v1",
+    "https://[::1]/v1",
+    "https://models.local/v1",
+    "https://llm.cluster.internal/v1",
+    "https://ollama/v1",
+    "https://app.localhost/v1",
+    // Deliberately stricter than before: a trailing dot doesn't hide a private name.
+    "https://localhost./v1",
+    "https://a.local./v1",
+  ]) {
+    expect(compatibleModelBaseUrlRefusal(url, cloud)).toBe(COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL);
+    expect(compatibleModelBaseUrlRefusal(url, selfHost)).toBeNull();
+  }
+  for (const url of ["http://api.example.com/v1", "https://8.8.8.8/v1"]) {
+    expect(compatibleModelBaseUrlRefusal(url, cloud)).toContain("public HTTPS base URL");
+    expect(compatibleModelBaseUrlRefusal(url, selfHost)).toBeNull();
+  }
+  expect(compatibleModelBaseUrlRefusal("https://api.example.com/v1", cloud)).toBeNull();
+  // An operator-approved private host is accepted over https only, and never
+  // as an IP literal, a single-label or a .local/.internal/.localhost name.
+  const approved = {
+    ...cloud,
+    integrationsPrivateNetworkAllowedHosts: [
+      "ollama.lan:11434",
+      "10.0.0.5:443",
+      "ollama.internal:443",
+      "metadata:443",
+    ],
+  };
+  expect(compatibleModelBaseUrlRefusal("https://ollama.lan:11434/v1", approved)).toBeNull();
+  expect(compatibleModelBaseUrlRefusal("http://ollama.lan:11434/v1", approved)).toContain(
+    "public HTTPS base URL",
+  );
+  for (const url of ["https://10.0.0.5/v1", "https://ollama.internal/v1", "https://metadata/v1"]) {
+    expect(compatibleModelBaseUrlRefusal(url, approved)).toBe(COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL);
+  }
+  expect(compatibleModelBaseUrlRefusal("http://localhost:11434/v1", approved)).toBe(
+    COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
+  );
+  expect(COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL).toContain("localhost and private addresses");
 });

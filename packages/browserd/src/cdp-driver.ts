@@ -203,6 +203,13 @@ function formatMegabytes(bytes: number): string {
 const BROWSER_START_TIMEOUT_MS = 30_000;
 const TARGET_CREATION_SETTLE_TIMEOUT_MS = 5_000;
 const TARGET_CLOSE_SETTLE_TIMEOUT_MS = 2_000;
+/** Least time between two key events of type mode "keys". A remote-desktop
+ * viewer forwards each key event at once, and the remote side may take them
+ * slower than a page can send them: QEMU's VNC server holds each key event
+ * for 10 ms and silently drops events once 1024 are queued, so a long typed
+ * line arrived late and missing characters. A person types slower than one
+ * event per 15 ms, so remote sides keep up with it. */
+const KEYS_MODE_EVENT_INTERVAL_MS = 15;
 // A screenshot stream is the compatibility floor for every Chromium build.
 // Keep it interactive even when Page.startScreencast is unavailable or a
 // background target never produces screencast events.
@@ -4430,6 +4437,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       !(
         error instanceof CdpSessionDetachedError ||
         error instanceof CdpProtocolError ||
+        error instanceof AttachmentChangedError ||
         (error instanceof InteractionControllerError &&
           error.code === "resource_unavailable" &&
           error.retryable)
@@ -5616,9 +5624,18 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
    * lay out again when its emulation is cleared until it is shown; a capture
    * of it has it draw without showing it or taking focus. Reports whether
    * the capture was made. */
-  private async redrawTab(state: TargetState): Promise<boolean> {
-    const metrics = await this.layoutMetrics(state, FRAME_CAPTURE_TIMEOUT_MS).catch(() => null);
-    if (!metrics) return false;
+  private async redrawTab(
+    state: TargetState,
+    timeoutMs = FRAME_CAPTURE_TIMEOUT_MS,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    const metrics = await this.layoutMetrics(
+      state,
+      Math.min(timeoutMs, FRAME_CAPTURE_TIMEOUT_MS),
+    ).catch(() => null);
+    // A capture sent with no time left would only hold up the next one.
+    const remaining = deadline - Date.now();
+    if (!metrics || remaining <= 0) return false;
     return await this.sendCapture(
       state,
       {
@@ -5628,7 +5645,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         captureBeyondViewport: false,
         clip: { x: metrics.viewport.x, y: metrics.viewport.y, width: 1, height: 1, scale: 1 },
       },
-      FRAME_CAPTURE_TIMEOUT_MS,
+      remaining,
     ).then(
       () => true,
       () => false,
@@ -5672,9 +5689,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       if (shown === true) state.inputDrawnDocument = document;
       return;
     }
+    // The attempts share one deadline. A loaded host can take a few seconds
+    // to answer a capture of a tab that has never drawn; a capture given up
+    // on still runs, and the next one waits for it (see sendCapture), so
+    // separate short deadlines would each end before any answer. Retrying
+    // is for a capture Chrome refuses at once.
+    const deadline = Date.now() + HIDDEN_TAB_DRAW_TIMEOUT_MS;
     for (let attempt = 0; attempt < HIDDEN_TAB_DRAW_ATTEMPTS; attempt += 1) {
       if (attempt > 0) await delay(HIDDEN_TAB_DRAW_RETRY_MS);
-      if (await this.redrawTab(state)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (await this.redrawTab(state, remaining)) {
         state.inputDrawnDocument = document;
         return;
       }
@@ -7933,7 +7958,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         if (node.backendDOMNodeId !== null && !state.nodeRoute)
           state.pendingFill = { backendDOMNodeId: node.backendDOMNodeId, value: action.value };
         await this.focusNode(state, node.backendDOMNodeId);
-        await this.selectAllAndDelete(state, node.backendDOMNodeId);
+        await this.selectFieldText(state, node.backendDOMNodeId, action.value === "");
         if (action.value || this.engine === "lightpanda")
           await this.sendActionTarget(state, "Input.insertText", {
             text: action.value,
@@ -8021,6 +8046,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           // checked as each one is sent: earlier keys may have opened an
           // editor (a grid cell).
           const mayBeLost = new Set<string>();
+          const pace = keyEventPacer(KEYS_MODE_EVENT_INTERVAL_MS);
           let first = true;
           for (const character of action.text) {
             if (!first) await this.evaluateAction(state, AFTER_KEY_EFFECTS_EXPRESSION);
@@ -8033,7 +8059,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
               (await this.evaluate(state, TEXT_INSERT_TARGET_EXPRESSION)) === false
             )
               mayBeLost.add(key.text);
-            await this.pressKey(state, key);
+            await this.pressKey(state, key, pace);
           }
           if (mayBeLost.size > 0) {
             const characters = [...mayBeLost];
@@ -11031,9 +11057,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     }
   }
 
-  private async selectAllAndDelete(
+  /** Select a focused field's text for a fill. A value replaces the selection
+   * in one edit, as typing over selected text does; deleting it first would
+   * leave the field empty for a moment, and a field that refills itself when
+   * empty (a quantity that falls back to 1) would keep that text in front of
+   * the value. Only an empty fill deletes the selection. */
+  private async selectFieldText(
     state: TargetState,
     backendDOMNodeId: number | null,
+    deleteSelection: boolean,
   ): Promise<void> {
     if (this.engine === "lightpanda") {
       // Pinned Lightpanda ignores rawKeyDown and has no select-all/backspace
@@ -11073,6 +11105,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       modifiers,
       windowsVirtualKeyCode: 65,
     });
+    if (!deleteSelection) return;
     await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
       type: "rawKeyDown",
       key: "Backspace",
@@ -11091,10 +11124,15 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     return parseKey(input, /Macintosh|Mac OS/u.test(this.userAgent));
   }
 
-  private async pressKey(state: TargetState, key: ParsedKey): Promise<void> {
+  private async pressKey(
+    state: TargetState,
+    key: ParsedKey,
+    pace: () => Promise<void> = async () => undefined,
+  ): Promise<void> {
     // Each modifier goes down as its own key first and comes up last, as a
     // person presses it: pages that track physical keys (remote-desktop
-    // viewers sending scancodes) only see a modifier that was pressed.
+    // viewers sending scancodes) only see a modifier that was pressed. pace
+    // runs before each event; a release after a failure is not delayed.
     const modifiers = MODIFIER_KEYS.filter((modifier) => (key.modifiers & modifier.bit) !== 0);
     const pressed: (typeof MODIFIER_KEYS)[number][] = [];
     let held = 0;
@@ -11117,6 +11155,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         // have reached the page.
         pressed.push(modifier);
         held |= modifier.bit;
+        await pace();
         await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
           type: "keyDown",
           key: modifier.key,
@@ -11127,6 +11166,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         });
       }
       keyDown = true;
+      await pace();
       await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
         type: "keyDown",
         key: key.key,
@@ -11138,12 +11178,16 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           ? { commands: ["selectAll"] }
           : {}),
       });
+      await pace();
       await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
         ...keyUp,
         windowsVirtualKeyCode: key.keyCode,
       });
       keyDown = false;
-      while (pressed.length) await releaseModifier(pressed.pop()!);
+      while (pressed.length) {
+        await pace();
+        await releaseModifier(pressed.pop()!);
+      }
     } catch (error) {
       // Release whatever may be down, so no key stays held on the page (a
       // remote desktop would keep Ctrl or Shift pressed), then report the
@@ -12383,7 +12427,7 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       this.states.get(state.targetId) !== state ||
       this.targetPhysicalGeneration(state.targetId) !== state.authorityGeneration
     ) {
-      throw new InteractionDefiniteDriverError("target_stale", "Browser tab attachment changed");
+      throw new AttachmentChangedError();
     }
   }
 
@@ -13601,9 +13645,14 @@ const VIEWPORT_PAGE_BUSY_MESSAGE =
   "The browser applied the new size, but the page was still busy laying itself out at it after 10 s, so the size could not be checked. Observe the tab again shortly to see its size; reload it only if its page is still not answering then.";
 
 /** Captures tried, and the pause between them, to have a hidden tab draw
- * before input is sent to it (see drawHiddenTabForInput). */
+ * before input is sent to it, and the time all of them may take together
+ * (see drawHiddenTabForInput). A never-drawn background tab on a busy host
+ * answers its first capture in about 3 s and now and then in over 6 s, so
+ * the attempts get as long together as one screenshot capture
+ * (SCREENSHOT_CAPTURE_TIMEOUT_MS). */
 const HIDDEN_TAB_DRAW_ATTEMPTS = 3;
 const HIDDEN_TAB_DRAW_RETRY_MS = 100;
+const HIDDEN_TAB_DRAW_TIMEOUT_MS = SCREENSHOT_CAPTURE_TIMEOUT_MS;
 /** Whether the document is shown now or ever was (Chromium records each
  * visibility change of a document in its performance timeline). */
 const DOCUMENT_SHOWN_EXPRESSION =
@@ -13654,6 +13703,16 @@ export const AFTER_KEY_EFFECTS_EXPRESSION = `new Promise((resolve) => {
   requestAnimationFrame(() => setTimeout(done, 0));
 })`;
 
+/** Returns a wait that keeps successive calls at least intervalMs apart. */
+export function keyEventPacer(intervalMs: number): () => Promise<void> {
+  let last = Number.NEGATIVE_INFINITY;
+  return async () => {
+    const wait = last + intervalMs - performance.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(wait)));
+    last = performance.now();
+  };
+}
+
 // The positions around one document's node. A child frame's scroll can also
 // move the documents holding it, which scrollPositions reads around each
 // frame's <iframe> element in turn.
@@ -13679,7 +13738,13 @@ const SCROLL_POSITIONS_FUNCTION = `function() {
 // while elementsFromPoint answers with the control itself. owns follows the
 // flat tree (slot assignment, then parents, then shadow hosts), the tree that
 // pointer events travel, so slotted content counts as inside its slot's
-// element and shadow content as inside its host.
+// element and shadow content as inside its host. drawnOver is whether the hit
+// is a container of the target that is on top there only through a layer it
+// draws itself (its ::before or ::after, such as a shop swatch's selection
+// ring over its image), with the target showing under that layer: a press
+// there reaches that container, which holds the target, as a person's does.
+// A layer fixed over the window (a loading mask) is not the container's own,
+// and a target clipped or hidden at the point is missing from the stack.
 const HIT_HELPERS = `
   const topHit = (target, x, y) => {
     const root = target.getRootNode();
@@ -13693,6 +13758,19 @@ const HIT_HELPERS = `
       if (current instanceof ShadowRoot) current = current.host;
     }
     return false;
+  };
+  const drawnOver = (target, hit, x, y) => {
+    if (!(hit instanceof Element) || hit === target || !owns(hit, target)) return false;
+    const view = hit.ownerDocument.defaultView;
+    if (!view) return false;
+    const layers = ["::before", "::after"]
+      .map((pseudo) => view.getComputedStyle(hit, pseudo))
+      .filter((style) => style.content !== "none" && style.content !== "normal");
+    if (layers.length === 0 || layers.some((style) => style.position === "fixed")) return false;
+    const root = target.getRootNode();
+    const scope = root && typeof root.elementsFromPoint === "function" ? root : document;
+    const stack = scope.elementsFromPoint(x, y);
+    return stack[0] === hit && stack.slice(1).some((node) => owns(target, node));
   };`;
 
 const HIT_TEST_FUNCTION = `function() {
@@ -13700,8 +13778,10 @@ const HIT_TEST_FUNCTION = `function() {
   if (!(element instanceof Element) || !element.isConnected) return false;
   const rect = element.getBoundingClientRect();
   ${HIT_HELPERS}
-  const hit = topHit(element, rect.left + rect.width / 2, rect.top + rect.height / 2);
-  return Boolean(hit && owns(element, hit));
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const hit = topHit(element, x, y);
+  return Boolean(hit && (owns(element, hit) || drawnOver(element, hit, x, y)));
 }`;
 
 const PRIVATE_SELECTOR = "[data-private], [data-sensitive], [data-opengeni-private]";
@@ -14271,8 +14351,10 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
   const parent = element.parentElement;
   const parentText = parent ? text(parent) : "";
   const position = parent ? Array.prototype.indexOf.call(parent.children, element) : -1;
-  const reaches = (hit) => {
+  const reaches = (hit, event) => {
     if (hit instanceof Node && owns(element, hit)) return true;
+    // A container of the target drawing its own layer over it there.
+    if (element.isConnected && drawnOver(element, hit, event.clientX, event.clientY)) return true;
     // Seen from outside a closed shadow root, a press on the target is
     // retargeted to that root's host.
     if (
@@ -14347,7 +14429,7 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
       // Only a click's first press is judged: a double-click's second press
       // lands where the first one's effect left the page (a row the first
       // click turned into an editor), as a person's does.
-      const onTarget = pointerDowns > 1 || reaches(hit);
+      const onTarget = pointerDowns > 1 || reaches(hit, event);
       // A press outside the target's own box means the target moved away
       // from the point it was aimed at; inside it, something covers it.
       const verdict = onTarget ? null : { name: describe(hit), moved: movedAway(event) };
@@ -14363,7 +14445,7 @@ const HIT_TARGET_GUARD_FUNCTION = `function(token) {
       // the page stopped that press before this guard could see it.
       if (
         (event.type === "click" || event.type === "auxclick") &&
-        reaches(event.composedPath()[0])
+        reaches(event.composedPath()[0], event)
       ) {
         landedClicks += 1;
         if (pointerDowns < landedClicks) {
@@ -16387,6 +16469,17 @@ function isNavigationTimeout(error: unknown): boolean {
     (error instanceof CdpCommandTimeoutError ||
       (error instanceof InteractionDefiniteDriverError && error.code === "timeout"))
   );
+}
+
+/** The tab's attachment ended, or another replaced it, while an operation on
+ * it was queued or under way: Chrome ends it when another extension adds a
+ * frame to the page, and its detach can arrive between two commands of one
+ * read. */
+class AttachmentChangedError extends InteractionDefiniteDriverError {
+  constructor() {
+    super("target_stale", "Browser tab attachment changed");
+    this.name = "AttachmentChangedError";
+  }
 }
 
 /** The page committed a new document after an action found its element and

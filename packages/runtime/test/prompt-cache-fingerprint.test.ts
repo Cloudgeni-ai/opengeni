@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
+import { SUMMARY_PREFIX } from "../src/context-compaction";
 import {
   observePromptCacheRequestBody,
   promptCacheRequestFingerprint,
@@ -48,5 +49,54 @@ describe("observePromptCacheRequestBody", () => {
   test("ignores bodies it cannot read", async () => {
     expect(await observed(new ReadableStream())).toBeUndefined();
     expect(await observed(undefined)).toBeUndefined();
+  });
+});
+
+describe("compaction summary", () => {
+  const summary = (text: string) => `${SUMMARY_PREFIX}\n${text}`;
+
+  test("the latest summary is recorded on every wire, and only the summary", () => {
+    const claude = (text: string) => ({
+      system: [{ type: "text", text: "Agent." }],
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Context." },
+            { type: "text", text },
+          ],
+        },
+        { role: "assistant", content: [{ type: "text", text: "Ok." }] },
+        { role: "user", content: [{ type: "text", text: "Next" }] },
+      ],
+    });
+    const responses = (content: unknown) => ({
+      instructions: "Agent.",
+      input: [
+        { role: "user", content: "Context." },
+        { role: "user", content },
+        { role: "user", content: "Next" },
+      ],
+    });
+    const bodies = [
+      [claude(summary("one")), claude(summary("two"))],
+      [responses(summary("one")), responses(summary("two"))],
+      [
+        responses([{ type: "input_text", text: summary("one") }]),
+        responses([{ type: "input_text", text: summary("two") }]),
+      ],
+      [
+        { input: [{ type: "compaction", encrypted_content: "one" }] },
+        { input: [{ type: "compaction", encrypted_content: "two" }] },
+      ],
+    ];
+    for (const [first, second] of bodies) {
+      const one = promptCacheRequestFingerprint(first)?.summary;
+      expect(one).toMatch(/^[0-9a-f]{16}$/);
+      expect(promptCacheRequestFingerprint(second)?.summary).not.toBe(one);
+      expect(promptCacheRequestFingerprint(first)?.summary).toBe(one);
+    }
+    expect(promptCacheRequestFingerprint(claude("Not a summary."))?.summary).toBeUndefined();
+    expect(promptCacheRequestFingerprint(responsesBody)).not.toHaveProperty("summary");
   });
 });

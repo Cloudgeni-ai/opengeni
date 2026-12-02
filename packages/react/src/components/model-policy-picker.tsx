@@ -21,6 +21,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { cn } from "../lib/cn";
 import {
@@ -77,6 +78,17 @@ export type ModelPolicyPickerProps = {
   /** Initial menu state when `open` is uncontrolled. */
   defaultOpen?: boolean | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
+  /**
+   * A key that opens and closes the menu, as the host shows it ("⌃⇧M") and as
+   * `aria-keyshortcuts` spells it. The trigger names it in its tooltip and to
+   * screen readers; the host handles the key itself.
+   */
+  keyShortcut?: { label: string; ariaKeys: string } | null | undefined;
+  /**
+   * Where focus goes when the menu closes, instead of the trigger: the place
+   * it was when the host's key opened the menu. Ignored once it has left the page.
+   */
+  returnFocusRef?: RefObject<HTMLElement | null> | undefined;
   /** Non-Codex models stay visible but cannot be selected. */
   codexOnly?: boolean | undefined;
   /** Identity of the current session scope. */
@@ -351,6 +363,9 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
   const selectedDescription = needsModel
     ? messages.connectTitle
     : [selected?.label ?? fallbackName(props), labelReasoningEffort(t, props.effort)].join(" · ");
+  const triggerTitle = props.keyShortcut
+    ? `${messages.label} (${props.keyShortcut.label})`
+    : undefined;
 
   if (props.loading) {
     return (
@@ -380,6 +395,8 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
           disabled={props.disabled}
           aria-label={messages.label}
           aria-description={selectedDescription}
+          aria-keyshortcuts={props.keyShortcut?.ariaKeys}
+          title={triggerTitle}
           className={cn(
             "og-root inline-flex h-8 min-w-[180px] max-w-full items-center gap-2 rounded-og-md border border-og-border bg-og-surface-1 px-2.5 text-sm text-og-fg outline-hidden transition-colors hover:bg-og-surface-2 focus-visible:ring-2 focus-visible:ring-og-accent/40 disabled:cursor-not-allowed disabled:opacity-50",
             props.className,
@@ -427,6 +444,8 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
         disabled={props.disabled}
         aria-label={messages.label}
         aria-description={selectedDescription}
+        aria-keyshortcuts={props.keyShortcut?.ariaKeys}
+        title={triggerTitle}
         className={cn(
           // Phone: the composer row also carries attach, dictate, voice, pause
           // and send, so the pill drops its chevron and tightens its padding

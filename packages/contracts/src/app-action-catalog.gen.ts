@@ -1787,6 +1787,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "DELETE /v1/organizations/:organizationId/sso/microsoft",
+    "method": "DELETE",
+    "path": "/v1/organizations/:organizationId/sso/microsoft",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "DELETE /v1/workspaces/:workspaceId/connections/:connectionId/1password",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/connections/:connectionId/1password",
@@ -2933,6 +2940,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "id": "GET /v1/organizations/:organizationId/console/member-roles",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/console/member-roles",
+    "request": [],
+    "response": []
+  },
+  {
+    "id": "GET /v1/organizations/:organizationId/sso/microsoft",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/sso/microsoft",
     "request": [],
     "response": []
   },
@@ -7696,6 +7710,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "PATCH /v1/organizations/:organizationId/sso/microsoft",
+    "method": "PATCH",
+    "path": "/v1/organizations/:organizationId/sso/microsoft",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "PATCH /v1/workspaces/:workspaceId/codex/accounts/:accountId/extra-credits",
     "method": "PATCH",
     "path": "/v1/workspaces/:workspaceId/codex/accounts/:accountId/extra-credits",
@@ -7952,6 +7973,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "secretFields": [
       "response.userCode"
     ]
+  },
+  {
+    "id": "POST /v1/organizations/:organizationId/sso/microsoft/connect",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/sso/microsoft/connect",
+    "request": [],
+    "response": []
   },
   {
     "id": "POST /v1/workspaces/:workspaceId/chat/completions",

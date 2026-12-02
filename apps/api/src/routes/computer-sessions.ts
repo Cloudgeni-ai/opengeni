@@ -1428,9 +1428,7 @@ export function registerComputerSessionRoutes(
           enrollment.agentCapabilities.transactionalFsWriteMachine === true,
         browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
         runAsSupported: enrollment.agentCapabilities.runAs === true,
-        ...(deps.settings.agentOpStreamEnabled === true &&
-        enrollment.opStream === true &&
-        deps.bus.getOpStreamConnection
+        ...(enrollment.opStream === true && deps.bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(
@@ -2379,7 +2377,7 @@ async function assertConnectedMachineComputerAccess(
   const error = connectedMachineComputerAccessError(enrollment, requiresControl, name);
   if (!error) return;
   if (error.status === 403) {
-    throw new HTTPException(403, { message: error.message });
+    throw new HTTPException(403, { message: error.message, cause: error });
   }
   throw new ComputerSessionStateError(error.message);
 }

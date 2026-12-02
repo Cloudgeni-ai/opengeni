@@ -14,7 +14,7 @@ import {
   type RecordingTranscriptVersion,
 } from "@opengeni/contracts";
 import type { RecorderSnapshot, RecordingUploadStatus } from "@opengeni/sdk/recordings";
-import { createOpenGeniText, type OpenGeniText } from "./messages/runtime";
+import { createOpenGeniText, type OpenGeniMessageKey, type OpenGeniText } from "./messages/runtime";
 
 const defaultText = createOpenGeniText();
 
@@ -86,6 +86,9 @@ export function meetingPhase(recording: Recording): MeetingPhase {
  * another page) is finished in the background from the audio kept here: it is
  * `uploading` until the server has it all, then `transcribing`, and
  * `upload_failed` when the server refused it, keeping the audio here for a retry.
+ * `waiting_for_connection` means the audio waits here, uploading again by
+ * itself: {@link uploadWait} says whether the device is offline or online but
+ * can't upload for now.
  */
 export type MeetingHereStatus =
   | "recording"
@@ -94,6 +97,32 @@ export type MeetingHereStatus =
   | "transcribing"
   | "waiting_for_connection"
   | "upload_failed";
+
+/**
+ * Why audio kept on this device isn't uploading right now, or null while it
+ * uploads normally or is done. `offline`: the browser says it is offline, or
+ * the last attempt reached nothing at all. `blocked`: the device is online,
+ * but the server or storage refused the upload or storage couldn't be
+ * reached, as when storage turns this page's upload away. In both cases the
+ * audio stays here and the upload keeps retrying, so only `offline` may say
+ * the connection is the problem. `online` is the browser's own word
+ * (`navigator.onLine`); a phone without one passes true.
+ */
+export function uploadWait(
+  upload:
+    | Pick<
+        RecordingUploadStatus,
+        "retryingAfterError" | "retryingWhileOnline" | "failed" | "finalized" | "discarded"
+      >
+    | null
+    | undefined,
+  online = true,
+): "offline" | "blocked" | null {
+  if (upload?.failed || upload?.finalized || upload?.discarded) return null;
+  if (!online) return "offline";
+  if (!upload?.retryingAfterError) return null;
+  return upload.retryingWhileOnline === false ? "offline" : "blocked";
+}
 
 export function meetingHereStatus(
   recorder:
@@ -318,6 +347,8 @@ export function transcriptErrorText(
       return msg("meetings.recordings.errorTimedOut");
     case "worker_stopped":
       return msg("meetings.recordings.errorWorkerStopped");
+    case "superseded":
+      return msg("meetings.recordings.errorSuperseded");
     default:
       return msg("meetings.recordings.errorUnknown");
   }
@@ -657,47 +688,54 @@ export function versionSummary(
   version: RecordingTranscriptVersion,
   modelName: string | null,
   locale?: string,
+  msg?: OpenGeniText,
 ): string[] {
   const parts = [modelName ?? version.model];
-  const languages = version.languages.map((code) => languageName(code, locale)).filter(Boolean);
+  const languages = version.languages
+    .map((code) => languageName(code, locale, msg))
+    .filter(Boolean);
   if (languages.length > 0) parts.push(languages.join(", "));
   return parts;
 }
 
-/** English names for common languages, for runtimes without Intl.DisplayNames (Hermes). */
-const LANGUAGE_NAMES: Record<string, string> = {
-  ar: "Arabic",
-  cs: "Czech",
-  da: "Danish",
-  de: "German",
-  el: "Greek",
-  en: "English",
-  es: "Spanish",
-  fi: "Finnish",
-  fr: "French",
-  he: "Hebrew",
-  hi: "Hindi",
-  hu: "Hungarian",
-  id: "Indonesian",
-  is: "Icelandic",
-  it: "Italian",
-  ja: "Japanese",
-  ko: "Korean",
-  nb: "Norwegian Bokmål",
-  nl: "Dutch",
-  nn: "Norwegian Nynorsk",
-  no: "Norwegian",
-  pl: "Polish",
-  pt: "Portuguese",
-  ro: "Romanian",
-  ru: "Russian",
-  sv: "Swedish",
-  th: "Thai",
-  tr: "Turkish",
-  uk: "Ukrainian",
-  vi: "Vietnamese",
-  zh: "Chinese",
-};
+/**
+ * Languages with a name in the message catalog, for runtimes without
+ * Intl.DisplayNames (Hermes, the phone's JavaScript engine): the host's
+ * catalog names them in its own language.
+ */
+const CATALOG_LANGUAGES = {
+  ar: "recordingsModel.language.ar",
+  cs: "recordingsModel.language.cs",
+  da: "recordingsModel.language.da",
+  de: "recordingsModel.language.de",
+  el: "recordingsModel.language.el",
+  en: "recordingsModel.language.en",
+  es: "recordingsModel.language.es",
+  fi: "recordingsModel.language.fi",
+  fr: "recordingsModel.language.fr",
+  he: "recordingsModel.language.he",
+  hi: "recordingsModel.language.hi",
+  hu: "recordingsModel.language.hu",
+  id: "recordingsModel.language.id",
+  is: "recordingsModel.language.is",
+  it: "recordingsModel.language.it",
+  ja: "recordingsModel.language.ja",
+  ko: "recordingsModel.language.ko",
+  nb: "recordingsModel.language.nb",
+  nl: "recordingsModel.language.nl",
+  nn: "recordingsModel.language.nn",
+  no: "recordingsModel.language.no",
+  pl: "recordingsModel.language.pl",
+  pt: "recordingsModel.language.pt",
+  ro: "recordingsModel.language.ro",
+  ru: "recordingsModel.language.ru",
+  sv: "recordingsModel.language.sv",
+  th: "recordingsModel.language.th",
+  tr: "recordingsModel.language.tr",
+  uk: "recordingsModel.language.uk",
+  vi: "recordingsModel.language.vi",
+  zh: "recordingsModel.language.zh",
+} as const satisfies Record<string, OpenGeniMessageKey>;
 
 // Providers may report ISO 639-2 codes ("eng"). Hermes, the phone's
 // JavaScript engine, does not canonicalize them to "en", so map them here.
@@ -747,7 +785,7 @@ const THREE_LETTER_LANGUAGES: Record<string, string> = {
  * "English" for "en" or a provider's "eng", named in `locale` ("engelsk" in Norwegian);
  * the code itself when no name is known.
  */
-export function languageName(code: string, locale?: string): string {
+export function languageName(code: string, locale?: string, msg?: OpenGeniText): string {
   let tag = code;
   try {
     tag = Intl.getCanonicalLocales(code)[0] ?? code;
@@ -766,7 +804,10 @@ export function languageName(code: string, locale?: string): string {
   } catch {
     // No Intl.DisplayNames here.
   }
-  return LANGUAGE_NAMES[tag] ?? LANGUAGE_NAMES[tag.split("-")[0]!] ?? tag;
+  const known = [tag, tag.split("-")[0]!].find((candidate) =>
+    Object.hasOwn(CATALOG_LANGUAGES, candidate),
+  ) as keyof typeof CATALOG_LANGUAGES | undefined;
+  return known ? (msg ?? defaultText)(CATALOG_LANGUAGES[known]) : tag;
 }
 
 const MONTH_KEYS = [

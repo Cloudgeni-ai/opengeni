@@ -31,6 +31,7 @@ import { Pressable, Text, View } from "react-native";
 import { Icon, useTextScale, type NativeIconName } from "./icon";
 import {
   ActivityDisclosure,
+  ActivityRowFrame,
   BodyNote,
   Chip,
   PayloadBlock,
@@ -40,7 +41,7 @@ import {
   ROW_MIN_HEIGHT,
   useLiveNow,
 } from "./primitives";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextLayoutKey } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { annotationSourceTestId } from "./text-selection";
 import { NativeToolCallRowProvider } from "./tool-rows";
@@ -679,27 +680,40 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
     lineHeight: 20,
     color: failed ? theme.colors["status-failed"] : theme.colors.fg,
   };
+  // At accessibility sizes the shared frame gives the text the whole row
+  // width: the status chip goes under it, the open chevron ends the glyph line.
+  const wrapping = useTextLayoutKey() === "accessibility";
+  const openChevron = deepLink ? (
+    <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
+  ) : null;
+  const status = failed ? (
+    <Chip chip={{ tone: "bad", text: t("timeline.agentRow.failed") }} />
+  ) : cancelled ? (
+    <Chip chip={{ tone: "interrupted", text: t("timeline.agentRow.interrupted") }} />
+  ) : null;
   const inner = (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "flex-start",
-        gap: 8,
-        minHeight: ROW_MIN_HEIGHT,
-        paddingHorizontal: 6,
-        paddingVertical: 10,
-      }}
+    <ActivityRowFrame
+      align="flex-start"
+      style={{ minHeight: ROW_MIN_HEIGHT, paddingHorizontal: 6, paddingVertical: 10 }}
+      lead={
+        <>
+          <View style={{ width: scaled(14) }} />
+          <View style={{ marginTop: scaled(3) }}>
+            <Icon
+              name="bot"
+              size={14}
+              scaleWithText
+              color={failed ? theme.colors["status-failed"] : theme.colors.accent}
+            />
+          </View>
+          {wrapping && openChevron ? (
+            <View style={{ marginLeft: "auto", marginTop: scaled(3) }}>{openChevron}</View>
+          ) : null}
+        </>
+      }
+      trailing={status ?? (wrapping ? null : openChevron)}
     >
-      <View style={{ width: scaled(14) }} />
-      <View style={{ marginTop: scaled(3) }}>
-        <Icon
-          name="bot"
-          size={14}
-          scaleWithText
-          color={failed ? theme.colors["status-failed"] : theme.colors.accent}
-        />
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
+      <View testID="worker-row-text" style={wrapping ? { minWidth: 0 } : { flex: 1, minWidth: 0 }}>
         <ShimmerText style={titleStyle} active={running}>
           {title}
         </ShimmerText>
@@ -740,14 +754,7 @@ function WorkerRow({ item, compact }: { item: WorkerItem; compact: boolean }) {
           </View>
         ) : null}
       </View>
-      {failed ? (
-        <Chip chip={{ tone: "bad", text: "failed" }} />
-      ) : cancelled ? (
-        <Chip chip={{ tone: "interrupted", text: "interrupted" }} />
-      ) : deepLink ? (
-        <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
-      ) : null}
-    </View>
+    </ActivityRowFrame>
   );
   if (deepLink && sessionId && options.onOpenSession) {
     const open = options.onOpenSession;

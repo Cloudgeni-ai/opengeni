@@ -3,6 +3,11 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
   CREDIT_GRANT_CLASSES,
+  NANGO_CONNECTION_CLASS_KEYS,
+  NANGO_REPLACEABLE_NATIVE_SOCIAL_PROVIDERS,
+  NATIVE_NANGO_INTEGRATIONS,
+  nangoConnectionClass,
+  nangoProviderDomain,
   PRODUCT_LIFECYCLE_FACT_ATTRIBUTES,
   PRODUCT_LIFECYCLE_FACT_TYPES,
   type HostLifecycleFactExportBatch,
@@ -250,6 +255,66 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
     for (const row of classes) {
       expect(PRODUCT_LIFECYCLE_FACT_ATTRIBUTES["connection.created"]).toContain(row.class as never);
     }
+
+    // A Nango-backed connection (`nango:<key>`) is the same service as its
+    // native connector, so it must land in the same class, never `other`.
+    const nangoPairs = [
+      ...NATIVE_NANGO_INTEGRATIONS.map((entry) => [
+        nangoProviderDomain(entry.integrationKey),
+        entry.nativeProviderDomain,
+      ]),
+      ...Object.entries(NANGO_REPLACEABLE_NATIVE_SOCIAL_PROVIDERS).map(([key, provider]) => [
+        nangoProviderDomain(key),
+        `${provider}.com`,
+      ]),
+    ];
+    expect(nangoPairs.length).toBeGreaterThan(0);
+    const nangoClasses = await owned.admin<{ nango: string; native: string }[]>`
+      select opengeni_private.product_lifecycle_connection_class(nango_domain) as nango,
+             opengeni_private.product_lifecycle_connection_class(native_domain) as native
+      from unnest(${nangoPairs.map(([nango]) => nango!)}::text[],
+                  ${nangoPairs.map(([, native]) => native!)}::text[])
+        as domains(nango_domain, native_domain)`;
+    expect(nangoClasses.map((row) => row.nango)).toEqual(nangoClasses.map((row) => row.native));
+    expect(nangoClasses.every((row) => row.native !== "other")).toBe(true);
+    // Operator-defined keys: the database matches the browser's
+    // `nangoConnectionClass` (PostHog `integration_class`) key for key.
+    const operatorKeys = [
+      ...NANGO_CONNECTION_CLASS_KEYS.flatMap((key) => [key, `${key}-app`]),
+      "slack",
+      "github-app",
+      "microsoft-teams",
+      "ms-teams",
+      "office365",
+      "one-drive",
+      "one-password",
+      "azure-devops",
+      "azure-blob",
+      "jira",
+      "google-sheets",
+      "twitter-v2",
+      "xero",
+      "customer-crm",
+      "constructor",
+      "",
+    ];
+    const operatorNango = await owned.admin<{ key: string; class: string }[]>`
+      select key, opengeni_private.product_lifecycle_connection_class('nango:' || key) as class
+      from unnest(${operatorKeys}::text[]) as key`;
+    expect(Object.fromEntries(operatorNango.map((row) => [row.key, row.class]))).toEqual(
+      Object.fromEntries(operatorKeys.map((key) => [key, nangoConnectionClass(key)])),
+    );
+    expect(
+      NANGO_CONNECTION_CLASS_KEYS.filter((key) => nangoConnectionClass(key) === "other"),
+    ).toEqual([]);
+    const normalized = await owned.admin<{ domain: string; class: string }[]>`
+      select domain, opengeni_private.product_lifecycle_connection_class(domain) as class
+      from unnest(${[" NANGO:Gmail ", "nango-like.example", "slack.com.nango:x"]}::text[]) as domain`;
+    expect(Object.fromEntries(normalized.map((row) => [row.domain, row.class]))).toEqual({
+      " NANGO:Gmail ": "google",
+      "nango-like.example": "other",
+      "slack.com.nango:x": "other",
+    });
     const grantClasses = await owned.admin<
       { type: string; source: string | null; class: string }[]
     >`
@@ -506,8 +571,22 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
       metadata: {},
       createdBySubjectId: person,
     });
+    await createConnection(client.db, {
+      ...target,
+      subjectId: person,
+      providerDomain: nangoProviderDomain("gmail"),
+      kind: "oauth2",
+      credentialEncrypted: remember(`nango-ciphertext-${crypto.randomUUID()}`),
+      grantedScopes: [],
+      metadata: {},
+      createdBySubjectId: person,
+    });
     const connections = await factsFor({ type: "connection.created", accountId: target.accountId });
-    expect(connections.map((row) => row.payload.attribute).sort()).toEqual(["other", "slack"]);
+    expect(connections.map((row) => row.payload.attribute).sort()).toEqual([
+      "google",
+      "other",
+      "slack",
+    ]);
     expect(connections.every((row) => row.workspace_id === target.workspaceId)).toBe(true);
 
     await createScheduledTask(client.db, {
@@ -769,9 +848,11 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
       });
     const linear = await connect("linear.app");
     const custom = await connect(remember(`mcp.${crypto.randomUUID()}.customer-internal.example`));
+    const nangoDrive = await connect(nangoProviderDomain("google-drive"));
     const revoked = await revokeConnection(client.db, target.workspaceId, linear.id, person);
     expect(revoked?.status).toBe("revoked");
     await revokeConnection(client.db, target.workspaceId, linear.id, person);
+    await revokeConnection(client.db, target.workspaceId, nangoDrive.id, person);
     await owned.admin`delete from connections where id = ${linear.id}`;
     await owned.admin`delete from connections where id = ${custom.id}`;
     const revocations = await factsFor({
@@ -783,6 +864,7 @@ describe("product lifecycle facts (real PostgreSQL)", () => {
         .map((row) => [row.payload.attribute, row.workspace_id, row.initiator?.subjectId ?? null])
         .sort(),
     ).toEqual([
+      ["google", target.workspaceId, person],
       ["linear", target.workspaceId, person],
       ["other", target.workspaceId, null],
     ]);

@@ -419,6 +419,56 @@ describe("Insights usage dashboard", () => {
     }
   });
 
+  test("a period from More checks no Period option, and every option stays one click away", async () => {
+    nextUsage = { ...fixtureUsage(), range: "today" };
+    const view = await render({ range: "today" });
+    try {
+      const period = view.container.querySelector(
+        '[data-slot="segmented-control"][aria-label="Period"]',
+      )!;
+      const options = [...period.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+      expect(options.map((option) => option.textContent)).toEqual([
+        "24 hours",
+        "7 days",
+        "30 days",
+        "90 days",
+      ]);
+      expect(options.filter((option) => option.getAttribute("aria-checked") === "true")).toEqual(
+        [],
+      );
+      await act(async () => options[0]!.click());
+      expect(view.changes.at(-1)).toMatchObject({ range: "24h" });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a few periods are all in the Period control, with no More menu", async () => {
+    const base = fixtureUsage();
+    nextUsage = {
+      ...base,
+      range: "today",
+      capabilities: { ...base.capabilities, ranges: ["today", "week", "month", "ytd"] },
+    };
+    const view = await render({ range: "today" });
+    try {
+      const period = view.container.querySelector(
+        '[data-slot="segmented-control"][aria-label="Period"]',
+      )!;
+      const options = [...period.querySelectorAll('[role="radio"]')];
+      expect(options.map((option) => option.textContent)).toEqual([
+        "Today",
+        "7 days",
+        "Month",
+        "Year",
+      ]);
+      expect(options[0]!.getAttribute("aria-checked")).toBe("true");
+      expect(view.container.querySelector('[aria-label="More periods"]')).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+
   test("the last hour charts 5-minute buckets and compares with the hour before", async () => {
     const base = fixtureUsage();
     const start = Date.parse("2026-10-30T10:25:00Z");

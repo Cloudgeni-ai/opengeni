@@ -3,6 +3,7 @@ import { access, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative } from "node:path";
 
 import type { VerifiedEditableArtifactProcessLauncher } from "./editable-artifact-materializer-subprocess";
+import { describeChildFailure } from "./editable-artifact-materializer-subprocess";
 
 const MAX_PROBE_BYTES = 16 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
@@ -195,7 +196,9 @@ export async function createLinuxEditableArtifactProcessLauncher(
     terminateChild(probe);
   }
   if (status.code !== 0 || status.signal !== null || stderr.byteLength !== 0) {
-    throw new Error("Artifact materializer sandbox behavioral probe failed");
+    throw new Error(
+      `Artifact materializer sandbox behavioral probe failed: ${describeChildFailure(status, stderr)}`,
+    );
   }
   const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(stdout)) as unknown;
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {

@@ -102,6 +102,27 @@ export function missingPermissionOf(error: unknown): Permission | null {
 }
 
 /**
+ * A refusal that answers exactly like a plain `HTTPException` (the same
+ * status and message, no `details`), while refusal telemetry names the rule
+ * that refused it from `rejectionReason`, a short snake_case identifier such
+ * as `workspace_grant_missing`. Use it where the public wording must stay as
+ * it is but an operator reading the API logs needs to know which check said
+ * no. The reason never reaches the client.
+ */
+export class ClassifiedRefusal extends HTTPException {
+  readonly rejectionReason: string;
+
+  constructor(
+    status: ConstructorParameters<typeof HTTPException>[0],
+    message: string,
+    rejectionReason: string,
+  ) {
+    super(status, { message });
+    this.rejectionReason = rejectionReason;
+  }
+}
+
+/**
  * A 401 for a request that signs no one in. The message stays the plain
  * "authentication required"; `reason` says whether a sign-in was missing or
  * no longer valid, so the error envelope carries it as `details.code`, a

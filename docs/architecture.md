@@ -2756,8 +2756,9 @@ ungranted input, clipboard, power and display changes. Default frame/action
 convergence does not complete the legacy desktop-seat and producer migration.
 
 Connected Machine canaries [embed matching helpers](../scripts/bake-agent.sh).
-The install API refuses partial baked targets. Embedded helpers precede adjacent
-downloads. See [distribution](deployment.md#agent-binary-distribution).
+Only the agent is baked; the install API refuses partial baked targets and
+answers 404 for a baked target's standalone helpers. Embedded helpers precede
+adjacent downloads. See [distribution](deployment.md#agent-binary-distribution).
 
 Managed download tools use the existing explicit workspace-save API; bytes stay controller-private until saved.
 

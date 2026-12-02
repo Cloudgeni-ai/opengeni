@@ -54,6 +54,12 @@ role. The SDK refreshes temporary credentials before they expire, so long
 sessions keep working. The API and worker pods use the chart's one service
 account (`serviceAccount` in `deploy/helm/opengeni/values.yaml`).
 
+Configured Bedrock models are selectable in the model picker without a prior
+identity check. Credentials are fetched when a request is sent, so a pod that
+cannot get them fails that turn with "Amazon Bedrock could not get AWS
+credentials for this deployment (…)", and IAM or model-access refusals show
+Bedrock's error.
+
 - **IRSA:** create an IAM role trusted by the cluster's OIDC provider for
   `system:serviceaccount:<namespace>:<service account>` and set
   `serviceAccount.annotations."eks.amazonaws.com/role-arn"` to its ARN.

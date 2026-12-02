@@ -5,16 +5,80 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  compatibleModelAuthorizationHeaders,
   compatibleModelReasoningFromListing,
+  COMPATIBLE_MODEL_NO_API_KEY,
   DirectModelProviderMetadata,
   directModelBaseUrl,
   type CompatibleModelReasoning,
 } from "@opengeni/contracts";
 import {
+  allowsPrivateNetworkTargets,
+  DestinationPolicyError,
+  isNonPublicAddress,
+  type OutboundNetworkSettings,
+} from "@opengeni/network";
+import {
   AzureEntraTokenError,
   createAzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
 import { HTTPException } from "hono/http-exception";
+import { isIP } from "node:net";
+
+/**
+ * Shown when a cloud deployment refuses a localhost or private base URL:
+ * Opengeni's servers make the call, so such an address can't reach the
+ * person's own computer.
+ */
+export const COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL =
+  "Opengeni’s servers call this URL, so localhost and private addresses mean our network, not yours. Use a public HTTPS URL, for example through a tunnel.";
+const COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL =
+  "Enter your API’s public HTTPS base URL, like https://api.example.com/v1.";
+
+/**
+ * Why this deployment refuses an OpenAI-compatible endpoint's base URL, or
+ * null when it accepts it. Where the operator allows private network targets
+ * (self-host), http and private, LAN and localhost addresses are accepted;
+ * everywhere else only a public HTTPS hostname is (an operator-approved
+ * private host only relaxes the DNS-answer check at call time).
+ * Requests are still DNS-pinned by the same setting at call time, so a
+ * public name that resolves to a private address is refused there.
+ */
+export function compatibleModelBaseUrlRefusal(
+  baseUrl: string,
+  settings: OutboundNetworkSettings,
+): string | null {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
+  }
+  if (allowsPrivateNetworkTargets(settings)) return null;
+  const hostname = url.hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "")
+    .toLowerCase();
+  // An IP address is never accepted here: a public one is asked for by name.
+  if (isIP(hostname) !== 0)
+    return isNonPublicAddress(hostname)
+      ? COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL
+      : COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
+  if (!hostname.includes(".") || /\.(?:localhost|local|internal)$/.test(hostname))
+    return COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL;
+  if (url.protocol !== "https:" || /^[\d.]+$/.test(hostname))
+    return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
+  return null;
+}
+
+/** Refuse, with a 422 the person can act on, a base URL this deployment doesn't accept. */
+export function assertCompatibleModelBaseUrlAllowed(
+  baseUrl: string,
+  settings: OutboundNetworkSettings,
+): void {
+  const refusal = compatibleModelBaseUrlRefusal(baseUrl, settings);
+  if (refusal) throw new HTTPException(422, { message: refusal });
+}
 
 /**
  * How a setup check signs in: a provider key, or (Azure OpenAI only) a
@@ -57,7 +121,9 @@ async function boundedJson(response: Response): Promise<unknown> {
  * model: its `/models/{id}` entry, or else that entry in its `/models`
  * listing (see compatibleModelReasoningFromListing). Best effort: null when
  * the endpoint publishes none or cannot be read, never an error. Use the same
- * DNS-pinned, redirect-refusing fetch as every other request to it.
+ * DNS-pinned, redirect-refusing fetch as every other request to it. An
+ * endpoint without a key (`COMPATIBLE_MODEL_NO_API_KEY`) is read without an
+ * Authorization header.
  */
 export async function discoverCompatibleModelReasoning(
   input: { baseUrl: string; model: string },
@@ -70,7 +136,7 @@ export async function discoverCompatibleModelReasoning(
         method: "GET",
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
-        headers: { accept: "application/json", authorization: `Bearer ${apiKey}` },
+        headers: { accept: "application/json", ...compatibleModelAuthorizationHeaders(apiKey) },
       });
       return await boundedJson(response);
     } catch {
@@ -96,7 +162,9 @@ export async function discoverCompatibleModelReasoning(
  * response. Returns only the model id the provider reported serving (Azure
  * OpenAI reports a deployment's base model), never the rest of its answer.
  * An OpenAI or Azure OpenAI `embedding` model is checked with a one-word
- * embeddings request instead of a Responses call.
+ * embeddings request instead of a Responses call. An OpenAI-compatible
+ * endpoint without a key (`COMPATIBLE_MODEL_NO_API_KEY`) is checked without
+ * an Authorization header.
  */
 export async function verifyDirectModelAccess(
   input: DirectModelProviderMetadata,
@@ -128,7 +196,9 @@ export async function verifyDirectModelAccess(
             ? { authorization: `Bearer ${bearer}` }
             : config.provider === "azure_openai"
               ? { "api-key": credential as string }
-              : { authorization: `Bearer ${credential as string}` }),
+              : compatible
+                ? compatibleModelAuthorizationHeaders(credential as string)
+                : { authorization: `Bearer ${credential as string}` }),
         },
         body: JSON.stringify(
           embedding
@@ -146,12 +216,16 @@ export async function verifyDirectModelAccess(
         ),
       },
     );
-  } catch {
+  } catch (error) {
     // 422, not 502: the API shows every 502 as a generic outage, and this is
     // about the person's own endpoint or key, which they can act on.
     throw new HTTPException(422, {
       message: compatible
-        ? "We couldn’t reach your endpoint. Check that the base URL is a public HTTPS address and try again."
+        ? error instanceof DestinationPolicyError && error.reason === "private_or_special_use"
+          ? COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL
+          : error instanceof DestinationPolicyError && error.reason === "https_required"
+            ? COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL
+            : "We couldn’t reach your endpoint. Check the base URL and that the server is running, then try again."
         : "We couldn’t reach your model provider. Check the endpoint and try again.",
     });
   }
@@ -161,7 +235,9 @@ export async function verifyDirectModelAccess(
       message:
         bearer !== null
           ? "Azure didn’t let this identity use the resource. Give it the Cognitive Services OpenAI User role on the Azure OpenAI resource, then try again."
-          : "Your provider didn’t accept this API key. Check the key and its permissions.",
+          : compatible && credential === COMPATIBLE_MODEL_NO_API_KEY
+            ? "Your endpoint asks for an API key. Enter the key it gave you."
+            : "Your provider didn’t accept this API key. Check the key and its permissions.",
     });
   }
   if (response.status === 404 || response.status === 400) {

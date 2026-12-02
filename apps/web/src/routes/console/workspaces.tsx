@@ -14,21 +14,22 @@ import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
-import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
+import { Toolbar, ToolbarGroup, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 
 import {
   CONSOLE_RANGES,
-  ConsoleLoadError,
   ConsolePage,
+  ConsoleQueryState,
   formatCount,
   formatMicros,
-  rangeLabel,
+  invalidateConsoleReads,
+  RangeControl,
   useConsole,
   useConsoleCan,
-  useConsoleQuery,
+  useConsoleRead,
   WorkspaceName,
+  WORKSPACE_LIST_READS,
 } from "./console-shared";
-import { RangeControl } from "./overview";
 
 type KindFilter = "all" | ConsoleWorkspaceKind;
 
@@ -56,13 +57,11 @@ export function ConsoleWorkspacesRoute() {
   const [switching, setSwitching] = useState<ConsoleWorkspace | null>(null);
   const query = list.values.q;
   const setQuery = (q: string) => list.set({ q });
-  const workspaces = useConsoleQuery(
-    (signal) => client.listConsoleWorkspaces(organizationId, { range, kind, signal }),
-    [client, organizationId, range, kind],
+  const workspaces = useConsoleRead("workspaces", [range, kind], (signal) =>
+    client.listConsoleWorkspaces(organizationId, { range, kind, signal }),
   );
-  const keys = useConsoleQuery(
-    async () => (full ? await client.listOrganizationApiKeys(organizationId) : []),
-    [client, organizationId, full],
+  const keys = useConsoleRead("organization-api-keys", [full], async () =>
+    full ? await client.listOrganizationApiKeys(organizationId) : [],
   );
   const keyNames = useMemo(
     () => new Map((keys.data ?? []).map((key) => [key.id, key.name])),
@@ -83,45 +82,47 @@ export function ConsoleWorkspacesRoute() {
       <PageHeader
         title="Workspaces"
         icon={<Building2Icon />}
-        description={rangeLabel(range)}
+        description="Spend and activity per workspace"
         actions={<RangeControl value={range} onChange={setRange} />}
       />
       <Toolbar>
-        <SegmentedControl
-          aria-label="Workspace kind"
-          size="sm"
-          options={[
-            { value: "all", label: "All" },
-            { value: "managed", label: "Managed by product" },
-            { value: "team", label: "Team" },
-          ]}
-          value={kind}
-          onValueChange={(value) => setKind(value as KindFilter)}
-        />
         <ToolbarSearch
           value={query}
           onValueChange={setQuery}
           placeholder="Search workspaces"
           aria-label="Search workspaces"
-          wrapperClassName="min-w-56 flex-1"
         />
+        <ToolbarGroup align="end">
+          <SegmentedControl
+            aria-label="Workspace kind"
+            options={[
+              { value: "all", label: "All" },
+              { value: "managed", label: "Managed by product" },
+              { value: "team", label: "Team" },
+            ]}
+            value={kind}
+            onValueChange={(value) => setKind(value as KindFilter)}
+          />
+        </ToolbarGroup>
       </Toolbar>
-      {workspaces.error ? (
-        <ConsoleLoadError error={workspaces.error} onRetry={workspaces.reload} />
-      ) : workspaces.loading && rows.length === 0 ? (
-        <ListRowSkeleton count={5} />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          variant="page"
-          icon={<Building2Icon />}
-          title={needle ? "No workspaces match" : "No workspaces here"}
-          description={
-            kind === "managed"
-              ? "Workspaces your product creates with an API key show up here."
-              : undefined
-          }
-        />
-      ) : (
+      <ConsoleQueryState
+        query={workspaces}
+        skeleton={<ListRowSkeleton count={5} />}
+        empty={
+          rows.length === 0 ? (
+            <EmptyState
+              variant="page"
+              icon={<Building2Icon />}
+              title={needle ? "No workspaces match" : "No workspaces here"}
+              description={
+                kind === "managed"
+                  ? "Workspaces your product creates with an API key show up here."
+                  : undefined
+              }
+            />
+          ) : null
+        }
+      >
         <RowList
           variant="table"
           label="Workspaces"
@@ -172,7 +173,7 @@ export function ConsoleWorkspacesRoute() {
             />
           ))}
         </RowList>
-      )}
+      </ConsoleQueryState>
       <ConfirmDialog
         open={switching !== null}
         onOpenChange={(open) => {
@@ -196,7 +197,8 @@ export function ConsoleWorkspacesRoute() {
           try {
             await client.updateConsoleWorkspace(organizationId, switching.id, { kind: nextKind });
             toast.success(`${switching.name} is now ${workspaceKindLabel(nextKind).toLowerCase()}`);
-            workspaces.reload();
+            // The kind moves the workspace between lists and the summary's counts.
+            void invalidateConsoleReads(client, organizationId, ...WORKSPACE_LIST_READS);
           } catch (error) {
             toast.error("The workspace wasn't changed", { description: userErrorText(error) });
             return false;

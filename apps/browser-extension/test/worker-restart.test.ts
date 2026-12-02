@@ -218,6 +218,8 @@ class FakeChrome {
       },
     };
     const tabGroups = {
+      onCreated: event(),
+      onUpdated: event(),
       get: async (id: number) => {
         if (!profile.groups.has(id)) throw new Error(`No group with id: ${id}.`);
         return { id, ...profile.groups.get(id) };
@@ -281,6 +283,14 @@ class FakeChrome {
       navigated: (tabId: number, frameId = 0, transitionQualifiers: string[] = []) =>
         navigation.onCommitted.emit({ tabId, frameId, transitionQualifiers }),
       loaded: (tabId: number) => chrome.tabs.onUpdated.emit(tabId, { status: "complete" }),
+      /** Chrome opens a saved group again, with its tabs. */
+      groupOpened: (title: string, tabIds: number[]) => {
+        const id = Math.max(100, ...profile.groups.keys()) + 1;
+        profile.groups.set(id, { title, color: "grey" });
+        for (const tabId of tabIds) profile.tabGroup.set(tabId, id);
+        tabGroups.onCreated.emit({ id, title, color: "grey" });
+        return id;
+      },
       /** The person allows or removes an optional permission. */
       allow: (permission: string) => {
         profile.granted.add(permission);
@@ -500,12 +510,59 @@ describe("the tabs an agent controls", () => {
     await flush();
     expect(chrome.groupTitle(8)).toBe(`Opengeni${GROUP_TITLE_MARK}`);
 
-    // Removed again: a tab controlled from now on stays where it is.
+    // Removed again: the controlled tab leaves the group, and a tab
+    // controlled from now on stays where it is.
     running.remove("tabGroups");
     await flush();
+    await flush();
+    expect(chrome.groupTitle(8)).toBeNull();
+    expect(chrome.groups.size).toBe(0);
     expect(await command({ type: "debugger.attach", tabId: "9" })).toMatchObject({ ok: true });
     await flush();
     expect(chrome.groupTitle(9)).toBeNull();
+  });
+
+  test("a group turned off while no worker ran waits for the permission to come back", async () => {
+    const chrome = new FakeChrome();
+    const command = await chrome.startWorker().ready();
+    await command({ type: "debugger.attach", tabId: "8" });
+    await flush();
+    // Removed with no worker to see it, as while the extension was off;
+    // control ended meanwhile.
+    chrome.granted.delete("tabGroups");
+    chrome.attached.clear();
+    const next = chrome.restartWorker();
+    await next.ready();
+    await flush();
+    // Without the permission it cannot tell its groups from the person's.
+    expect(chrome.groupTitle(8)).toBe(`Opengeni${GROUP_TITLE_MARK}`);
+    next.allow("tabGroups");
+    await flush();
+    await flush();
+    expect(chrome.groupTitle(8)).toBeNull();
+    expect(chrome.groups.size).toBe(0);
+  });
+
+  test("a group of theirs Chrome opens again leaves, unless it holds a controlled tab", async () => {
+    const chrome = new FakeChrome();
+    const running = chrome.startWorker();
+    const command = await running.ready();
+    await flush();
+    // Restored from the person's saved groups, with no tab controlled.
+    running.groupOpened(`Opengeni${GROUP_TITLE_MARK}`, [7, 9]);
+    // The person's own group named after the product stays.
+    const theirs = running.groupOpened("Opengeni", [8]);
+    await releaseDelay(chrome);
+    expect(chrome.groupTitle(7)).toBeNull();
+    expect(chrome.groupTitle(9)).toBeNull();
+    expect(chrome.groupOf(8)).toBe(theirs);
+
+    // One a controlled tab joins within the delay is the window's group.
+    const reopened = running.groupOpened(`Opengeni${GROUP_TITLE_MARK}`, [9]);
+    expect(await command({ type: "debugger.attach", tabId: "9" })).toMatchObject({ ok: true });
+    await flush();
+    await releaseDelay(chrome);
+    expect(chrome.groupOf(9)).toBe(reopened);
   });
 
   test("a new page in a controlled tab gets the mark again", async () => {

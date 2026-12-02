@@ -687,6 +687,12 @@ export { pinSubscriptionCoreSessionCodexAccount } from "./subscription-core-code
 export * from "./scheduled-task-access";
 export { buildSlackApiRateLimiter } from "./slack-api-rate-limits";
 export { admitMcpConnectionRateLimit } from "./mcp-connection-rate-limits";
+export {
+  readScheduledTaskScheduleSpec,
+  reserveScheduledTaskStartSlot,
+  scheduledTaskStartDelayCapMs,
+  type ScheduledTaskStartPacing,
+} from "./scheduled-task-start-pacing";
 export * from "./scheduled-human-wait";
 import {
   CODEX_CAPACITY_RECOVERY_KEY,
@@ -1474,6 +1480,7 @@ export { WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT } from "./machine-owner-wait";
 export * from "./session-realtime";
 export * from "./session-realtime-context";
 export * from "./session-realtime-ledger";
+export * from "./session-realtime-staging";
 export * from "./session-realtime-billing";
 export * from "./new-session-drafts";
 export * from "./workspace-instruction-policies";
@@ -1539,6 +1546,7 @@ export * from "./vaults";
 export * from "./persistence-errors";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
+export * from "./entra-sso";
 export * from "./capability-integrations";
 export * from "./integration-bindings";
 import { IntegrationChangeRequiresAdminError } from "./integration-bindings";
@@ -1582,6 +1590,7 @@ import { managedPersonalWorkspacePermissions } from "./personal-workspace-permis
 import {
   joinedWorkspaceIsNotPersonal,
   membershipOutsidePersonalWorkspace,
+  PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
 } from "./personal-workspace-membership";
 export { PERSONAL_WORKSPACE_EXTERNAL_SOURCE } from "./personal-workspace-membership";
 export { memoryTextForStorage } from "./memory-domain";
@@ -1637,6 +1646,7 @@ export {
   DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS,
   DEFAULT_DATABASE_POOL_MAX_LIFETIME_SECONDS,
   MAX_DATABASE_POOL_TIMER_SECONDS,
+  warmDatabaseConnectionIntervalMs,
   defaultDatabasePreparedStatements,
   isTransactionHandle,
   registerDbBinding,
@@ -1659,6 +1669,8 @@ export {
   withSandboxProviderReadLock,
   SandboxProviderReadLockUnavailableError,
   type CreateDbOptions,
+  type DatabasePoolObservation,
+  type DatabasePoolObserver,
   type Database,
   type DbClient,
   type SessionActivityDatabase,
@@ -1713,6 +1725,7 @@ export type {
   SessionListChangeSource,
   SessionListDatabaseChange,
   SessionListNotification,
+  WorkspaceFactsNotification,
 } from "./session-list-notifications";
 export { notifyActorDraftChanged } from "./session-list-notifications";
 export {
@@ -36573,16 +36586,36 @@ export class SessionListCursorExpiredError extends Error {
 }
 
 export class SessionListAccessError extends Error {
+  /** The rule that refused: the subject holds no workspace membership here. */
+  readonly code = "workspace_membership_required";
   constructor(message = "workspace access denied") {
     super(message);
     this.name = "SessionListAccessError";
   }
 }
 
+/**
+ * A chat's pin, attention or Archive was changed by a subject with no
+ * workspace membership (an API key, or a token that only names someone) who
+ * is not the verified owner of a Personal workspace.
+ */
 export class SessionPinAccessError extends Error {
+  readonly code = "workspace_membership_required";
   constructor(message = "workspace access denied") {
     super(message);
     this.name = "SessionPinAccessError";
+  }
+}
+
+/**
+ * An Archive in a Personal workspace by anyone but its verified owner. The
+ * message is the one every other Personal session surface answers with.
+ */
+export class SessionArchivePersonalWorkspaceError extends Error {
+  readonly code = "personal_workspace_owner_required";
+  constructor(message = "workspace access denied") {
+    super(message);
+    this.name = "SessionArchivePersonalWorkspaceError";
   }
 }
 
@@ -36662,12 +36695,14 @@ async function requireSessionPersonalStateWriteAuthority(
 }
 
 /**
- * Archive is for everyone, but like the personal state it replaced only a
- * workspace member, or a Personal workspace's verified owner, may start or
- * undo one: a token that merely names someone gets no further. Throws
- * {@link SessionPinAccessError}.
+ * Archive is a session-control action for the whole workspace, so in a shared
+ * workspace session control is all it needs: a workspace or organization API
+ * key archives and restores any chat there, member or not. A Personal
+ * workspace is reached only with its owner's verified proof, on every session
+ * surface; a token that merely names the owner gets no further here either.
+ * Throws {@link SessionArchivePersonalWorkspaceError}.
  */
-export async function requireSessionArchiveMemberAuthority(
+export async function requireSessionArchivePersonalWorkspaceOwner(
   db: Database,
   input: {
     workspaceId: string;
@@ -36675,9 +36710,28 @@ export async function requireSessionArchiveMemberAuthority(
     personalWorkspaceOwnerException?: PersonalWorkspaceOwnerException | undefined;
   },
 ): Promise<void> {
-  await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (scopedDb) =>
-    requireSessionPersonalStateWriteAuthority(scopedDb as unknown as Database, input),
-  );
+  // Bootstrap metadata, readable without a workspace scope.
+  const [workspace] = await db
+    .select({ externalSource: schema.workspaces.externalSource })
+    .from(schema.workspaces)
+    .where(eq(schema.workspaces.id, input.workspaceId))
+    .limit(1);
+  if (!workspace) throw new SessionArchivePersonalWorkspaceError();
+  if (workspace.externalSource !== PERSONAL_WORKSPACE_EXTERNAL_SOURCE) return;
+  const owner =
+    input.personalWorkspaceOwnerException === true &&
+    (await withWorkspaceSubjectRls(
+      db,
+      input.workspaceId,
+      input.subjectId,
+      async (scopedDb) =>
+        await subjectHasLiveWorkspaceAuthorityInScope(scopedDb as unknown as Database, {
+          accountId: await accountIdInRlsScope(scopedDb as unknown as Database),
+          workspaceId: input.workspaceId,
+          subjectId: input.subjectId,
+        }),
+    ));
+  if (!owner) throw new SessionArchivePersonalWorkspaceError();
 }
 
 type SessionPinRow = Pick<
@@ -61758,7 +61812,14 @@ export type LeaseHolderHeartbeatStatus =
       leaseExtended: false;
       fence: "unsupported_kind" | "lease_missing" | "holder_gone";
     }
-  | { holderAlive: true; leaseExtended: true; fence: null }
+  | {
+      holderAlive: true;
+      leaseExtended: true;
+      fence: null;
+      /** The renewed lease as the extending write left it, so a caller that
+       * renews provider time needs no second read. */
+      renewed?: LeaseHolderHeartbeatRenewal;
+    }
   | {
       holderAlive: true;
       leaseExtended: false;
@@ -61773,21 +61834,31 @@ export type LeaseHolderHeartbeatStatus =
         | "viewer_allowance_exhausted";
     };
 
+/** The lease fields a renewed heartbeat reports back (see `renewed`). */
+export type LeaseHolderHeartbeatRenewal = {
+  liveness: SandboxLeaseLiveness;
+  leaseEpoch: number;
+  instanceId: string | null;
+  backend: string;
+};
+
+type LeaseHolderHeartbeatInput = {
+  accountId: string;
+  workspaceId: string;
+  sandboxGroupId: string;
+  kind: LeaseHolderKind;
+  holderId: string;
+  leaseTtlMs: number;
+  expectedEpoch: number;
+  billingMode?: "usage_only" | "shadow" | "credits";
+  /** Viewer holders only: how long ago the viewer last saw real user
+   * interaction (see normalizeViewerInteractionAgeMs). */
+  interactionAgeMs?: number | null | undefined;
+};
+
 export async function heartbeatLeaseHolderStatus(
   db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sandboxGroupId: string;
-    kind: LeaseHolderKind;
-    holderId: string;
-    leaseTtlMs: number;
-    expectedEpoch: number;
-    billingMode?: "usage_only" | "shadow" | "credits";
-    /** Viewer holders only: how long ago the viewer last saw real user
-     * interaction (see normalizeViewerInteractionAgeMs). */
-    interactionAgeMs?: number | null | undefined;
-  },
+  input: LeaseHolderHeartbeatInput,
 ): Promise<LeaseHolderHeartbeatStatus> {
   if (input.kind === "process") {
     return {
@@ -61796,25 +61867,65 @@ export async function heartbeatLeaseHolderStatus(
       fence: "unsupported_kind",
     };
   }
+  // The RLS scope is already one transaction; the heartbeat runs in it directly.
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) =>
-      await scopedDb.transaction(async (txRaw): Promise<LeaseHolderHeartbeatStatus> => {
-        const tx = txRaw as unknown as Database;
-        // Canonical lock order is lease -> holder. The global reaper uses the
-        // same order, so a heartbeat reviving a stale holder can never deadlock
-        // against stale-holder deletion.
-        const leases = await tx.execute<{
-          id: string;
-          account_id: string;
-          workspace_id: string;
-          resume_state: Record<string, unknown> | null;
-          lease_epoch: number | string;
-          liveness: SandboxLeaseLiveness;
-          rotation_requested_at: Date | string | null;
-          turn_holders: number | string;
-        }>(sql`
+    async (scopedDb) => await heartbeatLeaseHolderInScope(scopedDb, input),
+  );
+}
+
+/**
+ * The viewer heartbeat for a session's viewer holder in ONE transaction: it
+ * resolves the session's sandbox group under the same workspace RLS scope and
+ * runs exactly the {@link heartbeatLeaseHolderStatus} heartbeat on it. Null
+ * when the session is not visible in the workspace (the caller's 404).
+ */
+export async function heartbeatSessionViewerHolderStatus(
+  db: Database,
+  input: Omit<LeaseHolderHeartbeatInput, "sandboxGroupId" | "kind"> & { sessionId: string },
+): Promise<{ sandboxGroupId: string; status: LeaseHolderHeartbeatStatus } | null> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const sessions = await scopedDb.execute<{ sandbox_group_id: string }>(sql`
+        select sandbox_group_id from sessions
+        where workspace_id = ${input.workspaceId} and id = ${input.sessionId}
+        limit 1
+      `);
+      const sandboxGroupId = sessions[0]?.sandbox_group_id;
+      if (!sandboxGroupId) return null;
+      const { sessionId: _sessionId, ...heartbeat } = input;
+      return {
+        sandboxGroupId,
+        status: await heartbeatLeaseHolderInScope(scopedDb, {
+          ...heartbeat,
+          sandboxGroupId,
+          kind: "viewer",
+        }),
+      };
+    },
+  );
+}
+
+async function heartbeatLeaseHolderInScope(
+  tx: Database,
+  input: LeaseHolderHeartbeatInput,
+): Promise<LeaseHolderHeartbeatStatus> {
+  // Canonical lock order is lease -> holder. The global reaper uses the
+  // same order, so a heartbeat reviving a stale holder can never deadlock
+  // against stale-holder deletion.
+  const leases = await tx.execute<{
+    id: string;
+    account_id: string;
+    workspace_id: string;
+    resume_state: Record<string, unknown> | null;
+    lease_epoch: number | string;
+    liveness: SandboxLeaseLiveness;
+    rotation_requested_at: Date | string | null;
+    turn_holders: number | string;
+  }>(sql`
           select id, account_id, workspace_id, resume_state, lease_epoch, liveness, rotation_requested_at,
             turn_holders
           from sandbox_leases
@@ -61822,92 +61933,98 @@ export async function heartbeatLeaseHolderStatus(
             and sandbox_group_id = ${input.sandboxGroupId}
           for update
         `);
-        const lease = leases[0];
-        if (!lease)
-          return {
-            holderAlive: false,
-            leaseExtended: false,
-            fence: "lease_missing",
-          };
+  const lease = leases[0];
+  if (!lease)
+    return {
+      holderAlive: false,
+      leaseExtended: false,
+      fence: "lease_missing",
+    };
 
-        // Holder liveness and lease authority are separate signals. Even after
-        // rotation fences lease extension, the still-running owner can spend
-        // minutes checkpointing before it aborts. Keep its holder alive so the
-        // dead-worker reaper cannot race that checkpoint and terminate the box.
-        // The guarded lease UPDATE below still returns no row, which tells the
-        // owner to complete orderly rotation and release its holder.
-        const holderAlive = await touchLiveLeaseHolder(tx, {
-          workspaceId: input.workspaceId,
-          sandboxGroupId: input.sandboxGroupId,
-          kind: input.kind,
-          holderId: input.holderId,
-          interactionAgeMs: input.interactionAgeMs,
-        });
-        if (!holderAlive) {
-          // reaped or no longer the exact active attempt
-          return {
-            holderAlive: false,
-            leaseExtended: false,
-            fence: "holder_gone",
-          };
-        }
-        const snapshot = warmBillingSnapshot(lease);
-        if (lease.resume_state?.opengeniWarmBilling && !snapshot) {
-          throw new Error("sandbox warm billing snapshot is invalid");
-        }
-        // An exhausted balance must not mask an older epoch or a drain/rotation
-        // that requires the client to detach and negotiate a new viewer.
-        if (Number(lease.lease_epoch) !== input.expectedEpoch)
-          return { holderAlive: true, leaseExtended: false, fence: "epoch" };
-        if (lease.liveness !== "warm" && lease.liveness !== "warming")
-          return { holderAlive: true, leaseExtended: false, fence: "liveness" };
-        if (lease.rotation_requested_at !== null)
-          return { holderAlive: true, leaseExtended: false, fence: "rotation_requested" };
-        // The warm-cap gate refuses new viewers, but a viewer that attached
-        // before the cap closed would otherwise keep a task-less box warm for
-        // as long as it heartbeats. End that viewer-only hold here. A box a
-        // turn holds keeps running, exactly like the reaper's force drain.
-        if (input.kind === "viewer" && Number(lease.turn_holders) === 0) {
-          const gates = await tx.execute<{
-            sandbox_viewer_force_drain_reason: SandboxViewerForceDrainReason | null;
-          }>(sql`
+  // Holder liveness and lease authority are separate signals. Even after
+  // rotation fences lease extension, the still-running owner can spend
+  // minutes checkpointing before it aborts. Keep its holder alive so the
+  // dead-worker reaper cannot race that checkpoint and terminate the box.
+  // The guarded lease UPDATE below still returns no row, which tells the
+  // owner to complete orderly rotation and release its holder.
+  const holderAlive = await touchLiveLeaseHolder(tx, {
+    workspaceId: input.workspaceId,
+    sandboxGroupId: input.sandboxGroupId,
+    kind: input.kind,
+    holderId: input.holderId,
+    interactionAgeMs: input.interactionAgeMs,
+  });
+  if (!holderAlive) {
+    // reaped or no longer the exact active attempt
+    return {
+      holderAlive: false,
+      leaseExtended: false,
+      fence: "holder_gone",
+    };
+  }
+  const snapshot = warmBillingSnapshot(lease);
+  if (lease.resume_state?.opengeniWarmBilling && !snapshot) {
+    throw new Error("sandbox warm billing snapshot is invalid");
+  }
+  // An exhausted balance must not mask an older epoch or a drain/rotation
+  // that requires the client to detach and negotiate a new viewer.
+  if (Number(lease.lease_epoch) !== input.expectedEpoch)
+    return { holderAlive: true, leaseExtended: false, fence: "epoch" };
+  if (lease.liveness !== "warm" && lease.liveness !== "warming")
+    return { holderAlive: true, leaseExtended: false, fence: "liveness" };
+  if (lease.rotation_requested_at !== null)
+    return { holderAlive: true, leaseExtended: false, fence: "rotation_requested" };
+  // The warm-cap gate refuses new viewers, but a viewer that attached
+  // before the cap closed would otherwise keep a task-less box warm for
+  // as long as it heartbeats. End that viewer-only hold here. A box a
+  // turn holds keeps running, exactly like the reaper's force drain.
+  if (input.kind === "viewer" && Number(lease.turn_holders) === 0) {
+    const gates = await tx.execute<{
+      sandbox_viewer_force_drain_reason: SandboxViewerForceDrainReason | null;
+    }>(sql`
             select sandbox_viewer_force_drain_reason from workspaces
             where id = ${input.workspaceId}
           `);
-          if (gates[0]?.sandbox_viewer_force_drain_reason === "warm_cap") {
-            return {
-              holderAlive: true,
-              leaseExtended: false,
-              fence: "viewer_allowance_exhausted",
-            };
-          }
-        }
-        if (
-          (input.billingMode ?? snapshot?.mode) === "credits" &&
-          snapshot?.mode === "credits" &&
-          snapshot.rateMicrosPerSecond > 0 &&
-          (
-            await getSpendableCreditBalance(
-              tx,
-              input.accountId,
-              undefined,
-              undefined,
-              undefined,
-              await attributionBillingOrigin(tx, {
-                accountId: input.accountId,
-                workspaceId: input.workspaceId,
-                attribution: snapshot.attribution,
-              }),
-            )
-          ).balanceMicros <= 0
-        ) {
-          // Touching the holder above is essential: the running writer remains
-          // protected while it winds down. The provider/lease TTL is not renewed.
-          return { holderAlive: true, leaseExtended: false, fence: "funding" };
-        }
-        // Recheck the same fence in the write even though its row lock is held,
-        // keeping the mutation independently auditable and future-proof.
-        const leaseRows = await tx.execute<{ id: string }>(sql`
+    if (gates[0]?.sandbox_viewer_force_drain_reason === "warm_cap") {
+      return {
+        holderAlive: true,
+        leaseExtended: false,
+        fence: "viewer_allowance_exhausted",
+      };
+    }
+  }
+  if (
+    (input.billingMode ?? snapshot?.mode) === "credits" &&
+    snapshot?.mode === "credits" &&
+    snapshot.rateMicrosPerSecond > 0 &&
+    (
+      await getSpendableCreditBalance(
+        tx,
+        input.accountId,
+        undefined,
+        undefined,
+        undefined,
+        await attributionBillingOrigin(tx, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          attribution: snapshot.attribution,
+        }),
+      )
+    ).balanceMicros <= 0
+  ) {
+    // Touching the holder above is essential: the running writer remains
+    // protected while it winds down. The provider/lease TTL is not renewed.
+    return { holderAlive: true, leaseExtended: false, fence: "funding" };
+  }
+  // Recheck the same fence in the write even though its row lock is held,
+  // keeping the mutation independently auditable and future-proof.
+  const leaseRows = await tx.execute<{
+    id: string;
+    liveness: SandboxLeaseLiveness;
+    lease_epoch: number | string;
+    instance_id: string | null;
+    backend: string;
+  }>(sql`
         update sandbox_leases set
           expires_at = now() + (${String(input.leaseTtlMs)} || ' milliseconds')::interval,
           updated_at = now()
@@ -61915,26 +62032,36 @@ export async function heartbeatLeaseHolderStatus(
           and lease_epoch = ${input.expectedEpoch}
           and liveness in ('warm','warming')
           and rotation_requested_at is null
-        returning id
+        returning id, liveness, lease_epoch, instance_id, backend
       `);
-        if (leaseRows.length > 0) return { holderAlive: true, leaseExtended: true, fence: null };
-        if (Number(lease.lease_epoch) !== input.expectedEpoch) {
-          return { holderAlive: true, leaseExtended: false, fence: "epoch" };
-        }
-        if (lease.liveness !== "warm" && lease.liveness !== "warming") {
-          return {
-            holderAlive: true,
-            leaseExtended: false,
-            fence: "liveness",
-          };
-        }
-        return {
-          holderAlive: true,
-          leaseExtended: false,
-          fence: "rotation_requested",
-        };
-      }),
-  );
+  const renewed = leaseRows[0];
+  if (renewed)
+    return {
+      holderAlive: true,
+      leaseExtended: true,
+      fence: null,
+      renewed: {
+        liveness: renewed.liveness,
+        leaseEpoch: Number(renewed.lease_epoch),
+        instanceId: renewed.instance_id,
+        backend: renewed.backend,
+      },
+    };
+  if (Number(lease.lease_epoch) !== input.expectedEpoch) {
+    return { holderAlive: true, leaseExtended: false, fence: "epoch" };
+  }
+  if (lease.liveness !== "warm" && lease.liveness !== "warming") {
+    return {
+      holderAlive: true,
+      leaseExtended: false,
+      fence: "liveness",
+    };
+  }
+  return {
+    holderAlive: true,
+    leaseExtended: false,
+    fence: "rotation_requested",
+  };
 }
 
 export async function heartbeatLeaseHolder(
@@ -68471,13 +68598,19 @@ export type ClaimWorkspaceArchiveCaptureResult =
       lease: LeaseSnapshot;
     }
   | {
+      status: "mutation_in_progress";
+      /** What the capture waits for: an active supervised command, or open
+       * mutation requests (their exact ids, for diagnostics only). */
+      blocker: "supervised_command" | "open_request";
+      admissionIds?: string[];
+    }
+  | {
       status:
         | "lease_fenced"
         | "attempt_fenced"
         | "reaper_held"
         | "capture_in_progress"
         | "holder_in_progress"
-        | "mutation_in_progress"
         | "throttled"
         // A warm point-in-time capture found the archive already complete and
         // no writer that bypasses generation admissions on the box.
@@ -68740,7 +68873,9 @@ export async function claimWorkspaceArchiveCapture(
                 and supervised_process.provider_instance_id = ${input.expectedInstanceId})
           )) as safe
       `);
-      if (!supervision?.safe) return { status: "mutation_in_progress" as const };
+      if (!supervision?.safe) {
+        return { status: "mutation_in_progress" as const, blocker: "supervised_command" as const };
+      }
       if (row.archive_capture_id !== null) {
         return { status: "capture_in_progress" as const };
       }
@@ -68926,7 +69061,11 @@ export async function claimWorkspaceArchiveCapture(
               `)
             : [];
         if (deadline?.mandatory !== true && abandoned?.abandoned !== true) {
-          return { status: "mutation_in_progress" as const };
+          return {
+            status: "mutation_in_progress" as const,
+            blocker: "open_request" as const,
+            admissionIds: unsettled.map((admission: { id: string }) => admission.id),
+          };
         }
         // Mandatory save: no holder is left on the box (checked above), so
         // these requests cannot finish into a capture in time. Record exactly
@@ -71894,7 +72033,8 @@ export async function readSandboxReducedSave(
 
 /**
  * Waits while a sandbox group's lease is warming, the spawner that won
- * cold->warming still bringing its box up, reading it every `pollMs`. Returns
+ * cold->warming still bringing its box up, reading it every `pollMs` while most
+ * starts finish and every `maxPollMs` after (see {@link leaseWarmingPollDelayMs}). Returns
  * the first read that is no longer warming (warm once the spawner commits,
  * cold or draining if its attempt ended, null if the lease is gone), or the
  * last read, still warming, once `timeoutMs` has passed. An abort of `signal`
@@ -71904,13 +72044,31 @@ export async function waitWhileLeaseWarming(
   db: Database,
   workspaceId: string,
   sandboxGroupId: string,
-  options: { timeoutMs: number; pollMs: number; signal?: AbortSignal | undefined },
+  options: {
+    timeoutMs: number;
+    pollMs: number;
+    /** The gap between reads once the quick window has passed; defaults to
+     * `pollMs` (no backoff). */
+    maxPollMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  },
 ): Promise<LeaseSnapshot | null> {
-  const deadline = Date.now() + options.timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + options.timeoutMs;
   let lease: LeaseSnapshot | null = null;
   do {
     await waitForSandboxTransition(
-      Math.max(0, Math.min(options.pollMs, deadline - Date.now())),
+      Math.max(
+        0,
+        Math.min(
+          leaseWarmingPollDelayMs(
+            Date.now() - startedAt,
+            options.pollMs,
+            options.maxPollMs ?? options.pollMs,
+          ),
+          deadline - Date.now(),
+        ),
+      ),
       options.signal,
       "sandbox warming wait cancelled",
     );
@@ -71918,6 +72076,24 @@ export async function waitWhileLeaseWarming(
     if (lease?.liveness !== "warming") return lease;
   } while (Date.now() < deadline);
   return lease;
+}
+
+/** How long a wait on a starting box keeps reading its lease at the quick
+ * interval: past the p90 box start, so most starts are seen within one poll. */
+export const LEASE_WARMING_QUICK_POLL_WINDOW_MS = 10_000;
+
+/**
+ * The wait before the next warming-lease read after waiting `waitedMs`:
+ * `pollMs` for the first {@link LEASE_WARMING_QUICK_POLL_WINDOW_MS}, where
+ * most starts finish, so a ready box is seen within one quick poll; then
+ * `maxPollMs`, so a long start does not read the lease several times a second.
+ */
+export function leaseWarmingPollDelayMs(
+  waitedMs: number,
+  pollMs: number,
+  maxPollMs: number,
+): number {
+  return waitedMs < LEASE_WARMING_QUICK_POLL_WINDOW_MS ? pollMs : Math.max(pollMs, maxPollMs);
 }
 
 // P4.2 — record the (re-)resolved desktop data-plane URL on an ALREADY-WARM
@@ -73010,12 +73186,15 @@ export async function removeEnrollment(
     operationKey: string;
     expectedUpdatedAt?: string;
     subjectId?: string | null;
+    /** Who asked, when it isn't a person: "machine" for an uninstalling agent. */
+    actor?: "machine";
   },
 ): Promise<MachineRemovalResult | null> {
   const operationKey = input.operationKey.trim();
   if (operationKey.length === 0 || operationKey.length > 200) {
     throw new Error("machine removal operation key must be 1-200 characters");
   }
+  const actorMetadata = input.actor ? { actor: input.actor } : {};
   const requestFingerprint = machineRemovalFingerprint(input.enrollmentId, input.expectedUpdatedAt);
   return await withSessionActivityRlsContext(
     db,
@@ -73131,7 +73310,7 @@ export async function removeEnrollment(
           action: "connected_machine.removal_blocked",
           targetType: "enrollment",
           targetId: enrollment.id,
-          metadata: { code: result.code, message: result.message },
+          metadata: { ...actorMetadata, code: result.code, message: result.message },
         });
         return result;
       }
@@ -73162,7 +73341,7 @@ export async function removeEnrollment(
           action: "connected_machine.removal_replayed",
           targetType: "enrollment",
           targetId: enrollment.id,
-          metadata: { outcome: result.outcome },
+          metadata: { ...actorMetadata, outcome: result.outcome },
         });
         return result;
       }
@@ -73263,7 +73442,7 @@ export async function removeEnrollment(
             action: "connected_machine.removal_blocked",
             targetType: "enrollment",
             targetId: enrollment.id,
-            metadata: { code: result.code, message: result.message },
+            metadata: { ...actorMetadata, code: result.code, message: result.message },
           });
           return result;
         }
@@ -73302,6 +73481,7 @@ export async function removeEnrollment(
             targetType: "enrollment",
             targetId: enrollment.id,
             metadata: {
+              ...actorMetadata,
               sessionIds: detached.map((session) => session.sessionId),
               // Turns that were waiting (queued, paused or recovering) when
               // the machine was detached from their conversations.
@@ -73358,6 +73538,7 @@ export async function removeEnrollment(
         targetType: "enrollment",
         targetId: enrollment.id,
         metadata: {
+          ...actorMetadata,
           machineName: result.machineName,
           lastSeenAt: result.lastSeenAt,
           credentialGeneration: Number(updated.credentialGeneration),
@@ -95235,6 +95416,70 @@ export async function getSessionTurn(
       )
       .limit(1);
     return row ? mapSessionTurn(row) : null;
+  });
+}
+
+/**
+ * Surfaces through which a person's own message enters a chat: the console's
+ * (web, Slack, voice) and a host app's (embedded, its API key, a Site).
+ */
+const SESSION_PERSON_ENTRY_SURFACES = [
+  "web",
+  "slack",
+  "voice",
+  "embedded",
+  "api_key",
+  "site",
+] as const satisfies readonly SessionTurnSurface[];
+
+/**
+ * The product surface a turn entered through (see `SessionTurnSurface`), and
+ * the surface of the session's latest person-entered turn up to and including
+ * it, which says where the person reads the chat. Null when the turn is not
+ * in this workspace; either surface is null when none was recorded. Labels for
+ * analytics and wording; never an authorization input.
+ */
+export async function getSessionTurnSurfaces(
+  db: Database,
+  workspaceId: string,
+  turnId: string,
+): Promise<{
+  surface: SessionTurnSurface | null;
+  personSurface: SessionTurnSurface | null;
+} | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({
+        surface: schema.sessionTurns.surface,
+        sessionId: schema.sessionTurns.sessionId,
+        position: schema.sessionTurns.position,
+      })
+      .from(schema.sessionTurns)
+      .where(
+        and(eq(schema.sessionTurns.workspaceId, workspaceId), eq(schema.sessionTurns.id, turnId)),
+      )
+      .limit(1);
+    if (!row) return null;
+    const surface = sessionTurnSurfaceOrNull(row.surface);
+    if (surface && (SESSION_PERSON_ENTRY_SURFACES as readonly string[]).includes(surface)) {
+      return { surface, personSurface: surface };
+    }
+    // Newest-first walk of session_turns_session_position_idx, stopping at the
+    // first person-entered turn.
+    const [person] = await scopedDb
+      .select({ surface: schema.sessionTurns.surface })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, workspaceId),
+          eq(schema.sessionTurns.sessionId, row.sessionId),
+          lte(schema.sessionTurns.position, row.position),
+          inArray(schema.sessionTurns.surface, [...SESSION_PERSON_ENTRY_SURFACES]),
+        ),
+      )
+      .orderBy(desc(schema.sessionTurns.position))
+      .limit(1);
+    return { surface, personSurface: sessionTurnSurfaceOrNull(person?.surface) };
   });
 }
 

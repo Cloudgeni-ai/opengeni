@@ -46,6 +46,7 @@ import {
 } from "@opengeni/runtime";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
 import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
+import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import {
   projectTurnHistoryForProvider,
   settleTurnSearchRecords,
@@ -208,7 +209,7 @@ export type TurnInputOptions = {
    */
   omitRemoteCompactionItems?: boolean;
   projectCanonicalHistory?: ModelHistoryAttachmentProjector;
-  materializeModelHistory?: ModelHistoryAttachmentProjector;
+  materializeModelHistory?: ModelHistoryMaterializer;
   projectModelHistory?: ModelHistoryAttachmentProjector;
   loadActiveHistory?: ActiveHistoryLoader;
   /** Bounded critical-path timings; telemetry failures never affect preparation. */
@@ -315,6 +316,15 @@ export type ModelHistoryAttachmentProjectionOptions = {
   /** Exact, already-authorized files attached to the triggering message. */
   inlineFiles?: readonly FileAsset[];
 };
+
+/** Materializes retained images; every request of a turn omits the same ones. */
+export type ModelHistoryMaterializer = (
+  items: Array<Record<string, unknown>>,
+  options: {
+    /** Oldest tool-result images to omit, from {@link historyImagesToOmitForTurn}. */
+    historyImagesToOmit: number;
+  },
+) => Promise<Array<Record<string, unknown>>>;
 
 export type ModelAttachmentInputPolicy = {
   supportsImageInput: boolean;
@@ -1149,7 +1159,7 @@ async function messageInput(
   currentAttachments: UserMessageFileAttachment[] = [],
   providerApi: HistoryProviderApi = "responses",
   projectCanonicalHistory?: ModelHistoryAttachmentProjector,
-  materializeModelHistory?: ModelHistoryAttachmentProjector,
+  materializeModelHistory?: ModelHistoryMaterializer,
   projectModelHistory?: ModelHistoryAttachmentProjector,
   loadActiveHistory: ActiveHistoryLoader = loadActiveHistoryForTurn,
   preparationOptions: Pick<
@@ -1234,7 +1244,9 @@ async function messageInput(
       "screenshot_materialization",
       async () =>
         materializeModelHistory
-          ? await materializeModelHistory(referencedHistory)
+          ? await materializeModelHistory(referencedHistory, {
+              historyImagesToOmit: historyImagesToOmitForTurn(rows),
+            })
           : referencedHistory,
     );
     return await measureHistoryPreparationPhase(phases, "model_attachment_projection", async () =>

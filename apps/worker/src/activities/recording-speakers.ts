@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { RECORDING_TIMELINE_FILTER } from "./recording-audio";
 import {
   ALIGNER_BYTES,
+  alignerThreads,
   type MemoryBudget,
   speakerDetectionBytes,
   speakerMemory,
@@ -30,7 +31,10 @@ export type RecordingSpeakersConfig = {
   binaryPath: string;
   modelsDir: string;
   ffmpegPath: string;
-  /** CPU threads; when omitted, speaker detection uses up to 4 and alignment every core. */
+  /**
+   * CPU threads; when omitted, speaker detection uses up to 4 and alignment
+   * every CPU the worker may use but one.
+   */
   threads?: number | undefined;
   tempRoot?: string | undefined;
   /** Where the models' memory comes from: by default, this worker's share for them. */
@@ -52,6 +56,33 @@ export class RecordingSpeakersError extends Error {
 
 /** An hour of audio takes a few CPU-minutes; this only bounds a hang. */
 const SPEAKERS_TIMEOUT_MS = 60 * 60 * 1_000;
+
+/**
+ * The models run below the worker's own priority, so its workflow tasks and
+ * heartbeats get the CPU first while a long meeting is processed beside them.
+ */
+const LOWER_PRIORITY: readonly string[] = existsSync("/usr/bin/nice")
+  ? ["/usr/bin/nice", "-n", "10"]
+  : [];
+
+/** The `align-serve` command for `sessions` copies of the aligner's model. */
+export function alignerServeCommand(
+  config: Pick<RecordingSpeakersConfig, "binaryPath" | "modelsDir" | "threads">,
+  sessions: number,
+  lowerPriority: readonly string[] = LOWER_PRIORITY,
+): string[] {
+  return [
+    ...lowerPriority,
+    config.binaryPath,
+    "align-serve",
+    "--models",
+    config.modelsDir,
+    "--sessions",
+    String(sessions),
+    "--threads",
+    String(config.threads ?? alignerThreads()),
+  ];
+}
 
 type RawDiarization = {
   turns: Array<{ startMs: number; endMs: number; speaker: number }>;
@@ -240,6 +271,7 @@ function spawnSpeakers(
 ) {
   return Bun.spawn(
     [
+      ...LOWER_PRIORITY,
       config.binaryPath,
       ...args,
       "--models",
@@ -382,18 +414,11 @@ function createAlignerServer(config: RecordingSpeakersConfig) {
     };
     let child: AlignerProcess["child"];
     try {
-      child = Bun.spawn(
-        [
-          config.binaryPath,
-          "align-serve",
-          "--models",
-          config.modelsDir,
-          "--sessions",
-          String(holds.length),
-          ...(config.threads ? ["--threads", String(config.threads)] : []),
-        ],
-        { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-      );
+      child = Bun.spawn(alignerServeCommand(config, holds.length), {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
     } catch (error) {
       release();
       throw error;

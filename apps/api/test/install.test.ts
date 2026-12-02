@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "../src/app";
 import type { AppDependencies } from "../src/app";
@@ -29,12 +31,15 @@ function appFor(settings: Settings) {
 // build artifacts; the baked-path tests stage a throwaway file and clean it up.
 const BAKED_DIR = fileURLToPath(new URL("../../../agent/install/baked/", import.meta.url));
 const BAKED_TARGET = "x86_64-unknown-linux-musl-test-fixture";
-const BAKED_ASSETS = ["opengeni-agent", "opengeni-browserd", "opengeni-computer-native"].map(
-  (name) => `${name}-${BAKED_TARGET}`,
-);
+// Only the agent is baked: it embeds browserd and computer-native.
+const BAKED_ASSETS = [`opengeni-agent-${BAKED_TARGET}`];
 const BAKED_FIXTURE = BAKED_ASSETS[0]!;
 const BAKED_FILES = BAKED_ASSETS.flatMap((asset) =>
   ["", ".sha256", ".minisig"].map((suffix) => `${asset}${suffix}`),
+);
+// The standalone helpers earlier images baked beside the agent.
+const HELPER_FILES = ["opengeni-browserd", "opengeni-computer-native"].flatMap((name) =>
+  ["", ".sha256", ".minisig"].map((suffix) => `${name}-${BAKED_TARGET}${suffix}`),
 );
 
 describe("get.<domain> install routes", () => {
@@ -297,7 +302,7 @@ describe("get.<domain> install routes — baked binary serving", () => {
   });
 
   afterEach(async () => {
-    for (const file of BAKED_FILES)
+    for (const file of [...BAKED_FILES, ...HELPER_FILES])
       await rm(`${BAKED_DIR}${file}`, { recursive: true, force: true });
   });
 
@@ -311,12 +316,94 @@ describe("get.<domain> install routes — baked binary serving", () => {
     }
   });
 
-  test.each([BAKED_ASSETS[1]!, `${BAKED_FIXTURE}.sha256`, `${BAKED_ASSETS[2]}.minisig`])(
+  // install.sh probes the helper's .sha256 and, on a miss, installs the agent
+  // alone (its embedded helpers are written out on first use). Older images'
+  // release helpers must never be mixed with this image's baked agent.
+  test("a baked agent's standalone helpers are a clean 404, never a release redirect", async () => {
+    const app = appFor(testSettings({ agentStableVersion: "9.9.9" }));
+    for (const file of HELPER_FILES) {
+      const res = await app.request(`/agent/latest/${file}`);
+      expect(res.status).toBe(404);
+      expect(res.headers.get("location")).toBeNull();
+      expect(res.headers.get("x-opengeni-agent-source")).toBeNull();
+    }
+    // Even a stale helper file left in the baked directory is not served.
+    await writeFile(`${BAKED_DIR}${HELPER_FILES[0]}`, "STALE-HELPER");
+    expect((await app.request(`/agent/latest/${HELPER_FILES[0]}`)).status).toBe(404);
+  });
+
+  // The committed install.sh, against this route over HTTP: with a baked agent
+  // it finds no separate runtime and installs the agent alone (which embeds the
+  // helpers), instead of failing or fetching a mismatched release's helpers.
+  test("install.sh installs a baked agent alone, without standalone helpers", async () => {
+    const requests: string[] = [];
+    // The release source is this server too, and it publishes valid-looking
+    // helper checksums: if the route redirected instead of answering 404, the
+    // probe would follow it, succeed and record a second request.
+    let app: ReturnType<typeof appFor> | undefined;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (request) => {
+        const path = new URL(request.url).pathname;
+        requests.push(path);
+        if (path.startsWith("/releases/download/")) {
+          return new Response(`${"0".repeat(64)}  ${path.split("/").pop()}\n`);
+        }
+        return app!.fetch(request);
+      },
+    });
+    app = appFor(
+      testSettings({
+        agentStableVersion: "9.9.9",
+        agentReleasesBaseUrl: `http://127.0.0.1:${server.port}/releases`,
+      }),
+    );
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-install-companions-"));
+    try {
+      const script = fileURLToPath(new URL("../../../agent/install/install.sh", import.meta.url));
+      const child = Bun.spawn(
+        [
+          "sh",
+          "-c",
+          '. "$1" && TMPDIR_OG="$2" && if stage_interaction_companions "$3"; then exit 10; else exit 0; fi',
+          "sh",
+          script,
+          scratch,
+          BAKED_FIXTURE,
+        ],
+        {
+          env: {
+            ...process.env,
+            OPENGENI_INSTALL_LIB: "1",
+            OPENGENI_INSTALL_BASE_URL: `http://127.0.0.1:${server.port}`,
+            OPENGENI_AGENT_VERSION: "latest",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [, stderr] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect({ exit: await child.exited, stderr }).toEqual({ exit: 0, stderr: "" });
+      // One availability probe for browserd; nothing downloaded or redirected.
+      expect(requests).toEqual([`/agent/latest/opengeni-browserd-${BAKED_TARGET}.sha256`]);
+      // The agent itself still downloads from this deployment.
+      expect((await app.request(`/agent/latest/${BAKED_FIXTURE}`)).status).toBe(200);
+    } finally {
+      server.stop(true);
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test.each([BAKED_FIXTURE, `${BAKED_FIXTURE}.sha256`, `${BAKED_FIXTURE}.minisig`])(
     "refuses the whole cohort when %s is missing instead of mixing baked and archive assets",
     async (missing) => {
       await rm(`${BAKED_DIR}${missing}`);
       const app = appFor(testSettings());
-      for (const file of BAKED_FILES) {
+      for (const file of [...BAKED_FILES, ...HELPER_FILES]) {
         const res = await app.request(`/agent/latest/${file}`);
         expect(res.status).toBe(503);
         expect(res.headers.get("location")).toBeNull();
@@ -325,17 +412,14 @@ describe("get.<domain> install routes — baked binary serving", () => {
     },
   );
 
-  test("an orphan helper also prevents the absent agent from falling back", async () => {
-    for (const file of BAKED_FILES.filter(
-      (name) => name.startsWith(`${BAKED_FIXTURE}.`) || name === BAKED_FIXTURE,
-    )) {
-      await rm(`${BAKED_DIR}${file}`);
-    }
-    const app = appFor(testSettings());
-    for (const asset of [BAKED_FIXTURE, BAKED_ASSETS[1]!]) {
-      const res = await app.request(`/agent/latest/${asset}`);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("location")).toBeNull();
+  test("a leftover helper file without a baked agent is ignored, not served", async () => {
+    for (const file of BAKED_FILES) await rm(`${BAKED_DIR}${file}`);
+    for (const file of HELPER_FILES) await writeFile(`${BAKED_DIR}${file}`, "STALE-HELPER");
+    const app = appFor(testSettings({ agentStableVersion: "9.9.9" }));
+    for (const file of [...BAKED_FILES, ...HELPER_FILES]) {
+      const res = await app.request(`/agent/latest/${file}`);
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toEndWith(`/download/agent-v9.9.9/${file}`);
     }
   });
 
@@ -355,7 +439,7 @@ describe("get.<domain> install routes — baked binary serving", () => {
   test("an entirely absent target redirects the whole runtime to one immutable release", async () => {
     for (const file of BAKED_FILES) await rm(`${BAKED_DIR}${file}`);
     const app = appFor(testSettings({ agentStableVersion: "9.9.9" }));
-    for (const file of BAKED_FILES) {
+    for (const file of [...BAKED_FILES, ...HELPER_FILES]) {
       const res = await app.request(`/agent/latest/${file}`);
       expect(res.status).toBe(302);
       expect(res.headers.get("location")).toEndWith(`/download/agent-v9.9.9/${file}`);
@@ -411,5 +495,89 @@ describe("get.<domain> install routes — baked binary serving", () => {
     expect(res.headers.get("location")).toContain(
       "/releases/download/agent-v0.1.16/opengeni-agent-universal-apple-darwin",
     );
+  });
+});
+
+describe("install.sh re-install restarts a running agent", () => {
+  const script = fileURLToPath(new URL("../../../agent/install/install.sh", import.meta.url));
+
+  // Runs install.sh's `finish` against a stand-in agent whose `restart` prints
+  // what the real one does and exits with `restartStatus`, as a re-install
+  // without a connection token does.
+  async function finishWith(upgraded: boolean, restartStatus: number) {
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-install-restart-"));
+    try {
+      const agent = join(scratch, "opengeni-agent");
+      const calls = join(scratch, "calls");
+      const said: Record<number, string> = {
+        0: "echo 'restarted opengeni-agent (pid 42) on the installed binary.'",
+        3: "echo 'opengeni-agent is not running.'; echo 'opengeni-agent is not running.' >&2",
+      };
+      await writeFile(
+        agent,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n${said[restartStatus] ?? "echo 'error: could not restart' >&2"}\nexit ${restartStatus}\n`,
+        { mode: 0o755 },
+      );
+      const env: Record<string, string> = {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: scratch,
+        OPENGENI_INSTALL_LIB: "1",
+      };
+      const child = Bun.spawn(
+        [
+          "sh",
+          "-c",
+          '. "$1" && OPENGENI_AGENT_WAS_UPGRADED="$3" && finish "$2"',
+          "sh",
+          script,
+          agent,
+          upgraded ? "1" : "0",
+        ],
+        { env, stdout: "pipe", stderr: "pipe" },
+      );
+      const [stdout, stderr] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      const exit = await child.exited;
+      const invoked = await readFile(calls, "utf8").catch(() => "");
+      return { exit, stdout, stderr, invoked: invoked.split("\n").filter(Boolean) };
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+
+  test("a replaced binary restarts the agent that was running", async () => {
+    const result = await finishWith(true, 0);
+    expect(result.exit).toBe(0);
+    expect(result.invoked).toEqual(["restart"]);
+    expect(result.stdout).not.toContain("Next:");
+    expect(result.stdout).toContain("restarted opengeni-agent (pid 42)");
+    expect(result.stdout).toContain("--help");
+  });
+
+  test("a replaced binary with no agent running starts nothing and shows the next step", async () => {
+    const result = await finishWith(true, 3);
+    expect(result.exit).toBe(0);
+    expect(result.invoked).toEqual(["restart"]);
+    expect(result.stdout).toContain("Opengeni Runner installed.");
+    expect(result.stdout).toContain("Next:");
+    expect(result.stdout).not.toContain("is not running");
+    expect(result.stderr).toBe("opengeni-install: restarting opengeni-agent if it is running…\n");
+  });
+
+  test("a failed restart is reported and the install still finishes", async () => {
+    const result = await finishWith(true, 1);
+    expect(result.exit).toBe(0);
+    expect(result.stdout).toContain("could not restart");
+    expect(result.stderr).toContain("keeps the earlier version until it is restarted");
+    expect(result.stdout).toContain("Opengeni Runner installed.");
+  });
+
+  test("a fresh or byte-identical install never touches a running agent", async () => {
+    const result = await finishWith(false, 0);
+    expect(result.exit).toBe(0);
+    expect(result.invoked).toEqual([]);
+    expect(result.stdout).toContain("Opengeni Runner installed.");
   });
 });

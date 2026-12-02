@@ -58,6 +58,17 @@ export function hasInbox(context: Parameters<typeof accessContextHasInbox>[0]): 
   return accessContextHasInbox(context);
 }
 
+function currentPath(): string {
+  return typeof window === "undefined" ? "" : window.location.pathname;
+}
+
+/** True when `path` is the address of this chat (`…/sessions/<id>`, or a view inside it). */
+function isChatPath(path: string, sessionId: string): boolean {
+  const segments = path.split("/");
+  const at = segments.lastIndexOf(sessionId);
+  return at > 0 && segments[at - 1] === "sessions";
+}
+
 export class InboxStore {
   private state: InboxState = EMPTY;
   private listeners = new Set<() => void>();
@@ -67,6 +78,13 @@ export class InboxStore {
   private active = true;
   /** When the shown list was read (epoch ms), or null before the first good read. */
   private loadedAt: number | null = null;
+  /**
+   * The page load's first read, as the API listed it, and the address the
+   * page was at when it started. Only the chat that address opens may take it,
+   * once, moments after it, and only while no later read has started.
+   */
+  private loadRead: { path: string; items: readonly InboxEntry[]; at: number } | null = null;
+  private readsStarted = 0;
   private billingReads = new Map<string, Promise<void>>();
   private readBillingIds = new Set<string>();
 
@@ -94,6 +112,10 @@ export class InboxStore {
     if (!this.active) return Promise.resolve(null);
     if (this.inFlight) return this.inFlight;
     const request = ++this.generation;
+    this.readsStarted += 1;
+    // A later read replaces what the page load listed.
+    this.loadRead = null;
+    const path = currentPath();
     const read: Promise<readonly InboxEntry[] | null> = this.client
       .listInbox()
       .then((data): readonly InboxEntry[] | null => {
@@ -106,6 +128,8 @@ export class InboxStore {
         }
         this.set({ data: this.withBillingReads(inboxView(data)), error: null, loading: false });
         this.loadedAt = Date.now();
+        // Only the page load's first read, while no later read has started.
+        if (this.readsStarted === 1) this.loadRead = { path, items: data.items, at: Date.now() };
         return data.items;
       })
       .catch((error: unknown) => {
@@ -141,6 +165,30 @@ export class InboxStore {
     const items = await this.read();
     if (!this.active) return null;
     return items ?? "failed";
+  };
+
+  /**
+   * The items a chat being opened reads. A deep link loads the page at the
+   * chat: the rail's first read of that load is the chat's opening read too,
+   * though the chat's code arrives after it settled. Any other opening (a
+   * later click, a reopen, a read since) takes {@link currentItems}. Any
+   * opening spends the page load's read, so a reopen always reads anew.
+   */
+  openingItems = async (sessionId: string): Promise<readonly InboxEntry[] | "failed" | null> => {
+    const load = this.loadRead;
+    this.loadRead = null;
+    if (
+      this.active &&
+      load &&
+      isChatPath(load.path, sessionId) &&
+      Date.now() - load.at < MOUNT_READ_REUSE_MS
+    ) {
+      return load.items;
+    }
+    const items = await this.currentItems();
+    // The read this opening joined or started may be the page load's first.
+    this.loadRead = null;
+    return items;
   };
 
   /** Retire the old viewer's cache and pending responses before exposing a new viewer. */
@@ -340,10 +388,10 @@ export function useReadSessionInbox(sessionId: string) {
   useEffect(() => {
     if (!personal) return;
     // Opening the chat reads through the rail's store (joining its read in
-    // flight), so a deep link's rail read and this one are one request;
-    // leaving always reads anew.
+    // flight, or taking the read of a page loaded at this chat), so a deep
+    // link's rail read and this one are one request; leaving always reads anew.
     const read = async (opening: boolean) => {
-      const current = opening ? await store.currentItems() : null;
+      const current = opening ? await store.openingItems(sessionId) : null;
       if (current === "failed") return;
       const listed: readonly InboxEntry[] | undefined =
         current ?? (await client.listInbox().catch(() => null))?.items;

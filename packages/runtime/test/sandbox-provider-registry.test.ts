@@ -75,7 +75,6 @@ const CREDS: Record<SandboxBackendType, Record<string, unknown>> = {
     selfhostedRelayUrl: "wss://relay.example.test",
     selfhostedRelayTokenSecret: "relay-token-secret",
     selfhostedNatsUrl: "nats://nats.example.test:4222",
-    agentOpStreamEnabled: true,
   },
 };
 

@@ -153,7 +153,7 @@ export function AvailableHere({
         <EmptyState
           variant="page"
           title="Nothing else here yet"
-          description={`Connectors, machines, rigs, vaults, Skills and Knowledge that agents in ${workspaceName} can use show up here, with who each belongs to.`}
+          description={`Connectors, machines, sandbox environments, secrets, Skills and Knowledge that agents in ${workspaceName} can use show up here, with who each belongs to.`}
         />
       ) : null}
       {groups.map((group) => (

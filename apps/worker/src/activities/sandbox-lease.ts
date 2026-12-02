@@ -259,6 +259,8 @@ import {
   recordModalProviderCreateRecovery,
   recordSandboxDrainCaptureFailure,
   recordSandboxDrainCaptureFallback,
+  recordSandboxDrainSkipped,
+  type SandboxDrainSkipReason,
   recordSandboxWorkspaceSnapshotSize,
   recordOpenSandboxKubernetesInventoryGauges,
   recordRetainedProcessInventoryGauges,
@@ -684,7 +686,18 @@ export type SandboxLeaseSweepMaintenanceResult = {
   modalOrphansTerminated: number;
 };
 
-export type SandboxDrainActivityResult = { status: "terminated" | "skipped" };
+export type SandboxDrainActivityResult =
+  | { status: "terminated" }
+  | { status: "skipped"; reason?: SandboxDrainSkipReason };
+
+/** Why `terminateDrainableBox` returned false, filled in before each return. */
+type SandboxDrainSkip = {
+  reason: SandboxDrainSkipReason | null;
+  backend: string | null;
+  /** Diagnostic only: what an open-request wait is waiting for. */
+  blocker?: "supervised_command" | "open_request";
+  admissionIds?: string[];
+};
 
 type SandboxDrainCaptureAttempt = {
   operationId: string;
@@ -1255,6 +1268,7 @@ export function createSandboxLeaseActivities(
         captureTimeoutMs: input.captureTimeoutMs,
       };
       try {
+        const skip: SandboxDrainSkip = { reason: null, backend: null };
         const drainedCold = await terminateDrainableBox(
           db,
           drainSettings,
@@ -1266,8 +1280,28 @@ export function createSandboxLeaseActivities(
           objectStorage,
           bus,
           wakeSessionWorkflow,
+          skip,
         );
-        return { status: drainedCold ? "terminated" : "skipped" };
+        if (drainedCold) return { status: "terminated" };
+        const reason = skip.reason ?? "lease_changed";
+        const backend = skip.backend ?? "unknown";
+        observability.info("sandbox reaper: drain skipped", {
+          sandboxLeaseKey: sandboxLeaseTelemetryKey(row.workspaceId, row.sandboxGroupId),
+          workspaceId: row.workspaceId,
+          sandboxGroupId: row.sandboxGroupId,
+          leaseEpoch: row.leaseEpoch,
+          backend,
+          reason,
+          ...(skip.blocker ? { blocker: skip.blocker } : {}),
+          ...(skip.admissionIds?.length
+            ? {
+                openRequestCount: skip.admissionIds.length,
+                openRequestIds: skip.admissionIds.slice(0, 8).join(","),
+              }
+            : {}),
+        });
+        recordSandboxDrainSkipped(observability, { backend, reason });
+        return { status: "skipped", reason };
       } catch (error) {
         const lease = await readLease(db, row.workspaceId, row.sandboxGroupId).catch(() => null);
         const details = {
@@ -5000,7 +5034,12 @@ async function terminateDrainableBox(
   objectStorage: ObjectStorage | null,
   bus: ActivityServices["bus"] | null = null,
   wakeSessionWorkflow: ActivityServices["wakeSessionWorkflow"] | null = null,
+  skip: SandboxDrainSkip = { reason: null, backend: null },
 ): Promise<boolean> {
+  const skipWith = (reason: SandboxDrainSkipReason): false => {
+    skip.reason = reason;
+    return false;
+  };
   // Resolve the account for the RLS-scoped confirmDrainCold (the global sweep
   // returns no account_id; the workspace->account map is the bootstrap read).
   const { accountId } = await rlsContextForWorkspace(db, row.workspaceId);
@@ -5009,8 +5048,9 @@ async function terminateDrainableBox(
   const lease = await readLease(db, row.workspaceId, row.sandboxGroupId);
   if (!lease) {
     // Lease vanished (cold-reaped by a concurrent sweep). Nothing to stop.
-    return false;
+    return skipWith("lease_gone");
   }
+  skip.backend = (lease.resumeBackendId ?? lease.backend) as string;
   if (
     lease.liveness !== "draining" ||
     (lease.refcount !== 0 && !lease.unobservableCommandDrainIds?.length) ||
@@ -5019,11 +5059,12 @@ async function terminateDrainableBox(
     // Re-armed (warm again) / a newer epoch / already drained by a concurrent
     // sweep. Skip — provider stop() must fire ONLY past the drain grace at
     // refcount=0 on the box we observed, never while a turn or viewer holds it.
-    return false;
+    return skipWith("lease_changed");
   }
 
   const durableBackendId = (lease.resumeBackendId ?? lease.backend) as string;
   const backend = sandboxBackendForSdkBackendId(durableBackendId) ?? durableBackendId;
+  skip.backend = backend;
   const managedProvider = backend !== "none" && backend !== "selfhosted";
   const capturePolicy = providerWorkspaceCapturePolicy(backend, lease.resumeState);
   if (managedProvider && !capturePolicy) {
@@ -5272,7 +5313,11 @@ async function terminateDrainableBox(
         // the cold commit to reject the exact stale admissions; a live or
         // ambiguous provider remains fenced for a later sweep.
         const providerState = await probeDrainableProvider(settings, lease);
-        if (providerState !== "missing") return false;
+        if (providerState !== "missing") {
+          skip.blocker = claimed.blocker;
+          if (claimed.admissionIds) skip.admissionIds = claimed.admissionIds;
+          return skipWith("mutation_in_progress");
+        }
         providerMissingBeforeCapture = true;
       } else if (claimed.status === "capture_in_progress") {
         // A legacy activity or a racing delivery installed the durable claim.
@@ -5282,7 +5327,7 @@ async function terminateDrainableBox(
           `sandbox ${row.sandboxGroupId} acquired a concurrent capture owner`,
         );
       } else {
-        return false;
+        return skipWith(claimed.status);
       }
     }
   }
@@ -5484,7 +5529,7 @@ async function terminateDrainableBox(
       liveness: "draining",
     }))
   ) {
-    return false;
+    return skipWith("capture_preflight_fenced");
   }
   // Stamp the charge horizon after verified capture and immediately before
   // provider stop. Capture can fail and release its claim, allowing re-arm.
@@ -5513,6 +5558,29 @@ async function terminateDrainableBox(
         Boolean(objectStorage),
         async () => {
           if (!captureClaim || !lease.instanceId) return;
+          // Releasing a failed capture exists so a waiting turn can re-arm the
+          // intact box. When the box is already gone (a capture killed by the
+          // provider deadline, for example) there is nothing to re-arm, and
+          // the claim is the provider-request lineage that a sibling capture
+          // of the same box, still reading in another worker, publishes
+          // under. Releasing it there discarded complete captures as fenced
+          // and lost the workspace. Keep it: the next sweep commits the loss
+          // with the lineage as a late-capture receipt, and the sibling's
+          // result publishes or repairs the cold row.
+          let providerState: "ready" | "missing" | "unknown" = "unknown";
+          try {
+            providerState = await probeDrainableProvider(settings, lease);
+          } catch {
+            // Ambiguous: keep the existing release behaviour.
+          }
+          if (providerState === "missing") {
+            observability.info("sandbox reaper: failed capture keeps its claim for a gone box", {
+              sandboxLeaseKey: sandboxLeaseTelemetryKey(row.workspaceId, row.sandboxGroupId),
+              backend,
+              leaseEpoch: row.leaseEpoch,
+            });
+            return;
+          }
           await releaseWorkspaceArchiveCapture(db, {
             accountId,
             workspaceId: row.workspaceId,
@@ -5550,7 +5618,7 @@ async function terminateDrainableBox(
       );
   const terminated = typeof termination === "boolean" ? termination : termination.terminated;
   if (!terminated) {
-    return false;
+    return skipWith("not_terminated");
   }
   const captureAbandoned =
     typeof termination !== "boolean" && termination.captureAbandoned === true;
@@ -5768,7 +5836,7 @@ async function terminateDrainableBox(
       );
     }
   }
-  return wentCold;
+  return wentCold || skipWith("cold_commit_fenced");
 }
 
 // The persist-capable slice of a live provider session. persistWorkspace()

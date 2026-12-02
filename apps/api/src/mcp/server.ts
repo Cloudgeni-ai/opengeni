@@ -26,7 +26,7 @@ import { registerAgentCallTools } from "./agent-call-tools";
 import { registerNotificationTools } from "./notification-tools";
 import { listEventSources as listSessionLinkEventSources } from "@opengeni/db";
 import { getAppServerManifest } from "@opengeni/db";
-import { appServerObjectKey } from "@opengeni/contracts";
+import { appServerObjectKey, setupCardReader } from "@opengeni/contracts";
 import { sessionLinkGitHubWakeTarget } from "../integrations/session-link-status";
 import {
   registerSessionCoordinationTools,
@@ -138,6 +138,7 @@ import {
   getSessionQueueSnapshot,
   getSessionQueueMonitoringSummary,
   getSessionTurn,
+  getSessionTurnSurfaces,
   getSessionTurnMcpAccountBindings,
   getOrCreatePreferenceRegistrySnapshot,
   getPreferenceRegistryFullContent,
@@ -1819,9 +1820,7 @@ export function buildOpenGeniMcpServer(
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerPreferenceRegistryTools(server, deps, grant, json);
     registerTaskNoteTools(server, deps, grant, sessionId, json);
-    if (deps.settings.workClaimMutationsEnabled) {
-      registerWorkClaimTools(server, deps, grant, sessionId, json);
-    }
+    registerWorkClaimTools(server, deps, grant, sessionId, json);
     const attempt = exactAgentAttemptClaims(grant)!;
 
     registerCompanyProfileAgentAdminTools({
@@ -5526,13 +5525,26 @@ function registerFleetTools(
       if (!appended.accepted) {
         throw new Error("The calling turn was replaced before the setup card committed.");
       }
+      // Someone reading this chat where the card shows (for example inside a
+      // host app, also for a scheduled run there) needs no link, and may not
+      // be able to open one.
+      const surfaces = await getSessionTurnSurfaces(
+        deps.db,
+        grant.workspaceId,
+        claims.callerTurnId,
+      ).catch(() => null);
+      const reader = setupCardReader(surfaces?.surface, surfaces?.personSurface);
       return {
         eventId: appended.existingEventId ?? appended.events[0]?.id ?? null,
-        chatUrl: sessionChatUrl(
-          deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
-          grant.workspaceId,
-          sessionId,
-        ),
+        reader,
+        chatUrl:
+          reader === "here"
+            ? null
+            : sessionChatUrl(
+                deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
+                grant.workspaceId,
+                sessionId,
+              ),
       };
     };
 
@@ -6657,20 +6669,6 @@ function registerWorkspaceOrchestrationTools(
           query,
           subject,
         });
-        if (relevanceRequested && !deps.settings.workDiscoveryEnabled) {
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: "disabled",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: 0,
-            resultCount: 0,
-            overlapCount: 0,
-            matchCounts: {},
-          });
-          throw new Error("sessions_list work discovery is disabled by the operator");
-        }
         try {
           const orderBy: SessionDiscoveryOrderBy =
             requestedOrderBy ??
@@ -6707,7 +6705,7 @@ function registerWorkspaceOrchestrationTools(
             ...(parentSessionId !== undefined ? { parentSessionId } : {}),
             ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
             ...(claimLimit !== undefined ? { claimLimit } : {}),
-            includeWorkDiscovery: deps.settings.workDiscoveryEnabled && relatedWorkRequested,
+            includeWorkDiscovery: relatedWorkRequested,
             subjectId: grant.subjectId,
             ...(authorizationScope ? { authorizationScope } : {}),
           });

@@ -814,6 +814,137 @@ describe("Claude full-history Messages adapter", () => {
     }
   });
 
+  test("a completed tool call is accepted when Claude reports end_turn, in order with its thinking and text", async () => {
+    const thinking = { type: "thinking", thinking: "", signature: "" };
+    const wire = [
+      { type: "message_start", message: response([], null as any) },
+      { type: "content_block_start", index: 0, content_block: thinking },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "thinking_delta", thinking: "Plan" },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "signature_delta", signature: "sig" },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Checking." } },
+      { type: "content_block_stop", index: 1 },
+      {
+        type: "content_block_start",
+        index: 2,
+        content_block: { type: "tool_use", id: "toolu_a", name: "read", input: {} },
+      },
+      {
+        type: "content_block_delta",
+        index: 2,
+        delta: { type: "input_json_delta", partial_json: '{"path":"a.txt"}' },
+      },
+      { type: "content_block_stop", index: 2 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 12 } },
+      { type: "message_stop" },
+    ];
+    const model = new AnthropicMessagesModel(provider, "claude", (async () =>
+      stream(wire)) as typeof fetch);
+    const done: any = (await collect(model)).at(-1);
+    expect(done.type).toBe("response_done");
+    expect(done.response.output.map((item: any) => item.type)).toEqual([
+      "reasoning",
+      "message",
+      "function_call",
+    ]);
+    expect(done.response.output[2]).toMatchObject({
+      callId: "toolu_a",
+      name: "read",
+      arguments: '{"path":"a.txt"}',
+      status: "completed",
+    });
+    expect(done.response.providerData.anthropic).toMatchObject({
+      stopReason: "end_turn",
+      stopReasonMismatch: true,
+    });
+    for (const stop of ["end_turn", "stop_sequence"])
+      expect(
+        anthropicResponse(response([{ type: "tool_use", id: "t", name: "x", input: {} }], stop))
+          .output[0],
+      ).toMatchObject({ type: "function_call", callId: "t" });
+    // An agreeing stop reason carries no marker.
+    expect(
+      anthropicResponse(response([{ type: "tool_use", id: "t", name: "x", input: {} }], "tool_use"))
+        .providerData?.anthropic,
+    ).not.toHaveProperty("stopReasonMismatch");
+  });
+
+  test("the run executes an end_turn tool call and replays it unchanged with its result", async () => {
+    let executions = 0;
+    const sent: any[] = [];
+    const first = [
+      { type: "text", text: "Looking." },
+      { type: "tool_use", id: "toolu_1", name: "lookup", input: { key: "hello" } },
+    ];
+    const model = new AnthropicMessagesModel(provider, "claude", (async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return new Response(
+        JSON.stringify(
+          sent.length === 1
+            ? response(first, "end_turn")
+            : response([{ type: "text", text: "Done" }]),
+        ),
+      );
+    }) as typeof fetch);
+    const agent = new Agent({
+      name: "Test",
+      model,
+      tools: [
+        tool({
+          name: "lookup",
+          description: "Lookup",
+          parameters: z.object({ key: z.string() }),
+          execute: async ({ key }) => {
+            executions++;
+            return key + " result";
+          },
+        }),
+      ],
+    });
+    const result = await new Runner({ tracingDisabled: true }).run(agent, "Look it up");
+    expect(result.finalOutput).toBe("Done");
+    expect(executions).toBe(1);
+    expect(sent[1].messages.at(-2)).toEqual({ role: "assistant", content: first });
+    expect(sent[1].messages.at(-1).content[0]).toMatchObject({
+      type: "tool_result",
+      tool_use_id: "toolu_1",
+    });
+  });
+
+  test("output-limit and paused tool calls are still refused, with the response shape as detail", async () => {
+    const { agentRunFailurePayload } =
+      await import("../../../apps/worker/src/activities/agent-turn/errors");
+    const call = { type: "tool_use", id: "x", name: "run", input: {} };
+    for (const stop of ["max_tokens", "pause_turn"]) {
+      const model = new AnthropicMessagesModel(provider, "claude", (async () =>
+        Response.json(response([{ type: "text", text: "Hi" }, call], stop), {
+          headers: { "request-id": "req_stop" },
+        })) as typeof fetch);
+      let error: any;
+      try {
+        await model.getResponse(request());
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error?.message).toBe("Claude tool call did not finish with tool_use");
+      expect(agentRunFailurePayload(error)).toMatchObject({
+        error: "Claude tool call did not finish with tool_use",
+        detail: `stop_reason ${stop}; blocks text, tool_use`,
+        // A pause is refused while building its continuation, which has no request ID.
+        ...(stop === "max_tokens" ? { requestId: "req_stop" } : {}),
+      });
+    }
+  });
+
   test("uses separate key/bearer headers; abort propagates; HTTP failures never retry", async () => {
     for (const auth of ["api-key", "oauth"] as const) {
       let calls = 0;
@@ -1437,7 +1568,11 @@ test("HTTP and SSE rate limits preserve retry timing without leaking response da
 test("malformed completed responses cannot create duplicate tools or unsigned thinking", () => {
   const call = { type: "tool_use", id: "same", name: "lookup", input: {} };
   expect(() => anthropicResponse(response([call, call], "tool_use"))).toThrow("Duplicate");
-  expect(() => anthropicResponse(response([], "tool_use"))).toThrow("no tool calls");
+  // tool_use with no call is an ordinary (here empty) reply, marked as a mismatch.
+  const noCall = anthropicResponse(response([{ type: "text", text: "Done" }], "tool_use"));
+  expect(noCall.output).toMatchObject([{ type: "message", status: "completed" }]);
+  expect(noCall.providerData?.anthropic).toMatchObject({ stopReasonMismatch: true });
+  expect(anthropicResponse(response([], "tool_use")).output).toEqual([]);
   expect(() => anthropicResponse(response([{ type: "thinking", thinking: "hello" }]))).toThrow(
     "signature",
   );

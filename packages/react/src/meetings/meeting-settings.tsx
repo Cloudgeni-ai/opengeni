@@ -246,7 +246,7 @@ function MeetingDefaultsViewContent({
       value === DETECT_LANGUAGE
         ? msg("meetings.settings.newMeetingsDetectTheirLanguage")
         : msg("meetings.settings.newMeetingsAreTranscribedIn", {
-            languageName: languageName(value, msg.locale),
+            languageName: languageName(value, msg.locale, msg),
           }),
     );
   };

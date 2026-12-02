@@ -1,5 +1,6 @@
 import { formatErrorMessage, OpenGeniApiError } from "@opengeni/sdk";
 import { parseProviderRecovery, providerRecoveryExhaustedText } from "./provider-recovery";
+import { subscriptionFailureText } from "./subscription-failure-text";
 import { type OpenGeniText } from "../messages/runtime";
 import { formatDate, relativeTimeSpan } from "../ui/time-format";
 
@@ -748,9 +749,11 @@ export function presentFailure(
     };
   }
   // Failures the server identifies by code read in the host's language; the
-  // stored (and model-facing) English text stays on the event.
-  const coded = typeof payload.code === "string" ? CODED_FAILURE_TEXT[payload.code] : undefined;
-  if (coded) return { reason: coded(t), safetyRefusal: false, diagnostic: false };
+  // stored (and model-facing) English text stays on the event. A code whose
+  // parameters this client does not know keeps the recorded text.
+  const coded =
+    typeof payload.code === "string" ? CODED_FAILURE_TEXT[payload.code]?.(t, payload) : null;
+  if (coded) return { reason: coded, safetyRefusal: false, diagnostic: false };
   const text = (key: string): string | null => {
     const value = payload[key];
     return typeof value === "string" && value.trim() ? value : null;
@@ -831,9 +834,21 @@ const AUTHORED_ONLY_FAILURE_CODES: ReadonlySet<string> = new Set([
   "anthropic_reasoning_replay_rejected",
 ]);
 
-/** Server failure codes whose recorded text is operator English, not end-user copy. */
-const CODED_FAILURE_TEXT: Readonly<Record<string, ((t: OpenGeniText) => string) | undefined>> = {
+/**
+ * Server failure codes worded on the client: the recorded text is operator
+ * English, or server English a host can't translate. Null keeps the recorded text.
+ */
+const CODED_FAILURE_TEXT: Readonly<
+  Record<string, ((t: OpenGeniText, payload: Record<string, unknown>) => string | null) | undefined>
+> = {
   codex_capacity_recovery_exhausted: capacityRecoveryExhausted,
   xai_capacity_recovery_exhausted: capacityRecoveryExhausted,
   claude_capacity_recovery_exhausted: capacityRecoveryExhausted,
+  subscription_account_refused: subscriptionFailureText,
+  subscription_capacity_unavailable: subscriptionFailureText,
+  subscription_lease_busy: subscriptionFailureText,
+  subscription_failover_exhausted: subscriptionFailureText,
+  subscription_core_unsupported: subscriptionFailureText,
+  codex_usage_limit_reached: subscriptionFailureText,
+  codex_included_usage_exhausted: subscriptionFailureText,
 };

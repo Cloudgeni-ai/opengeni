@@ -71,21 +71,28 @@ function host(tag: string) {
     );
   };
 }
+type TextLayout = (event: { nativeEvent: { lines: { text: string }[] } }) => void;
+const textLayouts = new Map<string, TextLayout>();
 function TextHost(props: {
   children?: ReactNode;
   testID?: string;
   numberOfLines?: number;
+  maxFontSizeMultiplier?: number;
   style?: unknown;
   onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
+  onTextLayout?: TextLayout;
 }) {
   useEffect(() => {
     textMounts += 1;
   }, []);
   if (props.onLayout) layouts.set(String(props.children), props.onLayout);
+  if (props.onTextLayout) textLayouts.set(String(props.children), props.onTextLayout);
   return createElement(
     "span",
     {
       "data-testid": props.testID,
+      "data-max-scale":
+        props.maxFontSizeMultiplier === undefined ? undefined : String(props.maxFontSizeMultiplier),
       "data-lines": props.numberOfLines === undefined ? "none" : String(props.numberOfLines),
       "data-style": JSON.stringify(flatten(props.style)),
     },
@@ -165,9 +172,11 @@ registerDom();
 const { ModelLevelControl } = await import("../src/timeline/model-level-control");
 const { TurnSummary, StickyWorkHeaderProvider } = await import("../src/timeline/turn");
 const { LabelText } = await import("../src/timeline/label-text");
+const { WholeWordText, lineBreaksInsideWord } = await import("../src/timeline/whole-word-text");
 const { textLayoutMode } = await import("../src/timeline/theme");
 const { OpenGeniMessagesProvider } = await import("@opengeni/react/messages");
 const { ActivityDisclosure } = await import("../src/timeline/primitives");
+const { ActivityRow } = await import("../src/timeline/activity");
 const { MessageFooter } = await import("../src/timeline/message-footer");
 const { CollapsibleUserText, USER_MESSAGE_COLLAPSED_PX } =
   await import("../src/timeline/collapsible-user-text");
@@ -252,7 +261,10 @@ test("the hold hint floats above the strip instead of widening the toolbar", asy
   }
 });
 
-function workRow(registered: Array<string | null>) {
+function workRow(
+  registered: Array<string | null>,
+  { failureText = "1 step failed", open = true }: { failureText?: string; open?: boolean } = {},
+) {
   return createElement(
     OpenGeniMessagesProvider,
     { messages: { "timeline.turnSummaryModel.seconds": "{count} s" } },
@@ -268,9 +280,9 @@ function workRow(registered: Array<string | null>) {
         items={[]}
         status={{ kind: "worked", durationMs: 40_000 }}
         outcome="failed"
-        failureText="1 step failed"
+        failureText={failureText}
         foldKey="work-1"
-        defaultOpen
+        defaultOpen={open}
       >
         <p>Steps</p>
       </TurnSummary>,
@@ -285,8 +297,9 @@ test("at the largest text sizes the work header wraps whole and scrolls away", a
   await flush(10);
   try {
     const words = view.container.querySelector('[data-testid="turn-summary-words"]');
-    // One wrapping line of words: the duration keeps its unit, the failure is whole.
-    expect(words?.getAttribute("data-lines")).toBe("none");
+    // One line of words that wraps, to at most three lines when the turn
+    // failed: the duration keeps its unit, and the failure is in the words.
+    expect(words?.getAttribute("data-lines")).toBe("3");
     expect(words?.textContent).toContain("40\u00a0s");
     expect(words?.textContent).toContain("1 step failed");
     // Never pinned: no header is registered for the pinned copy.
@@ -310,6 +323,127 @@ test("at the default size the work header keeps one line and stays pinned", asyn
     expect(registered).toContain("work-1");
   } finally {
     await view.unmount();
+  }
+});
+
+const LONG_FAILURE =
+  "The model provider refused the request because the account has run out of credit for this month";
+
+test("on a small phone at the largest text size a failed row is three lines, and opening it shows the whole reason", async () => {
+  fontScale = AX5;
+  const closed = await renderComponent(workRow([], { failureText: LONG_FAILURE, open: false }));
+  await flush(10);
+  try {
+    // Collapsed, the header stops at three lines (it took about seven) and
+    // nothing else of the reason shows.
+    const words = closed.container.querySelector('[data-testid="turn-summary-words"]');
+    expect(words?.getAttribute("data-lines")).toBe("3");
+    expect(closed.container.querySelector('[data-testid="turn-failure-text"]')).toBeNull();
+  } finally {
+    await closed.unmount();
+  }
+  const opened = await renderComponent(workRow([], { failureText: LONG_FAILURE }));
+  await flush(10);
+  try {
+    const whole = opened.container.querySelector('[data-testid="turn-failure-text"]');
+    expect(whole?.textContent).toBe(LONG_FAILURE);
+    expect(whole?.getAttribute("data-lines")).toBe("none");
+  } finally {
+    await opened.unmount();
+    fontScale = 1;
+  }
+});
+
+test("at the default size a failed row keeps its one-line header, and opening it shows the whole reason", async () => {
+  const closed = await renderComponent(workRow([], { failureText: LONG_FAILURE, open: false }));
+  await flush(10);
+  try {
+    const header = [...closed.container.querySelectorAll("span[data-lines]")].find((span) =>
+      span.textContent?.includes(LONG_FAILURE),
+    );
+    expect(header?.getAttribute("data-lines")).toBe("1");
+    expect(closed.container.querySelector('[data-testid="turn-failure-text"]')).toBeNull();
+  } finally {
+    await closed.unmount();
+  }
+  const opened = await renderComponent(workRow([], { failureText: LONG_FAILURE }));
+  await flush(10);
+  try {
+    expect(opened.container.querySelector('[data-testid="turn-failure-text"]')?.textContent).toBe(
+      LONG_FAILURE,
+    );
+    // The header itself is unchanged.
+    const header = [...opened.container.querySelectorAll("span[data-lines]")].find(
+      (span) =>
+        span.getAttribute("data-testid") !== "turn-failure-text" &&
+        span.textContent?.includes(LONG_FAILURE),
+    );
+    expect(header?.getAttribute("data-lines")).toBe("1");
+  } finally {
+    await opened.unmount();
+  }
+});
+
+test("an interrupted turn says so in the host's language", async () => {
+  const messages = {
+    "timeline.turnSummary.interrupted": "· stopped early",
+    "timeline.turnSummary.interruptedAlone": "Stopped early",
+    "timeline.turnSummaryModel.seconds": "{count} s",
+  };
+  const alone = await renderComponent(
+    createElement(
+      OpenGeniMessagesProvider,
+      { messages },
+      <TurnSummary items={[]} outcome="cancelled">
+        <p>Steps</p>
+      </TurnSummary>,
+    ),
+  );
+  const after = await renderComponent(
+    createElement(
+      OpenGeniMessagesProvider,
+      { messages },
+      <TurnSummary items={[]} outcome="cancelled" status={{ kind: "worked", durationMs: 40_000 }}>
+        <p>Steps</p>
+      </TurnSummary>,
+    ),
+  );
+  await flush(10);
+  try {
+    // Alone, it is a word of its own, with no separator before it.
+    expect(alone.container.textContent).toContain("Stopped early");
+    expect(alone.container.textContent).not.toContain("·");
+    expect(alone.container.textContent).not.toContain("nterrupted");
+    // After the status, the separator joins them.
+    expect(after.container.textContent).toMatch(/40\Ws · stopped early/);
+  } finally {
+    await alone.unmount();
+    await after.unmount();
+  }
+});
+
+test("a failed turn with nothing before its reason has no stray separator", async () => {
+  for (const scale of [1, AX5]) {
+    fontScale = scale;
+    const alone = await renderComponent(
+      <TurnSummary items={[]} outcome="failed" failureText="The model stopped" defaultOpen={false}>
+        <p>Steps</p>
+      </TurnSummary>,
+    );
+    const after = await renderComponent(
+      workRow([], { failureText: "The model stopped", open: false }),
+    );
+    await flush(10);
+    try {
+      const text = alone.container.textContent ?? "";
+      expect(text).toContain("The model stopped");
+      expect(text).not.toContain("·");
+      expect(after.container.textContent).toMatch(/40\Ws · The model stopped/);
+    } finally {
+      await alone.unmount();
+      await after.unmount();
+      fontScale = 1;
+    }
   }
 });
 
@@ -444,6 +578,135 @@ test("at the default size a failed row's chip stays in the right gutter", async 
   }
 });
 
+function chipTextStyle(root: HTMLElement): Record<string, unknown> {
+  const text = root.querySelector('[data-testid="activity-row-chip"] span')!;
+  return JSON.parse(text.getAttribute("data-style") ?? "{}") as Record<string, unknown>;
+}
+
+test("at the largest sizes the title and chip get the whole row width under the glyphs", async () => {
+  const view = await failedRowAt(AX5);
+  try {
+    const frame = styleOf(view.container, "activity-row-frame");
+    expect(frame.flexDirection).toBe("column");
+    // The chevron and icon share a line of their own...
+    const lead = view.container.querySelector('[data-testid="activity-row-lead"]')!;
+    expect(lead.querySelector('[data-testid="activity-row-chevron"]')).not.toBeNull();
+    expect(lead.querySelector('[data-testid="activity-row-icon"]')).not.toBeNull();
+    // ...and the title column is a sibling under them, not squeezed beside them.
+    const column = view.container.querySelector('[data-testid="activity-row-title-column"]')!;
+    expect(column.parentElement!.getAttribute("data-testid")).toBe("activity-row-frame");
+    expect(lead.contains(column)).toBe(false);
+    expect(styleOf(view.container, "activity-row-chip").maxWidth).toBe("100%");
+    // The chip keeps the mono face of the default size, as the web chip does.
+    expect(chipTextStyle(view.container).fontFamily).toBe((await failedRowFont(1)).fontFamily);
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+async function failedRowFont(scale: number) {
+  const saved = fontScale;
+  const view = await failedRowAt(scale);
+  try {
+    return chipTextStyle(view.container);
+  } finally {
+    await view.unmount();
+    fontScale = saved;
+  }
+}
+
+test("at the default size the row keeps its glyphs, title and chip on one line", async () => {
+  const view = await failedRowAt(1);
+  try {
+    const frame = styleOf(view.container, "activity-row-frame");
+    expect(frame.flexDirection).toBe("row");
+    expect(frame.alignItems).toBe("center");
+    expect(frame.gap).toBe(8);
+    expect(frame.paddingVertical).toBe(10);
+    expect(view.container.querySelector('[data-testid="activity-row-lead"]')).toBeNull();
+    const chevron = view.container.querySelector('[data-testid="activity-row-chevron"]')!;
+    expect(chevron.parentElement!.getAttribute("data-testid")).toBe("activity-row-frame");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a failed or interrupted row's fallback status comes from the localized strings", async () => {
+  const messages = {
+    "timeline.chip.failed": "échec",
+    "timeline.chip.interrupted": "interrompu",
+    "timeline.agentRow.failed": "agent en échec",
+    "timeline.agentRow.interrupted": "agent interrompu",
+  };
+  const worker = (status: "failed" | "cancelled") => ({
+    kind: "worker" as const,
+    id: `w-${status}`,
+    turnId: null,
+    callId: null,
+    action: "spawn" as const,
+    prompt: null,
+    title: "Research",
+    workerSessionId: null,
+    failure: null,
+    status,
+    occurredAt: "2026-11-30T10:00:00.000Z",
+  });
+  const view = await renderComponent(
+    <OpenGeniMessagesProvider locale="fr" messages={messages}>
+      <ActivityDisclosure icon="search" title="Search" failed>
+        <p>Details</p>
+      </ActivityDisclosure>
+      <ActivityDisclosure icon="search" title="Search" cancelled>
+        <p>Details</p>
+      </ActivityDisclosure>
+      <ActivityRow item={worker("failed")} />
+      <ActivityRow item={worker("cancelled")} />
+    </OpenGeniMessagesProvider>,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("échec");
+    expect(text).toContain("interrompu");
+    expect(text).toContain("agent en échec");
+    expect(text).toContain("agent interrompu");
+    expect(text).not.toMatch(/\bfailed\b|\binterrupted\b/);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("at the largest sizes a failed worker row puts its status under the text", async () => {
+  fontScale = AX5;
+  const view = await renderComponent(
+    <ActivityRow
+      item={{
+        kind: "worker",
+        id: "w1",
+        turnId: null,
+        callId: null,
+        action: "spawn",
+        prompt: null,
+        title: "Research",
+        workerSessionId: null,
+        failure: null,
+        status: "failed",
+        occurredAt: "2026-11-30T10:00:00.000Z",
+      }}
+    />,
+  );
+  try {
+    expect(styleOf(view.container, "activity-row-frame").flexDirection).toBe("column");
+    const text = view.container.querySelector('[data-testid="worker-row-text"]')!;
+    expect(text.parentElement!.getAttribute("data-testid")).toBe("activity-row-frame");
+    // The chip follows the text in the column, not beside it.
+    expect(text.nextElementSibling!.querySelector('[data-testid="chip-dot"]')).not.toBeNull();
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
 test("at the largest sizes a model off the levels wraps between whole parts, with no stray separator", async () => {
   fontScale = AX5;
   const view = await renderComponent(levelControl("codex/small"));
@@ -566,6 +829,57 @@ test("a long sent message is clipped without squeezing its text, and re-decides 
     await layOut("user-message-content", 180);
     expect(styleOf(view.container, "user-message-clip").maxHeight).toBeUndefined();
     expect(view.container.querySelector("button")).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a break inside a word is told apart from a break between words", () => {
+  expect(lineBreaksInsideWord(["Byggem", "øte"])).toBe(true);
+  expect(lineBreaksInsideWord(["Bygge", "møte i dag"])).toBe(true);
+  expect(lineBreaksInsideWord(["Byggemøte ", "i dag"])).toBe(false);
+  expect(lineBreaksInsideWord(["Bygge-", "møte"])).toBe(false);
+  expect(lineBreaksInsideWord(["Byggemøte"])).toBe(false);
+});
+
+test("a title whose one word is wider than the line grows less with the text size instead of splitting", async () => {
+  fontScale = AX5;
+  const view = await renderComponent(createElement(WholeWordText, null, "Byggemøte"));
+  const span = () => view.container.querySelector("span")!;
+  const layout = async (lines: string[]) => {
+    await act(async () =>
+      textLayouts.get("Byggemøte")!({ nativeEvent: { lines: lines.map((text) => ({ text })) } }),
+    );
+  };
+  try {
+    // Full size first; nothing caps it.
+    expect(span().getAttribute("data-max-scale")).toBeNull();
+    // Split mid-word: one step smaller.
+    await layout(["Byggem", "øte"]);
+    const first = Number(span().getAttribute("data-max-scale"));
+    expect(first).toBeCloseTo(AX5 * 0.85, 5);
+    // Still split: another step.
+    await layout(["Byggemø", "te"]);
+    const second = Number(span().getAttribute("data-max-scale"));
+    expect(second).toBeLessThan(first);
+    // Whole: it stays there.
+    await layout(["Byggemøte"]);
+    expect(Number(span().getAttribute("data-max-scale"))).toBe(second);
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
+
+test("at the default size a split word changes nothing", async () => {
+  const view = await renderComponent(createElement(WholeWordText, null, "Byggemøte"));
+  try {
+    await act(async () =>
+      textLayouts.get("Byggemøte")!({
+        nativeEvent: { lines: [{ text: "Byggem" }, { text: "øte" }] },
+      }),
+    );
+    expect(view.container.querySelector("span")!.getAttribute("data-max-scale")).toBeNull();
   } finally {
     await view.unmount();
   }

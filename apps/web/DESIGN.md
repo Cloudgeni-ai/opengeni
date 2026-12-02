@@ -339,9 +339,10 @@ them, so a call site sets a width and nothing else.
 | Control | Use when | Never |
 | --- | --- | --- |
 | Switch | One on/off setting that saves immediately, including pausing a row in a list (a schedule's switch, not a Resume button). One exception: the single "all or pick" switch at the top of a form page that reveals the list below it ("Allow every model"); the page's Save commits it | Inside a form with a Save button otherwise |
-| Segmented control | 2-4 mutually exclusive short options, always visible | More than 4 options, or long labels |
+| Segmented control | Up to about 5 mutually exclusive short options, always visible: one click, no menu. Filters, sorts and views | More than about 5 options, or long labels |
+| Period | The time window of a page: a segmented control named "Period" ("7 days", "30 days", "90 days"). In the Console it sits top right in the page header, apart from the toolbar's filters, so two segmented rows never read as two tab bars. With more periods, the common ones stay segmented and the rest (hours, calendar, custom) sit in one "More" menu beside it | A menu for three or four periods |
 | Choice cards | 2-3 options where each needs a consequence sentence | Simple filters |
-| Select (menu style) | 5+ options or a dynamic list; model and role pickers with descriptions and payment source | Actions |
+| Select (menu style) | More than about 5 options or a dynamic list; model and role pickers with descriptions and payment source | Actions |
 | Combobox | Long or remote lists that need search (people, repositories, time zones) | Fewer than about 8 options |
 | Checkbox | Picking several from a set, inside a form with Save | Immediate on/off |
 | Dropdown menu | Actions on one object (row ⋯: Replace value, Delete) | Choosing a value |
@@ -484,6 +485,9 @@ Learned on Settings > Models, 27 Sep 2026.
   link says "Only admins manage models. Ask an admin to add one."
 - **Toolbar pieces stay in the toolbar.** `ToolbarSearch` always sits inside a `Toolbar`. A `Select`
   in a narrow `SettingRow` gets a fixed width so the column doesn't jump between values.
+- **One search field.** Every search box is `ToolbarSearch` in a `Toolbar`, search first and
+  filters after it (a segmented filter in a `ToolbarGroup align="end"`), also inside forms and
+  disclosures. `packages/react/test/one-control-per-job.test.ts` lists the few own fields and why.
 
 ### Resource pages
 
@@ -531,6 +535,13 @@ system; a new main-rail page of things follows them.
   it, with the reason; the rest of the form stays editable.
 - **Never claim a count you don't have.** Detail meta and "Used by" say "Checking use..." while
   unknown and fail closed (no count, no "Not used") when the check fails.
+- **Loading never blinks.** Never show an empty state ("No … here") before that view's data is
+  known. Switching a filter, period or tab keeps the previous content in place (dimmed only if the
+  wait passes 250 ms) until the new data arrives. Another workspace, organization, signed-in person
+  or entity (an agent) never shows the previous one's data, not even dimmed: it loads like a first
+  visit or paints its own cached data. A skeleton appears only on a first
+  load that takes longer than 250 ms. Use `LoadState` (`@opengeni/react/ui/content-swap`) and the
+  shared cached reads (`useSharedQuery`) so revisits paint from cache and recheck quietly.
 - **Say each fact once.** A detail page's aside must not repeat what the header already says
   (plan, owner, "Belongs to"). If the aside would only repeat the header, drop it. The header meta
   is one line ("ChatGPT Pro · Shared by Acme" or "ChatGPT Pro · This workspace"); an object you

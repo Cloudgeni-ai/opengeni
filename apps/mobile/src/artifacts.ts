@@ -114,13 +114,14 @@ export function viewerMode(kind: ArtifactCatalogKind): ArtifactViewerMode {
 }
 
 /**
- * The web app's chromeless page the viewer shows a Site or an editable
- * artifact in (the app draws the header). Images and files are drawn natively.
- * `page` opens a Site at one of its own pages (a sidebar link's path).
+ * The web app's chromeless page the viewer shows a Site, an editable artifact
+ * or an HTML file in (the app draws the header). An HTML file shows as its
+ * page, in the web app's sandboxed frame. Images and other files are drawn
+ * natively. `page` opens a Site at one of its own pages (a sidebar link's path).
  */
 export function nativeViewPath(
   workspaceId: string,
-  item: Pick<ArtifactCatalogItem, "kind" | "id">,
+  item: Pick<ArtifactCatalogItem, "kind" | "id" | "contentType" | "filename">,
   page?: string | undefined,
 ): string | null {
   const ws = encodeURIComponent(workspaceId);
@@ -130,7 +131,43 @@ export function nativeViewPath(
     return `/native-view/workspaces/${ws}/sites/${id}${at ? `?page=${encodeURIComponent(at)}` : ""}`;
   }
   if (isEditableKind(item.kind)) return `/native-view/workspaces/${ws}/artifacts/editable/${id}`;
+  if (item.kind === "file" && isHtmlFile(item.contentType, item.filename))
+    return `/native-view/workspaces/${ws}/artifacts/files/${id}`;
   return null;
+}
+
+/**
+ * What the web app's file view posts to the web view once it has mounted
+ * (`NATIVE_FILE_VIEW_READY` in @opengeni/react's retained-artifact route). A
+ * server from before that page shows its not-found page and never posts it.
+ */
+export const NATIVE_FILE_VIEW_READY = "opengeni.native-file-view.ready";
+
+/**
+ * Whether a web view message is the file view's readiness, from the console
+ * page itself (a sandboxed page in its frame reports another origin).
+ */
+export function isNativeFileViewReady(
+  baseUrl: string,
+  message: { url: string; data: string },
+): boolean {
+  try {
+    if (new URL(message.url).origin !== new URL(baseUrl).origin) return false;
+    return (JSON.parse(message.data) as { type?: unknown } | null)?.type === NATIVE_FILE_VIEW_READY;
+  } catch {
+    return false;
+  }
+}
+
+/** An HTML page, by its type or, for an untyped file, its name. */
+export function isHtmlFile(
+  contentType: string | null | undefined,
+  filename: string | null | undefined,
+): boolean {
+  const essence = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
+  if (essence === "text/html") return true;
+  // As the web viewer classifies it (retainedPreviewKind).
+  return essence === "application/octet-stream" && /\.html?$/iu.test(filename ?? "");
 }
 
 /** Inside the viewer's web page: same-origin pages stay; other addresses open outside. */

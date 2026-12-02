@@ -171,10 +171,32 @@ export function scheduledRunHardBlocker(
   }
 }
 
-function streakBlocker(streak: readonly ScheduledTaskBlockerRun[], laterRuns: boolean): Blocker {
+/** Whether the schedule itself, events aside, has another run after this one. */
+function scheduleRunsAgain(schedule: unknown, run: Pick<ScheduledTaskBlockerRun, "createdAt">) {
+  const parsed = ScheduledTaskScheduleSpec.safeParse(schedule);
+  if (parsed.success && parsed.data.type === "manual") return false;
+  return scheduleCadence(schedule, run).laterRuns;
+}
+
+/** What starts the runs a streak message speaks of. */
+type StreakStarts = { events: boolean; eventsRepeat: boolean; scheduleRepeats: boolean };
+
+function streakBlocker(
+  streak: readonly ScheduledTaskBlockerRun[],
+  laterRuns: boolean,
+  starts: StreakStarts,
+): Blocker {
   const count = streak.length;
-  const runs = count === 1 ? "The last scheduled run was" : `The last ${count} scheduled runs were`;
-  const keepsTrying = laterRuns ? "The schedule keeps trying." : "It has no more runs scheduled.";
+  // Runs an automation with events starts aren't all "scheduled" to its owner.
+  const kind = starts.events ? "" : "scheduled ";
+  const runs = count === 1 ? `The last ${kind}run was` : `The last ${count} ${kind}runs were`;
+  const keepsTrying = !laterRuns
+    ? "It has no more runs scheduled."
+    : starts.eventsRepeat && starts.scheduleRepeats
+      ? "It runs again at its next scheduled time or event."
+      : starts.eventsRepeat
+        ? "It runs again when the next event arrives."
+        : "The schedule keeps trying.";
   // A chat parked on a model account (for example a Codex plan out of usage
   // or no longer connected) stays busy until capacity returns or the chat
   // moves to another model. The newest skip must still say so: an older wait
@@ -225,8 +247,8 @@ function streakBlocker(streak: readonly ScheduledTaskBlockerRun[], laterRuns: bo
     reason: latest.error ?? latest.status,
     text: `${
       count === 1
-        ? "The last scheduled run failed or was skipped."
-        : `The last ${count} scheduled runs failed or were skipped.`
+        ? `The last ${kind}run failed or was skipped.`
+        : `The last ${count} ${kind}runs failed or were skipped.`
     } Open the latest run to see why. ${keepsTrying}`,
   };
 }
@@ -316,7 +338,11 @@ export function decideScheduledTaskBlocker(
     streak.push(run);
   }
   if (streak.length < cadence.streak) return none(latest.id);
-  const soft = streakBlocker(streak, cadence.laterRuns);
+  const soft = streakBlocker(streak, cadence.laterRuns, {
+    events: Boolean(task.events),
+    eventsRepeat: Boolean(task.events && !task.events.once),
+    scheduleRepeats: scheduleRunsAgain(task.schedule, latest),
+  });
   const first = streak.at(-1)!;
   return {
     kind: "block",

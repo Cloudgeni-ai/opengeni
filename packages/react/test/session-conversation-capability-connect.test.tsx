@@ -160,7 +160,7 @@ const buttonNamed = (name: string) =>
 
 /** The card finished: Mail is connected and in this chat. */
 const finished = () =>
-  document.body.textContent?.includes("Available in this conversation") === true;
+  document.querySelector('[data-state="complete"] [role="status"]')?.textContent === "Connected";
 
 /** The person's own Mail login (an "Only me" account), added in another workspace. */
 function ownMailLogin(overrides: Record<string, unknown> = {}) {

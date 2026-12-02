@@ -38,18 +38,77 @@ const CONNECTION_PROVIDER_CLASSES = [
   "x",
   "other",
 ] as const;
+export type ConnectionProviderClass = (typeof CONNECTION_PROVIDER_CLASSES)[number];
+
+// Nango-backed connections are stored under `nango:<integration key>`
+// (docs/nango.md). The key names the service, so its first `-`-separated word
+// gives the class; a few multi-word keys are matched as a whole first.
+const NANGO_KEY_PREFIX_CLASSES: ReadonlyArray<readonly [string, ConnectionProviderClass]> = [
+  ["azure-devops", "azure_devops"],
+  ["one-drive", "microsoft"],
+];
+const NANGO_KEY_WORD_CLASSES: ReadonlyMap<string, ConnectionProviderClass> = new Map([
+  ["gmail", "google"],
+  ["google", "google"],
+  ["youtube", "google"],
+  ["slack", "slack"],
+  ["github", "github"],
+  ["gitlab", "gitlab"],
+  ["bitbucket", "bitbucket"],
+  ["microsoft", "microsoft"],
+  ["ms", "microsoft"],
+  ["office365", "microsoft"],
+  ["outlook", "microsoft"],
+  ["teams", "microsoft"],
+  ["sharepoint", "microsoft"],
+  ["onedrive", "microsoft"],
+  ["linear", "linear"],
+  ["atlassian", "atlassian"],
+  ["jira", "atlassian"],
+  ["confluence", "atlassian"],
+  ["notion", "notion"],
+  ["supabase", "supabase"],
+  ["datadog", "datadog"],
+  ["posthog", "posthog"],
+  ["openai", "openai"],
+  ["x", "x"],
+  ["twitter", "x"],
+]);
+
+/** Every key prefix and word `nangoConnectionClass` maps (for parity tests). */
+export const NANGO_CONNECTION_CLASS_KEYS: readonly string[] = Object.freeze([
+  ...NANGO_KEY_PREFIX_CLASSES.map(([prefix]) => prefix),
+  ...NANGO_KEY_WORD_CLASSES.keys(),
+]);
+
+/**
+ * The `connection.created` class of a Nango integration key (`gmail`,
+ * `google-calendar`, `x`, an operator-defined `microsoft-teams`, ...); an
+ * unknown key is `other`. `opengeni_private.product_lifecycle_connection_class`
+ * (migration 1707) mirrors this for `nango:` provider domains and a
+ * PostgreSQL test keeps the two identical.
+ */
+export function nangoConnectionClass(
+  integrationKey: string | null | undefined,
+): ConnectionProviderClass {
+  const key = (integrationKey ?? "").toLowerCase();
+  for (const [prefix, connectionClass] of NANGO_KEY_PREFIX_CLASSES) {
+    if (key === prefix || key.startsWith(`${prefix}-`)) return connectionClass;
+  }
+  return NANGO_KEY_WORD_CLASSES.get(key.split("-")[0] ?? "") ?? "other";
+}
 
 /** Each fact type and the fixed values its `attribute` may carry. */
 export const PRODUCT_LIFECYCLE_FACT_ATTRIBUTES = {
   /** A managed account was created. Attribute: first sign-in method. */
-  "auth.sign_up": ["email", "google", "github", "apple", "other"],
+  "auth.sign_up": ["email", "google", "github", "apple", "microsoft", "other"],
   /**
    * The account email became verified: by the verification link, or at
    * creation when a social provider already verified it.
    */
   "auth.email_verified": [],
   /** A live sign-in session was created. Attribute: method of that session. */
-  "auth.sign_in": ["email", "google", "github", "apple", "other"],
+  "auth.sign_in": ["email", "google", "github", "apple", "microsoft", "other"],
   /** An organization was created by self-service setup or as an additional one. */
   "organization.setup": ["created", "additional"],
   /** A model subscription or organization model provider was connected. */

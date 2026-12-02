@@ -27,6 +27,7 @@ import {
   PinOffIcon,
   PlusIcon,
   SearchIcon,
+  SparklesIcon,
   SquareIcon,
   TextSearchIcon,
   type LucideIcon,
@@ -37,6 +38,7 @@ import type { RecorderState } from "@opengeni/sdk/recordings";
 import { canStartRecording } from "../../../meetings/recorder-state";
 import type { ActionSurface, Chord, ChordPlatform } from "./chords";
 import type { ChatOperations } from "./chat-operations";
+import { CHOOSE_MODEL_ACTION_ID } from "./composer-model-picker";
 
 export type ActionGroup = "chat" | "meetings" | "navigate" | "view" | "help";
 
@@ -114,6 +116,11 @@ export type ActionEnv = {
   workspaces: readonly WorkspaceChoice[];
   /** Whether the person may fork the chat on screen. */
   canForkCurrentChat: boolean;
+  /**
+   * Opens or closes the model picker of the chat composer on screen. Null with
+   * no composer, or while its picker can't open.
+   */
+  toggleModelPicker: (() => void) | null;
   /** Meetings, when this surface records them and this browser can. */
   meetings: MeetingActions | null;
   /** The Meetings pages, when this surface has them. */
@@ -425,6 +432,24 @@ export function appActions(): readonly AppAction[] {
       // The conversation owns ⌘F itself; the registry lists it so it is discoverable.
       available: (env) => env.currentChat !== null,
       run: (env) => env.findInChat(),
+    },
+    {
+      id: CHOOSE_MODEL_ACTION_ID,
+      title: "Choose model",
+      group: "chat",
+      icon: SparklesIcon,
+      keywords: ["model", "reasoning", "effort", "thinking", "speed", "fast", "switch model"],
+      chords: [
+        // Control, not ⌘: ⇧⌘M is Chrome's profile menu on Mac.
+        { code: "KeyM", control: true, shift: true, platform: "mac" },
+        // Browsers on Windows and Linux use Ctrl+Shift+M (Chrome's profile menu,
+        // Firefox's responsive design mode), and AltGr+M types µ on Nordic layouts.
+        { code: "KeyM", mod: true, shift: true, platform: "other", only: "desktop" },
+      ],
+      opensDialog: true,
+      desktopMenu: "chat",
+      available: (env) => env.toggleModelPicker !== null,
+      run: (env) => env.toggleModelPicker?.(),
     },
     {
       id: "go.inbox",

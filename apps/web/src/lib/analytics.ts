@@ -498,7 +498,7 @@ function captureAuthReturn(marker: AuthReturnEvent | null): void {
     return;
   }
   const [method, outcome] = marker.split("_") as [
-    "google" | "github" | "apple",
+    "google" | "github" | "apple" | "microsoft",
     "signup" | "signin",
   ];
   captureAnalyticsEvent("signup_completed", { method, is_new_user: outcome === "signup" });

@@ -347,7 +347,8 @@ are the facts workspace webhooks already send, by the same type names.
   again returns the existing one, so clients add it on first use without a
   setup step. A workspace-level caller (an API key alone) gets 422.
 - **A feed read as the owner.** It has no route and is read like Gmail's
-  feed, but every 15 seconds and from the database: both fact tables, under
+  feed, but from the database, woken by a commit-time hint when a fact is
+  written (a 5-minute safety read otherwise): both fact tables, under
   the owner's row security, so a trigger only ever sees what its owner may
   see (their own recordings and chats and those shared with the workspace;
   workspace usage for administrators, a member's usage for that member).
@@ -361,7 +362,10 @@ are the facts workspace webhooks already send, by the same type names.
   automation's owner, whatever the automation's visibility, like the
   meeting's own summary chat. An automation that continues one shared chat
   leaves such events out when it claims them, before batching or the hourly
-  limit, with one skipped run (reason `owner_only_event`) per streak. Others
+  limit, with one skipped run (reason `owner_only_event`) and one notice to
+  the owner on that chat per streak, naming no event. The chat the run lands
+  in decides, not the automation's visibility: a shared automation that
+  continues an Only me chat of its owner runs on them there. Others
   reading the run history see only which event it was, not its title or
   summary; history stored before this applies counts as private. The
   owner's own agent still reads their events, as it reads their meetings.

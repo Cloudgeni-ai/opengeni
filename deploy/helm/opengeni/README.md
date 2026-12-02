@@ -173,6 +173,15 @@ restores the earlier revision's chain. Test both with
 
 ## Replicas and autoscaling
 
+The defaults are highly available (two or more replicas, disruption budgets,
+spreading) and are meant for production clusters. To try Opengeni on one
+machine, use `values.single-node.example.yaml`, which sets no per-pod caps. For
+a small team's cluster, pass `values.small.yaml` first, before your own values
+(which override it): one
+replica of each Opengeni process with right-sized requests, about 0.5 CPU and
+1.75 GiB requested for those processes against 3.2 CPU and 7.5 GiB, limits
+unchanged. `test/small-profile.test.ts` renders both profiles.
+
 When a workload's `autoscaling.enabled` is true (API, web, relay, control
 worker, turn worker), its HPA owns the replica count. The Deployment then keeps
 its live replica count on `helm upgrade` (via `lookup`) and omits `replicas`

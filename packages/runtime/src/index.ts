@@ -63,7 +63,7 @@ export {
   type SoftSetupFailure,
 } from "./sandbox-setup-soft-failure";
 import { DRIVE_MCP_BRIDGE_ADAPTER, type DriveMcpBridgeContext } from "./drive-mcp";
-import { sharedKnowledgeGuidance } from "./agent-instructions/modules/knowledge";
+import { KNOWLEDGE_GUIDANCE } from "./agent-instructions/modules/knowledge";
 import { connectedMachineGuidance } from "./agent-instructions/modules/machines";
 import { measureMcpPhase } from "@opengeni/observability";
 import { interactionToolErrorOutput, type InteractionToolErrorResult } from "./interaction-tools";
@@ -93,6 +93,7 @@ export {
 } from "./anthropic-compaction";
 export {
   AnthropicProviderRejection,
+  AnthropicProtocolError,
   AnthropicStreamInterruptedError,
   ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
   anthropicApiKeyOrder,
@@ -222,7 +223,6 @@ import {
   approvalIdentifier,
   INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME,
   RequestHumanInteractionToolInput,
-  CAPABILITY_DESCRIPTORS,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
   EDITABLE_ARTIFACT_MCP_CODEMODE_PATHS,
@@ -551,13 +551,10 @@ import {
   Capabilities,
   Manifest,
   SandboxAgent,
-  azureBlobMount,
   dir,
   file,
   filesystem,
   gitRepo,
-  inContainerMountStrategy,
-  s3Mount,
   renderManifestDescription,
   shell,
   type SandboxClient,
@@ -565,7 +562,6 @@ import {
   type SandboxSessionState,
   type SandboxRunConfig,
 } from "@openai/agents/sandbox";
-import { ModalCloudBucketMountStrategy } from "@openai/agents-extensions/sandbox/modal";
 import OpenAI from "openai";
 import {
   CODEX_APPS_MCP_SERVER_ID,
@@ -968,6 +964,7 @@ export {
   resolveTurnModel,
   vercelGatewayRoutingFetch,
   warmCodexResponsesWebSocket,
+  warmOpenAIResponsesWebSocket,
 } from "./model-provider";
 export {
   InferenceRegionRestrictedError,
@@ -3182,8 +3179,7 @@ export type BuildAgentOptions = {
   credentials?: CredentialEnvironment | null;
   /**
    * The session's finished background commands, delivered with the next
-   * plain-text tool result (command-completion-delivery.ts). Applied while
-   * settings.experimentCutPolling is on.
+   * plain-text tool result (command-completion-delivery.ts).
    */
   commandCompletionDelivery?: CommandCompletionDelivery | null;
   /**
@@ -3225,13 +3221,12 @@ export type CoreInstructionsSession = {
 export function coreInstructions(
   workspaceEnvironment?: WorkspaceEnvironmentContext,
   rig?: RigInstructionsContext,
-  experiments?: AgentPromptExperiments,
   session?: CoreInstructionsSession,
 ): string[] {
   return [
     "If the session has a goal, you own it: keep working until you call opengeni__goal_complete with concrete evidence or opengeni__goal_pause with a rationale; revise it with opengeni__goal_update; create one with opengeni__goal_set when given a long-running objective. Resume a paused goal with opengeni__goal_resume when the user asks you to continue, regardless of who paused it, or when the blocker you paused for has cleared. A question alone is not such a request: answer it and leave the goal paused.",
     "Goal completion records short ledger proof, not the user-facing deliverable. After goal_complete succeeds, finish the same turn with the requested answer, or a concise summary and retained artifact link. Never use evidence as the final reply. A later child result after completion is context to integrate, not a reason to stay silent or restart the completed goal.",
-    ...sharedKnowledgeGuidance(experiments?.knowledgeRetrievalGuidance === true),
+    ...KNOWLEDGE_GUIDANCE,
     ...(workspaceEnvironment ? workspaceEnvironmentInstructions(workspaceEnvironment) : []),
     // Rig doctrine (M3): data-conditional, inside the non-bypassable CORE so a
     // white-label persona template can never drop it. Absent for rig-less sessions.
@@ -3254,10 +3249,9 @@ export function composeAgentInstructions(
   template: string,
   workspaceEnvironment?: WorkspaceEnvironmentContext,
   rig?: RigInstructionsContext,
-  experiments?: AgentPromptExperiments,
   session?: CoreInstructionsSession,
 ): string {
-  const core = coreInstructions(workspaceEnvironment, rig, experiments, session).join(" ");
+  const core = coreInstructions(workspaceEnvironment, rig, session).join(" ");
   if (template.includes(AGENT_INSTRUCTIONS_CORE_PLACEHOLDER)) {
     return template.split(AGENT_INSTRUCTIONS_CORE_PLACEHOLDER).join(core);
   }
@@ -3494,10 +3488,8 @@ export function agentPromptResourcesFor(
     ...(options.unattended ? { unattended: true } : {}),
     ...(settings.githubPersonalOauthEnabled ? { personalGitHub: true } : {}),
     // The worker attaches finished commands to later tool results whenever a
-    // sandbox is active and cut polling is on (see installCommandCompletionDelivery).
-    ...(backend !== "none" && settings.experimentCutPolling
-      ? { commandCompletionDelivery: true }
-      : {}),
+    // sandbox is active (see installCommandCompletionDelivery).
+    ...(backend !== "none" ? { commandCompletionDelivery: true } : {}),
     ...(repositoryIdentities.length > 0 ? { repositoryIdentities } : {}),
     // A host-supplied index that lists no Skill: nothing to read this turn.
     ...(options.skillCatalog?.length === 0 ? { skillsReadable: false } : {}),
@@ -3548,7 +3540,6 @@ export function agentPromptExperimentsFor(settings: Settings): {
   experiments?: AgentPromptExperiments;
 } {
   const experiments: AgentPromptExperiments = {
-    ...(settings.experimentKnowledgeRetrievalGuidance ? { knowledgeRetrievalGuidance: true } : {}),
     ...(settings.experimentApplyPatchThen ? { applyPatchThenGuidance: true } : {}),
   };
   return Object.keys(experiments).length > 0 ? { experiments } : {};
@@ -3609,7 +3600,6 @@ function inspectModularAgentInstructions(
     workspaceGovernance: options.workspaceGovernance,
     workspaceMemory: options.workspaceMemory,
     sessionInstructions: options.sessionInstructions,
-    ...(settings.experimentSystemPromptCacheSplit ? { stablePrefix: true } : {}),
   });
   recordStableSystemPromptPrefix(composed.stablePrefix);
   return { layers: composed.layers, composed: composed.composed };
@@ -3629,7 +3619,6 @@ export function inspectPersistentAgentInstructions(
       personaTemplate,
       options.workspaceEnvironment,
       options.rig,
-      agentPromptExperimentsFor(settings).experiments,
       options.unattended ? { unattended: true } : undefined,
     ),
     settings,
@@ -3733,25 +3722,23 @@ export function inspectPersistentAgentInstructions(
     }
     push("workspace_memory", "Workspace memory", options.workspaceMemory);
   }
-  if (settings.experimentSystemPromptCacheSplit) {
-    // The deployment persona with no workspace environment or sandbox
-    // environment is shared by every interactive session; a workspace
-    // persona is not. An agent chat extends it through the agent's
-    // instructions, which every chat of that agent shares.
-    let stable = sharedPersona
-      ? `${operationalInstructions}\n\n${personaAndCore}`
-      : operationalInstructions;
-    if (sharedPersona && agentLayer) {
-      const through = layers.findIndex((layer) => layer.id === "agent_instructions");
-      const directives = layers.slice(2, through);
-      if (
-        through > 1 &&
-        directives.every((layer) => layer.id === "codemode" || layer.id === "code_search")
-      )
-        stable = joinPersistentAgentInstructionLayers(layers.slice(0, through + 1));
-    }
-    recordStableSystemPromptPrefix(stable);
+  // The deployment persona with no workspace environment or sandbox
+  // environment is shared by every interactive session; a workspace
+  // persona is not. An agent chat extends it through the agent's
+  // instructions, which every chat of that agent shares.
+  let stable = sharedPersona
+    ? `${operationalInstructions}\n\n${personaAndCore}`
+    : operationalInstructions;
+  if (sharedPersona && agentLayer) {
+    const through = layers.findIndex((layer) => layer.id === "agent_instructions");
+    const directives = layers.slice(2, through);
+    if (
+      through > 1 &&
+      directives.every((layer) => layer.id === "codemode" || layer.id === "code_search")
+    )
+      stable = joinPersistentAgentInstructionLayers(layers.slice(0, through + 1));
   }
+  recordStableSystemPromptPrefix(stable);
   return { layers, composed: joinPersistentAgentInstructionLayers(layers) };
 }
 
@@ -4478,7 +4465,7 @@ export function buildOpenGeniAgent(
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
     }
-    if (options.commandCompletionDelivery && settings.experimentCutPolling) {
+    if (options.commandCompletionDelivery) {
       installCommandCompletionDelivery(agent, options.commandCompletionDelivery);
     }
     installSandboxSetupNoticeDelivery(agent, {
@@ -4502,7 +4489,7 @@ export function buildOpenGeniAgent(
     ),
     // The model reads the workspace from the layout history item
     // (`workspaceFilesystemLayout`), never from the system prompt: the layout
-    // names the active machine's root, and per-turn file mounts are described
+    // names the active machine's root, and per-turn attached files are described
     // by the turn's attachment notice.
     manifestInstructions: false,
     capabilities: buildAgentCapabilitiesFromComposition(settings, skillComposition, {
@@ -4645,7 +4632,7 @@ export function buildOpenGeniAgent(
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
   }
-  if (options.commandCompletionDelivery && settings.experimentCutPolling) {
+  if (options.commandCompletionDelivery) {
     installCommandCompletionDelivery(agent, options.commandCompletionDelivery);
   }
   installSandboxSetupNoticeDelivery(agent, {
@@ -6296,9 +6283,6 @@ function buildAgentCapabilitiesFromComposition(
     options.secretResolver ||
     options.credentials
       ? createTurnToolCancellationController(options.turnCancellationSignal, {
-          cutPolling: settings.experimentCutPolling,
-          // The floor needs the lean schema, which offers `background`.
-          finishFloor: settings.experimentCutPolling && settings.experimentOutputCost,
           sandboxTemporaryDirectory:
             (options.sandboxEnvironment ?? collectSandboxEnvironment(settings)).TMPDIR || "/tmp",
           ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
@@ -6452,21 +6436,17 @@ function buildAgentCapabilitiesFromComposition(
       return original.call(this).map((tool) => withCommandNotStartedCallProof(tool as never));
     };
   }
-  // Lean non-strict `exec_command` schema (settings.experimentOutputCost, on by
-  // default; OPENGENI_EXPERIMENT_OUTPUT_COST=false disables). Outermost, so every
-  // inner layer (SDK parser, turn cancellation, routing fence) sees canonical
-  // arguments. Its wait text and `background` flag describe the finish floor,
-  // which the turn-cancellation controller applies exactly when both this
-  // schema and cut polling are on.
-  if (settings.experimentOutputCost) {
-    const finishFloor = settings.experimentCutPolling && toolCancellation !== null;
-    for (const capability of caps) {
-      const target = capability as unknown as { tools(): Tool<unknown>[] };
-      const original = target.tools;
-      target.tools = function () {
-        return withLeanExecCommandArguments(original.call(this), { finishFloor });
-      };
-    }
+  // Lean non-strict `exec_command` schema. Outermost, so every inner layer
+  // (SDK parser, turn cancellation, routing fence) sees canonical arguments.
+  // Its wait text and `background` flag describe the finish floor, which the
+  // turn-cancellation controller applies whenever it is installed.
+  const finishFloor = toolCancellation !== null;
+  for (const capability of caps) {
+    const target = capability as unknown as { tools(): Tool<unknown>[] };
+    const original = target.tools;
+    target.tools = function () {
+      return withLeanExecCommandArguments(original.call(this), { finishFloor });
+    };
   }
   // `then` on the function apply_patch runs through the final exec_command
   // above, so this link is installed after every other tool wrapper.
@@ -14385,11 +14365,17 @@ export type WorkspacePlacement = {
 
 /**
  * The manifest of a turn's workspace: its root and the resources Opengeni
- * puts there. A managed sandbox has `/workspace` with repositories and files
- * mounted. A Connected Machine is the person's own machine: its reported root
- * and no resource entries (repositories are not cloned there, and files reach
- * it by download only). File mounts follow the box the turn runs on, which is
- * also the backend its pre-signed downloads were decided for.
+ * puts there. A managed sandbox has `/workspace` with its repositories and an
+ * ordinary directory for each attached file. A Connected Machine is the
+ * person's own machine: its reported root and no resource entries
+ * (repositories are not cloned there).
+ *
+ * Attached files always arrive as verified downloads, never as object-storage
+ * mounts. A file is a per-turn input, but a box lives across turns: later turns
+ * resume it or restore it from its archive. A mount is applied only when a box
+ * is created (Modal's cloud bucket mounts; the SDK refuses to add a mount to a
+ * live box), so a file attached to a later message was silently missing from
+ * its path. A download lands the same way on every box, first turn or later.
  */
 export function buildManifest(
   settings: Settings,
@@ -14402,7 +14388,6 @@ export function buildManifest(
   if (onConnectedMachine && !placement.sandboxWorkspaceRoot) {
     throw new Error("A Connected Machine workspace requires its reported workspace root");
   }
-  const boxBackend = placement.activeSandboxBackend ?? settings.sandboxBackend;
   assertUniqueResourceMountPaths(resources);
   const entries: Record<string, any> = {};
   const downloadsByFileId = new Map(
@@ -14428,9 +14413,12 @@ export function buildManifest(
     if (resource.kind === "file") {
       const mountPath = resourceMountPath(resource);
       const download = downloadsByFileId.get(resource.fileId);
-      entries[mountPath] = download
-        ? sandboxDownloadDirectory(download, mountPath)
-        : objectStorageFileMount(settings, boxBackend, `files/${resource.fileId}/original`);
+      if (!download) {
+        throw new Error(
+          `File resource ${resource.fileId} has no verified download; attached files reach a sandbox only as downloads`,
+        );
+      }
+      entries[mountPath] = sandboxDownloadDirectory(download, mountPath);
     }
   }
   // No extraPathGrants here: remote sandbox clients (Modal) reject manifests
@@ -14538,133 +14526,6 @@ function sandboxDownloadDirectory(download: SandboxFileDownload, mountPath: stri
     });
   }
   return dir();
-}
-
-function objectStorageFileMount(
-  settings: Settings,
-  sandboxBackend: Settings["sandboxBackend"],
-  prefix: string,
-): any {
-  // Descriptor-driven: a native bucket-mount backend (modal) mounts via the
-  // provider's own bucket-mount strategy and cannot mount Azure Blob entries —
-  // it needs pre-signed downloads instead. Reading the descriptor (not a
-  // hard-coded backend name) keeps this honest as providers are added.
-  const nativeBucketMount = CAPABILITY_DESCRIPTORS[sandboxBackend].bucketMount === "native";
-  if (settings.objectStorageBackend === "azure-blob") {
-    if (nativeBucketMount) {
-      throw new Error(
-        "Modal sandbox Azure Blob file resources require pre-signed download materialization because the current OpenAI Agents SDK Modal client does not support Azure Blob mount entries.",
-      );
-    }
-    const config = azureBlobMountConfig(settings);
-    return azureBlobMount({
-      container: config.container,
-      prefix,
-      accountName: config.accountName,
-      accountKey: config.accountKey,
-      endpointUrl: config.endpointUrl,
-      readOnly: true,
-      mountStrategy: inContainerMountStrategy({
-        pattern: { type: "rclone", mode: "fuse" },
-      }),
-    });
-  }
-  if (settings.objectStorageBackend === "aws-s3" || settings.objectStorageBackend === "gcs") {
-    throw new Error(
-      `${settings.objectStorageBackend} file resources require pre-signed download materialization`,
-    );
-  }
-  const config = s3CompatibleMountConfig(settings);
-  return s3Mount({
-    bucket: config.bucket,
-    prefix,
-    endpointUrl: config.endpointUrl,
-    region: config.region,
-    s3Provider: config.s3Provider,
-    accessKeyId: config.accessKeyId,
-    secretAccessKey: config.secretAccessKey,
-    readOnly: true,
-    mountStrategy: nativeBucketMount
-      ? new ModalCloudBucketMountStrategy()
-      : inContainerMountStrategy({ pattern: { type: "rclone", mode: "fuse" } }),
-  });
-}
-
-function s3CompatibleMountConfig(settings: Settings): {
-  bucket: string;
-  endpointUrl: string;
-  region: string;
-  s3Provider: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-} {
-  const endpointUrl = settings.objectStorageSandboxEndpoint ?? settings.objectStorageEndpoint;
-  if (
-    !endpointUrl ||
-    !settings.objectStorageAccessKeyId ||
-    !settings.objectStorageSecretAccessKey
-  ) {
-    throw new Error("File resources require configured S3-compatible object storage");
-  }
-  return {
-    bucket: settings.objectStorageBucket,
-    endpointUrl,
-    region: settings.objectStorageRegion,
-    s3Provider: settings.objectStorageS3Provider,
-    accessKeyId: settings.objectStorageAccessKeyId,
-    secretAccessKey: settings.objectStorageSecretAccessKey,
-  };
-}
-
-function azureBlobMountConfig(settings: Settings): {
-  container: string;
-  accountName: string;
-  accountKey: string;
-  endpointUrl?: string;
-} {
-  const parsed = settings.objectStorageAzureConnectionString
-    ? parseAzureConnectionString(settings.objectStorageAzureConnectionString)
-    : {};
-  const accountName = settings.objectStorageAzureAccountName ?? parsed.AccountName;
-  const accountKey = settings.objectStorageAzureAccountKey ?? parsed.AccountKey;
-  if (!accountName || !accountKey) {
-    throw new Error("File resources require Azure Blob account name and account key");
-  }
-  const endpointUrl = azureBlobManifestEndpoint(
-    settings.objectStorageAzureEndpoint ?? parsed.BlobEndpoint,
-    accountName,
-  );
-  return {
-    container: settings.objectStorageBucket,
-    accountName,
-    accountKey,
-    ...(endpointUrl ? { endpointUrl } : {}),
-  };
-}
-
-function azureBlobManifestEndpoint(
-  endpoint: string | undefined,
-  accountName: string,
-): string | undefined {
-  if (!endpoint) {
-    return undefined;
-  }
-  const normalized = endpoint.replace(/\/+$/, "");
-  const standardAccountEndpoint = `https://${accountName}.blob.core.windows.net`;
-  return normalized === standardAccountEndpoint ? undefined : normalized;
-}
-
-function parseAzureConnectionString(value: string): Record<string, string> {
-  return Object.fromEntries(
-    value
-      .split(";")
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) => {
-        const index = part.indexOf("=");
-        return index === -1 ? [part, ""] : [part.slice(0, index), part.slice(index + 1)];
-      }),
-  );
 }
 
 function normalizeManifestPath(path: string): string {

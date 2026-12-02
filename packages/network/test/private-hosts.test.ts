@@ -59,6 +59,34 @@ describe("exact private destination exceptions", () => {
     ).rejects.toMatchObject({ reason: "invalid_dns_answer" });
   });
 
+  test("plain http reaches a private target only where the operator allows it", async () => {
+    const options = { dnsLookup: privateDns, requireHttpsUnlessPrivateNetworkAllowed: true };
+    for (const url of ["http://127.0.0.1:11434/v1", "http://ollama.lan:11434/v1"]) {
+      await expect(resolvePinnedDestination(url, settings, options)).rejects.toMatchObject({
+        reason: "https_required",
+      });
+      await expect(
+        resolvePinnedDestination(
+          url,
+          { ...settings, integrationsAllowPrivateNetworkTargets: true },
+          options,
+        ),
+      ).resolves.toMatchObject({ url: new URL(url) });
+    }
+    // An operator-approved private host still needs https.
+    const approved = { ...settings, integrationsPrivateNetworkAllowedHosts: ["ollama.lan:11434"] };
+    await expect(
+      resolvePinnedDestination("http://ollama.lan:11434/v1", approved, options),
+    ).rejects.toMatchObject({ reason: "https_required" });
+    await expect(
+      resolvePinnedDestination("https://ollama.lan:11434/v1", approved, options),
+    ).resolves.toMatchObject({ url: new URL("https://ollama.lan:11434/v1") });
+    // https to a private address is still refused without the setting.
+    await expect(
+      resolvePinnedDestination("https://localhost/v1", settings, options),
+    ).rejects.toMatchObject({ reason: "private_or_special_use" });
+  });
+
   test("permits listed IPv6 DNS answers, but not a different host with the same answer", async () => {
     const dnsLookup = async (): Promise<DnsAddress[]> => [{ address: "fd00::8", family: 6 }];
     await expect(

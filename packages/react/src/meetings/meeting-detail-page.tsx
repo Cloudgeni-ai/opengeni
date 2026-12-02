@@ -58,6 +58,7 @@ import {
   transcriptErrorText,
   transcriptFixModel,
   transcriptNeedsCredits,
+  uploadWait,
   useRecording,
   useRecordingModels,
   useRecordingNotes,
@@ -407,6 +408,7 @@ function TranscribeAgainDialog({
   recording,
   models,
   defaultModel,
+  replacesPending,
   onClose,
   onRun,
 }: {
@@ -414,6 +416,8 @@ function TranscribeAgainDialog({
   recording: Recording;
   models: ReturnType<typeof useRecordingModels>["models"];
   defaultModel: ReturnType<typeof useRecordingModels>["defaultModel"];
+  /** A transcript is still being made; this one replaces it. */
+  replacesPending: boolean;
   onClose: () => void;
   onRun: (options: {
     providerId: string;
@@ -464,7 +468,11 @@ function TranscribeAgainDialog({
         if (!next) onClose();
       }}
       title={msg("meetings.detailPage.transcribeAgain")}
-      description={msg("meetings.detailPage.makesANewTranscriptNotesToo")}
+      description={
+        replacesPending
+          ? msg("meetings.detailPage.replacesTheTranscriptBeingMade")
+          : msg("meetings.detailPage.makesANewTranscriptNotesToo")
+      }
       submitLabel={msg("meetings.detailPage.transcribe")}
       pendingLabel={msg("meetings.detailPage.starting")}
       submitDisabled={!selected || !selected.available || speakersInvalid}
@@ -766,14 +774,19 @@ function PhaseNotice({
 }) {
   const msg = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
+  const online = useOnline();
   const phase = meetingPhase(recording);
   if (phase.kind === "uploading" && recorder && (here === "recording" || here === "paused")) {
     return <RecordingBar recorder={recorder} />;
   }
   if (phase.kind === "uploading" && here === "waiting_for_connection") {
+    const upload =
+      recorder?.recordingId === recording.id ? recorder.upload : recorder?.uploads?.[recording.id];
     return (
       <Notice tone="waiting" live="polite">
-        {msg("meetings.recorderPanel.notUploadingNoConnectionThe")}
+        {uploadWait(upload, online) === "blocked"
+          ? msg("meetings.recorderPanel.cantUploadRightNowThe")
+          : msg("meetings.recorderPanel.notUploadingNoConnectionThe")}
       </Notice>
     );
   }
@@ -881,7 +894,7 @@ function versionLine(
     parts.push(msg("meetings.detailPage.transcribing"));
   if (version.state === "failed") parts.push(msg("meetings.detailPage.failed"));
   if (version.state === "complete" && version.languages.length > 0) {
-    parts.push(version.languages.map((code) => languageName(code, msg.locale)).join(", "));
+    parts.push(version.languages.map((code) => languageName(code, msg.locale, msg)).join(", "));
   }
   return parts.join(" · ");
 }
@@ -1531,8 +1544,23 @@ function MeetingDetailPageForRecording({
     (recording.audioDeletedAt !== null ||
       (recording.state !== "capturing" &&
         !recording.tracks.some((track) => track.playable || track.chunkCount > 0)));
+  // A meeting transcript still being made can be replaced, for example by a
+  // faster model, by the meeting's owner or whoever asked for it. A dictation
+  // is charged piece by piece as it is made, so it is never replaced.
+  const anyPending = meeting.versions.some(
+    (entry) => entry.state === "queued" || entry.state === "processing",
+  );
+  const mayReplacePending =
+    recording.purpose === "dictation"
+      ? !anyPending
+      : owner ||
+        meeting.versions.every(
+          (entry) =>
+            (entry.state !== "queued" && entry.state !== "processing") ||
+            entry.requestedBySubjectId === viewerSubjectId,
+        );
   const canRerun =
-    !readOnly && !imported && recording.state !== "capturing" && !audioGone && !rerunPending;
+    !readOnly && !imported && recording.state !== "capturing" && !audioGone && mayReplacePending;
   // Pending before any transcript is done, it is the first one, not "again".
   const firstPending = rerunPending && shownVersionNumber === 0;
   const unnamedCount = speakerLabels.filter(
@@ -1754,7 +1782,7 @@ function MeetingDetailPageForRecording({
               {recording.state !== "capturing" && !imported ? (
                 <DropdownMenuItem disabled={!canRerun} onSelect={() => setRerunning(true)}>
                   <RefreshCwIcon aria-hidden="true" />
-                  {rerunPending && !firstPending
+                  {rerunPending && !firstPending && !canRerun
                     ? msg("meetings.detailPage.transcribingAgain")
                     : msg("meetings.detailPage.transcribeAgain")}
                 </DropdownMenuItem>
@@ -1788,7 +1816,7 @@ function MeetingDetailPageForRecording({
           <DetailAsideItem label={msg("meetings.detailPage.speakers")}>
             <div className="grid w-full min-w-0 gap-1">
               <ul className="grid w-full min-w-0 gap-1">{speakerButtons("list")}</ul>
-              {canRerun ? (
+              {canRerun && !rerunPending ? (
                 <Button
                   type="button"
                   variant="link"
@@ -1838,7 +1866,7 @@ function MeetingDetailPageForRecording({
                   size="sm"
                   variant="outline"
                   onClick={() => setRerunning(true)}
-                  disabled={!canRerun}
+                  disabled={!canRerun || rerunPending}
                   className="w-fit rounded-[10px] pointer-coarse:h-11"
                 >
                   {rerunPending ? SPINNER : <RefreshCwIcon aria-hidden="true" />}
@@ -2138,6 +2166,7 @@ function MeetingDetailPageForRecording({
         recording={recording}
         models={models.models}
         defaultModel={models.defaultModel}
+        replacesPending={rerunPending}
         onClose={() => setRerunning(false)}
         onRun={async (options) => {
           await meeting.rerun(options);

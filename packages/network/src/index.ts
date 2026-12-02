@@ -42,6 +42,14 @@ export type PinnedFetchOptions = {
   agentFactory?: (addresses: readonly DnsAddress[]) => DispatcherLifecycle;
   label?: string;
   requireHttpsOutsideLocalTest?: boolean;
+  /**
+   * Require https unless the deployment allows private network targets
+   * everywhere ({@link allowsPrivateNetworkTargets}: local/test, or the
+   * operator's global setting on a self-hosted deployment), so plain http to
+   * a local server works only there. An operator-approved private host alone
+   * still needs https.
+   */
+  requireHttpsUnlessPrivateNetworkAllowed?: boolean;
 };
 
 const DISPATCHER_CLOSE_TIMEOUT_MS = 100;
@@ -239,6 +247,8 @@ export type ResolvePinnedDestinationOptions = {
   dnsLookup?: DnsLookup;
   label?: string;
   requireHttpsOutsideLocalTest?: boolean;
+  /** See {@link PinnedFetchOptions.requireHttpsUnlessPrivateNetworkAllowed}. */
+  requireHttpsUnlessPrivateNetworkAllowed?: boolean;
 };
 
 export type DestinationPolicyReason =
@@ -411,6 +421,14 @@ export async function resolvePinnedDestination(
       `${label} must use https outside local/test`,
     );
   }
+  if (
+    options.requireHttpsUnlessPrivateNetworkAllowed &&
+    !allowsPrivateNetworkTargets(settings) &&
+    url.protocol !== "https:"
+  ) {
+    throw new DestinationPolicyError("https_required", `${label} must use https`);
+  }
+  const privateEscape = privateNetworkTargetAllowed(url, settings);
 
   const hostname = normalizeHostname(url.hostname);
   if (!hostname) {
@@ -444,10 +462,6 @@ export async function resolvePinnedDestination(
     );
   }
 
-  const privateEscape =
-    localTestEscape ||
-    settings.integrationsAllowPrivateNetworkTargets === true ||
-    privateNetworkHostAllowed(url, settings.integrationsPrivateNetworkAllowedHosts);
   if (
     !privateEscape &&
     (isLocalHostname(hostname) ||
@@ -459,6 +473,30 @@ export async function resolvePinnedDestination(
     );
   }
   return { url, hostname, addresses: preferIpv4Addresses(normalizedAddresses) };
+}
+
+/**
+ * Whether the deployment lets every outbound integration request reach
+ * private, loopback and other special-use addresses: in local/test, or when
+ * the operator allows private integration targets (self-host).
+ */
+export function allowsPrivateNetworkTargets(settings: OutboundNetworkSettings): boolean {
+  return (
+    isLocalTestEnvironment(settings.environment) ||
+    settings.integrationsAllowPrivateNetworkTargets === true
+  );
+}
+
+/**
+ * Whether this deployment lets a request to `url` reach private, loopback and
+ * other special-use addresses: everywhere ({@link allowsPrivateNetworkTargets})
+ * or for an operator-approved host.
+ */
+export function privateNetworkTargetAllowed(url: URL, settings: OutboundNetworkSettings): boolean {
+  return (
+    allowsPrivateNetworkTargets(settings) ||
+    privateNetworkHostAllowed(url, settings.integrationsPrivateNetworkAllowedHosts)
+  );
 }
 
 function privateNetworkHostAllowed(url: URL, entries: readonly string[] = []): boolean {

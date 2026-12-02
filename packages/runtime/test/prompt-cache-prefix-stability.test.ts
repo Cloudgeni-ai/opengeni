@@ -386,6 +386,14 @@ describe("prompt-cache prefix stability across consecutive requests", () => {
     });
     const withFile = buildOpenGeniAgent(settings, [file] as never, {
       agentPromptResources: agentPromptResourcesFor(settings, [file] as never, {}),
+      fileResourceDownloads: [
+        {
+          fileId: file.fileId,
+          mountPath: `.opengeni/files/${file.fileId}`,
+          filename: "report.pdf",
+          url: "https://storage.example.test/files/report.pdf?signature=fixture",
+        },
+      ],
     });
     expect(String(withFile.instructions)).toBe(String(without.instructions));
   });

@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       docs_only: ${{ steps.identity.outputs.docs_only }}
+      agent: ${{ steps.identity.outputs.agent }}
       head: ${{ steps.identity.outputs.head }}
       unit_count: ${{ steps.plan.outputs.unit_count }}
       web_bundle: ${{ steps.plan.outputs.web_bundle }}
@@ -50,7 +51,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - id: identity
-        name: Bind current exact PR head and docs-only paths
+        name: Bind current exact PR head, docs-only and agent paths
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun scripts/ci/github-pr-ci.ts identity
@@ -141,14 +142,14 @@ jobs:
       - name: Check affected types
         run: bun scripts/ci/run-typecheck-plan.ts --plan "$RUNNER_TEMP/pr-plan/pr-plan.json"
       # Batch source contracts' "Production web bundle" step, whenever the web
-      # app or anything it builds from is affected: its chunk guards otherwise
-      # fail a whole batch.
+      # app or anything it builds from is affected: its chunk guards and the
+      # page byte budgets otherwise fail a whole batch.
       - name: Production web bundle
         if: ${{ needs.plan.outputs.web_bundle == 'true' }}
         env:
           NODE_ENV: production
         run: >-
-          bash -euo pipefail -c 'bun run --cwd apps/web build && bun build apps/web/src/server.ts --target=bun --outfile="$RUNNER_TEMP/web-server/server.ts"'
+          bash -euo pipefail -c 'bun run --cwd apps/web build && bun run check:web-bundle-budget && bun build apps/web/src/server.ts --target=bun --outfile="$RUNNER_TEMP/web-server/server.ts"'
       - name: Test every selected unit file
         if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.unit_count != '0' }}
         env:
@@ -180,9 +181,20 @@ jobs:
       ref: ${{ needs.plan.outputs.head }}
       matrix: ${{ needs.plan.outputs.browser_lane_matrix }}
 
+  # Agent CI's PR subset (fmt + clippy, Rust 1.82, Linux and Windows test +
+  # build) whenever the PR changes a path that triggers Agent CI on main.
+  agent:
+    name: PR Agent CI
+    needs: plan
+    if: ${{ needs.plan.outputs.agent == 'true' }}
+    uses: ./.github/workflows/agent-ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      pr: true
+
   ready:
     name: PR CI
-    needs: [plan, fast, e2e, browser]
+    needs: [plan, fast, e2e, browser, agent]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -195,9 +207,12 @@ jobs:
           E2E_COUNT: ${{ needs.plan.outputs.e2e_count }}
           BROWSER: ${{ needs.browser.result }}
           BROWSER_LANE_COUNT: ${{ needs.plan.outputs.browser_lane_count }}
+          AGENT: ${{ needs.agent.result }}
+          AGENT_SELECTED: ${{ needs.plan.outputs.agent }}
         run: |
           set -euo pipefail
           test "$PLAN" = success
           test "$FAST" = success
           if [ "$E2E_COUNT" = 0 ]; then test "$E2E" = skipped; else test "$E2E" = success; fi
           if [ "$BROWSER_LANE_COUNT" = 0 ]; then test "$BROWSER" = skipped; else test "$BROWSER" = success; fi
+          if [ "$AGENT_SELECTED" = true ]; then test "$AGENT" = success; else test "$AGENT" = skipped; fi

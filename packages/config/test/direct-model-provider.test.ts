@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   AzureOpenAIEndpoint,
+  COMPATIBLE_MODEL_NO_API_KEY,
+  CompatibleModelApiKey,
   CompatibleModelBaseUrl,
   DirectModelProviderMetadata,
   directModelConnectionSpec,
@@ -119,7 +121,7 @@ const compatible = {
   },
 };
 
-test("an OpenAI-compatible base URL is a public HTTPS origin and path, normalized", () => {
+test("an OpenAI-compatible base URL is an http(s) origin and path, normalized; the server decides which hosts", () => {
   for (const [input, expected] of [
     ["https://api.example.com/v1", "https://api.example.com/v1"],
     ["https://API.Example.com/v1/", "https://api.example.com/v1"],
@@ -128,26 +130,32 @@ test("an OpenAI-compatible base URL is a public HTTPS origin and path, normalize
     ["https://api.example.com:8443/openai/v1", "https://api.example.com:8443/openai/v1"],
     ["https://api.example.com:443/v1", "https://api.example.com/v1"],
     ["https://api.example.com", "https://api.example.com"],
+    // Self-hosted deployments that allow private network targets accept these;
+    // compatibleModelBaseUrlRefusal refuses them everywhere else.
+    ["http://localhost:11434/v1", "http://localhost:11434/v1"],
+    ["http://192.168.1.20:1234/v1/", "http://192.168.1.20:1234/v1"],
+    ["http://[::1]:8080/v1", "http://[::1]:8080/v1"],
   ] as const) {
     expect(CompatibleModelBaseUrl.parse(input)).toBe(expected);
   }
   for (const input of [
     "",
     "not-a-url",
-    "http://api.example.com/v1",
     "https://user:pass@api.example.com/v1",
     "https://api.example.com/v1?key=value",
     "https://api.example.com/v1#fragment",
-    "https://localhost/v1",
-    "https://models.local/v1",
-    "https://llm.cluster.internal/v1",
-    "https://127.0.0.1/v1",
-    "https://10.0.0.8/v1",
-    "https://[::1]/v1",
     "ftp://api.example.com/v1",
+    "file:///etc/passwd",
   ]) {
     expect(CompatibleModelBaseUrl.safeParse(input).success).toBe(false);
   }
+});
+
+test("an OpenAI-compatible key may be empty but never the reserved no-key marker", () => {
+  expect(CompatibleModelApiKey.parse("")).toBe("");
+  expect(CompatibleModelApiKey.parse("  sk-local  ")).toBe("sk-local");
+  expect(CompatibleModelApiKey.safeParse(COMPATIBLE_MODEL_NO_API_KEY).success).toBe(false);
+  expect(CompatibleModelApiKey.safeParse(` ${COMPATIBLE_MODEL_NO_API_KEY} `).success).toBe(false);
 });
 
 test("only an OpenAI-compatible connection names its own base URL, API and label", () => {

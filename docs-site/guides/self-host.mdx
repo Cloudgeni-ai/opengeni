@@ -64,6 +64,26 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
   --set secret.existingSecret=opengeni-runtime
 ```
 
+The chart defaults are highly available: two or more replicas of each process, disruption budgets, and spreading across nodes. Keep them for production clusters. They don't fit on one small machine: on a 4 CPU, 8 GB node they request almost all of it before Postgres and Temporal start, and agents stall under load.
+
+To try Opengeni on one machine, start from `values.single-node.example.yaml` in the same chart. It runs Postgres, Temporal, NATS, and object storage beside one replica of each Opengeni process, with no per-pod CPU or memory caps, so agents can use the whole machine. Follow [Single-machine Kubernetes](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#single-machine-kubernetes): it needs a checkout of the repository and Bun to generate the Secrets, then installs in two steps.
+
+For a small team on a cluster, or with managed Postgres, Temporal, NATS, and object storage, use the small profile. It runs one replica of each Opengeni process; together they request about 0.5 CPU and 1.75 GiB, against 3.2 CPU and 7.5 GiB for the defaults (Postgres, Temporal, NATS and object storage not included). A restart or node drain briefly interrupts the API and console, and queued turns wait until the turn worker is back. The profile ships inside the chart, so take it from the same chart version you install:
+
+```bash
+helm pull "$OPENGENI_CHART_OCI" --version "$OPENGENI_VERSION" \
+  --untar --untardir "opengeni-$OPENGENI_VERSION"
+
+helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
+  --namespace opengeni \
+  --create-namespace \
+  --version "$OPENGENI_VERSION" \
+  -f "opengeni-$OPENGENI_VERSION/opengeni/values.small.yaml" \
+  --set secret.existingSecret=opengeni-runtime
+```
+
+Pass the profile on every upgrade, first, before your own values files; anything your values set (replicas, disruption budgets, autoscaling) overrides it.
+
 ## Reference infrastructure
 
 Terraform for Azure, AWS, and GCP lives under `deploy/terraform`. List the deployment profiles and plan one:
@@ -103,6 +123,18 @@ If you run your own deployment and own the subscriptions you connect, you can le
   You are responsible for complying with your model provider's terms when you use a subscription
   this way.
 </Note>
+
+## Connect a local model (Ollama, LM Studio)
+
+Your deployment can use a model server on your own network. Opengeni's API and workers call it, so it must be reachable from them, not only from your browser.
+
+1. Set `OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS=true` on the API and worker processes (with Helm, under `config`). Model endpoints can then use `http` and private, LAN and localhost addresses. It also lets every other integration (MCP servers, webhooks, OAuth and more) reach private, LAN, localhost and cloud-metadata addresses, so use it only on a trusted network.
+2. Start the server so those processes can reach it. Ollama listens only on `127.0.0.1` unless you set `OLLAMA_HOST=0.0.0.0`; in LM Studio, turn on serving on the local network.
+3. In **Organization settings → Models → Connect provider → Custom endpoint**, enter the base URL, such as `http://192.168.1.20:11434/v1` for Ollama or `http://192.168.1.20:1234/v1` for LM Studio, and the model ID it lists. Leave the API key empty unless your server asks for one.
+
+`localhost` means the machine or container the API and workers run in. When Opengeni runs in Docker and the model server on the same computer, use `http://host.docker.internal:11434/v1` or the computer's LAN address; on Linux, `host.docker.internal` needs `extra_hosts: ["host.docker.internal:host-gateway"]` on those containers.
+
+Without step 1, connecting refuses such an address and asks for a public HTTPS URL, as hosted Opengeni does.
 
 ## Before you expose it
 

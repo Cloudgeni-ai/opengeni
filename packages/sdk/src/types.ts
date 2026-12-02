@@ -5486,11 +5486,13 @@ export type OrganizationCompatibleEndpoint = {
   id: string;
   status: "active" | "revoked";
   version: number;
-  /** The public HTTPS base URL, usually ending in `/v1`. */
+  /** The base URL, usually ending in `/v1`. */
   baseUrl: string;
   /** `chat` for Chat Completions, `responses` for the Responses API. */
   api: "chat" | "responses";
   label: string | null;
+  /** Whether requests carry an API key; false for an endpoint that needs none. */
+  hasKey: boolean;
   /** The endpoint's active models. */
   models: OrganizationCompatibleEndpointModel[];
   createdAt: string;
@@ -5534,16 +5536,19 @@ export type UpdateOrganizationAnthropicApiKeyRequest = {
  * Connect an endpoint with its first model; the API checks it with a short
  * test request first. Without `reasoning`, the model's levels are read from
  * the endpoint's model listing when it publishes them; `null` declares none.
+ * Omit `apiKey` for an endpoint that needs none (a local Ollama or LM Studio
+ * server): its requests then carry no Authorization header.
  */
 export type CreateOrganizationCompatibleEndpointRequest = {
   operationId: string;
   baseUrl: string;
-  apiKey: string;
+  apiKey?: string | undefined;
   model: string;
   api?: "chat" | "responses" | undefined;
   label?: string | undefined;
   reasoning?: CompatibleModelReasoning | null | undefined;
 };
+/** Replace an endpoint's key, add one, or with an empty `apiKey` stop sending one. */
 export type ReplaceOrganizationCompatibleEndpointKeyRequest = {
   operationId: string;
   expectedVersion: number;
@@ -6475,7 +6480,7 @@ export type ClientAuthConfig =
       /** Defaults to true when omitted by an older deployment. */
       emailVerificationRequired?: boolean;
       /** Configured managed sign-in providers; omitted by older deployments. */
-      socialProviders?: ("google" | "github" | "apple")[];
+      socialProviders?: ("google" | "github" | "apple" | "microsoft")[];
       /**
        * False while the deployment has paused new account creation; existing
        * accounts can still sign in. Omitted (treat as true) by older deployments.

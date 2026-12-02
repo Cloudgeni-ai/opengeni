@@ -24,6 +24,7 @@ import { useMemo, useState, type ReactNode } from "react";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { BrandMark } from "@opengeni/react/app/components/brand-mark";
+import { ShellRail } from "@opengeni/react/app/components/rail/rail-surface";
 import { t } from "@opengeni/react/app/lib/console-text";
 import {
   organizationLandingWorkspaceId,
@@ -359,16 +360,15 @@ export function ConsoleShellRoute() {
 
   return (
     <div className="flex h-dvh w-full min-w-0 overflow-hidden bg-bg text-fg">
-      <aside className="hidden h-full w-60 shrink-0 border-r border-border md:block">
-        {sidebar}
-      </aside>
+      <ShellRail className="hidden h-full w-60 md:block">{sidebar}</ShellRail>
       <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
         <SheetContent side="left" className="w-72 p-0">
           <SheetTitle className="sr-only">Console menu</SheetTitle>
           {sidebar}
         </SheetContent>
       </Sheet>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* The content pane paints the app's canvas, as next to the main and settings rails. */}
+      <div data-canvas className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:px-6">
           <Button
             variant="ghost"

@@ -96,6 +96,7 @@ export * from "./secret-approvals-schema";
 export * from "./credential-profiles-schema";
 export * from "./slack-api-rate-limit-schema";
 export * from "./mcp-connection-rate-limit-schema";
+export * from "./scheduled-task-start-pacing-schema";
 export * from "./organization-recovery-schema";
 
 const vector = customType<{ data: number[]; driverData: string }>({
@@ -15678,7 +15679,7 @@ export const organizationModelProviderConnections = pgTable(
     credentialEncrypted: text("credential_encrypted").notNull(),
     /**
      * Non-secret base URL: Azure OpenAI's `https://<resource>.openai.azure.com/openai/v1`,
-     * or an OpenAI-compatible endpoint's public HTTPS base URL; null for every other kind.
+     * or an OpenAI-compatible endpoint's base URL; null for every other kind.
      */
     endpoint: text("endpoint"),
     /** OpenAI-compatible endpoints only: the API format they follow. */
@@ -15744,7 +15745,7 @@ export const organizationModelProviderConnections = pgTable(
     ),
     endpointCheck: check(
       "organization_model_provider_connections_endpoint_chk",
-      sql`(${table.providerKind} in ('azure_openai', 'openai_compatible')) = (${table.endpoint} is not null) and (${table.endpoint} is null or (${table.providerKind} = 'azure_openai' and ${table.endpoint} ~ '^https://[a-z0-9-]+\\.openai\\.azure\\.com/openai/v1$') or (${table.providerKind} = 'openai_compatible' and octet_length(${table.endpoint}) between 9 and 2048 and ${table.endpoint} ~ '^https://[!-~]+$'))`,
+      sql`(${table.providerKind} in ('azure_openai', 'openai_compatible')) = (${table.endpoint} is not null) and (${table.endpoint} is null or (${table.providerKind} = 'azure_openai' and ${table.endpoint} ~ '^https://[a-z0-9-]+\\.openai\\.azure\\.com/openai/v1$') or (${table.providerKind} = 'openai_compatible' and octet_length(${table.endpoint}) between 8 and 2048 and ${table.endpoint} ~ '^https?://[!-~]+$'))`,
     ),
     compatibleApiCheck: check(
       "organization_model_provider_connections_compatible_api_chk",

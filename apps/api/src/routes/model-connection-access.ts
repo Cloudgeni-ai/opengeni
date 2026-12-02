@@ -397,7 +397,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
           error instanceof ModelConnectionAccessForbiddenError ||
           error instanceof SubscriptionCoreAccessWorkspaceNotAdministeredError
         )
-          throw new HTTPException(403, { message: error.message });
+          throw new HTTPException(403, { message: error.message, cause: error });
         throw error;
       }
       if (!updated)
@@ -436,7 +436,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
           });
         } catch (error) {
           if (error instanceof ModelConnectionAccessForbiddenError)
-            throw new HTTPException(403, { message: error.message });
+            throw new HTTPException(403, { message: error.message, cause: error });
           throw error;
         }
         if (!removed)

@@ -65,6 +65,15 @@ function SearchHarness({ onChange }: { onChange: (value: string) => void }) {
 }
 
 describe("ToolbarSearch", () => {
+  test("keeps browsers and password managers from filling it", () => {
+    const markup = renderToStaticMarkup(
+      <ToolbarSearch aria-label="Search" placeholder="Search" value="" onValueChange={() => {}} />,
+    );
+    expect(markup).toContain('autoComplete="off"');
+    expect(markup).toContain("data-1p-ignore");
+    expect(markup).toContain('data-lpignore="true"');
+  });
+
   test("Escape and the clear button empty the field and keep focus in it", async () => {
     const container = document.createElement("div");
     document.body.append(container);

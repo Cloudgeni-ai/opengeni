@@ -97,8 +97,9 @@ screen readers. The default is no mark.
 To give people two or three named levels instead of every model, put
 `ModelLevelControl` in the composer's `options`, where you would put the model
 pill. Each level is one catalog model at one reasoning effort and may offer
-Ultrafast; the levels are the same `ModelLevel` objects as on web
-(`@opengeni/react` `modelPickerProps.levels`).
+Ultrafast behind a hold (`ultrafast: true`) or always run it where its model
+can (`ultrafast: "always"`, which looks like a plain level); the levels are the
+same `ModelLevel` objects as on web (`@opengeni/react` `modelPickerProps.levels`).
 
 ```tsx
 import { ModelLevelControl } from "@opengeni/react-native/timeline";

@@ -36,6 +36,12 @@ export type PromptCacheRequestFingerprint = {
   /** Number of history units: message content blocks, or Responses input items. */
   items: number;
   history: Array<[number, string]>;
+  /**
+   * The latest compaction summary in the history (the summary text or the
+   * provider's compaction item), when there is one. A summary that appears or
+   * changes means the history was compacted since the other request.
+   */
+  summary?: string;
 };
 
 /** What the worker observed about one model call. */
@@ -144,7 +150,16 @@ function parseFingerprint(value: unknown): PromptCacheRequestFingerprint | null 
     history.push([count, digest]);
     previous = count;
   }
-  return { v: 1, tools: record.tools, system: record.system, items: record.items, history };
+  return {
+    v: 1,
+    tools: record.tools,
+    system: record.system,
+    items: record.items,
+    history,
+    ...(typeof record.summary === "string" && DIGEST.test(record.summary)
+      ? { summary: record.summary }
+      : {}),
+  };
 }
 
 function parseDropCounts(value: unknown): Record<string, number> | null {
@@ -253,13 +268,16 @@ export function classifyPromptCacheWarmMiss(
   // call may also be the compaction request itself, which is shorter than the
   // history built from it. A system change that compaction brings with it (on
   // Claude, leading system items of the new history join the system prompt)
-  // costs nothing beyond the history it replaced.
+  // costs nothing beyond the history it replaced. A compaction that keeps the
+  // first items (context the session restores ahead of the summary) and much
+  // of their length still shows as a summary that appeared or changed.
   if (
     current.inputTokens < previous.inputTokens * CONTEXT_REPLACED_RATIO ||
     (before &&
       after &&
       (after.items < before.items * CONTEXT_REPLACED_RATIO ||
-        firstDivergentHistoryCheckpoint(before, after) === 1))
+        firstDivergentHistoryCheckpoint(before, after) === 1 ||
+        (after.summary !== undefined && after.summary !== before.summary)))
   )
     return { class: "context_replaced", ...base };
   if (before && after) {

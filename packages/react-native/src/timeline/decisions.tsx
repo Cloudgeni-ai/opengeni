@@ -72,7 +72,13 @@ import {
   type SecretFieldMessages,
 } from "./secret-field-model";
 import { Selector } from "./selector";
-import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
+import {
+  fontStyle,
+  HEADING_MAX_FONT_SCALE,
+  useNativeTimelineTheme,
+  useTextFieldSelectionColors,
+  useTextLayoutKey,
+} from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { useApprovalReviews, type ApprovalReviewLoader } from "./approval-reviews";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -84,6 +90,7 @@ import {
 } from "./mcp-question";
 import { LabelText } from "./label-text";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
+import { WholeWordText } from "./whole-word-text";
 
 /* ----------------------------------------------------------------------------
    Decision surfaces: the web HumanInputForm (one question at a time, choice
@@ -256,7 +263,10 @@ function HumanInputForm({
     Object.fromEntries(
       questions
         .filter(isSecretQuestion)
-        .map((question) => [question.id, initialSecretDraft(question.secret)]),
+        .map((question) => [
+          question.id,
+          initialSecretDraft(question.secret, request.secretSaveTargets),
+        ]),
     ),
   );
   useEffect(
@@ -364,7 +374,9 @@ function HumanInputForm({
   ) => {
     setSecretDrafts((existing) => ({
       ...existing,
-      [question.id]: change(existing[question.id] ?? initialSecretDraft(question.secret)),
+      [question.id]: change(
+        existing[question.id] ?? initialSecretDraft(question.secret, request.secretSaveTargets),
+      ),
     }));
     clearError(question.id);
   };
@@ -477,11 +489,15 @@ function HumanInputForm({
                 {isSecretQuestion(question) ? (
                   <SecretQuestionField
                     question={question}
-                    draft={secretDrafts[question.id] ?? initialSecretDraft(question.secret)}
+                    draft={
+                      secretDrafts[question.id] ??
+                      initialSecretDraft(question.secret, request.secretSaveTargets)
+                    }
                     onDraft={(change) => updateSecret(question, change)}
                     onValue={(value) => setSecretValue(question.id, value)}
                     registerClear={registerSecretClear(question.id)}
                     messages={secretMessages}
+                    allowedSaveTo={request.secretSaveTargets}
                     error={errors[question.id]}
                     disabled={busy}
                   />
@@ -1121,6 +1137,11 @@ export function ApprovalStrip({
   };
   const fold = () => setCollapsed(true);
   const foldDrag = useFoldDrag("down", fold);
+  // At accessibility text sizes the title and its meta scroll with the review,
+  // so only the answer buttons are pinned and they always fit above the
+  // composer, however small the screen. At ordinary sizes the title stays
+  // pinned above the review as before.
+  const headerScrolls = useTextLayoutKey() === "accessibility";
   const [pending, setPending] = useState<Record<string, "approve" | "reject">>({});
   const [settled, setSettled] = useState<Record<string, "approve" | "reject">>({});
   const [details, setDetails] = useState<Record<string, boolean>>({});
@@ -1274,6 +1295,46 @@ export function ApprovalStrip({
             key,
           );
         };
+        const header = (
+          <View
+            // A drag inside the scrolling review scrolls it; only a pinned
+            // header folds the strip on a downward drag.
+            {...(headerScrolls ? null : foldDrag)}
+            style={{
+              flexDirection: "row",
+              alignItems: "flex-start",
+              gap: 12,
+            }}
+          >
+            <DecisionMark icon={answering ? "message-circle-question" : "shield-check"} />
+            <View style={{ flex: 1, minWidth: 0, paddingTop: 1 }}>
+              {/* Grows like a heading, and a word too wide for the line
+                  makes it grow less instead of splitting. */}
+              <WholeWordText
+                accessibilityRole="header"
+                maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
+                style={{
+                  ...fontStyle(theme, 600),
+                  fontSize: theme.size.md,
+                  lineHeight: 22,
+                  color: c.fg,
+                }}
+              >
+                {review.title}
+              </WholeWordText>
+              <DecisionMeta
+                waiting
+                parts={[
+                  answering
+                    ? t("approvalSurface.serverAsks", { server: answering.elicitation.server })
+                    : t("toolActionReview.approvalNeeded"),
+                  review.accountLabel,
+                ]}
+              />
+            </View>
+            <FoldButton onFold={fold} />
+          </View>
+        );
         return (
           <DecisionCard
             key={approval.id}
@@ -1281,42 +1342,12 @@ export function ApprovalStrip({
             style={single ? SHRINK : undefined}
           >
             <View style={{ padding: 16, gap: 12, ...(single ? SHRINK : null) }}>
-              <View
-                {...foldDrag}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "flex-start",
-                  gap: 12,
-                }}
-              >
-                <DecisionMark icon={answering ? "message-circle-question" : "shield-check"} />
-                <View style={{ flex: 1, minWidth: 0, paddingTop: 1 }}>
-                  <Text
-                    accessibilityRole="header"
-                    style={{
-                      ...fontStyle(theme, 600),
-                      fontSize: theme.size.md,
-                      lineHeight: 22,
-                      color: c.fg,
-                    }}
-                  >
-                    {review.title}
-                  </Text>
-                  <DecisionMeta
-                    waiting
-                    parts={[
-                      answering
-                        ? t("approvalSurface.serverAsks", { server: answering.elicitation.server })
-                        : t("toolActionReview.approvalNeeded"),
-                      review.accountLabel,
-                    ]}
-                  />
-                </View>
-                <FoldButton onFold={fold} />
-              </View>
+              {headerScrolls ? null : header}
               {/* The title and the buttons stay pinned; a long review scrolls
-                  between them so the buttons are never pushed off screen. */}
+                  between them so the buttons are never pushed off screen. At
+                  accessibility sizes the title scrolls too. */}
               <ReviewBody>
+                {headerScrolls ? header : null}
                 {answering ? (
                   <>
                     <McpQuestionFields
