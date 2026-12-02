@@ -841,7 +841,7 @@ export class MultiProviderModelProvider implements ModelProvider {
     // JSON parse/stringify transport wrapper on the fallback path.
     const builtin = configuredProviders(this.settings)[0];
     if (!builtin) throw new Error("Built-in model provider is unavailable");
-    const modelId = modelName ?? this.settings.openaiModel;
+    const modelId = modelName;
     const residency = builtinModelResidency(this.settings, modelId);
     if (!modelRouteMeetsResidencyRequirement(this.settings, residency)) {
       throw new InferenceRegionRestrictedError(modelId);
