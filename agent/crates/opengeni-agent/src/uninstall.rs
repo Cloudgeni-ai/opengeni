@@ -418,7 +418,10 @@ mod tests {
         std::fs::write(&other, b"").unwrap();
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(other, &link).unwrap();
-        assert_eq!(installed_paths(&exe, Some(&link), true), [bundle.clone()]);
+        assert_eq!(
+            installed_paths(&exe, Some(&link), true),
+            std::slice::from_ref(&bundle)
+        );
         std::fs::remove_file(&link).unwrap();
         std::fs::write(&link, b"").unwrap();
         assert_eq!(installed_paths(&exe, Some(&link), true), [bundle]);
