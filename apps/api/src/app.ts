@@ -4910,9 +4910,10 @@ export function isApiContractProtectedMutation(method: string, pathname: string)
     pathname === "/v1/enrollments/device/start" ||
     pathname === "/v1/enrollments/device/poll" ||
     pathname === "/v1/enrollments/token/exchange" ||
-    // The runner authenticates this protocol with its install-key proof, not
-    // a browser cookie or the product-client revision header.
+    // The runner authenticates these with its install-key proof, not a
+    // browser cookie or the product-client revision header.
     pathname === "/v1/enrollments/renew" ||
+    pathname === "/v1/enrollments/remove" ||
     // The Site gateway's signed protocol carries its own signature version (v1).
     pathname.startsWith("/v1/site-runtime/")
   ) {

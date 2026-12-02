@@ -8,6 +8,7 @@ import {
   signDelegatedAccessToken,
   verifyEnrollmentBearer,
   signEnrollmentBearer,
+  enrollmentRemovalProof,
   enrollmentRenewalProof,
   type Permission,
 } from "@opengeni/contracts";
@@ -303,6 +304,113 @@ describe("M5 device-flow happy path: start -> approve -> poll -> EnrollmentCrede
     },
     180_000,
   );
+
+  test("an uninstalling machine removes its own enrollment with its install key, and only with it", async () => {
+    if (!available) throw new Error("machine removal acceptance requires PostgreSQL");
+    const { accountId, workspaceId } = await freshWorkspace();
+    const keys = generateKeyPairSync("ed25519");
+    const enrollment = await createEnrollment(db, {
+      accountId,
+      workspaceId,
+      // Exactly what the agent sends (`STANDARD_NO_PAD`).
+      pubkey: Buffer.from(keys.publicKey.export({ format: "jwk" }).x!, "base64url")
+        .toString("base64")
+        .replace(/=+$/u, ""),
+      exposure: "whole-machine",
+      hasDisplay: false,
+      os: "linux",
+      arch: "x86_64",
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      workspaceId,
+      agentId: enrollment.id,
+      enrollmentId: enrollment.id,
+      credentialGeneration: enrollment.credentialGeneration,
+      subjectPrefix: `agent.${workspaceId}.${enrollment.id}`,
+      // A machine offline past its bearer's life can still remove itself.
+      exp: now - 90 * 24 * 3600,
+    };
+    const token = await signEnrollmentBearer(SIGNING_SECRET, claims);
+    const app = appFor();
+    const request = (
+      signedAt = now,
+      key = keys.privateKey,
+      proof = enrollmentRemovalProof,
+      bearerToken = token,
+    ) =>
+      app.request("/v1/enrollments/remove", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          bearer: bearerToken,
+          signedAt,
+          signature: sign(null, Buffer.from(proof(bearerToken, signedAt)), key).toString("base64"),
+        }),
+      });
+    const status = async () => (await getEnrollment(db, workspaceId, enrollment.id))!.status;
+
+    // A renewal signature, another key, a skewed clock, another deployment's
+    // bearer or an older credential generation never remove the machine.
+    expect((await request(now, keys.privateKey, enrollmentRenewalProof)).status).toBe(401);
+    expect((await request(now, generateKeyPairSync("ed25519").privateKey)).status).toBe(401);
+    const skew = await request(now - 300);
+    expect(skew.status).toBe(401);
+    expect((await skew.json()).code).toBe("enrollment_clock_skew");
+    expect(
+      (
+        await request(
+          now,
+          keys.privateKey,
+          enrollmentRemovalProof,
+          await signEnrollmentBearer("another-deployment", claims),
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await request(
+          now,
+          keys.privateKey,
+          enrollmentRemovalProof,
+          await signEnrollmentBearer(SIGNING_SECRET, {
+            ...claims,
+            credentialGeneration: claims.credentialGeneration + 1,
+          }),
+        )
+      ).status,
+    ).toBe(401);
+    expect(await status()).toBe("active");
+
+    const removed = await request();
+    expect(removed.status).toBe(200);
+    expect(removed.headers.get("cache-control")).toBe("no-store");
+    // The machine learns only the outcome and what to do; no session details.
+    const removedBody = await removed.json();
+    expect(Object.keys(removedBody).sort()).toEqual(["action", "code", "message", "outcome"]);
+    expect(removedBody).toMatchObject({ outcome: "removed", code: null });
+    expect(await status()).toBe("revoked");
+    const [audit] = await admin<{ actor: string | null }[]>`
+      select metadata->>'actor' as actor from audit_events
+      where target_id = ${enrollment.id} and action = 'connected_machine.removed'`;
+    expect(audit?.actor).toBe("machine");
+    const writes = async () => {
+      const [row] = await admin<{ operations: number; audits: number }[]>`
+        select
+          (select count(*)::int from machine_removal_operations where enrollment_id = ${enrollment.id}) as operations,
+          (select count(*)::int from audit_events where target_id = ${enrollment.id}) as audits`;
+      return row;
+    };
+    const before = await writes();
+    // Later attempts from the same machine report it as already removed and
+    // write nothing.
+    for (const signedAt of [now + 1, now + 2]) {
+      const again = await request(signedAt);
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({ outcome: "already_removed" });
+    }
+    expect(await writes()).toEqual(before);
+  }, 180_000);
 
   test("the full flow lands an enrollment + sandbox and returns a signed bearer", async () => {
     if (!available) return;

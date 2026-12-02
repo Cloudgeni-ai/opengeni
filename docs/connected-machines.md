@@ -1799,9 +1799,10 @@ control through its own request below; neither needs a reconnect. Updated
 credentials load into the existing process. Renewal of the same credential family
 updates login/relay tokens without replacing its live NATS connections; changes
 to authority or other connection settings still reconcile through link replacement.
-The signed `/v1/enrollments/renew` machine protocol is outside the browser API
-contract-revision fence, like device polling and token exchange. Its install-key,
-enrollment-generation and revocation checks still apply in production.
+The signed `/v1/enrollments/renew` and `/v1/enrollments/remove` machine protocol
+is outside the browser API contract-revision fence, like device polling and token
+exchange. Its install-key, enrollment-generation and revocation checks still apply
+in production.
 
 A NATS authentication refusal suspends dialing for that exact saved connection;
 it is not treated as an ordinary network outage. The existing renewal loop checks
@@ -2489,6 +2490,51 @@ agent's privileges.
 - **Permanently un-enroll** a machine (so it can never be attached again) is a
   workspace administration action; it is not wrapped as a typed method on the
   `@opengeni/sdk` client as of 0.5.0.
+- **From the machine itself**, `opengeni-agent uninstall --purge` (or
+  `uninstall.sh --purge`) stops a running agent, removes the machine from every
+  deployment it is connected to, then deletes its credentials. An agent run by
+  systemd or launchd is stopped and removed through the service manager; one
+  started by hand gets `SIGTERM`. A system service is removed only when it runs
+  the agent of the folder purged; any other installed system service is named
+  with the command that removes it. When the Opengeni app runs the agent, purge
+  changes nothing and exits non-zero, asking to quit the app first. Each
+  connection is removed only at the server it was connected with, so its
+  credentials are never sent elsewhere; a `--api-url` typed on the command line
+  limits removal to that server (others print `skipped <server>`), and
+  `$OPENGENI_API_URL` changes nothing. The
+  agent signs `POST /v1/enrollments/remove` with its install key (proof
+  `opengeni:enrollment-remove:v1\n<signedAt>\n<bearer>`, the same key and clock
+  window as renewal). The API revokes the enrollment like the Machines page
+  does, records `actor: "machine"` in the audit metadata and keeps the history.
+  The machine gets back only `outcome`, `code`, `message` and `action`. An
+  already-removed machine gets `already_removed` and nothing is written. When
+  active work blocks removal, the agent prints the server's message and asks to
+  stop or detach the work, then remove the machine on the Machines page.
+  If a deployment can't be reached or refuses, the local uninstall still
+  finishes and prints that the machine must be removed on the Machines page.
+
+### Re-install restarts a running agent
+
+Re-running `install.sh` without a token or workspace id replaces the binary
+and, when the new binary differs, runs `opengeni-agent restart` so a running
+agent moves onto it. The agent is found through the instance lock in its config
+directory. On Linux it is read from the kernel's lock table without taking the
+lock, matched by inode (btrfs reports another device there than `stat` does)
+and confirmed by the process having that lock file open; when the table can't
+confirm it, a shared-lock probe finds it, as on macOS.
+Before anything is sent to it, the process must be a live `opengeni-agent` of
+the same user; run as root, the lock file must be root's. When systemd (user or
+system scope) or launchd runs it, `systemctl restart` or `launchctl kickstart -k`
+restarts the service. A hand-started agent (`opengeni-agent run`) advertises
+`restart=SIGUSR2` and its `version=` in its lock file; on that signal it goes
+offline cleanly and re-execs the installed binary in the same process, as a
+verified self-update does. A stop that arrives before the agent hands its
+running commands over wins over a restart; a verified self-update is never
+turned into a stop, and a stop that arrives after the handover is logged as
+ignored. An agent run by the Opengeni app is left to the app. An
+agent that isn't running is not started, `restart` exits with status 3 and
+prints nothing through `install.sh`, and a fresh install prints the usual next
+steps.
 
 ## React components
 

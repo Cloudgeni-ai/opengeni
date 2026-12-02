@@ -109,6 +109,79 @@ pub fn stop(args: &ServiceScopeArgs) -> Result<(), String> {
     lifecycle("stop", scope(args))
 }
 
+/// The pid of the agent the service manager runs in `install_scope`, if it runs
+/// one now. `None` too when the manager cannot be asked.
+#[must_use]
+pub fn running_pid(install_scope: ServiceScope) -> Option<u32> {
+    match ServiceSpec::backend() {
+        ServiceBackend::Systemd => {
+            let mut args = if install_scope == ServiceScope::User {
+                vec!["--user"]
+            } else {
+                vec![]
+            };
+            args.extend(["show", service::ids::SYSTEMD_UNIT, "--property=MainPID"]);
+            systemd_main_pid(&capture_systemctl(&args).ok()?)
+        }
+        ServiceBackend::Launchd if install_scope == ServiceScope::User => {
+            let target = format!("gui/{}/{}", unsafe_uid(), service::ids::LAUNCHD_LABEL);
+            launchd_pid(&capture("launchctl", &["print", &target]).ok()?)
+        }
+        _ => None,
+    }
+}
+
+/// `MainPID=<pid>` from `systemctl show`; systemd reports 0 for no process.
+fn systemd_main_pid(output: &str) -> Option<u32> {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("MainPID="))
+        .and_then(|pid| pid.parse().ok())
+        .filter(|pid| *pid != 0)
+}
+
+/// Whether the systemd system service is installed (its unit file exists),
+/// running or not. Other service managers have no system service here.
+#[must_use]
+pub fn system_service_installed() -> bool {
+    matches!(ServiceSpec::backend(), ServiceBackend::Systemd)
+        && systemd_unit_path_for_scope(ServiceScope::System).is_ok_and(|path| path.exists())
+}
+
+/// Restarts the running service in `install_scope` through its manager, so it
+/// starts again from the binary its definition names.
+///
+/// # Errors
+///
+/// The manager's error, or that this platform's service can't be restarted.
+pub fn restart(install_scope: ServiceScope) -> Result<(), String> {
+    match ServiceSpec::backend() {
+        ServiceBackend::Systemd => {
+            let mut args = if install_scope == ServiceScope::User {
+                vec!["--user"]
+            } else {
+                vec![]
+            };
+            args.extend(["restart", service::ids::SYSTEMD_UNIT]);
+            systemctl(&args)
+        }
+        ServiceBackend::Launchd if install_scope == ServiceScope::User => {
+            let target = format!("gui/{}/{}", unsafe_uid(), service::ids::LAUNCHD_LABEL);
+            run_tool("launchctl", &["kickstart", "-k", &target])
+        }
+        _ => Err("this service can't be restarted here".to_owned()),
+    }
+}
+
+/// The `pid = <pid>` line of a running job in `launchctl print`.
+fn launchd_pid(output: &str) -> Option<u32> {
+    output.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("pid = ")
+            .and_then(|pid| pid.trim().parse().ok())
+    })
+}
+
 /// Prints the ordinary background service status.
 pub fn show_status(args: &ServiceStatusArgs) -> Result<(), String> {
     if args.json {
@@ -860,7 +933,14 @@ fn uninstall(install_scope: ServiceScope) -> Result<(), String> {
                 ServiceScope::User => systemctl(&["--user", "daemon-reload"]),
                 ServiceScope::System => systemctl(&["daemon-reload"]),
             };
-            println!("uninstalled the opengeni-agent service.");
+            println!(
+                "uninstalled the opengeni-agent {} service.",
+                if install_scope == ServiceScope::System {
+                    "system"
+                } else {
+                    "user"
+                }
+            );
             Ok(())
         }
         ServiceBackend::Launchd => {
@@ -1448,6 +1528,22 @@ mod tests {
         )
         .expect("confirm the replacement after an uncertain bootstrap reply");
         assert!(replies.is_empty());
+    }
+
+    #[test]
+    fn the_running_service_pid_is_read_from_its_manager() {
+        assert_eq!(systemd_main_pid("MainPID=4242\n"), Some(4242));
+        // systemd reports 0 for a stopped unit.
+        assert_eq!(systemd_main_pid("MainPID=0\n"), None);
+        assert_eq!(systemd_main_pid(""), None);
+        assert_eq!(
+            launchd_pid("gui/501/ai.opengeni.agent = {\n\tstate = running\n\tpid = 917\n}"),
+            Some(917)
+        );
+        assert_eq!(
+            launchd_pid("gui/501/ai.opengeni.agent = {\n\tstate = not running\n}"),
+            None
+        );
     }
 
     #[test]
