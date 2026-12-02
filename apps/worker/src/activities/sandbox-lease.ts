@@ -5558,6 +5558,29 @@ async function terminateDrainableBox(
         Boolean(objectStorage),
         async () => {
           if (!captureClaim || !lease.instanceId) return;
+          // Releasing a failed capture exists so a waiting turn can re-arm the
+          // intact box. When the box is already gone (a capture killed by the
+          // provider deadline, for example) there is nothing to re-arm, and
+          // the claim is the provider-request lineage that a sibling capture
+          // of the same box, still reading in another worker, publishes
+          // under. Releasing it there discarded complete captures as fenced
+          // and lost the workspace. Keep it: the next sweep commits the loss
+          // with the lineage as a late-capture receipt, and the sibling's
+          // result publishes or repairs the cold row.
+          let providerState: "ready" | "missing" | "unknown" = "unknown";
+          try {
+            providerState = await probeDrainableProvider(settings, lease);
+          } catch {
+            // Ambiguous: keep the existing release behaviour.
+          }
+          if (providerState === "missing") {
+            observability.info("sandbox reaper: failed capture keeps its claim for a gone box", {
+              sandboxLeaseKey: sandboxLeaseTelemetryKey(row.workspaceId, row.sandboxGroupId),
+              backend,
+              leaseEpoch: row.leaseEpoch,
+            });
+            return;
+          }
           await releaseWorkspaceArchiveCapture(db, {
             accountId,
             workspaceId: row.workspaceId,
