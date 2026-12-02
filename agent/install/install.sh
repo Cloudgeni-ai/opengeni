@@ -1199,8 +1199,9 @@ finish() {
 
   printf '%s\n' "Opengeni Runner installed."
   if [ "$_restarted" -eq 2 ]; then
-    # The running agent is already connected; it only needs a restart.
-    printf '%s\n' "Next: stop the running opengeni-agent, then run: $_bin start"
+    # The running agent is already connected; it only needs a restart, and
+    # `restart` printed how for this agent (app, service or by hand).
+    printf '%s\n' "Next: restart the running opengeni-agent as described above."
   elif [ -n "$_enroll_env" ]; then
     printf '%s\n' "Next: $_enroll_env $_bin connect && $_bin start"
   else

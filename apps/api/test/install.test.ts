@@ -572,8 +572,9 @@ describe("install.sh re-install restarts a running agent", () => {
     expect(result.stdout).toContain("could not restart");
     expect(result.stderr).toContain("keeps the earlier version until it is restarted");
     expect(result.stdout).toContain("Opengeni Runner installed.");
-    // The running agent is already connected: the next step restarts it.
-    expect(result.stdout).toContain("Next: stop the running opengeni-agent, then run:");
+    // The running agent is already connected: the next step restarts it, as
+    // `restart` described.
+    expect(result.stdout).toContain("Next: restart the running opengeni-agent as described above.");
     expect(result.stdout).not.toContain("connect");
   });
 

@@ -922,12 +922,16 @@ fn uninstall(install_scope: ServiceScope) -> Result<(), String> {
             // manager that is not running, is the ordinary case here.
             let teardown = systemd_teardown_args(install_scope, systemd_booted());
             if let Some([disable, _]) = &teardown {
-                let _ = capture_systemctl(disable);
+                if let Err(error) = capture_systemctl(disable) {
+                    info!(%error, "could not disable the unit (none installed is the usual reason)");
+                }
             }
             let unit_path = systemd_unit_path_for_scope(install_scope)?;
             let _ = std::fs::remove_file(&unit_path);
             if let Some([_, reload]) = &teardown {
-                let _ = capture_systemctl(reload);
+                if let Err(error) = capture_systemctl(reload) {
+                    info!(%error, "could not reload systemd after removing the unit");
+                }
             }
             println!(
                 "uninstalled the opengeni-agent {} service.",
