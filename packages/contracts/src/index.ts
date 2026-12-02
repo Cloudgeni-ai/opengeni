@@ -23076,6 +23076,15 @@ export function enrollmentRenewalProof(bearer: string, signedAt: number): string
   return `opengeni:enrollment-renew:v1\n${signedAt}\n${bearer}`;
 }
 
+/** POST /v1/enrollments/remove: the same signed install-key proof as renewal,
+ * with its own domain so a renewal signature can never remove a machine. */
+export const RemoveOwnEnrollmentRequest = RenewEnrollmentRequest;
+export type RemoveOwnEnrollmentRequest = RenewEnrollmentRequest;
+
+export function enrollmentRemovalProof(bearer: string, signedAt: number): string {
+  return `opengeni:enrollment-remove:v1\n${signedAt}\n${bearer}`;
+}
+
 export const DeviceEnrollmentApproveResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     approved: primitives.boolean,

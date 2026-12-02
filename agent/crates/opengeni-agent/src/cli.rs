@@ -13,8 +13,9 @@
 //!   sha256 verify, atomic swap, rollback on a failed health gate).
 //! * [`Command::Codemode`] — call the exact attempt-scoped programmatic tool
 //!   catalog already exposed to the model, without requiring a JS runtime.
+//! * [`Command::Restart`] — restart a running agent onto the installed binary.
 //! * [`Command::Uninstall`] — stop any service, remove the binary, and (with
-//!   `--purge`) delete credentials + deactivate the enrollment.
+//!   `--purge`) remove the machine from Opengeni + delete credentials.
 
 use std::path::PathBuf;
 
@@ -59,6 +60,9 @@ pub enum Command {
     Stop(ServiceScopeArgs),
     /// Show whether the background Runner is installed and running.
     Status(ServiceStatusArgs),
+    /// Restart a running Runner onto the installed binary, whether its service
+    /// or a hand-started `run`. Starts nothing (exit status 3) when none runs.
+    Restart,
     /// Advanced service management (install/uninstall/start/stop/status).
     Service(ServiceArgs),
     /// Print the operating-system permissions this Runner holds for screen
@@ -71,7 +75,7 @@ pub enum Command {
     /// same public Codemode API and execution journal as `@opengeni/codemode`.
     Codemode(CodemodeArgs),
     /// Remove the Runner: stop any service, delete the binary, and (with `--purge`)
-    /// remove credentials + deactivate the enrollment.
+    /// remove this machine from Opengeni + delete its credentials.
     Uninstall(UninstallArgs),
     /// Chrome Native Messaging stdio proxy. Installed and invoked by Chrome;
     /// not an operator command.
@@ -423,9 +427,10 @@ pub enum PermissionRequest {
 /// Arguments for the `uninstall` subcommand.
 #[derive(Debug, Default, clap::Args)]
 pub struct UninstallArgs {
-    /// Also remove credentials + ask the control plane to deactivate the
-    /// enrollment (so the machine does not linger in the dashboard). Without this
-    /// the credentials are kept so a re-install reconnects.
+    /// Also remove this machine from every deployment it is connected to (each
+    /// at the server it was connected with, unless `--api-url` names one) and
+    /// delete its credentials. Without this the credentials are kept so a
+    /// re-install reconnects.
     #[arg(long)]
     pub purge: bool,
 }
@@ -831,6 +836,21 @@ mod tests {
             panic!("codemode call")
         };
         assert_eq!(args.arguments, "{}");
+    }
+
+    #[test]
+    fn restart_and_an_uninstall_server_parse() {
+        let cli = Cli::parse_from(["opengeni-agent", "restart"]);
+        assert!(matches!(cli.command, Some(Command::Restart)));
+        let cli = Cli::parse_from([
+            "opengeni-agent",
+            "uninstall",
+            "--purge",
+            "--api-url",
+            "https://staging.example",
+        ]);
+        assert_eq!(cli.api_url.as_deref(), Some("https://staging.example"));
+        assert!(matches!(cli.command, Some(Command::Uninstall(args)) if args.purge));
     }
 
     #[test]

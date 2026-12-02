@@ -41,6 +41,7 @@ import {
   MintEnrollTokenRequest,
   MintEnrollTokenResponse,
   RemoveEnrollmentRequest,
+  RemoveOwnEnrollmentRequest,
   RenewEnrollmentRequest,
   RevokeEnrollmentResponse,
   type EnrollmentArch,
@@ -76,6 +77,7 @@ import {
   startDeviceEnrollment,
   renewEnrollmentCredentials,
   toLookupResponse,
+  verifyOwnEnrollmentRemoval,
 } from "../sandbox/enrollment";
 import { parseRequestBody } from "../http/request-body";
 
@@ -185,6 +187,57 @@ export function registerEnrollmentRoutes(app: Hono, deps: ApiRouteDeps): void {
         401,
       );
     return c.json(EnrollTokenExchangeResponse.parse({ credentials }), 200);
+  });
+
+  // Machine authentication: `opengeni-agent uninstall --purge` removes the
+  // machine it runs on with the same signed install-key proof as renewal.
+  app.post("/v1/enrollments/remove", async (c) => {
+    assertSelfhostedEnabled();
+    rateLimit(c, exchangeLimiter);
+    const parsed = parseRequestBody(
+      RemoveOwnEnrollmentRequest,
+      await c.req.json().catch(() => null),
+      { status: 400, message: "invalid machine removal request" },
+    );
+    c.header("Cache-Control", "no-store");
+    const now = Math.floor(Date.now() / 1000);
+    if (Math.abs(now - parsed.signedAt) > 120)
+      return c.json(
+        {
+          code: "enrollment_clock_skew",
+          message: "Correct the machine clock, then retry.",
+        },
+        401,
+      );
+    if (!resolveEnrollmentSigningSecret(settings))
+      return c.json(
+        {
+          code: "enrollment_removal_unavailable",
+          message: "Machine removal is temporarily unavailable.",
+        },
+        503,
+      );
+    const enrollment = await verifyOwnEnrollmentRemoval({ db, settings }, parsed, now);
+    if (!enrollment)
+      return c.json(
+        {
+          code: "enrollment_not_recognized",
+          message: "This machine's connection was not recognized. Remove it in the app.",
+        },
+        401,
+      );
+    // A retry of the same signed request replays its result; a new request
+    // (for example after the machine's work stopped) is evaluated afresh.
+    const result = await removeEnrollment(db, {
+      accountId: enrollment.accountId,
+      workspaceId: enrollment.workspaceId,
+      enrollmentId: enrollment.id,
+      operationKey: `machine-self-removal:${enrollment.id}:${parsed.signedAt}`,
+    });
+    if (!result) {
+      throw new HTTPException(404, { message: "machine enrollment not found" });
+    }
+    return c.json(RevokeEnrollmentResponse.parse({ revoked: result.removed, ...result }), 200);
   });
 
   // ── POST /enrollments/device/start (agent-side, user-unauthenticated) ───────

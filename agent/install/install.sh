@@ -18,6 +18,8 @@
 # online across logouts and reboots. `opengeni-agent run` is the explicit
 # foreground mode. Re-running a same-version installer adds the new connection
 # without interrupting existing links or commands; a real upgrade restarts once.
+# Re-running it without a connection restarts an agent already running from the
+# replaced binary (service or hand-started) and starts none that was not.
 #
 # Environment overrides (all optional):
 #   OPENGENI_INSTALL_BASE_URL  Release asset base URL. Default:
@@ -1111,6 +1113,22 @@ connection_failed() {
   die 9 "machine connection failed (opengeni-agent connect exited with status $1); the background agent was not changed"
 }
 
+# A re-install that replaced the binary restarts an agent already running from
+# the old one, whether its service manager or a person started it. It never
+# starts an agent that was not running. Success means one was restarted.
+restart_running_agent() {
+  _restart_bin="$1"
+  [ "$OPENGENI_AGENT_WAS_UPGRADED" = "1" ] || return 1
+  _restart_status=0
+  "$_restart_bin" restart || _restart_status=$?
+  [ "$_restart_status" -eq 0 ] && return 0
+  # 3: no agent is running.
+  if [ "$_restart_status" -ne 3 ]; then
+    log "the running agent keeps the earlier version until it is restarted"
+  fi
+  return 1
+}
+
 # Connect and leave the machine online in the background.
 finish() {
   _bin="$1"
@@ -1166,6 +1184,11 @@ finish() {
       "$_bin" connect --workspace-id "$OPENGENI_WORKSPACE_ID" || connection_failed $?
     fi
     start_background_agent "$_bin"
+    return 0
+  fi
+
+  if restart_running_agent "$_bin"; then
+    printf '%s\n' "Status, foreground mode, uninstall, and more: $_bin --help"
     return 0
   fi
 

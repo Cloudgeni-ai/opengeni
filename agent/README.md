@@ -140,7 +140,10 @@ pages or guarantee graceful completion for a permanently stuck controller.
   systemd user/system unit, a macOS LaunchAgent, or a per-user Windows logon task
   that runs in the user's desktop session (so computer use works). Repeated `start`
   repairs the definition without disrupting a running same-version process;
-  `start --restart` activates a real binary upgrade once. The generated service
+  `start --restart` activates a real binary upgrade once. `restart` restarts a
+  running agent onto the installed binary, through its service or, for a
+  hand-started `run`, in place (same pid and terminal); it starts nothing when no
+  agent runs (exit status 3). Re-running `install.sh` uses it after replacing the binary. The generated service
   preserves the installer's command `PATH`; agent commands retain that normal
   machine environment, while the lifecycle CLI resolves the operating system's
   real systemd tools ahead of unrelated user shims. `service install --print` is the dry run.
