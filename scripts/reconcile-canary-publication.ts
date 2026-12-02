@@ -48,6 +48,25 @@ import {
 import { npmTarballStem } from "./publishable-workspaces";
 
 export type Controller = { source: string; runId: string; attempt: string };
+
+/**
+ * A producer file changed only in ways that publish exactly as before: a
+ * source carrying the `source` blob is reconciled while the controller still
+ * carries the `controller` blob it was judged against. Blob IDs are git's.
+ */
+export type CompatibleProducer = { source: string; controller: string };
+export const COMPATIBLE_HISTORICAL_PRODUCERS: Readonly<
+  Record<string, readonly CompatibleProducer[]>
+> = {
+  // Its GitHub reads started retrying a 5xx or dropped connection; admission
+  // decisions are unchanged.
+  "scripts/canary-source-admission.ts": [
+    {
+      source: "e37c312f870fb65e6b3504dd570026e6c42a3bec",
+      controller: "993a5d3927d8f6ab7b0f81642ef33c4f77b61ba5",
+    },
+  ],
+};
 export type FileReference = { file: string; bytes: number; sha256: string };
 const REGISTRY = "https://registry.npmjs.org";
 const API = `https://api.github.com/repos/${REPOSITORY}`;
@@ -559,6 +578,9 @@ export function historicalCohort(
   root: string,
   source: string,
   controller: string,
+  compatibleProducers: Readonly<
+    Record<string, readonly CompatibleProducer[]>
+  > = COMPATIBLE_HISTORICAL_PRODUCERS,
 ): {
   tree: string;
   packages: SourcePackage[];
@@ -578,8 +600,22 @@ export function historicalCohort(
     "scripts/canary-source-admission.ts",
     "scripts/canary-source-provenance.ts",
   ]) {
+    const sourceBytes = git(root, ["show", `${source}:${path}`]);
+    const compatible = compatibleProducers[path] ?? [];
+    if (compatible.length > 0) {
+      const blob = (commit: string) =>
+        git(root, ["rev-parse", `${commit}:${path}`])
+          .toString()
+          .trim();
+      const [sourceBlob, controllerBlob] = [blob(source), blob(controller)];
+      if (
+        compatible.some((pair) => pair.source === sourceBlob && pair.controller === controllerBlob)
+      ) {
+        continue;
+      }
+    }
     equal(
-      git(root, ["show", `${source}:${path}`]),
+      sourceBytes,
       git(root, ["show", `${controller}:${path}`]),
       "Historical publisher protocol unsupported",
     );
