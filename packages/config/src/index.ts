@@ -913,7 +913,18 @@ const SettingsSchema = z.object({
   // Where a localhost model endpoint is reached when Opengeni runs in a
   // container: the computer the container runs on. The Kubernetes local
   // profiles set the node's IP; Docker uses host.docker.internal by itself.
-  modelEndpointsLocalhostAddress: z.string().trim().min(1).optional(),
+  // A hostname or IP address only (no port, scheme or path).
+  modelEndpointsLocalhostAddress: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        isIP(value.replace(/^\[|\]$/g, "")) !== 0 ||
+        /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(value),
+      "OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS must be a hostname or IP address, without a port",
+    )
+    .optional(),
   integrationsPrivateNetworkAllowedHosts: z.preprocess(
     (value) =>
       typeof value === "string"

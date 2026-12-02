@@ -10,7 +10,8 @@ priorityClasses:
 
 api:
   # A localhost model endpoint (Ollama, LM Studio) is reached on this machine:
-  # inside a pod, localhost is the pod.
+  # inside a pod, localhost is the pod. extraEnv is a list, so an overlay that
+  # sets its own api.extraEnv must keep this entry.
   extraEnv:
     - name: OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS
       valueFrom:
@@ -36,7 +37,8 @@ api:
 
 worker:
   # A localhost model endpoint (Ollama, LM Studio) is reached on this machine:
-  # inside a pod, localhost is the pod.
+  # inside a pod, localhost is the pod. extraEnv is a list, so an overlay that
+  # sets its own worker.extraEnv must keep this entry.
   extraEnv:
     - name: OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS
       valueFrom:

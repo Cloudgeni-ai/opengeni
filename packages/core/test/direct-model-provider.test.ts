@@ -320,6 +320,7 @@ test("a container that finds nothing at localhost on the computer says how to fi
     transport,
   ).catch((caught: unknown) => caught);
   expect(error).toMatchObject({ status: 422 });
-  expect((error as Error).message).toContain("at 10.0.0.7, and nothing answered on port 11434");
+  expect((error as Error).message).toContain("at 10.0.0.7, but nothing answered on port 11434");
+  expect((error as Error).message).toContain("is running");
   expect((error as Error).message).toContain("OLLAMA_HOST=0.0.0.0");
 });

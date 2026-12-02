@@ -75,12 +75,12 @@ export function compatibleModelBaseUrlRefusal(
 }
 
 /**
- * Shown when Opengeni runs in a container, dialed localhost at the computer
- * it runs on, and nothing answered: the model server listens only on that
- * computer's own localhost.
+ * Shown when Opengeni runs in a container and nothing answered a localhost
+ * URL, neither in the container nor on the computer it runs on: the model
+ * server isn't running, or listens only on that computer's own localhost.
  */
 function compatibleModelLocalhostUnreachable(error: LocalhostRerouteUnreachableError): string {
-  return `Opengeni runs in a container, so it reaches localhost on your computer at ${error.host}, and nothing answered on port ${error.port}. Make the model server listen on all addresses, not only localhost (for Ollama, set OLLAMA_HOST=0.0.0.0), then try again.`;
+  return `Opengeni runs in a container and reaches localhost on your computer at ${error.host}, but nothing answered on port ${error.port}. Check that the model server is running and listens on all addresses, not only localhost (for Ollama, set OLLAMA_HOST=0.0.0.0), then try again.`;
 }
 
 /** Refuse, with a 422 the person can act on, a base URL this deployment doesn't accept. */

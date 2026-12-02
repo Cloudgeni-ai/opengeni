@@ -22,6 +22,15 @@ describe("operator private-network hosts", () => {
     expect(local.modelEndpointsAllowPrivateNetworkTargets).toBe(true);
     expect(local.modelEndpointsLocalhostAddress).toBe("10.0.0.7");
     expect(local.integrationsAllowPrivateNetworkTargets).toBe(false);
+    for (const address of ["host.docker.internal", "fd00::1", "[fd00::1]"])
+      expect(
+        getSettings({ OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS: address })
+          .modelEndpointsLocalhostAddress,
+      ).toBe(address);
+    for (const address of ["10.0.0.7:11434", "http://10.0.0.7", "host/path"])
+      expect(() => getSettings({ OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS: address })).toThrow(
+        "hostname or IP address",
+      );
   });
 
   test("parses a comma-separated list of exact hosts and optional ports", () => {

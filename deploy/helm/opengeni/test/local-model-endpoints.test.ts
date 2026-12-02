@@ -55,19 +55,29 @@ function modelEndpointSetup(manifests: Manifest[]) {
 }
 
 describe("a model server on the same machine", () => {
-  test.each(["values.single-node.example.yaml", "values.local-kubernetes.example.yaml"])(
-    "%s accepts local model endpoints and reaches localhost on the node",
-    async (file) => {
-      expect(modelEndpointSetup(await render(["-f", resolve(chart, file)]))).toEqual({
-        allowPrivate: "true",
-        localhost: {
-          api: "status.hostIP",
-          "worker-control": "status.hostIP",
-          "worker-turns": "status.hostIP",
-        },
-      });
-    },
-  );
+  test("the single-machine profile accepts local model endpoints and reaches localhost on the node", async () => {
+    expect(
+      modelEndpointSetup(await render(["-f", resolve(chart, "values.single-node.example.yaml")])),
+    ).toEqual({
+      allowPrivate: "true",
+      localhost: {
+        api: "status.hostIP",
+        "worker-control": "status.hostIP",
+        "worker-turns": "status.hostIP",
+      },
+    });
+  });
+
+  test("the kind profile accepts local model endpoints but doesn't send localhost to its node container", async () => {
+    expect(
+      modelEndpointSetup(
+        await render(["-f", resolve(chart, "values.local-kubernetes.example.yaml")]),
+      ),
+    ).toEqual({
+      allowPrivate: "true",
+      localhost: { api: undefined, "worker-control": undefined, "worker-turns": undefined },
+    });
+  });
 
   test("the chart defaults (hosted) keep model endpoints public-HTTPS-only", async () => {
     expect(modelEndpointSetup(await render([]))).toEqual({

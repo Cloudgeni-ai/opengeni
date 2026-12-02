@@ -45,9 +45,13 @@ export type OutboundNetworkSettings = {
 export type PinnedDestination = {
   url: URL;
   hostname: string;
+  /** For a loopback URL with a {@link LocalhostReroute}, the loopback addresses tried first. */
   addresses: readonly DnsAddress[];
-  /** The host a loopback URL was dialed at instead ({@link LocalhostReroute}). */
-  localhostReroutedTo?: string;
+  /**
+   * Where a loopback URL is dialed when nothing answers on loopback itself
+   * ({@link LocalhostReroute}).
+   */
+  localhostReroute?: { host: string; addresses: readonly DnsAddress[] };
 };
 
 export type DispatcherLifecycle = {
@@ -73,11 +77,15 @@ export type PinnedFetchOptions = {
   requireHttpsUnlessPrivateNetworkAllowed?: boolean;
   /** See {@link ResolvePinnedDestinationOptions.localhostReroute}. */
   localhostReroute?: LocalhostReroute;
+  /** See {@link ResolvePinnedDestinationOptions.refuseLinkLocal}. */
+  refuseLinkLocal?: boolean;
 };
 
 /**
- * Dial another host for a loopback URL (localhost, 127.0.0.0/8, ::1): the
- * computer a container runs on. The request keeps its URL and Host header.
+ * Another host for a loopback URL (localhost, 127.0.0.0/8, ::1, 0.0.0.0): the
+ * computer a container runs on. Loopback is tried first, so a server inside
+ * the container (or sharing its network) still wins; when nothing answers
+ * there the request is dialed at this host, keeping its URL and Host header.
  * With `optional`, a host that doesn't resolve leaves the URL on loopback.
  */
 export type LocalhostReroute = { host: string; optional: boolean };
@@ -280,10 +288,18 @@ export type ResolvePinnedDestinationOptions = {
   /** See {@link PinnedFetchOptions.requireHttpsUnlessPrivateNetworkAllowed}. */
   requireHttpsUnlessPrivateNetworkAllowed?: boolean;
   /**
-   * Where a loopback URL is dialed instead, when private targets are allowed
-   * for it (never otherwise: a loopback URL is refused first).
+   * Where a loopback URL is dialed when nothing answers on loopback, when
+   * private targets are allowed for it (never otherwise: a loopback URL is
+   * refused first).
    */
   localhostReroute?: LocalhostReroute;
+  /**
+   * Refuse link-local and cloud metadata addresses (169.254.0.0/16,
+   * fe80::/10, fd00:ec2::254, 100.100.100.200) even where private targets are
+   * allowed: set where only model endpoints may reach private addresses, since
+   * no model server lives there.
+   */
+  refuseLinkLocal?: boolean;
 };
 
 export type DestinationPolicyReason =
@@ -471,6 +487,30 @@ export async function resolvePinnedDestination(
   }
 
   const literalFamily = isIP(hostname);
+  // A loopback URL that may reach the container's host computer: loopback
+  // first (no DNS, so `*.localhost` works in any container), then the host.
+  if (privateEscape && options.localhostReroute && isLoopbackHostname(hostname)) {
+    const loopback: DnsAddress[] = literalFamily
+      ? [{ address: hostname, family: literalFamily === 6 ? 6 : 4 }]
+      : [
+          { address: "127.0.0.1", family: 4 },
+          { address: "::1", family: 6 },
+        ];
+    const rerouted = await resolveLocalhostReroute(options.localhostReroute, options.dnsLookup);
+    return {
+      url,
+      hostname,
+      addresses: loopback,
+      ...(rerouted
+        ? {
+            localhostReroute: {
+              host: options.localhostReroute.host,
+              addresses: preferIpv4Addresses(rerouted),
+            },
+          }
+        : {}),
+    };
+  }
   let addresses: readonly DnsAddress[];
   try {
     addresses = literalFamily
@@ -507,15 +547,14 @@ export async function resolvePinnedDestination(
       `${label} may not target a private or special-use network address`,
     );
   }
-  if (privateEscape && options.localhostReroute && isLoopbackHostname(hostname)) {
-    const rerouted = await resolveLocalhostReroute(options.localhostReroute, options.dnsLookup);
-    if (rerouted)
-      return {
-        url,
-        hostname,
-        addresses: preferIpv4Addresses(rerouted),
-        localhostReroutedTo: options.localhostReroute.host,
-      };
+  if (
+    options.refuseLinkLocal &&
+    normalizedAddresses.some((entry) => isLinkLocalOrMetadataAddress(entry.address))
+  ) {
+    throw new DestinationPolicyError(
+      "private_or_special_use",
+      `${label} may not target a link-local or cloud metadata address`,
+    );
   }
   return { url, hostname, addresses: preferIpv4Addresses(normalizedAddresses) };
 }
@@ -552,9 +591,9 @@ async function resolveLocalhostReroute(
 }
 
 /**
- * Raised when a loopback URL was dialed at the container's host computer
- * ({@link LocalhostReroute}) and nothing answered there: typically a model
- * server that listens only on the computer's own localhost.
+ * Raised when nothing answered a loopback URL, neither on loopback nor at the
+ * container's host computer ({@link LocalhostReroute}): the model server
+ * isn't running, or listens only on that computer's own localhost.
  */
 export class LocalhostRerouteUnreachableError extends Error {
   constructor(
@@ -562,7 +601,10 @@ export class LocalhostRerouteUnreachableError extends Error {
     readonly port: string,
     options?: { cause?: unknown },
   ) {
-    super(`Nothing answered at ${host}:${port}, where this container reaches localhost`, options);
+    super(
+      `Nothing answered on localhost or at ${host}:${port}, where this container reaches the computer it runs on`,
+      options,
+    );
     this.name = "LocalhostRerouteUnreachableError";
   }
 }
@@ -651,11 +693,15 @@ export function modelEndpointFetch(
   const localhostReroute = modelEndpointPrivateNetworkAllowed(settings)
     ? modelEndpointLocalhostReroute(settings, inContainer)
     : undefined;
+  // Only model endpoints may reach private addresses here: keep link-local
+  // and cloud metadata addresses out of reach.
+  const refuseLinkLocal = !allowsPrivateNetworkTargets(settings);
   return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
     pinnedFetch(input as string | URL | Request, init, policy, {
       ...pinned,
       label: "Model endpoint",
       requireHttpsUnlessPrivateNetworkAllowed: true,
+      refuseLinkLocal,
       ...(localhostReroute ? { localhostReroute } : {}),
     })) as typeof globalThis.fetch;
 }
@@ -723,34 +769,53 @@ export async function pinnedFetch(
 ): Promise<Response> {
   const rawUrl = input instanceof Request ? input.url : input;
   const destination = await resolvePinnedDestination(rawUrl, settings, options);
-  const dispatcher =
-    options.agentFactory?.(destination.addresses) ??
-    createPinnedAgent(destination.addresses, destination.localhostReroutedTo !== undefined);
+  const reroute = destination.localhostReroute;
+  // Loopback first, then (when nothing answers and the request can be sent
+  // again) the container's host computer.
+  const attempts: { addresses: readonly DnsAddress[]; dialPinnedAddress: boolean }[] = [
+    ...(reroute && !replayableRequest(input, init)
+      ? []
+      : [{ addresses: destination.addresses, dialPinnedAddress: false }]),
+    ...(reroute ? [{ addresses: reroute.addresses, dialPinnedAddress: true }] : []),
+  ];
   const fetchImpl = options.fetchImpl ?? pinnedRequestFetch;
-  const fetchInit = {
-    ...init,
-    redirect: "manual" as const,
-    dispatcher: dispatcher.dispatcher ?? dispatcher,
-  } as RequestInit & { dispatcher: DispatcherLifecycle };
-  let response: Response;
-  try {
-    response = await fetchImpl(input, fetchInit);
-  } catch (error) {
-    await destroyDispatcher(dispatcher, error);
-    // A rerouted localhost request that couldn't connect: say where it went.
-    if (destination.localhostReroutedTo && !init?.signal?.aborted && isConnectFailure(error))
+  let response: Response | undefined;
+  let dispatcher: DispatcherLifecycle | undefined;
+  for (const [index, attempt] of attempts.entries()) {
+    dispatcher =
+      options.agentFactory?.(attempt.addresses) ??
+      createPinnedAgent(attempt.addresses, attempt.dialPinnedAddress);
+    try {
+      response = await fetchImpl(input, {
+        ...init,
+        redirect: "manual" as const,
+        dispatcher: dispatcher.dispatcher ?? dispatcher,
+      } as RequestInit & { dispatcher: DispatcherLifecycle });
+      break;
+    } catch (error) {
+      await destroyDispatcher(dispatcher, error);
+      if (!reroute || init?.signal?.aborted || !isConnectFailure(error)) throw error;
+      if (index < attempts.length - 1) continue;
+      // Nothing answered on loopback or on the computer: say where it looked.
       throw new LocalhostRerouteUnreachableError(
-        destination.localhostReroutedTo,
+        reroute.host,
         destination.url.port || (destination.url.protocol === "https:" ? "443" : "80"),
         { cause: error },
       );
-    throw error;
+    }
   }
+  if (!response || !dispatcher) throw new Error("pinnedFetch made no attempt");
   if (!response.body) {
     await closeDispatcher(dispatcher, DISPATCHER_CLOSE_TIMEOUT_MS);
     return response;
   }
   return responseWithDispatcherLifecycle(response, dispatcher, DISPATCHER_CLOSE_TIMEOUT_MS);
+}
+
+/** Whether a request's body (if any) can be sent a second time. */
+function replayableRequest(input: string | URL | Request, init: RequestInit | undefined): boolean {
+  if (input instanceof Request && input.body !== null) return false;
+  return !(init?.body instanceof ReadableStream);
 }
 
 export function isLocalTestEnvironment(environment: string): boolean {
@@ -806,7 +871,8 @@ export const isPrivateAddress = isNonPublicAddress;
  * rerouted localhost URL) the socket dials the first pinned address itself:
  * a URL with an IP literal, such as 127.0.0.1, is never looked up, so the
  * pinned lookup alone would leave it on loopback. TLS still names the URL's
- * host.
+ * host. Only the first address is dialed (IPv4 first): the reroute target is
+ * one computer, so another family's address would reach the same server.
  */
 function createPinnedAgent(
   addresses: readonly DnsAddress[],
@@ -980,17 +1046,32 @@ function isLocalHostname(hostname: string): boolean {
 
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = normalizeHostname(hostname);
+  const mapped = ipv4FromMappedText(normalized);
   return (
     normalized === "localhost" ||
     normalized.endsWith(".localhost") ||
     normalized === "::1" ||
-    isLoopbackIpv4(normalized)
+    normalized === "0.0.0.0" ||
+    isLoopbackIpv4(normalized) ||
+    (mapped !== null && isLoopbackIpv4(mapped))
   );
 }
 
 function isLoopbackIpv4(hostname: string): boolean {
   if (isIP(hostname) !== 4) return false;
   return hostname.split(".")[0] === "127";
+}
+
+/** Link-local (169.254.0.0/16, fe80::/10) and cloud metadata addresses. */
+function isLinkLocalOrMetadataAddress(address: string): boolean {
+  const normalized = stripAddressBrackets(address.trim().toLowerCase());
+  const ipv4 = isIP(normalized) === 4 ? normalized : ipv4FromMappedText(normalized);
+  if (ipv4 !== null) return ipv4.startsWith("169.254.") || ipv4 === "100.100.100.200";
+  const value = parseIpv6(normalized);
+  if (value === null) return false;
+  const mapped = ipv4FromMappedIpv6(value);
+  if (mapped !== null) return mapped.startsWith("169.254.") || mapped === "100.100.100.200";
+  return hasIpv6Prefix(value, IPV6_LINK_LOCAL_PREFIX, 10) || value === IPV6_AWS_METADATA;
 }
 
 function dedupeAddresses(addresses: readonly DnsAddress[]): DnsAddress[] {
@@ -1078,6 +1159,8 @@ function inIpv4Range(value: number, start: number, end: number): boolean {
 }
 
 const IPV6_GLOBAL_UNICAST_PREFIX = ipv6Constant("2000::");
+const IPV6_LINK_LOCAL_PREFIX = ipv6Constant("fe80::");
+const IPV6_AWS_METADATA = ipv6Constant("fd00:ec2::254");
 
 const IPV6_SPECIAL_PREFIXES: readonly [bigint, number][] = [
   [ipv6Constant("::"), 96],

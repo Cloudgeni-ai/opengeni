@@ -370,21 +370,28 @@ model endpoints only and which the single-machine and local Kubernetes
 profiles turn on), `http` and private, LAN and localhost base URLs are
 accepted and reached through the same pinned transport (`modelEndpointFetch`),
 so a local or self-hosted deployment can use Ollama, LM Studio, vLLM or
-llama.cpp. An approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`
+llama.cpp. When only the model-endpoint setting allows it, link-local and cloud
+metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
+`100.100.100.200`) stay refused. An approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`
 only lets a dotted HTTPS name resolve to a private address at call time, as
 for other integrations. Hosted deployments keep these off and stay
 public-HTTPS-only.
 
 Inside a container `localhost` is the container, so a loopback base URL
-(`localhost`, `127.0.0.0/8`, `::1`) is dialed at the computer the container
-runs on, keeping its URL and `Host` header (`modelEndpointLocalhostReroute`):
-at `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` when set (the Kubernetes local
-profiles set the node's `status.hostIP`), else, in a Docker or Podman
-container, at `host.docker.internal` when it resolves. Elsewhere it stays on
-loopback. When nothing answers there, connecting says the model server must
-listen on more than the computer's own localhost (`OLLAMA_HOST=0.0.0.0`);
-Docker Desktop forwards `host.docker.internal` to the computer's localhost, so
-it needs no change there.
+(`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`) is tried on
+loopback first and, when nothing answers there and the request body can be
+sent again, dialed at the computer the container runs on, keeping its URL and
+`Host` header (`modelEndpointLocalhostReroute`): at
+`OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` when set (the single-machine
+profile sets the node's `status.hostIP`), else, in a Docker or Podman
+container, at `host.docker.internal` when it resolves. A model server inside
+the container or sharing its network (a sidecar) therefore still wins.
+Outside a container it stays on loopback. When nothing answers either way,
+connecting says to check the server is running and listens on more than the
+computer's own localhost (`OLLAMA_HOST=0.0.0.0`); Docker Desktop forwards
+`host.docker.internal` to the computer's localhost, so it needs no change
+there. The local Kubernetes (kind) profile sets no address: its node is a
+container, so use the computer's LAN address there.
 
 Model IDs are `workspace-compatible-<connection id>/<version>/<model>`. The key
 is sent only to that base URL and only for that workspace's turns. Usage is
