@@ -286,6 +286,28 @@ describe("Amazon Bedrock Chat Completions route", () => {
     expect(calls[0]!.body.messages.some(breakpoint)).toBe(false);
   });
 
+  test("a remembered step-back leaves a caller's own cache fields alone", async () => {
+    const refusal = () =>
+      Response.json(
+        { error: { message: "prompt_cache_options is not supported", code: "validation_error" } },
+        { status: 400 },
+      );
+    const { calls, fetch } = recorder(
+      refusal,
+      refusal,
+      () => Response.json(completion()),
+      () => Response.json(completion()),
+    );
+    const model = ergoModel(chatProvider(), fetch);
+    await getOrCreateTrace(() => model.getResponse(request()));
+    await getOrCreateTrace(() =>
+      model.getResponse(
+        request({ modelSettings: { promptCacheOptions: { mode: "implicit" } } as any }),
+      ),
+    );
+    expect(calls[3]!.body.prompt_cache_options).toEqual({ mode: "implicit" });
+  });
+
   test("an unrelated refusal is returned as is, in OpenAI's shape and without the account id", async () => {
     const { calls, fetch } = recorder(
       () =>
@@ -374,6 +396,30 @@ describe("Amazon Bedrock Chat Completions route", () => {
       await expect(
         new MultiProviderModelProvider(settings).getModel(`bedrock/${ERGO}`),
       ).rejects.toThrow("Amazon Bedrock is not available");
+    } finally {
+      globalThis.fetch = original;
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a bedrock/ default model is routed and guarded like a named one", async () => {
+    const original = globalThis.fetch;
+    const { calls, fetch } = recorder();
+    globalThis.fetch = fetch;
+    try {
+      const off = testSettings({ openaiModel: `bedrock/${ERGO}` });
+      await expect(new MultiProviderModelProvider(off).getModel()).rejects.toThrow(
+        "Amazon Bedrock is not available",
+      );
+      // As docs/amazon-bedrock.md configures a Bedrock-only deployment.
+      const on = testSettings({
+        openaiModel: `bedrock/${ERGO}`,
+        openaiAllowedModels: `bedrock/${ERGO}`,
+        bedrockRegion: "ca-central-1",
+      });
+      const binding = new MultiProviderModelProvider(on).resolveBinding();
+      expect(binding.provider.id).toBe("bedrock-chat");
+      expect(binding.modelId).toBe(ERGO);
     } finally {
       globalThis.fetch = original;
     }

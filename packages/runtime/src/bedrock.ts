@@ -508,11 +508,11 @@ function withoutCacheBreakpoints(body: Json, level: "system" | "none"): boolean 
  * using the same identity (and per-person attribution role) as the Messages
  * route. SigV4 signs the body's hash, so the body is read whole first.
  *
- * If Bedrock refuses a request because of the cache breakpoints Opengeni
- * placed, it is sent once more with only the system prompt's breakpoints
- * (or, when that is all it had, without cache fields), and that model keeps
- * the reduced form for an hour. A refusal for any other reason is returned
- * as is.
+ * If Bedrock refuses a request because of the cache fields Opengeni added,
+ * the same request steps back, first to only the system prompt's
+ * breakpoints, then to no cache fields, and that model keeps the reduced
+ * form for an hour. A caller's own cache fields, and a refusal for any other
+ * reason, are returned as is.
  */
 export function bedrockChatFetch(
   provider: ResolvedModelProvider,

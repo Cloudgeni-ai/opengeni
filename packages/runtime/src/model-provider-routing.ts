@@ -765,7 +765,9 @@ export class MultiProviderModelProvider implements ModelProvider {
    * this to call the provider directly instead of the runner-facing
    * `Model.getResponse()`, which requires an active trace.
    */
-  resolveBinding(modelName?: string): ModelProviderBinding {
+  resolveBinding(requestedModel?: string): ModelProviderBinding {
+    // An omitted name is the deployment default, routed and guarded like any other.
+    const modelName = requestedModel || this.settings.openaiModel;
     if (modelName) {
       const resolved = resolveTurnModel(
         settingsForRunScopedModelResolution(this.settings, modelName),
