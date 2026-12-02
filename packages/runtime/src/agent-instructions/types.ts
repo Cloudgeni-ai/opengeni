@@ -137,6 +137,11 @@ export type AgentPromptToolAvailability = {
    * omitted. Omitted keeps that guidance.
    */
   readonly toolSearchAbsent?: true;
+  /**
+   * The turn's frozen Skills learning mode is Off, so skill_save is refused
+   * and guidance that offers it is omitted. Omitted keeps that guidance.
+   */
+  readonly skillSaveRefused?: true;
 };
 
 /** False only when the attempt proved it has no tool search router. */

@@ -65,6 +65,32 @@ describe("the aligner's CPU", () => {
     expect(workerCpuCount(files({}))).toBe(machine);
   });
 
+  test("a hybrid host without v2 controllers uses cgroup v1", () => {
+    const machine = availableParallelism();
+    expect(
+      workerCpuCount(
+        files({
+          "/proc/self/cgroup": "4:cpu,cpuacct:/docker/c1\n0::/docker/c1\n",
+          "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "200000",
+          "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000",
+        }),
+      ),
+    ).toBe(Math.min(machine, 2));
+  });
+
+  test("a cgroup path outside the namespace counts as the root", () => {
+    const machine = availableParallelism();
+    expect(
+      workerCpuCount(
+        files({
+          "/proc/self/cgroup": "0::/../../kubepods/pod1\n",
+          "/sys/fs/cgroup/kubepods/pod1/cpu.max": "100000 100000\n",
+          "/sys/fs/cgroup/cpu.max": "300000 100000\n",
+        }),
+      ),
+    ).toBe(Math.min(machine, 3));
+  });
+
   test("leaves one CPU for the worker's own work", () => {
     expect(alignerThreads(4)).toBe(3);
     expect(alignerThreads(2)).toBe(1);
@@ -106,6 +132,35 @@ describe("the speaker models' memory", () => {
       workerMemoryBytes(files({ "/sys/fs/cgroup/memory/memory.limit_in_bytes": "1073741824" })),
     ).toBe(1024 * MIB);
     expect(workerMemoryBytes(files({}))).toBe(totalmem());
+  });
+
+  test("finds the tightest limit on its own cgroup and the ones above it", () => {
+    const own = {
+      "/proc/self/cgroup": "0::/kubepods/pod1/c1\n",
+      "/sys/fs/cgroup/kubepods/pod1/c1/memory.max": "max\n",
+      "/sys/fs/cgroup/kubepods/pod1/memory.max": "1073741824\n",
+      "/sys/fs/cgroup/kubepods/memory.max": "2147483648\n",
+    };
+    expect(workerMemoryBytes(files(own))).toBe(Math.min(totalmem(), 1024 * MIB));
+    // A path outside the namespace counts as the root.
+    expect(
+      workerMemoryBytes(
+        files({
+          "/proc/self/cgroup": "0::/../kubepods/pod1\n",
+          "/sys/fs/cgroup/kubepods/pod1/memory.max": "536870912\n",
+          "/sys/fs/cgroup/memory.max": "2147483648\n",
+        }),
+      ),
+    ).toBe(Math.min(totalmem(), 2 * 1024 * MIB));
+    // Hybrid: no v2 memory controller, so cgroup v1.
+    expect(
+      workerMemoryBytes(
+        files({
+          "/proc/self/cgroup": "9:memory:/docker/c1\n0::/docker/c1\n",
+          "/sys/fs/cgroup/memory/memory.limit_in_bytes": "1073741824",
+        }),
+      ),
+    ).toBe(Math.min(totalmem(), 1024 * MIB));
   });
 
   test("grow a little with the length of the audio", () => {

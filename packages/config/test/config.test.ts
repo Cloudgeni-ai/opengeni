@@ -1236,7 +1236,6 @@ describe("retired deployment switches", () => {
     expect(new Set(names).size).toBe(names.length);
     const patterns = names.map((name) => ({ name, pattern: new RegExp(`\\b${name}\\b`) }));
     const found: string[] = [];
-    const self = fileURLToPath(import.meta.url);
     const sourceDirectories = ["apps", "packages"].flatMap((group) =>
       readdirSync(`${root}${group}`).map((project) => `${group}/${project}/src/`),
     );
@@ -1246,7 +1245,6 @@ describe("retired deployment switches", () => {
       for (const file of readdirSync(sourceDirectory, { recursive: true })) {
         const path = String(file);
         if (!/\.(?:[cm]?[jt]sx?)$/.test(path) || path.includes("node_modules")) continue;
-        if (`${sourceDirectory}${path}` === self) continue;
         let text = readFileSync(`${sourceDirectory}${path}`, "utf8");
         const start = text.indexOf(listStart);
         if (start >= 0) text = text.slice(0, start) + text.slice(text.indexOf("\n];\n", start));

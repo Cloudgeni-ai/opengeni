@@ -34,7 +34,10 @@ export const KNOWLEDGE_GUIDANCE_TOOLS = [
 ] as const satisfies readonly FirstPartyMcpToolName[];
 
 export type KnowledgeGuidanceOptions = {
-  /** skill_save may be available (Skills capability "manage"). */
+  /**
+   * skill_save may succeed: Skills capability "manage" and Skills learning
+   * not Off for the turn.
+   */
   skillSave?: boolean | undefined;
 };
 
@@ -140,7 +143,8 @@ export function knowledgeGuidance(
 }
 
 function modularKnowledgeGuidance(context: AgentPromptContext): readonly string[] {
-  const skillSave = context.capabilities.skills === "manage";
+  const skillSave =
+    context.capabilities.skills === "manage" && context.toolAvailability?.skillSaveRefused !== true;
   return skillSave && toolsAvailable(context, KNOWLEDGE_GUIDANCE_TOOLS)
     ? KNOWLEDGE_GUIDANCE
     : knowledgeGuidance((name) => toolAvailable(context, name), { skillSave });
