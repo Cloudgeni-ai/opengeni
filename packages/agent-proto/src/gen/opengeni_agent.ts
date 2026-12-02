@@ -1075,6 +1075,14 @@ export interface Capabilities {
    * housekeeping pass.
    */
   opRelease: boolean;
+  /**
+   * The runner found no browser engine its managed browser controller could
+   * launch (Linux: no configured executable, no google-chrome or chromium on
+   * PATH, no Playwright browser download). The control plane then keeps
+   * browser_open out of the first request on this placement. False (absent)
+   * means an engine was found or the runner does not check.
+   */
+  browserEngineMissing: boolean;
 }
 
 /** The three macOS Privacy & Security grants desktop capture and input need. */
@@ -3148,6 +3156,7 @@ function createBaseCapabilities(): Capabilities {
     transactionalFsWriteMachine: false,
     runAs: false,
     opRelease: false,
+    browserEngineMissing: false,
   };
 }
 
@@ -3212,6 +3221,9 @@ export const Capabilities: MessageFns<Capabilities> = {
     }
     if (message.opRelease !== false) {
       writer.uint32(160).bool(message.opRelease);
+    }
+    if (message.browserEngineMissing !== false) {
+      writer.uint32(168).bool(message.browserEngineMissing);
     }
     return writer;
   },
@@ -3383,6 +3395,14 @@ export const Capabilities: MessageFns<Capabilities> = {
           message.opRelease = reader.bool();
           continue;
         }
+        case 21: {
+          if (tag !== 168) {
+            break;
+          }
+
+          message.browserEngineMissing = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -3470,6 +3490,11 @@ export const Capabilities: MessageFns<Capabilities> = {
         : isSet(object.op_release)
         ? globalThis.Boolean(object.op_release)
         : false,
+      browserEngineMissing: isSet(object.browserEngineMissing)
+        ? globalThis.Boolean(object.browserEngineMissing)
+        : isSet(object.browser_engine_missing)
+        ? globalThis.Boolean(object.browser_engine_missing)
+        : false,
     };
   },
 
@@ -3535,6 +3560,9 @@ export const Capabilities: MessageFns<Capabilities> = {
     if (message.opRelease !== false) {
       obj.opRelease = message.opRelease;
     }
+    if (message.browserEngineMissing !== false) {
+      obj.browserEngineMissing = message.browserEngineMissing;
+    }
     return obj;
   },
 
@@ -3567,6 +3595,7 @@ export const Capabilities: MessageFns<Capabilities> = {
     message.transactionalFsWriteMachine = object.transactionalFsWriteMachine ?? false;
     message.runAs = object.runAs ?? false;
     message.opRelease = object.opRelease ?? false;
+    message.browserEngineMissing = object.browserEngineMissing ?? false;
     return message;
   },
 };

@@ -86,6 +86,7 @@ const done: ModelResponse["output"][number] = {
 async function runBrowserTask(
   transport: "codex_native" | "openai_native" | "generic_dispatch",
   directGenericCall = false,
+  searchableEntryTools: ReadonlySet<string> = new Set(),
 ) {
   const executions: string[] = [];
   const agent = new Agent({
@@ -99,7 +100,14 @@ async function runBrowserTask(
       interactionTool("connected__weather_lookup", executions),
     ],
   });
-  const runtime = installLazyToolRuntime(agent, transport, new Set());
+  const runtime = installLazyToolRuntime(
+    agent,
+    transport,
+    new Set(),
+    // Every positional option between them keeps its default.
+    ...(Array(19).fill(undefined) as []),
+    searchableEntryTools,
+  );
   const act =
     transport === "generic_dispatch" && !directGenericCall
       ? {
@@ -146,6 +154,21 @@ function disclosedNames(item: Record<string, unknown>): string[] {
 }
 
 describe("interaction family disclosure", () => {
+  test.each(["codex_native", "openai_native"] as const)(
+    "%s: an entry tool the placement cannot open is searchable, not in the first request",
+    async (transport) => {
+      const { model, executions } = await runBrowserTask(
+        transport,
+        false,
+        new Set(["browser_open"]),
+      );
+      const firstTools = model.requests[0]!.tools.map((candidate) => candidate.name);
+      expect(firstTools).not.toContain(OPEN);
+      // Still reachable by name (an open can name another machine).
+      expect(executions).toEqual([OPEN, ACT]);
+    },
+  );
+
   test.each(["codex_native", "openai_native"] as const)(
     "%s: browser_open's step is followed by one tool declaration, and the tools bind by name",
     async (transport) => {

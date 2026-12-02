@@ -2788,6 +2788,13 @@ export type BuildAgentOptions = {
    */
   subSession?: boolean;
   /**
+   * Interaction entry tools (`browser_open`, `computer_open`) the attempt's
+   * placement cannot open, from what its machine reported. With progressive
+   * disclosure they are searchable instead of in the first request, so another
+   * machine stays reachable; omitted keeps both in the first request.
+   */
+  searchableInteractionEntryTools?: readonly string[];
+  /**
    * The session is unattended (frozen at create): no person will see or answer
    * a question until the task ends. Both compositions say so, and the
    * human-input tool is not attached. Omitted or false keeps today's bytes.
@@ -3461,6 +3468,7 @@ export function agentPromptResourcesFor(
     | "rig"
     | "secrets"
     | "unattended"
+    | "subSession"
     | "personalGitHubLogin"
     | "skillCatalog"
   >,
@@ -3486,6 +3494,8 @@ export function agentPromptResourcesFor(
     ...(options.rig ? { rig: options.rig } : {}),
     ...(options.secrets?.referencesEnabled ? { secretReferences: true } : {}),
     ...(options.unattended ? { unattended: true } : {}),
+    // Frozen at create like `unattended`: a child's result goes to its parent agent.
+    ...(options.unattended || options.subSession === true ? { noPersonWaiting: true } : {}),
     ...(settings.githubPersonalOauthEnabled ? { personalGitHub: true } : {}),
     // The worker attaches finished commands to later tool results whenever a
     // sandbox is active (see installCommandCompletionDelivery).
@@ -4790,6 +4800,7 @@ function maybeInstallLazyToolTransport(
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
     rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
     toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
+    new Set(options.searchableInteractionEntryTools ?? []),
   );
   const attemptTools = mcpServers.find(
     (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,

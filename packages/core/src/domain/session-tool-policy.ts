@@ -38,6 +38,7 @@ import {
 } from "@opengeni/contracts";
 import { codeSearchEnabledForTurn } from "@opengeni/contracts/code-search";
 import {
+  getEnrollment,
   getSandbox,
   isWorkspaceEuOnly,
   hasWorkspaceManagedSkill,
@@ -339,6 +340,25 @@ export function workspaceSessionToolPolicyDefaultServerIdsFor(
   ]);
 }
 
+/**
+ * The interaction entry tools a Connected Machine cannot open now, from what
+ * its agent last reported: `computer_open` without a capturable display (the
+ * open answers 409), `browser_open` when the agent found no browser engine to
+ * launch. Unknown keeps the tool. They stay searchable, since an open can also
+ * name another machine.
+ */
+export function interactionEntryToolsPlacementCannotOpen(
+  machine: { hasDisplay: boolean; agentCapabilities?: Record<string, boolean> | null } | null,
+): FirstPartyMcpToolName[] {
+  if (!machine) return [];
+  return [
+    ...(machine.agentCapabilities?.browserEngineMissing === true
+      ? (["browser_open"] as const)
+      : []),
+    ...(machine.hasDisplay === false ? (["computer_open"] as const) : []),
+  ];
+}
+
 /** Metadata only: no MCP listing, provider probes, account selection or credentials. */
 export type SessionEffectiveToolsContext = {
   settings: Settings;
@@ -347,6 +367,8 @@ export type SessionEffectiveToolsContext = {
   workspaceSettings?: unknown;
   objectStorageAvailable: boolean;
   activeSandboxBackends?: ReadonlyMap<string, Settings["sandboxBackend"]>;
+  /** By active Connected Machine sandbox: entry tools it cannot open (see above). */
+  activeSandboxClosedEntryTools?: ReadonlyMap<string, readonly FirstPartyMcpToolName[]>;
   /** Exact build options after adapter/credential resolution, keyed by session. No pool-readiness inference. */
   mediaAttachments?: ReadonlyMap<string, AgentMediaAttachment>;
   routerInHistory?: boolean;
@@ -442,6 +464,20 @@ export async function workspaceSessionEffectiveToolsContext(
         sandbox?.kind === "selfhosted" ? [[id, "selfhosted" as const]] : [],
       ),
     ),
+    activeSandboxClosedEntryTools: new Map(
+      await Promise.all(
+        sandboxes.flatMap(([id, sandbox]) =>
+          sandbox?.kind === "selfhosted" && sandbox.enrollmentId
+            ? [
+                getEnrollment(deps.db, workspaceId, sandbox.enrollmentId).then(
+                  (enrollment) =>
+                    [id, interactionEntryToolsPlacementCannotOpen(enrollment)] as const,
+                ),
+              ]
+            : [],
+        ),
+      ),
+    ),
     routerHistorySessionIds: routerHistory,
     rarelyUsedToolsSearchableSessionIds: rarelyUsedToolsSearchable,
     modelProviders: new Map(
@@ -504,6 +540,12 @@ export function sessionEffectiveToolProjectionInput(
       ? context?.activeSandboxBackends?.get(session.activeSandboxId)
       : undefined) ?? session.sandboxBackend;
   const sandboxAvailable = context !== undefined && sandboxBackend !== "none";
+  // Same rule as the worker: entry tools the active machine cannot open are
+  // searchable, not in the first request.
+  const closedEntryTools: readonly FirstPartyMcpToolName[] =
+    (session.activeSandboxId
+      ? context?.activeSandboxClosedEntryTools?.get(session.activeSandboxId)
+      : undefined) ?? [];
   const supportsImages =
     model?.model.api === "responses" && model.model.capabilities.inputModalities.includes("image");
   const hostedToolNames: AgentFunctionToolName[] = [];
@@ -661,7 +703,10 @@ export function sessionEffectiveToolProjectionInput(
     ...webSearchPlan.providerTools,
     // Interaction entry tools stay visible even with progressive disclosure;
     // the remaining authorized family tools are disclosed after opening.
-    ...firstPartyMcpTools.filter((name) => name === "browser_open" || name === "computer_open"),
+    ...firstPartyMcpTools.filter(
+      (name) =>
+        (name === "browser_open" || name === "computer_open") && !closedEntryTools.includes(name),
+    ),
     // The harness control tools are in the first request on every path.
     ...firstPartyMcpTools.filter((name) => HARNESS_CONTROL_TOOLS.has(name)),
     ...(toolRefs.some((ref) => ref.id === "opengeni" && ref.eager === true) ||

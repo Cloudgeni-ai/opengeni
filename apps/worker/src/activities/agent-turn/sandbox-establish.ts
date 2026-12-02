@@ -39,6 +39,7 @@ import {
 } from "./machine-access";
 import {
   backgroundCommandWakeSender,
+  interactionEntryToolsPlacementCannotOpen,
   managedSessionGroupBackend,
   managedSessionGroupOs,
 } from "@opengeni/core";
@@ -685,6 +686,8 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
         // The machine-primary establish narrows `session` to SelfhostedSession
         // (buildSelfhostedBackendSession); EstablishedSandboxSession widens it.
         sandboxState.machinePrimarySession = established.session as SelfhostedSession;
+        sandboxState.machineClosedEntryTools =
+          interactionEntryToolsPlacementCannotOpen(machineEnrollment);
         sandboxState.setupBoxSession = established.session;
         sandboxState.resolvedSandbox = {
           // Wrap in the SAME routing proxy so a mid-turn swap (to another machine

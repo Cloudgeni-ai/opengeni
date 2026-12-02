@@ -215,7 +215,7 @@ export type PostAgentCompactionOutcome =
 export function standaloneCompactionInstructions(input: {
   settings: Settings;
   session: Pick<ClaimTurnOk["session"], "agent" | "instructions" | "resources"> &
-    Partial<Pick<ClaimTurnOk["session"], "metadata">>;
+    Partial<Pick<ClaimTurnOk["session"], "metadata" | "nestedAgentDepth">>;
   workspaceAgentInstructions: string | null | undefined;
   workspaceAgentIdentity: string | null;
   structuredWorkspacePolicyActive: boolean;
@@ -245,6 +245,8 @@ export function standaloneCompactionInstructions(input: {
       agentPromptResources: agentPromptResourcesFor(input.settings, input.session.resources, {
         ...(input.rig ? { rig: input.rig } : {}),
         ...(unattended ? { unattended: true } : {}),
+        // As in the turn (agent-build): only a child session has a parent agent.
+        subSession: (input.session.nestedAgentDepth ?? 0) > 0,
       }),
     }).composed;
   }

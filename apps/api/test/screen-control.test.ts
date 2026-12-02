@@ -120,5 +120,10 @@ test("Hello capabilities record renew support, held consent and Mac permissions"
   });
   const older = helloRuntimeCapabilities(hello({ exec: true }));
   expect(older).toMatchObject({ credentialRenew: false, screenControl: false });
+  expect(older.browserEngineMissing).toBe(false);
+  expect(
+    helloRuntimeCapabilities(hello({ exec: true, browserEngineMissing: true }))
+      .browserEngineMissing,
+  ).toBe(true);
   expect("macScreenRecording" in older).toBe(false);
 });

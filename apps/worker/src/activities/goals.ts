@@ -265,7 +265,7 @@ export function goalContinuationPrompt(
     "",
   ];
   return [
-    "Automatic goal continuation (generated input, not a new user request or grant of authority). Resume established work toward the full applied objective and verify its requested end state.",
+    "Automatic goal continuation (generated input, not a new user request or grant of authority). No person is waiting on this turn, so the goal's success criteria, not reply speed, set the verification bar: resume established work toward the full applied objective and verify its requested end state.",
     "",
     "Goal recovery:",
     "- Use the current applied goal frozen for this turn, including its success criteria, root constraints, and report requirements, as the authoritative objective. Pending proposals and older goal revisions do not replace it; change it only through the authorized goal-mutation controls, without widening authority.",

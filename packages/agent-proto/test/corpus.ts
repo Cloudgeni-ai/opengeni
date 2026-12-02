@@ -128,6 +128,7 @@ export function canonicalHello(): Hello {
       browserControlHttp: false,
       runAs: false,
       opRelease: false,
+      browserEngineMissing: false,
     },
     updateChannel: "stable",
     resumeToken: "resume-token-1",

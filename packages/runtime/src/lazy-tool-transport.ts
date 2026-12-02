@@ -19,6 +19,7 @@ import {
   INTEGRATION_CATALOG_TOOL_NAME,
   integrationSetupToolNames,
   isIntegrationSetupToolName,
+  interactionToolName,
   isInteractionEntryFunctionTool,
   isInteractionEntryToolName,
   isSearchableMcpFunctionTool,
@@ -1008,6 +1009,12 @@ export class LazyToolRuntime {
      * searchable, as earlier sessions' tool lists never carried it.
      */
     private readonly toolResultReaderListed = false,
+    /**
+     * Interaction entry tools the attempt's placement cannot open (see
+     * `interactionEntryToolsPlacementCannotOpen`): searchable like the rest of
+     * their family instead of staying in the first request.
+     */
+    private readonly searchableInteractionEntryTools: ReadonlySet<string> = new Set(),
   ) {
     this.routerWasExposed = routerInHistory;
     this.rarelyUsedToolsSearchable = searchableRarelyUsedTools && pendingPreparationDefers;
@@ -1255,7 +1262,11 @@ export class LazyToolRuntime {
       // Each interaction family's entry tool (browser_open, computer_open)
       // stays visible so a browser or computer task starts without a search
       // round trip; calling it discloses the rest of the family.
-      if (isInteractionEntryFunctionTool(tool, this.mcpServerIds, modelServerIds)) continue;
+      if (
+        isInteractionEntryFunctionTool(tool, this.mcpServerIds, modelServerIds) &&
+        !this.searchableInteractionEntryTools.has(interactionToolName(tool.name) ?? tool.name)
+      )
+        continue;
       // Origin, not transport: deferred MCP plus every non-MCP function tool
       // outside the base set. ToolRef.eager still decides the MCP arm.
       const lazy =
@@ -2802,6 +2813,7 @@ export function installLazyToolRuntime(
   connectCardRequest?: ConnectCardRequest,
   searchableRarelyUsedTools = false,
   toolResultReaderListed = false,
+  searchableInteractionEntryTools: ReadonlySet<string> = new Set(),
 ): LazyToolRuntime {
   const runtime = new LazyToolRuntime(
     transport,
@@ -2825,6 +2837,7 @@ export function installLazyToolRuntime(
     connectCardRequest,
     searchableRarelyUsedTools,
     toolResultReaderListed,
+    searchableInteractionEntryTools,
   );
   installLazyToolRuntimeOnAgent(agent, runtime);
   return runtime;

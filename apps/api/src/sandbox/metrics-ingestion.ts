@@ -981,6 +981,7 @@ export function helloRuntimeCapabilities(hello: Hello): Record<string, boolean> 
     browserControlHttp: caps.browserControlHttp === true,
     runAs: caps.runAs === true,
     opRelease: caps.opRelease === true,
+    browserEngineMissing: caps.browserEngineMissing === true,
     screenControl: caps.consentedScreenControl === true,
     ...(caps.macPermissions ? enrollmentMacPermissionCapabilities(caps.macPermissions) : {}),
   };

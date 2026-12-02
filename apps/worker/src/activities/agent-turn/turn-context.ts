@@ -142,6 +142,9 @@ export type SandboxRuntimeState = {
   drainedCommandFence: TurnToolCancellationFence | null;
   lateSandboxesAwaitingWriterDrain: Set<ResumedTurnSandbox>;
   machinePrimarySession: SelfhostedSession | null;
+  /** Interaction entry tools the active Connected Machine cannot open (see
+   * interactionEntryToolsPlacementCannotOpen); empty for any other placement. */
+  machineClosedEntryTools: readonly string[];
   lazyOwnedSandbox: EstablishedSandboxSession | null;
   firstModelPreparationNestedSandboxMs: number;
   firstModelPreparationNestedSandboxPhases: Array<{
@@ -377,6 +380,7 @@ export function createTurnContext(input: {
       drainedCommandFence: null,
       lateSandboxesAwaitingWriterDrain: new Set(),
       machinePrimarySession: null,
+      machineClosedEntryTools: [],
       lazyOwnedSandbox: null,
       firstModelPreparationNestedSandboxMs: 0,
       firstModelPreparationNestedSandboxPhases: [],
