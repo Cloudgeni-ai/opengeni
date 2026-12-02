@@ -1686,15 +1686,29 @@ mod tests {
         let cache = root.path().join("cache");
         std::fs::create_dir_all(&empty_bin).unwrap();
         std::fs::create_dir_all(cache.join("ms-playwright")).unwrap();
-        let (path, xdg) = (("PATH", empty_bin.as_path()), ("XDG_CACHE_HOME", cache.as_path()));
+        let (path, xdg) = (
+            ("PATH", empty_bin.as_path()),
+            ("XDG_CACHE_HOME", cache.as_path()),
+        );
         assert!(engine_missing_with(&[path, xdg]));
 
         // A configured executable or Lightpanda counts without any check.
         let configured = Path::new("/opt/custom/chrome");
-        assert!(!engine_missing_with(&[path, xdg, (BROWSER_EXECUTABLE_ENV, configured)]));
-        assert!(!engine_missing_with(&[path, xdg, (LIGHTPANDA_BINARY_ENV, configured)]));
+        assert!(!engine_missing_with(&[
+            path,
+            xdg,
+            (BROWSER_EXECUTABLE_ENV, configured)
+        ]));
+        assert!(!engine_missing_with(&[
+            path,
+            xdg,
+            (LIGHTPANDA_BINARY_ENV, configured)
+        ]));
         // Browsers kept in a package directory cannot be seen: unknown.
-        assert!(!engine_missing_with(&[path, ("PLAYWRIGHT_BROWSERS_PATH", Path::new("0"))]));
+        assert!(!engine_missing_with(&[
+            path,
+            ("PLAYWRIGHT_BROWSERS_PATH", Path::new("0"))
+        ]));
 
         // A Playwright Chromium download is the controller's fallback.
         std::fs::create_dir_all(cache.join("ms-playwright").join("chromium-1200")).unwrap();
