@@ -4209,7 +4209,10 @@ function observePage(page: Page): BrowserProblems {
     channelA: [],
   };
   page.on("console", (message) => {
-    if (message.type() === "warning" || message.type() === "error") {
+    if (
+      (message.type() === "warning" || message.type() === "error") &&
+      !isBrowserGpuDriverDiagnostic(message.text())
+    ) {
       problems.console.push(message.text());
     }
   });
@@ -4244,6 +4247,19 @@ export function isExpectedBrowserCancellation(path: string, errorText: string): 
     OPTIONAL_ANALYTICS_CHUNK_PATH.test(path) ||
     MANAGED_SESSION_PATH.test(path)
   );
+}
+
+// Chromium's GPU process reports its own driver performance hints through the
+// page console, tagged with the WebGL context they concern. On the GPU-less CI
+// runner, presenting a WebGL canvas (the terminal's WebGL renderer) reads its
+// pixels back for software compositing, and the driver notes that stall. No
+// page script wrote it and nothing failed; Chromium caps it at four messages.
+// Only that exact performance hint is ignored; other GL messages still fail.
+const GPU_DRIVER_READ_PIXELS_DIAGNOSTIC =
+  /^\[\.WebGL-0x[0-9a-f]+\]GL Driver Message \(OpenGL, Performance, [A-Z0-9_]+, (?:High|Medium|Low)\): GPU stall due to ReadPixels(?: \(this message will no longer repeat\))?$/;
+
+export function isBrowserGpuDriverDiagnostic(text: string): boolean {
+  return GPU_DRIVER_READ_PIXELS_DIAGNOSTIC.test(text);
 }
 
 const acceptanceUuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
