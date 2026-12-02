@@ -162,7 +162,7 @@ function presentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined)
 
 /**
  * One endpoint as the organization's other keys present themselves: its
- * models, Replace key, Disconnect and Available in.
+ * models, Replace or Add key, Remove key, Disconnect and Available in.
  */
 export function useCompatibleEndpointConnection({
   endpoints,
@@ -205,9 +205,9 @@ export function useCompatibleEndpointConnection({
       ? "Use the model ID exactly as your provider lists it, with no spaces."
       : "Enter the exact model ID, as your provider lists it under /models.";
 
-  async function saveKey(apiKey: string): Promise<boolean> {
-    const key = apiKey.trim();
-    if (!endpoint || !key || busy) return false;
+  /** Saves a new key; an empty one makes the endpoint keyless. */
+  async function writeKey(key: string): Promise<boolean> {
+    if (!endpoint || busy) return false;
     const pending = pendingKey.current;
     const operationId =
       pending?.key === key && pending.version === endpoint.version
@@ -225,16 +225,21 @@ export function useCompatibleEndpointConnection({
       );
       writeEndpoint(client, organizationId, saved);
       pendingKey.current = null;
-      toast.success(`${config.title} key saved`);
+      toast.success(key ? `${config.title} key saved` : `${config.title} key removed`);
       return true;
     } catch (error) {
-      toast.error(`Couldn't save the ${config.title} key`, {
+      toast.error(`Couldn't ${key ? "save" : "remove"} the ${config.title} key`, {
         description: providerRefusalText(error),
       });
       return false;
     } finally {
       if (mounted.current) setBusy(false);
     }
+  }
+
+  async function saveKey(apiKey: string): Promise<boolean> {
+    const key = apiKey.trim();
+    return key ? await writeKey(key) : false;
   }
 
   async function disconnect(): Promise<boolean> {
@@ -426,6 +431,8 @@ export function useCompatibleEndpointConnection({
     refreshCustomModels: endpoints.refresh,
     endpoint: endpoint?.baseUrl,
     saveKey,
+    hasKey: endpoint?.hasKey ?? true,
+    removeKey: () => writeKey(""),
     disconnect,
     addCustomModel,
     removeCustomModel,

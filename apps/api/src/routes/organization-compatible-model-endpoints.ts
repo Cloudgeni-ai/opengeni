@@ -9,12 +9,14 @@ import {
   RevokeOrganizationModelProviderConnectionRequest,
   SetOrganizationCompatibleEndpointModelReasoningRequest,
   SetOrganizationCustomModelListPriceRequest,
+  COMPATIBLE_MODEL_NO_API_KEY,
   compatibleModelStoredApiKey,
   type CompatibleModelApi,
   type CompatibleModelReasoning,
 } from "@opengeni/contracts";
 import {
   connectedModelPriceBasisModelIds,
+  environmentsEncryptionKeyBytes,
   organizationConnectedModelListPrice,
   type Settings,
 } from "@opengeni/config";
@@ -28,6 +30,7 @@ import {
 import {
   createOrganizationCompatibleEndpoint,
   createOrganizationCompatibleEndpointModel,
+  decryptEnvironmentValue,
   encryptEnvironmentValue,
   listOrganizationCompatibleEndpointModels,
   listOrganizationCompatibleEndpoints,
@@ -90,10 +93,27 @@ function modelJson(settings: Settings, model: StoredModel) {
   });
 }
 
+/** Whether a stored key (decrypted) is a real key rather than the no-key marker. */
+function hasKey(apiKey: string): boolean {
+  return apiKey !== COMPATIBLE_MODEL_NO_API_KEY;
+}
+
+/** Whether an endpoint's encrypted key is a real key; assumes one when it can't be read. */
+function storedHasKey(settings: Settings, credentialEncrypted: string): boolean {
+  const key = environmentsEncryptionKeyBytes(settings);
+  if (!key || !credentialEncrypted) return Boolean(credentialEncrypted);
+  try {
+    return hasKey(decryptEnvironmentValue(key, credentialEncrypted));
+  } catch {
+    return true;
+  }
+}
+
 function endpointJson(
   settings: Settings,
   endpoint: StoredEndpoint,
   models: readonly StoredModel[],
+  keyed: boolean,
 ) {
   return OrganizationCompatibleEndpoint.parse({
     id: endpoint.id,
@@ -102,6 +122,7 @@ function endpointJson(
     baseUrl: endpoint.baseUrl,
     api: endpoint.api,
     label: endpoint.label,
+    hasKey: keyed,
     models: models.map((model) => modelJson(settings, model)),
     createdAt: endpoint.createdAt.toISOString(),
     updatedAt: endpoint.updatedAt.toISOString(),
@@ -188,8 +209,13 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
     const endpoints = await listOrganizationCompatibleEndpoints(deps.db, actor);
     return c.json(
       OrganizationCompatibleEndpointsResponse.parse({
-        endpoints: endpoints.map(({ endpoint, models }) =>
-          endpointJson(deps.settings, endpoint, models),
+        endpoints: endpoints.map(({ endpoint, models, credentialEncrypted }) =>
+          endpointJson(
+            deps.settings,
+            endpoint,
+            models,
+            storedHasKey(deps.settings, credentialEncrypted),
+          ),
         ),
         priceBasisModelIds: connectedModelPriceBasisModelIds(deps.settings),
       }),
@@ -220,7 +246,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         reasoning,
         operationId: payload.operationId,
       });
-      return c.json(endpointJson(deps.settings, endpoint, [model]), 201);
+      return c.json(endpointJson(deps.settings, endpoint, [model], hasKey(apiKey)), 201);
     } catch (error) {
       conflict(error, "This organization has connected the most endpoints it can.");
     }
@@ -257,7 +283,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         ...actor,
         connectionId,
       });
-      return c.json(endpointJson(deps.settings, updated, models));
+      return c.json(endpointJson(deps.settings, updated, models, hasKey(apiKey)));
     } catch (error) {
       conflict(error, "This endpoint can’t take another change right now.");
     }
@@ -277,7 +303,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         connectionId,
         ...payload,
       });
-      return c.json(endpointJson(deps.settings, revoked, []));
+      return c.json(endpointJson(deps.settings, revoked, [], false));
     } catch (error) {
       conflict(error, "This endpoint can’t take another change right now.");
     }

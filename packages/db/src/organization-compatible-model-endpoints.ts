@@ -154,12 +154,19 @@ async function endpointRow(
   return row ?? null;
 }
 
-/** The organization's active endpoints with their active models, for its administrators. */
+/**
+ * The organization's active endpoints with their active models and
+ * encrypted keys, for its administrators. The key is never returned to a client.
+ */
 export async function listOrganizationCompatibleEndpoints(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
 ): Promise<
-  { endpoint: OrganizationCompatibleEndpoint; models: OrganizationCompatibleEndpointModel[] }[]
+  {
+    endpoint: OrganizationCompatibleEndpoint;
+    models: OrganizationCompatibleEndpointModel[];
+    credentialEncrypted: string;
+  }[]
 > {
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     const rows = await scopedDb
@@ -193,6 +200,7 @@ export async function listOrganizationCompatibleEndpoints(
     return rows.map((row) => ({
       endpoint: mapEndpoint(row),
       models: modelRows.filter((model) => model.connectionId === row.id).map(mapModel),
+      credentialEncrypted: row.credentialEncrypted,
     }));
   });
 }

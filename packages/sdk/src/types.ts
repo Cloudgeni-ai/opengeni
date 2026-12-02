@@ -5486,11 +5486,13 @@ export type OrganizationCompatibleEndpoint = {
   id: string;
   status: "active" | "revoked";
   version: number;
-  /** The public HTTPS base URL, usually ending in `/v1`. */
+  /** The base URL, usually ending in `/v1`. */
   baseUrl: string;
   /** `chat` for Chat Completions, `responses` for the Responses API. */
   api: "chat" | "responses";
   label: string | null;
+  /** Whether requests carry an API key; false for an endpoint that needs none. */
+  hasKey: boolean;
   /** The endpoint's active models. */
   models: OrganizationCompatibleEndpointModel[];
   createdAt: string;
@@ -5546,6 +5548,7 @@ export type CreateOrganizationCompatibleEndpointRequest = {
   label?: string | undefined;
   reasoning?: CompatibleModelReasoning | null | undefined;
 };
+/** Replace an endpoint's key, add one, or with an empty `apiKey` stop sending one. */
 export type ReplaceOrganizationCompatibleEndpointKeyRequest = {
   operationId: string;
   expectedVersion: number;

@@ -4369,6 +4369,8 @@ export const OrganizationCompatibleEndpoint = /* @__PURE__ */ defineSchema(() =>
     baseUrl: z.string().url(),
     api: CompatibleModelApi,
     label: primitives.nullableString,
+    /** Whether requests carry an API key; false for an endpoint that needs none. */
+    hasKey: z.boolean(),
     /** The endpoint's active models. */
     models: z.array(OrganizationCompatibleEndpointModel),
     createdAt: primitives.dateTime,

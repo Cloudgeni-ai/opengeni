@@ -26544,6 +26544,7 @@
         "$.api": "ref(CompatibleModelApi)!",
         "$.baseUrl": "string!",
         "$.createdAt": "string!",
+        "$.hasKey": "boolean!",
         "$.id": "string!",
         "$.label": "string! null",
         "$.models": "array!",

@@ -319,7 +319,9 @@ Without a key (an empty or omitted `credential.apiKey`, or an omitted
 marker `COMPATIBLE_MODEL_NO_API_KEY`, and the setup check, reasoning
 discovery and every model request carry no `Authorization` header. A key can
 be added later (`PUT …/endpoints/:connectionId/key` for an organization
-endpoint; a workspace endpoint is reconnected).
+endpoint, where an empty key removes it again; a workspace endpoint is
+reconnected). An organization endpoint reports `hasKey`, so its page offers
+Add key or Replace key, and Remove key.
 
 It is the same workspace-owned rail as OpenAI and Azure OpenAI above, with
 `credentialRole: "direct_openai_compatible"` and

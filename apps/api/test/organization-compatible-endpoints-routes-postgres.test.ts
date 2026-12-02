@@ -186,6 +186,14 @@ async function call(
 const endpointsPath = (organizationId: string) =>
   `/v1/organizations/${organizationId}/model-providers/openai_compatible/endpoints`;
 
+/** Whether the endpoint list says this endpoint sends a key. */
+async function listedHasKey(who: Human, endpointId: string): Promise<boolean | undefined> {
+  const listed = await call(who, "GET", endpointsPath(who.accountId));
+  return (listed.json.endpoints as { id: string; hasKey: boolean }[]).find(
+    (endpoint) => endpoint.id === endpointId,
+  )?.hasKey;
+}
+
 /**
  * Run as a hosted (cloud) or self-hosted deployment: `test` itself lets every
  * private target through, so the network policy is only visible outside it.
@@ -243,6 +251,7 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       baseUrl: "https://inference.example.com/v1",
       api: "chat",
       label: "Acme",
+      hasKey: true,
       models: [{ upstreamModelId: "acme/fast-1" }],
     });
     expect(JSON.stringify(first.json)).not.toContain("sk-first");
@@ -537,6 +546,7 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
     expect(created.json).toMatchObject({
       baseUrl: "http://localhost:11434/v1",
       label: "Ollama",
+      hasKey: false,
       models: [{ upstreamModelId: "llama3.2:3b" }],
     });
     // No key: the check carries no Authorization header, and nothing stands in for one.
@@ -566,7 +576,9 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       }),
     );
     expect(keyed.status).toBe(200);
+    expect(keyed.json.hasKey).toBe(true);
     expect(checks.at(-1)).toMatchObject({ authorization: "Bearer sk-added-later" });
+    expect(await listedHasKey(admin, created.json.id)).toBe(true);
     const another = await asDeployment(true, () =>
       call(admin, "POST", `${endpointPath}/models`, {
         operationId: crypto.randomUUID(),
@@ -592,7 +604,9 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       }),
     );
     expect(unkeyed.status).toBe(200);
+    expect(unkeyed.json.hasKey).toBe(false);
     expect(checks.at(-1)).toMatchObject({ authorization: null });
+    expect(await listedHasKey(admin, created.json.id)).toBe(false);
     await asDeployment(true, () =>
       call(admin, "POST", `${endpointPath}/models`, {
         operationId: crypto.randomUUID(),
@@ -614,6 +628,7 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       }),
     );
     expect(created.status).toBe(201);
+    expect(created.json.hasKey).toBe(false);
     expect(checks).toEqual([
       {
         url: "https://open-models.example.com/v1/chat/completions",
