@@ -24,6 +24,7 @@ import {
   type ResolvedModelProvider,
   type Settings,
 } from "@opengeni/config";
+import { BEDROCK_INJECTED_CACHE_HEADER } from "./model-provider-request-policy";
 
 interface AwsCredentials {
   accessKeyId: string;
@@ -522,7 +523,8 @@ export function bedrockChatFetch(
   const send = async (url: URL, init: RequestInit | undefined, body: string | undefined) => {
     const method = init?.method ?? "POST";
     const headers = new Headers(init?.headers);
-    for (const name of ["authorization", "api-key", "x-api-key"]) headers.delete(name);
+    for (const name of ["authorization", "api-key", "x-api-key", BEDROCK_INJECTED_CACHE_HEADER])
+      headers.delete(name);
     return inner(url, {
       ...init,
       method,
@@ -555,11 +557,13 @@ export function bedrockChatFetch(
     } catch {
       parsed = undefined;
     }
+    // Only cache fields Opengeni added may be removed; a caller's own are sent as is.
+    const injected = new Headers(init?.headers).get(BEDROCK_INJECTED_CACHE_HEADER) === "1";
     const key = `${provider.id}\0${String(parsed?.model ?? "")}`;
     const remembered = refusedCacheBreakpoints.get(key);
     if (remembered && Date.now() - remembered.at > BETA_RETRY_MS)
       refusedCacheBreakpoints.delete(key);
-    const fallback = refusedCacheBreakpoints.get(key)?.level;
+    const fallback = injected ? refusedCacheBreakpoints.get(key)?.level : undefined;
     let body =
       parsed && fallback && withoutCacheBreakpoints(parsed, fallback)
         ? JSON.stringify(parsed)
@@ -567,23 +571,24 @@ export function bedrockChatFetch(
     const response = await send(url, init, body);
     if (response.ok) return openAIShaped(response);
     const error = await response.text();
-    const marked = body?.includes('"prompt_cache_breakpoint"') ?? false;
-    if (
-      response.status !== 400 ||
-      !parsed ||
-      fallback === "none" ||
-      !/prompt.?cache|cache.?(?:breakpoint|point|checkpoint)/iu.test(error) ||
-      !(marked || Object.hasOwn(parsed, "prompt_cache_options"))
-    )
+    const refusesCache = (status: number, message: string) =>
+      status === 400 && /prompt.?cache|cache.?(?:breakpoint|point|checkpoint)/iu.test(message);
+    if (!injected || !parsed || fallback === "none" || !refusesCache(response.status, error))
       return openAIShaped(response, error);
-    // Step back once: first to the system prompt's breakpoints, then to none.
+    // Step back within this request: first to the system prompt's breakpoints, then to none.
     let level: "system" | "none" = fallback ? "none" : "system";
     if (level === "system" && !withoutCacheBreakpoints(parsed, "system")) level = "none";
-    if (level === "none") withoutCacheBreakpoints(parsed, "none");
-    refusedCacheBreakpoints.set(key, { level, at: Date.now() });
-    body = JSON.stringify(parsed);
-    const retried = await send(url, init, body);
-    return retried.ok ? openAIShaped(retried) : openAIShaped(retried, await retried.text());
+    for (;;) {
+      if (level === "none") withoutCacheBreakpoints(parsed, "none");
+      refusedCacheBreakpoints.set(key, { level, at: Date.now() });
+      body = JSON.stringify(parsed);
+      const retried = await send(url, init, body);
+      if (retried.ok) return openAIShaped(retried);
+      const retriedError = await retried.text();
+      if (level === "none" || !refusesCache(retried.status, retriedError))
+        return openAIShaped(retried, retriedError);
+      level = "none";
+    }
   };
   return wrapped as typeof globalThis.fetch;
 }

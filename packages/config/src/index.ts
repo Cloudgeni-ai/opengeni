@@ -11106,6 +11106,9 @@ export function configuredModels(
   const isRegistryNamespaced = (id: string): boolean =>
     id.startsWith(CODEX_MODEL_ID_PREFIX) ||
     id.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX) ||
+    // `bedrock/` ids belong to Bedrock (or a registry provider that lists
+    // them); the built-in OpenAI provider never claims one.
+    id.startsWith(BEDROCK_MODEL_ID_PREFIX) ||
     registryAliases.has(id) ||
     (id.includes("/") && registryOwnedIds.has(id));
   const builtinProvider = providerById.get(builtinId);

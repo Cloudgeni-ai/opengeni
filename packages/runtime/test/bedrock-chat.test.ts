@@ -16,7 +16,11 @@ import {
   withBedrockCaller,
 } from "../src/bedrock";
 import { modelRequestPolicyForProvider } from "../src/model-provider-request-policy";
-import { OpenGeniChatCompletionsModel, resolveTurnModel } from "../src/model-provider-routing";
+import {
+  MultiProviderModelProvider,
+  OpenGeniChatCompletionsModel,
+  resolveTurnModel,
+} from "../src/model-provider-routing";
 import { ReplayableJsonOpenAI, requestBodyText } from "../src/replayable-json-body";
 import { modelResponseUsageFromResponse } from "../src/run-events";
 import { normalizeModelCallUsage } from "../src/usage-telemetry";
@@ -231,6 +235,55 @@ describe("Amazon Bedrock Chat Completions route", () => {
       [true, false],
     ]);
     expect(calls.every((call) => call.body.prompt_cache_options?.mode === "explicit")).toBe(true);
+    expect(calls.some((call) => call.headers.has("x-opengeni-bedrock-injected-cache"))).toBe(false);
+  });
+
+  test("a refusal of the cache fields themselves steps back to none within the same request", async () => {
+    const refusal = () =>
+      Response.json(
+        { error: { message: "prompt_cache_options is not supported", code: "validation_error" } },
+        { status: 400 },
+      );
+    const { calls, fetch } = recorder(
+      refusal,
+      refusal,
+      () => Response.json(completion()),
+      () => Response.json(completion()),
+    );
+    const model = ergoModel(chatProvider(), fetch);
+    const result = await getOrCreateTrace(() => model.getResponse(request()));
+    expect(result.output.length).toBeGreaterThan(0);
+    await getOrCreateTrace(() => model.getResponse(request({ input: "Again" })));
+    expect(
+      calls.map((call) => [
+        call.body.messages.some(breakpoint),
+        call.body.prompt_cache_options !== undefined,
+      ]),
+    ).toEqual([
+      [true, true],
+      [true, true],
+      [false, false],
+      [false, false],
+    ]);
+  });
+
+  test("a caller's own cache fields are never removed", async () => {
+    const refusal = () =>
+      Response.json(
+        { error: { message: "prompt_cache_options mode is invalid", code: "validation_error" } },
+        { status: 400 },
+      );
+    const { calls, fetch } = recorder(refusal);
+    const model = ergoModel(chatProvider(), fetch);
+    const refused: any = await getOrCreateTrace(() =>
+      model.getResponse(
+        request({ modelSettings: { promptCacheOptions: { mode: "implicit" } } as any }),
+      ),
+    ).catch((error) => error);
+    expect(refused.status).toBe(400);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body.prompt_cache_options).toEqual({ mode: "implicit" });
+    expect(calls[0]!.body.messages.some(breakpoint)).toBe(false);
   });
 
   test("an unrelated refusal is returned as is, in OpenAI's shape and without the account id", async () => {
@@ -304,6 +357,27 @@ describe("Amazon Bedrock Chat Completions route", () => {
     // Ergo always reasons and refuses "none": the declared default is sent instead.
     expect(call!.body.reasoning_effort).toBe("medium");
     expect(call!.body.prompt_cache_options).toEqual({ mode: "explicit" });
+  });
+
+  test("a bedrock/ model never falls back to another provider when Bedrock is off", async () => {
+    const original = globalThis.fetch;
+    const { calls, fetch } = recorder();
+    globalThis.fetch = fetch;
+    try {
+      const settings = testSettings({
+        openaiAllowedModels: `gpt-5.5,bedrock/${ERGO}`,
+      });
+      expect(configuredModels(settings).some((model) => model.id === `bedrock/${ERGO}`)).toBe(
+        false,
+      );
+      expect(resolveTurnModel(settings, `bedrock/${ERGO}`)).toBeNull();
+      await expect(
+        new MultiProviderModelProvider(settings).getModel(`bedrock/${ERGO}`),
+      ).rejects.toThrow("Amazon Bedrock is not available");
+    } finally {
+      globalThis.fetch = original;
+    }
+    expect(calls).toHaveLength(0);
   });
 });
 

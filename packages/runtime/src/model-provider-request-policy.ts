@@ -396,6 +396,13 @@ export function withClaudeChatCacheBreakpoints(
 
 const BEDROCK_CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: "explicit" } } as const;
 
+/**
+ * Internal header from the request policy to the Bedrock transport: the cache
+ * fields were added by Opengeni, so the transport may step back from them.
+ * Removed before signing; never sent.
+ */
+export const BEDROCK_INJECTED_CACHE_HEADER = "x-opengeni-bedrock-injected-cache";
+
 /** Compatible endpoints (by provider id) that refused content-part `cache_control`. */
 const cacheControlRefusingEndpoints = new Set<string>();
 
@@ -576,6 +583,7 @@ export function modelRequestPolicyForProvider(
             ? { prompt_cache_options: { mode: "explicit" } }
             : {}),
         },
+        headers: { [BEDROCK_INJECTED_CACHE_HEADER]: "1" },
       };
     }
     if (provider.wireProfile === "azure-openai") {

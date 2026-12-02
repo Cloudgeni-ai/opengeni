@@ -5,6 +5,7 @@ import {
 } from "@opengeni/contracts";
 import type { ConfiguredModel, ResolvedModelProvider, Settings } from "@opengeni/config";
 import {
+  BEDROCK_MODEL_ID_PREFIX,
   builtinModelResidency,
   configuredProviders,
   modelRouteMeetsResidencyRequirement,
@@ -791,6 +792,10 @@ export class MultiProviderModelProvider implements ModelProvider {
         ) {
           throw new XaiSubscriptionUnavailableError(modelName);
         }
+        // A `bedrock/` model never runs on the built-in OpenAI or Azure client.
+        if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX) && resolved.provider.builtin) {
+          throw new Error(`Amazon Bedrock is not available for ${modelName}`);
+        }
         return {
           provider: resolved.provider,
           client: resolved.client,
@@ -815,6 +820,11 @@ export class MultiProviderModelProvider implements ModelProvider {
       }
       if (modelName.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX)) {
         throw new XaiSubscriptionUnavailableError(modelName);
+      }
+      // Bedrock is off or no longer offers the model: never fall back to the
+      // default provider, which would send the prompt to another host.
+      if (modelName.startsWith(BEDROCK_MODEL_ID_PREFIX)) {
+        throw new Error(`Amazon Bedrock is not available for ${modelName}`);
       }
     }
     if (
