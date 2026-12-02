@@ -9,6 +9,7 @@ import {
   RevokeOrganizationModelProviderConnectionRequest,
   SetOrganizationCompatibleEndpointModelReasoningRequest,
   SetOrganizationCustomModelListPriceRequest,
+  compatibleModelStoredApiKey,
   type CompatibleModelApi,
   type CompatibleModelReasoning,
 } from "@opengeni/contracts";
@@ -18,6 +19,7 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  assertCompatibleModelBaseUrlAllowed,
   discoverCompatibleModelReasoning,
   requireEnvironmentEncryption,
   verifyDirectModelAccess,
@@ -56,9 +58,12 @@ import { parseRequestBody } from "../http/request-body";
 // access policy through the model-connections access routes), except that an
 // organization can connect several: each is addressed by its connection id.
 // Every model and key is checked with a short request to the endpoint before
-// it is saved; that request, like every later model call, is DNS-pinned to
-// public addresses and refuses redirects. A model's reasoning levels are read
-// from the endpoint's model listing unless the administrator sets them.
+// it is saved; that request, like every later model call, is DNS-pinned and
+// refuses redirects. Base URLs and their requests must be public HTTPS unless
+// the operator allows private network targets (self-host). An endpoint can be
+// connected without a key; its requests then carry no Authorization header.
+// A model's reasoning levels are read from the endpoint's model listing
+// unless the administrator sets them.
 
 const BASE = "/v1/organizations/:organizationId/model-providers/openai_compatible/endpoints";
 
@@ -117,13 +122,16 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
   app: Hono,
   deps: ApiRouteDeps,
 ): void {
-  /** DNS-pinned like every call to the endpoint, refusing redirects. */
+  /**
+   * DNS-pinned like every call to the endpoint, refusing redirects; https
+   * unless private network targets are allowed.
+   */
   const endpointFetch =
     deps.directModelFetch ??
     (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
       pinnedFetch(input as string | URL | Request, init, deps.settings, {
         label: "Model endpoint",
-        requireHttpsOutsideLocalTest: true,
+        requireHttpsUnlessPrivateNetworkAllowed: true,
       })) as typeof fetch);
 
   /** Send one short test request to the endpoint. */
@@ -193,16 +201,18 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
     const payload = await jsonBody(
       c,
       CreateOrganizationCompatibleEndpointRequest,
-      "Enter the endpoint’s public HTTPS base URL, an API key and a model ID",
+      "Enter the endpoint’s base URL and a model ID",
     );
+    assertCompatibleModelBaseUrlAllowed(payload.baseUrl, deps.settings);
     const key = requireEnvironmentEncryption(deps.settings);
-    await verify(payload, payload.model, payload.apiKey);
-    const reasoning = await reasoningFor(payload.reasoning, payload, payload.model, payload.apiKey);
+    const apiKey = compatibleModelStoredApiKey(payload.apiKey);
+    await verify(payload, payload.model, apiKey);
+    const reasoning = await reasoningFor(payload.reasoning, payload, payload.model, apiKey);
     try {
       const { endpoint, model } = await createOrganizationCompatibleEndpoint(deps.db, {
         ...actor,
-        credentialEncrypted: encryptEnvironmentValue(key, payload.apiKey),
-        credentialDigest: organizationModelProviderCredentialDigest(payload.apiKey),
+        credentialEncrypted: encryptEnvironmentValue(key, apiKey),
+        credentialDigest: organizationModelProviderCredentialDigest(apiKey),
         baseUrl: payload.baseUrl,
         api: payload.api,
         label: payload.label ?? null,
@@ -226,18 +236,20 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
     );
     const key = requireEnvironmentEncryption(deps.settings);
     const { endpoint } = await activeEndpoint(actor, connectionId);
+    // An empty key makes the endpoint keyless: its requests then carry no Authorization.
+    const apiKey = compatibleModelStoredApiKey(payload.apiKey);
     // Check the new key with one of the endpoint's models.
     const [model] = await listOrganizationCompatibleEndpointModels(deps.db, {
       ...actor,
       connectionId,
     });
-    if (model) await verify(endpoint, model.upstreamModelId, payload.apiKey);
+    if (model) await verify(endpoint, model.upstreamModelId, apiKey);
     try {
       const updated = await replaceOrganizationCompatibleEndpointKey(deps.db, {
         ...actor,
         connectionId,
-        credentialEncrypted: encryptEnvironmentValue(key, payload.apiKey),
-        credentialDigest: organizationModelProviderCredentialDigest(payload.apiKey),
+        credentialEncrypted: encryptEnvironmentValue(key, apiKey),
+        credentialDigest: organizationModelProviderCredentialDigest(apiKey),
         operationId: payload.operationId,
         expectedVersion: payload.expectedVersion,
       });

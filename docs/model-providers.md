@@ -307,12 +307,19 @@ owners and admins use for an
 listed with the workspace's other accounts, where it can be disconnected.
 Such a connection is for any provider or
 self-run server whose API follows OpenAI's Chat Completions or Responses
-format. It has an optional name, the API's HTTPS
+format. It has an optional name, the API's
 base URL (such as `https://api.example.com/v1`; a pasted `/chat/completions`
-or `/responses` path is trimmed), an API key, the model ID exactly as the
+or `/responses` path is trimmed), an optional API key, the model ID exactly as the
 provider lists it under `/models` (IDs such as `org/model:tag` are accepted),
 and the API format (Chat Completions by default, or Responses). Each model is
 its own connection.
+
+Without a key (an empty or omitted `credential.apiKey`, or an omitted
+`apiKey` for an organization endpoint) the connection stores the no-key
+marker `COMPATIBLE_MODEL_NO_API_KEY`, and the setup check, reasoning
+discovery and every model request carry no `Authorization` header. A key can
+be added later (`PUT …/endpoints/:connectionId/key` for an organization
+endpoint; a workspace endpoint is reconnected).
 
 It is the same workspace-owned rail as OpenAI and Azure OpenAI above, with
 `credentialRole: "direct_openai_compatible"` and
@@ -349,7 +356,20 @@ private and special-use addresses (operators can allow private targets with
 the existing private integration targets setting), pin the connection to the
 vetted addresses, and never follow redirects. The base URL must be HTTPS with
 no credentials, query, or fragment, and IP literals and single-label or
-`.local`/`.internal` hosts are refused when the connection is saved.
+`.local`/`.internal` hosts are refused when the connection is saved, with a
+line explaining that Opengeni's servers make the call (so `localhost` is the
+server, not the person's computer) and asking for a public HTTPS URL. Only
+the shape is checked in contracts and in the browser; the server decides with
+`compatibleModelBaseUrlRefusal` in `packages/core/src/domain/direct-model-provider.ts`.
+Where the operator allows private network targets
+(`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, or local/test), `http`
+and private, LAN and localhost base URLs are accepted and reached through the
+same pinned transport (`requireHttpsUnlessPrivateNetworkAllowed`), so a
+self-hosted deployment can use Ollama, LM Studio, vLLM or llama.cpp. An
+approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS` only
+lets a dotted HTTPS name resolve to a private address at call time, as for
+other integrations. Hosted deployments keep these off and stay
+public-HTTPS-only.
 
 Model IDs are `workspace-compatible-<connection id>/<version>/<model>`. The key
 is sent only to that base URL and only for that workspace's turns. Usage is
@@ -566,17 +586,19 @@ PUT    …/endpoints/:connectionId/models/:customModelId/reasoning
 DELETE …/endpoints/:connectionId/models/:customModelId
 ```
 
-Connecting takes the same fields as a workspace endpoint above (HTTPS base URL,
-key, first model ID, API format, optional name, optional `reasoning`); more
+Connecting takes the same fields as a workspace endpoint above (base URL,
+optional key, first model ID, API format, optional name, optional `reasoning`); more
 models can be added later, each with optional `reasoning`. Every model's
 [reasoning levels](#reasoning-levels) are read from the endpoint when not given
 (`null` saves none). `PUT …/reasoning` with `{ expectedVersion, reasoning }`
 changes them, and without `reasoning` reads them again from the endpoint (422
 when it lists none); the endpoint's page offers both under each model's
 **Reasoning levels** button. Every key and model is checked with the same short setup request before
-it is saved, and that request and every model request are DNS-pinned to public
-addresses without redirects, exactly as for workspace endpoints. The key is
-stored encrypted and never returned. Products are
+it is saved, and that request and every model request are DNS-pinned (to public
+addresses unless private targets are allowed) without redirects, exactly as for
+workspace endpoints. The key is
+stored encrypted and never returned; `PUT …/key` also adds a key to an endpoint
+connected without one. Products are
 `organization-compatible-<connection id>/<model>` (provider
 `organization-compatible-<connection id>`, kind
 `direct-compatible-organization`) with the conservative capabilities of a

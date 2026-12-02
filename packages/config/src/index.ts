@@ -8659,7 +8659,8 @@ export function withDirectModelProviders(
     if (spec.provider === "openai_compatible") {
       // A workspace's own OpenAI-compatible server (see
       // compatibleModelCapabilities). Its requests are DNS-pinned to public
-      // addresses by the runtime.
+      // addresses by the runtime, unless the deployment allows private
+      // network targets.
       providers.push({
         kind: "direct-compatible-workspace",
         id: spec.providerId,

@@ -45,7 +45,7 @@ import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { cn } from "@opengeni/react/app/lib/utils";
 
 /* ----------------------------------------------------------------------------
-   The organization's own OpenAI-compatible endpoints: a base URL, a key and
+   The organization's own OpenAI-compatible endpoints: a base URL, an optional key and
    the model IDs it serves. Each is an organization model account like its
    OpenAI key, connected from Connect provider with the same "Available in"
    step, and an organization can connect several. Every endpoint returns the
@@ -147,7 +147,7 @@ function presentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined)
     endpointLabel: "Base URL",
     customModelsHeading: "Models",
     customModelsDescription:
-      "Exact model IDs this endpoint serves. Each one is checked with the endpoint’s key before it is saved.",
+      "Exact model IDs this endpoint serves. Each one is checked with the endpoint before it is saved.",
     customModelsAfterConnect: "Models can be added while the endpoint is connected.",
     customModelInputAriaLabel: "Model ID",
     customModelPlaceholder: "provider/model-name",
@@ -225,10 +225,10 @@ export function useCompatibleEndpointConnection({
       );
       writeEndpoint(client, organizationId, saved);
       pendingKey.current = null;
-      toast.success(`${config.title} key replaced`);
+      toast.success(`${config.title} key saved`);
       return true;
     } catch (error) {
-      toast.error(`Couldn't replace the ${config.title} key`, {
+      toast.error(`Couldn't save the ${config.title} key`, {
         description: providerRefusalText(error),
       });
       return false;
@@ -655,7 +655,8 @@ function ApiFormatControl({
 /** What a custom endpoint's connect step sends; the API checks it before saving. */
 export type CompatibleEndpointRequest = {
   baseUrl: string;
-  apiKey: string;
+  /** Omitted for an endpoint that needs no key, such as a local model server. */
+  apiKey?: string | undefined;
   model: string;
   api: CompatibleModelApi;
   label?: string | undefined;
@@ -720,8 +721,8 @@ export function CompatibleEndpointConnectPage({
   const connectedId = useRef<string | null>(null);
   const parsedBaseUrl = CompatibleModelBaseUrl.safeParse(baseUrl);
   const modelValid = CompatibleModelName.safeParse(model).success;
-  const ready =
-    parsedBaseUrl.success && modelValid && Boolean(apiKey.trim()) && label.trim().length <= 60;
+  // The server decides which addresses this deployment accepts; only the shape is checked here.
+  const ready = parsedBaseUrl.success && modelValid && label.trim().length <= 60;
   return (
     <ModelsFormPage
       connectStep
@@ -741,7 +742,7 @@ export function CompatibleEndpointConnectPage({
         setError(null);
         const request = {
           baseUrl: parsedBaseUrl.data,
-          apiKey: apiKey.trim(),
+          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
           model: model.trim(),
           api,
           ...(label.trim() ? { label: label.trim() } : {}),
@@ -776,7 +777,7 @@ export function CompatibleEndpointConnectPage({
           hint="The address your provider’s docs give for its OpenAI-compatible API, usually ending in /v1."
           error={
             checked.baseUrl && baseUrl.trim() && !parsedBaseUrl.success
-              ? "Enter your API’s public HTTPS base URL, like https://api.example.com/v1."
+              ? "Enter your API’s base URL, like https://api.example.com/v1."
               : undefined
           }
           required
@@ -801,8 +802,8 @@ export function CompatibleEndpointConnectPage({
         </Field>
         <Field
           label="API key"
-          hint="The key your provider gave you. It is stored encrypted and never shown again."
-          required
+          optional
+          hint="Leave it empty if your endpoint needs no key. A key is stored encrypted and never shown again."
         >
           <SecretInput
             value={apiKey}

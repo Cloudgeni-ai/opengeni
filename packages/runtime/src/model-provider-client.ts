@@ -40,6 +40,7 @@ import {
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
 import { pinnedFetch } from "@opengeni/network";
+import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
 import {
   XAI_RESPONSE_SDK_OUTER_TIMEOUT_MS,
   xaiSubscriptionFetch,
@@ -283,14 +284,15 @@ function openAIResponsesFetch(settings: Settings): typeof globalThis.fetch {
  * The transport for a workspace's own OpenAI-compatible endpoint. Its URL is
  * customer-chosen, so each request resolves the host once, refuses private
  * and special-use addresses (unless the operator allows private integration
- * targets), pins the connection to the vetted addresses and never follows a
- * redirect.
+ * targets), requires https (under the same exception, so a self-hosted
+ * deployment can reach a local http server), pins the connection to the
+ * vetted addresses and never follows a redirect.
  */
 export function compatibleModelEndpointFetch(settings: Settings): typeof globalThis.fetch {
   return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
     pinnedFetch(input as string | URL | Request, init, settings, {
       label: "Model endpoint",
-      requireHttpsOutsideLocalTest: true,
+      requireHttpsUnlessPrivateNetworkAllowed: true,
     })) as typeof globalThis.fetch;
 }
 
@@ -701,8 +703,8 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
     provider.kind === "opper-workspace" ||
     provider.kind === "opper-organization";
   // A workspace's or organization's own OpenAI-compatible server is an
-  // arbitrary URL: every request is DNS-pinned to public addresses and
-  // refuses redirects.
+  // arbitrary URL: every request is DNS-pinned to public addresses (unless
+  // the deployment allows private network targets) and refuses redirects.
   const compatibleEndpoint =
     provider.kind === "direct-compatible-workspace" ||
     provider.kind === "direct-compatible-organization";
@@ -891,7 +893,13 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                               provider.id,
                               compatibleCacheControlFallbackFetch(
                                 provider.id,
-                                compatibleModelEndpointFetch(settings),
+                                // Connected without a key: the SDK's bearer (the
+                                // no-key marker) never reaches the wire.
+                                provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
+                                  ? withoutAuthenticationHeaders(
+                                      compatibleModelEndpointFetch(settings),
+                                    )
+                                  : compatibleModelEndpointFetch(settings),
                               ),
                               false,
                               residency,
