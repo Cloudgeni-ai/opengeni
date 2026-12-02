@@ -184,8 +184,9 @@ describe("worker prompt tool availability", () => {
     expect(skillsOff).not.toContain("skill_save");
     expect(skillsOff).not.toContain("save it in the same turn with instruction_policy_save");
     expect(skillsOff).toContain(
-      "save a workspace rule in the same turn with instruction_policy_save, without asking first, and report a personal preference as not saved",
+      "save a workspace rule in the same turn with instruction_policy_save, without asking first, and report a personal preference as not saved; Review first saves the rule as pending.",
     );
+    expect(skillsOff).not.toContain("Review first saves it as pending.");
     expect(skillsOff).toContain("knowledge_save");
   });
 

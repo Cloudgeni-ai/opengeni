@@ -26,8 +26,6 @@ import {
 /** Longest wire name every provider route accepts. */
 export const MAX_WIRE_TOOL_NAME_LENGTH = 64;
 
-const WIRE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
-
 /** Servers whose tools keep their `server__tool` names: Opengeni's own and Codex Apps. */
 const SERVER_PREFIXED_REGISTRY_IDS: ReadonlySet<string> = new Set([
   "opengeni",
@@ -194,11 +192,6 @@ function boundedWireName(name: string, registryId: string, toolName: string): st
   if (name.length <= MAX_WIRE_TOOL_NAME_LENGTH) return name;
   const suffix = `_${shortDigest(registryId, toolName, 8)}`;
   return `${name.slice(0, MAX_WIRE_TOOL_NAME_LENGTH - suffix.length)}${suffix}`;
-}
-
-/** Whether `name` is a valid wire tool name on every provider route. */
-export function isWireToolName(name: string): boolean {
-  return WIRE_NAME.test(name);
 }
 
 /** A tool name with every separator (`.`, `-`, `_`, …) written as `_`. */
