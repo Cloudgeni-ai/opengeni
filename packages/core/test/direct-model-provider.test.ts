@@ -324,3 +324,19 @@ test("a container that finds nothing at localhost on the computer says how to fi
   expect((error as Error).message).toContain("is running");
   expect((error as Error).message).toContain("OLLAMA_HOST=0.0.0.0");
 });
+
+test("a container that can't find the computer at all says how to reach it", async () => {
+  const transport = (async () => {
+    throw new LocalhostRerouteUnreachableError("host.docker.internal", "11434", {
+      hostFound: false,
+    });
+  }) as unknown as typeof fetch;
+  const error = await verifyDirectModelAccess(
+    { provider: "openai_compatible", model: "qwen2.5", baseUrl: "http://localhost:11434/v1" },
+    COMPATIBLE_MODEL_NO_API_KEY,
+    transport,
+  ).catch((caught: unknown) => caught);
+  expect(error).toMatchObject({ status: 422 });
+  expect((error as Error).message).toContain("host.docker.internal:host-gateway");
+  expect((error as Error).message).toContain("LAN address");
+});

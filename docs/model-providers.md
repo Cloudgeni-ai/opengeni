@@ -372,7 +372,8 @@ accepted and reached through the same pinned transport (`modelEndpointFetch`),
 so a local or self-hosted deployment can use Ollama, LM Studio, vLLM or
 llama.cpp. When only the model-endpoint setting allows it, link-local and cloud
 metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
-`100.100.100.200`) stay refused. An approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`
+`fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `100.100.100.200`, and their mapped,
+NAT64 and 6to4 forms) stay refused. An approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`
 only lets a dotted HTTPS name resolve to a private address at call time, as
 for other integrations. Hosted deployments keep these off and stay
 public-HTTPS-only.
@@ -385,7 +386,9 @@ sent again, dialed at the computer the container runs on, keeping its URL and
 `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` when set (the single-machine
 profile sets the node's `status.hostIP`), else, in a Docker or Podman
 container, at `host.docker.internal` (Podman: `host.containers.internal`)
-when it resolves, looked up only after loopback fails. A model server inside
+when it resolves to a private address, looked up only after loopback fails.
+When it doesn't (Docker Engine without `host-gateway`), connecting says to add
+`extra_hosts: ["host.docker.internal:host-gateway"]` or use the LAN address. A model server inside
 the container or sharing its network (a sidecar) therefore still wins, except
 on Opengeni's own ports (`apiPort`, `apiMetricsPort`, `workerHttpPort`), which
 go straight to the computer so vLLM on 8000 isn't shadowed by the API.

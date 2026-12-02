@@ -504,7 +504,7 @@ export async function resolvePinnedDestination(
   const literalFamily = isIP(hostname);
   // A loopback URL that may reach the container's host computer: loopback
   // first (no DNS, so `*.localhost` works in any container), then the host.
-  if (privateEscape && options.localhostReroute && isLoopbackHostname(hostname)) {
+  if (privateEscape && options.localhostReroute && isModelLoopbackHostname(hostname)) {
     const loopback: DnsAddress[] = literalFamily
       ? [{ address: hostname, family: literalFamily === 6 ? 6 : 4 }]
       : [
@@ -589,6 +589,11 @@ async function resolveLocalhostReroute(
       `The address for localhost (${reroute.host}) did not resolve to an address`,
     );
   }
+  // Docker's and Podman's host names are private; a public answer (a search
+  // domain's wildcard record) is not the computer the container runs on.
+  if (reroute.optional && addresses.some((entry) => !isNonPublicAddress(entry.address))) {
+    return null;
+  }
   return addresses;
 }
 
@@ -598,15 +603,20 @@ async function resolveLocalhostReroute(
  * isn't running, or listens only on that computer's own localhost.
  */
 export class LocalhostRerouteUnreachableError extends Error {
+  /** False when the container has no way to its computer (`host` doesn't resolve). */
+  readonly hostFound: boolean;
   constructor(
     readonly host: string,
     readonly port: string,
-    options?: { cause?: unknown; loopbackTried?: boolean },
+    options?: { cause?: unknown; loopbackTried?: boolean; hostFound?: boolean },
   ) {
     super(
-      `Nothing answered ${options?.loopbackTried === false ? "" : "on localhost or "}at ${host}:${port}, where this container reaches the computer it runs on`,
+      options?.hostFound === false
+        ? `Nothing answered on localhost:${port} in this container, and ${host}, where it would reach the computer it runs on, doesn't resolve`
+        : `Nothing answered ${options?.loopbackTried === false ? "" : "on localhost or "}at ${host}:${port}, where this container reaches the computer it runs on`,
       options,
     );
+    this.hostFound = options?.hostFound !== false;
     this.name = "LocalhostRerouteUnreachableError";
   }
 }
@@ -713,7 +723,9 @@ export function modelEndpointFetch(
     : undefined;
   // Only model endpoints may reach private addresses here: keep link-local
   // and cloud metadata addresses out of reach.
-  const refuseLinkLocal = !allowsPrivateNetworkTargets(settings);
+  const refuseLinkLocal =
+    settings.modelEndpointsAllowPrivateNetworkTargets === true &&
+    !allowsPrivateNetworkTargets(settings);
   return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
     pinnedFetch(input as string | URL | Request, init, policy, {
       ...pinned,
@@ -821,6 +833,14 @@ export async function pinnedFetch(
   return responseWithDispatcherLifecycle(response, dispatcher, DISPATCHER_CLOSE_TIMEOUT_MS);
 }
 
+/** A body that can be read only once (a stream or async iterable). */
+function isStreamedBody(body: unknown): boolean {
+  return (
+    body instanceof ReadableStream ||
+    (typeof body === "object" && body !== null && Symbol.asyncIterator in body)
+  );
+}
+
 /**
  * Send a pinned request. A loopback URL in a container goes to loopback first
  * (a server in the container or sharing its network), then, when nothing
@@ -842,7 +862,7 @@ async function sendPinned(
   if (!reroute) return send(input, destination.addresses, false);
   const port = destination.url.port || (destination.url.protocol === "https:" ? "443" : "80");
   const tryLoopback =
-    !reroute.skipLoopbackPorts?.includes(Number(port)) && !(init?.body instanceof ReadableStream);
+    !reroute.skipLoopbackPorts?.includes(Number(port)) && !isStreamedBody(init?.body);
   let loopbackFailure: unknown;
   if (tryLoopback) {
     try {
@@ -858,9 +878,12 @@ async function sendPinned(
   }
   const hostAddresses = await resolveLocalhostReroute(reroute, dnsLookup);
   if (!hostAddresses) {
-    // No way to the computer (Docker Engine without host-gateway): loopback it is.
-    if (tryLoopback) throw loopbackFailure;
-    return send(input, destination.addresses, false);
+    // No way to the computer (Docker Engine without host-gateway).
+    throw new LocalhostRerouteUnreachableError(reroute.host, port, {
+      cause: loopbackFailure,
+      loopbackTried: tryLoopback,
+      hostFound: false,
+    });
   }
   try {
     return await send(input, preferIpv4Addresses(hostAddresses), true);
@@ -1102,13 +1125,21 @@ function isLocalHostname(hostname: string): boolean {
 
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = normalizeHostname(hostname);
-  const mapped = ipv4FromMappedText(normalized);
   return (
     normalized === "localhost" ||
     normalized.endsWith(".localhost") ||
     normalized === "::1" ||
+    isLoopbackIpv4(normalized)
+  );
+}
+
+/** Loopback for a model URL: also 0.0.0.0 and IPv4-mapped 127.x (::ffff:127.0.0.1). */
+function isModelLoopbackHostname(hostname: string): boolean {
+  const normalized = normalizeHostname(hostname);
+  const mapped = ipv4FromMappedText(normalized);
+  return (
+    isLoopbackHostname(normalized) ||
     normalized === "0.0.0.0" ||
-    isLoopbackIpv4(normalized) ||
     (mapped !== null && isLoopbackIpv4(mapped))
   );
 }
@@ -1125,14 +1156,17 @@ function isLinkLocalOrMetadataAddress(address: string): boolean {
   if (ipv4 !== null) return ipv4.startsWith("169.254.") || ipv4 === "100.100.100.200";
   const value = parseIpv6(normalized);
   if (value === null) return false;
-  // IPv4-mapped (::ffff:a.b.c.d) and NAT64 (64:ff9b::a.b.c.d) forms embed an IPv4 address.
+  // IPv4-mapped (::ffff:a.b.c.d), NAT64 (64:ff9b::a.b.c.d) and 6to4
+  // (2002:aabb:ccdd::) forms embed an IPv4 address.
+  const asMapped = (bits: bigint) => ipv4FromMappedIpv6((bits & 0xffffffffn) | (0xffffn << 32n));
   const embedded =
     ipv4FromMappedIpv6(value) ??
-    (hasIpv6Prefix(value, IPV6_NAT64_PREFIX, 96)
-      ? ipv4FromMappedIpv6((value & 0xffffffffn) | (0xffffn << 32n))
-      : null);
+    (hasIpv6Prefix(value, IPV6_NAT64_PREFIX, 96) ? asMapped(value) : null) ??
+    (hasIpv6Prefix(value, IPV6_6TO4_PREFIX, 16) ? asMapped(value >> 80n) : null);
   if (embedded !== null) return embedded.startsWith("169.254.") || embedded === "100.100.100.200";
-  return hasIpv6Prefix(value, IPV6_LINK_LOCAL_PREFIX, 10) || value === IPV6_AWS_METADATA;
+  return (
+    hasIpv6Prefix(value, IPV6_LINK_LOCAL_PREFIX, 10) || IPV6_METADATA_ADDRESSES.includes(value)
+  );
 }
 
 function dedupeAddresses(addresses: readonly DnsAddress[]): DnsAddress[] {
@@ -1221,8 +1255,14 @@ function inIpv4Range(value: number, start: number, end: number): boolean {
 
 const IPV6_GLOBAL_UNICAST_PREFIX = ipv6Constant("2000::");
 const IPV6_LINK_LOCAL_PREFIX = ipv6Constant("fe80::");
-const IPV6_AWS_METADATA = ipv6Constant("fd00:ec2::254");
+// AWS, Google Cloud and Oracle Cloud instance metadata over IPv6.
+const IPV6_METADATA_ADDRESSES = [
+  ipv6Constant("fd00:ec2::254"),
+  ipv6Constant("fd20:ce::254"),
+  ipv6Constant("fd00:c1::a9fe:a9fe"),
+];
 const IPV6_NAT64_PREFIX = ipv6Constant("64:ff9b::");
+const IPV6_6TO4_PREFIX = ipv6Constant("2002::");
 
 const IPV6_SPECIAL_PREFIXES: readonly [bigint, number][] = [
   [ipv6Constant("::"), 96],

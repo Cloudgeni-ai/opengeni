@@ -232,6 +232,24 @@ describe("model endpoints on local deployments", () => {
     expect(modelEndpointLocalhostReroute(local, false)).toBeUndefined();
   });
 
+  test("without a way to the computer, nothing answering says so instead of a generic error", async () => {
+    const local = { ...hosted, environment: "local" };
+    // Docker Engine without host-gateway, and a wildcard search domain
+    // answering host.docker.internal with a public address.
+    for (const dnsLookup of [
+      undefined,
+      (async () => [{ address: "93.184.216.34", family: 4 }]) as DnsLookup,
+    ]) {
+      const error = await dial("http://localhost:11434/v1/models", local, {
+        inContainer: true,
+        listening: [],
+        ...(dnsLookup ? { dnsLookup } : {}),
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(LocalhostRerouteUnreachableError);
+      expect(error).toMatchObject({ host: "host.docker.internal", hostFound: false });
+    }
+  });
+
   test("an operator-approved host alone never reroutes localhost", async () => {
     const approvedOnly: OutboundNetworkSettings = {
       ...hosted,
@@ -253,6 +271,9 @@ describe("model endpoints on local deployments", () => {
       "http://100.100.100.200/v1/models",
       "http://[::ffff:169.254.169.254]/v1/models",
       "http://[64:ff9b::a9fe:a9fe]/v1/models",
+      "http://[2002:a9fe:a9fe::1]/v1/models",
+      "http://[fd20:ce::254]/computeMetadata/v1",
+      "http://[fd00:c1::a9fe:a9fe]/opc/v2",
     ])
       await expect(dial(url, singleNode)).rejects.toMatchObject({
         reason: "private_or_special_use",
