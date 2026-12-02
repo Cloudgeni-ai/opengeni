@@ -501,16 +501,21 @@ describe("get.<domain> install routes — baked binary serving", () => {
 describe("install.sh re-install restarts a running agent", () => {
   const script = fileURLToPath(new URL("../../../agent/install/install.sh", import.meta.url));
 
-  // Runs install.sh's `finish` against a stand-in agent whose `restart` exits
-  // with `restartStatus`, as a re-install without a connection token does.
+  // Runs install.sh's `finish` against a stand-in agent whose `restart` prints
+  // what the real one does and exits with `restartStatus`, as a re-install
+  // without a connection token does.
   async function finishWith(upgraded: boolean, restartStatus: number) {
     const scratch = await mkdtemp(join(tmpdir(), "opengeni-install-restart-"));
     try {
       const agent = join(scratch, "opengeni-agent");
       const calls = join(scratch, "calls");
+      const said: Record<number, string> = {
+        0: "echo 'restarted opengeni-agent (pid 42) on the installed binary.'",
+        3: "echo 'opengeni-agent is not running.'; echo 'opengeni-agent is not running.' >&2",
+      };
       await writeFile(
         agent,
-        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\nexit ${restartStatus}\n`,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n${said[restartStatus] ?? "echo 'error: could not restart' >&2"}\nexit ${restartStatus}\n`,
         { mode: 0o755 },
       );
       const env: Record<string, string> = {
@@ -547,6 +552,7 @@ describe("install.sh re-install restarts a running agent", () => {
     expect(result.exit).toBe(0);
     expect(result.invoked).toEqual(["restart"]);
     expect(result.stdout).not.toContain("Next:");
+    expect(result.stdout).toContain("restarted opengeni-agent (pid 42)");
     expect(result.stdout).toContain("--help");
   });
 
@@ -556,12 +562,14 @@ describe("install.sh re-install restarts a running agent", () => {
     expect(result.invoked).toEqual(["restart"]);
     expect(result.stdout).toContain("Opengeni Runner installed.");
     expect(result.stdout).toContain("Next:");
+    expect(result.stdout).not.toContain("is not running");
     expect(result.stderr).toBe("");
   });
 
   test("a failed restart is reported and the install still finishes", async () => {
     const result = await finishWith(true, 1);
     expect(result.exit).toBe(0);
+    expect(result.stdout).toContain("could not restart");
     expect(result.stderr).toContain("keeps the earlier version until it is restarted");
     expect(result.stdout).toContain("Opengeni Runner installed.");
   });

@@ -73186,12 +73186,15 @@ export async function removeEnrollment(
     operationKey: string;
     expectedUpdatedAt?: string;
     subjectId?: string | null;
+    /** Who asked, when it isn't a person: "machine" for an uninstalling agent. */
+    actor?: "machine";
   },
 ): Promise<MachineRemovalResult | null> {
   const operationKey = input.operationKey.trim();
   if (operationKey.length === 0 || operationKey.length > 200) {
     throw new Error("machine removal operation key must be 1-200 characters");
   }
+  const actorMetadata = input.actor ? { actor: input.actor } : {};
   const requestFingerprint = machineRemovalFingerprint(input.enrollmentId, input.expectedUpdatedAt);
   return await withSessionActivityRlsContext(
     db,
@@ -73307,7 +73310,7 @@ export async function removeEnrollment(
           action: "connected_machine.removal_blocked",
           targetType: "enrollment",
           targetId: enrollment.id,
-          metadata: { code: result.code, message: result.message },
+          metadata: { ...actorMetadata, code: result.code, message: result.message },
         });
         return result;
       }
@@ -73338,7 +73341,7 @@ export async function removeEnrollment(
           action: "connected_machine.removal_replayed",
           targetType: "enrollment",
           targetId: enrollment.id,
-          metadata: { outcome: result.outcome },
+          metadata: { ...actorMetadata, outcome: result.outcome },
         });
         return result;
       }
@@ -73439,7 +73442,7 @@ export async function removeEnrollment(
             action: "connected_machine.removal_blocked",
             targetType: "enrollment",
             targetId: enrollment.id,
-            metadata: { code: result.code, message: result.message },
+            metadata: { ...actorMetadata, code: result.code, message: result.message },
           });
           return result;
         }
@@ -73478,6 +73481,7 @@ export async function removeEnrollment(
             targetType: "enrollment",
             targetId: enrollment.id,
             metadata: {
+              ...actorMetadata,
               sessionIds: detached.map((session) => session.sessionId),
               // Turns that were waiting (queued, paused or recovering) when
               // the machine was detached from their conversations.
@@ -73534,6 +73538,7 @@ export async function removeEnrollment(
         targetType: "enrollment",
         targetId: enrollment.id,
         metadata: {
+          ...actorMetadata,
           machineName: result.machineName,
           lastSeenAt: result.lastSeenAt,
           credentialGeneration: Number(updated.credentialGeneration),

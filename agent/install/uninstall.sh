@@ -60,9 +60,10 @@ if [ -x "$bin" ]; then
   "$bin" service uninstall >/dev/null 2>&1 || true
 
   if [ "$PURGE" = "1" ]; then
-    # Prints one line per deployment: removed, or remove it in the app.
+    # Prints one line per deployment: removed, or remove it in the app. Errors
+    # stay visible; routine log lines are quieted.
     log "purge: removing this machine from Opengeni"
-    "$bin" uninstall --purge 2>/dev/null || \
+    RUST_LOG="${RUST_LOG:-warn}" "$bin" uninstall --purge || \
       log "could not finish the purge; remove this machine on the Machines page in Opengeni"
   fi
 fi

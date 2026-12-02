@@ -385,16 +385,31 @@ describe("M5 device-flow happy path: start -> approve -> poll -> EnrollmentCrede
     const removed = await request();
     expect(removed.status).toBe(200);
     expect(removed.headers.get("cache-control")).toBe("no-store");
-    expect(await removed.json()).toMatchObject({
-      revoked: true,
-      outcome: "removed",
-      enrollmentId: enrollment.id,
-    });
+    // The machine learns only the outcome and what to do; no session details.
+    const removedBody = await removed.json();
+    expect(Object.keys(removedBody).sort()).toEqual(["action", "code", "message", "outcome"]);
+    expect(removedBody).toMatchObject({ outcome: "removed", code: null });
     expect(await status()).toBe("revoked");
-    // A later attempt from the same machine reports it as already removed.
-    const again = await request(now + 1);
-    expect(again.status).toBe(200);
-    expect(await again.json()).toMatchObject({ revoked: false, outcome: "already_removed" });
+    const [audit] = await admin<{ actor: string | null }[]>`
+      select metadata->>'actor' as actor from audit_events
+      where target_id = ${enrollment.id} and action = 'connected_machine.removed'`;
+    expect(audit?.actor).toBe("machine");
+    const writes = async () => {
+      const [row] = await admin<{ operations: number; audits: number }[]>`
+        select
+          (select count(*)::int from machine_removal_operations where enrollment_id = ${enrollment.id}) as operations,
+          (select count(*)::int from audit_events where target_id = ${enrollment.id}) as audits`;
+      return row;
+    };
+    const before = await writes();
+    // Later attempts from the same machine report it as already removed and
+    // write nothing.
+    for (const signedAt of [now + 1, now + 2]) {
+      const again = await request(signedAt);
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({ outcome: "already_removed" });
+    }
+    expect(await writes()).toEqual(before);
   }, 180_000);
 
   test("the full flow lands an enrollment + sandbox and returns a signed bearer", async () => {

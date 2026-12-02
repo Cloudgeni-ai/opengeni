@@ -1120,12 +1120,12 @@ restart_running_agent() {
   _restart_bin="$1"
   [ "$OPENGENI_AGENT_WAS_UPGRADED" = "1" ] || return 1
   _restart_status=0
-  "$_restart_bin" restart || _restart_status=$?
+  _restart_out=$("$_restart_bin" restart 2>&1) || _restart_status=$?
+  # 3: no agent is running, which needs no message.
+  [ "$_restart_status" -eq 3 ] && return 1
+  [ -n "$_restart_out" ] && printf '%s\n' "$_restart_out"
   [ "$_restart_status" -eq 0 ] && return 0
-  # 3: no agent is running.
-  if [ "$_restart_status" -ne 3 ]; then
-    log "the running agent keeps the earlier version until it is restarted"
-  fi
+  log "the running agent keeps the earlier version until it is restarted"
   return 1
 }
 
