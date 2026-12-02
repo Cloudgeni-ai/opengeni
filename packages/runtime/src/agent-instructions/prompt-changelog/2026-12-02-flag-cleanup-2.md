@@ -1,8 +1,8 @@
 # Knowledge retrieval guidance is no longer optional
 
 The Knowledge retrieval, correction and standing-preference guidance was an
-opt-out deployment setting that production has always run on. The setting is
-retired, so the guidance is the only Knowledge text: retrieval before answers
+opt-out deployment setting that production has run on since it became the
+default. The setting is retired, so the guidance is the only Knowledge text: retrieval before answers
 about the workspace's own projects, systems, people, hosts, ports or policies,
 corrections that update and forget requests that archive the matching entry,
 and standing response preferences saved in the same turn.

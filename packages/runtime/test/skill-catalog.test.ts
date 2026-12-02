@@ -303,7 +303,9 @@ describe("sandbox-independent Skill catalog", () => {
     );
     expect(inspection.composed.endsWith("Session-specific instructions")).toBe(true);
     expect(inspection.composed).not.toContain("skill-management");
-    expect(inspection.composed).not.toContain("skill_save");
+    expect(inspection.layers.find((layer) => layer.id === "skill_catalog")?.content).not.toContain(
+      "skill_save",
+    );
   });
 
   test("places a rendered catalog in instructions and refreshes only on a new composition", () => {

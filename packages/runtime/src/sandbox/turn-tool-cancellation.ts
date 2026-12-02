@@ -2085,8 +2085,9 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       wrappedCommand ?? commandText,
     );
     // A remote operation waits in the provider for its own yield, so it is
-    // sent the effective wait: the 60-second finish floor for a non-TTY
-    // foreground call, otherwise the requested wait, up to 4 minutes.
+    // sent the effective wait: the larger of the requested wait and the
+    // 60-second finish floor for a non-TTY foreground call, otherwise the
+    // requested wait; requests are capped at 4 minutes.
     // Connected Machines cap it at the floor and end it early for a Steer
     // (yieldExecCommand); OpenSandbox has no early yield yet.
     const remoteYieldMs = parsed.yield_time_ms === execWait.waitMs ? null : execWait.waitMs;
