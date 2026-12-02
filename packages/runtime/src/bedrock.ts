@@ -71,14 +71,16 @@ export function setBedrockCredentialProviderForTests(provider: CredentialProvide
  * The deployment's AWS credentials, or an error that says Bedrock could not
  * get them. Models stay selectable whatever the identity's state, so this is
  * where a missing or broken IAM role shows up: as the turn's error.
+ * Only the error's name reaches the person, like the STS errors below; its
+ * text can name roles, profiles or the cluster's identity issuer and stays on
+ * `cause` for logs.
  */
 async function deploymentIdentity(): Promise<AwsCredentials> {
   try {
     return await deploymentCredentials()();
   } catch (error) {
-    const reason = error instanceof Error && error.message ? error.message : "unknown error";
     throw new Error(
-      `Amazon Bedrock could not get AWS credentials for this deployment (${redactAccountIds(reason)}). Check the IAM role or AWS credentials Opengeni runs with (docs/amazon-bedrock.md).`,
+      `Amazon Bedrock could not get AWS credentials for this deployment (${error instanceof Error ? error.name : "unknown error"}). Check the IAM role or AWS credentials Opengeni runs with (docs/amazon-bedrock.md).`,
       { cause: error },
     );
   }

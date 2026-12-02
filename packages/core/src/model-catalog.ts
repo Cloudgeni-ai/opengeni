@@ -867,21 +867,31 @@ function credentialReadinessFor(input: {
           checkedAt: null,
         };
   }
-  if (source.mechanism === "api_key") {
-    return input.provider?.apiKey
-      ? { status: "ready", reason: null, basis: "configuration", checkedAt: null }
-      : {
-          status: "not_ready",
-          reason: "missing_credential",
-          basis: "configuration",
-          checkedAt: null,
-        };
+  const mechanism = source.mechanism;
+  switch (mechanism) {
+    case "api_key":
+      return input.provider?.apiKey
+        ? { status: "ready", reason: null, basis: "configuration", checkedAt: null }
+        : {
+            status: "not_ready",
+            reason: "missing_credential",
+            basis: "configuration",
+            checkedAt: null,
+          };
+    case "none":
+    // Deployment identities (Amazon Bedrock IAM, Azure AD/managed identity):
+    // settings validation requires their configuration at startup and the
+    // runtime acquires the credential per request, so a broken identity fails
+    // that turn with the provider's error instead of hiding the model.
+    case "aws_iam":
+    case "azure_ad_bearer":
+      return { status: "ready", reason: null, basis: "configuration", checkedAt: null };
+    default: {
+      // A new mechanism must choose its readiness here.
+      const unhandled: never = mechanism;
+      throw new Error(`Unhandled deployment credential mechanism: ${String(unhandled)}`);
+    }
   }
-  // `none`, and deployment identities (Amazon Bedrock IAM, Azure AD/managed
-  // identity): settings validation requires their configuration at startup and
-  // the runtime acquires the credential per request, so a broken identity fails
-  // that turn with the provider's error instead of hiding the model.
-  return { status: "ready", reason: null, basis: "configuration", checkedAt: null };
 }
 
 function isXaiGrokModel(model: ConfiguredModel): boolean {

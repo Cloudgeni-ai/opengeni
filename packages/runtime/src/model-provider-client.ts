@@ -876,7 +876,10 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                 streamIdleTimeoutModelFetch(
                   provider.id,
                   modelStreamIdlePolicy(settings, provider),
-                  anonymousProvider
+                  // A Bedrock client's placeholder credential must never be
+                  // sent: its requests go through bedrockFetch, and anything
+                  // that reaches this client unsigned carries no credential.
+                  anonymousProvider || provider.bedrock
                     ? withoutAuthenticationHeaders(
                         instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
                       )
