@@ -7008,7 +7008,10 @@ export class OpenGeniClient {
     );
   }
 
-  /** Replace an OpenAI-compatible endpoint's API key, or add one to a keyless endpoint. */
+  /**
+   * Replace an OpenAI-compatible endpoint's API key, add one to a keyless
+   * endpoint, or with an empty key stop sending one.
+   */
   async replaceOrganizationCompatibleEndpointKey(
     organizationId: string,
     connectionId: string,

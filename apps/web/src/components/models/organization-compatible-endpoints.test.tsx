@@ -15,6 +15,51 @@ import {
   useOrganizationCompatibleEndpoints,
 } from "./organization-compatible-endpoints";
 
+// Menus and confirms as plain buttons: the real ones are Radix portals.
+mock.module("@opengeni/react/ui/dropdown-menu", () => ({
+  DropdownMenu: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DropdownMenuItem: ({ children, onSelect }: { children: ReactNode; onSelect?: () => void }) => (
+    <button type="button" onClick={() => onSelect?.()}>
+      {children}
+    </button>
+  ),
+  DropdownMenuCheckboxItem: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DropdownMenuGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DropdownMenuLabel: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  DropdownMenuMeta: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  DropdownMenuSeparator: () => null,
+}));
+const actualConfirm = await import("@opengeni/react/ui/confirm-dialog");
+mock.module("@opengeni/react/ui/confirm-dialog", () => ({
+  ...actualConfirm,
+  ConfirmDialog: ({
+    open,
+    title,
+    confirmLabel,
+    onConfirm,
+    onOpenChange,
+  }: Parameters<typeof actualConfirm.ConfirmDialog>[0]) =>
+    open ? (
+      <div role="alertdialog">
+        <p>{title}</p>
+        <button
+          type="button"
+          data-confirm=""
+          onClick={() =>
+            void (async () => {
+              if ((await onConfirm()) !== false) onOpenChange(false);
+            })()
+          }
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    ) : null,
+}));
+const { ProviderConnectionPage } = await import("../ai-gateway-connection");
+
 // The dialog renders its real form frame inline: the Radix dialog around it is a portal.
 const actualFormDialog = await import("@opengeni/react/ui/form-dialog");
 mock.module("@opengeni/react/ui/form-dialog", () => ({
@@ -57,6 +102,7 @@ const endpoint: OrganizationCompatibleEndpoint = {
   baseUrl: "https://inference.example.com/v1",
   api: "chat",
   label: "Inference",
+  hasKey: true,
   models: [
     {
       id: "00000000-0000-4000-8000-0000000000f1",
@@ -78,10 +124,25 @@ let saved: unknown[] = [];
 let client: ChatClient<OpenGeniBrowserClient>;
 
 /** A client whose endpoint list reflects what was saved, like the API. */
-function freshClient(): ChatClient<OpenGeniBrowserClient> {
-  let current = structuredClone(endpoint);
+function freshClient(
+  start: OrganizationCompatibleEndpoint = endpoint,
+): ChatClient<OpenGeniBrowserClient> {
+  let current = structuredClone(start);
   saved = [];
   return {
+    replaceOrganizationCompatibleEndpointKey: async (
+      _organizationId: string,
+      _connectionId: string,
+      request: { operationId: string; expectedVersion: number; apiKey: string },
+    ) => {
+      saved.push({ expectedVersion: request.expectedVersion, apiKey: request.apiKey });
+      current = {
+        ...current,
+        version: current.version + 1,
+        hasKey: request.apiKey.trim() !== "",
+      };
+      return current;
+    },
     listOrganizationCompatibleEndpoints: async () => ({
       endpoints: [current],
       priceBasisModelIds: ["gpt-6-astra", "gpt-6-sol"],
@@ -423,4 +484,69 @@ test("a workspace's own model key shows its price and can have it removed in pla
   await act(async () => button("Remove price").click());
   await settle();
   expect(priced).toEqual([{ listPrice: null }]);
+});
+
+/** The endpoint's page, as an organization administrator sees it. */
+function EndpointPage() {
+  useConsoleSharedQueries(client);
+  const endpoints = useOrganizationCompatibleEndpoints({
+    client,
+    organizationId: "organization-a",
+    enabled: true,
+  });
+  const state = useCompatibleEndpointConnection({ endpoints, connectionId: endpoint.id });
+  return <ProviderConnectionPage state={state} onConnect={() => undefined} />;
+}
+
+function buttonNames(): string[] {
+  return [...container.querySelectorAll("button")].map((found) => found.textContent?.trim() ?? "");
+}
+
+test("a keyed endpoint offers Replace key and Remove key, which stops sending a key", async () => {
+  await act(async () => root.render(<EndpointPage />));
+  await settle();
+  expect(buttonNames()).toContain("Replace key");
+  expect(buttonNames()).not.toContain("Add key");
+  expect(container.textContent).not.toContain("No API key");
+  expect(container.textContent).toContain("Stored encrypted");
+  await act(async () => button("Remove key").click());
+  await settle();
+  expect(container.textContent).toContain("Remove the Inference key?");
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-confirm]")!.click());
+  await settle();
+  expect(saved).toEqual([{ expectedVersion: 1, apiKey: "" }]);
+  // Now keyless: Add key instead, and nothing left to remove.
+  expect(buttonNames()).toContain("Add key");
+  expect(buttonNames()).not.toContain("Replace key");
+  expect(buttonNames()).not.toContain("Remove key");
+  expect(container.textContent).toContain("No API key");
+  expect(container.textContent).not.toContain("Stored encrypted");
+});
+
+test("a keyless endpoint offers Add key, which saves the key", async () => {
+  client = freshClient({ ...endpoint, hasKey: false });
+  await act(async () => root.render(<EndpointPage />));
+  await settle();
+  expect(buttonNames()).not.toContain("Replace key");
+  expect(buttonNames()).not.toContain("Remove key");
+  await act(async () => button("Add key").click());
+  await settle();
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Add a key to Inference");
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Endpoint API key"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "sk-new",
+    );
+    // React reads the value through its own change handler.
+    const props = Object.keys(input).find((key) => key.startsWith("__reactProps$"))!;
+    (input as unknown as Record<string, { onChange: (event: unknown) => void }>)[props]!.onChange({
+      target: input,
+    });
+  });
+  await act(async () => input.closest("form")!.requestSubmit());
+  await settle();
+  expect(saved).toEqual([{ expectedVersion: 1, apiKey: "sk-new" }]);
+  expect(buttonNames()).toContain("Replace key");
+  expect(buttonNames()).toContain("Remove key");
 });

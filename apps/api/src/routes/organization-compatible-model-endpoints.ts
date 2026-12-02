@@ -9,6 +9,7 @@ import {
   RevokeOrganizationModelProviderConnectionRequest,
   SetOrganizationCompatibleEndpointModelReasoningRequest,
   SetOrganizationCustomModelListPriceRequest,
+  COMPATIBLE_MODEL_NO_API_KEY,
   compatibleModelStoredApiKey,
   type CompatibleModelApi,
   type CompatibleModelReasoning,
@@ -90,10 +91,16 @@ function modelJson(settings: Settings, model: StoredModel) {
   });
 }
 
+/** Whether a key about to be stored is a real key rather than the no-key marker. */
+function hasKey(apiKey: string): boolean {
+  return apiKey !== COMPATIBLE_MODEL_NO_API_KEY;
+}
+
 function endpointJson(
   settings: Settings,
   endpoint: StoredEndpoint,
   models: readonly StoredModel[],
+  keyed: boolean,
 ) {
   return OrganizationCompatibleEndpoint.parse({
     id: endpoint.id,
@@ -102,6 +109,7 @@ function endpointJson(
     baseUrl: endpoint.baseUrl,
     api: endpoint.api,
     label: endpoint.label,
+    hasKey: keyed,
     models: models.map((model) => modelJson(settings, model)),
     createdAt: endpoint.createdAt.toISOString(),
     updatedAt: endpoint.updatedAt.toISOString(),
@@ -185,11 +193,13 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
 
   app.get(BASE, async (c) => {
     const actor = await administrator(c, false);
-    const endpoints = await listOrganizationCompatibleEndpoints(deps.db, actor);
+    const endpoints = await listOrganizationCompatibleEndpoints(deps.db, actor, {
+      keyState: deps.settings,
+    });
     return c.json(
       OrganizationCompatibleEndpointsResponse.parse({
-        endpoints: endpoints.map(({ endpoint, models }) =>
-          endpointJson(deps.settings, endpoint, models),
+        endpoints: endpoints.map(({ endpoint, models, hasKey: keyed }) =>
+          endpointJson(deps.settings, endpoint, models, keyed ?? true),
         ),
         priceBasisModelIds: connectedModelPriceBasisModelIds(deps.settings),
       }),
@@ -220,7 +230,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         reasoning,
         operationId: payload.operationId,
       });
-      return c.json(endpointJson(deps.settings, endpoint, [model]), 201);
+      return c.json(endpointJson(deps.settings, endpoint, [model], hasKey(apiKey)), 201);
     } catch (error) {
       conflict(error, "This organization has connected the most endpoints it can.");
     }
@@ -257,7 +267,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         ...actor,
         connectionId,
       });
-      return c.json(endpointJson(deps.settings, updated, models));
+      return c.json(endpointJson(deps.settings, updated, models, hasKey(apiKey)));
     } catch (error) {
       conflict(error, "This endpoint can’t take another change right now.");
     }
@@ -277,7 +287,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         connectionId,
         ...payload,
       });
-      return c.json(endpointJson(deps.settings, revoked, []));
+      return c.json(endpointJson(deps.settings, revoked, [], false));
     } catch (error) {
       conflict(error, "This endpoint can’t take another change right now.");
     }
