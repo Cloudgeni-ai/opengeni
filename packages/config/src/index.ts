@@ -7649,8 +7649,10 @@ export function effectiveSandboxDrainProviderSnapshotTimeoutMs(
  * time (pending owner quiescence, sibling attempts that do not hold the box,
  * in-flight requests whose holders are gone, commands that ignored their stop
  * request) instead of letting the provider kill it uncaptured. It leaves the
- * legacy command stop grace, the full drain capture budget and two reaper
- * periods before the deadline, and never exceeds the rotation lead.
+ * legacy command stop grace, the full provider-side drain snapshot budget (a
+ * slow snapshot keeps running past one attempt's wait and publishes late, so
+ * the wait alone is not how long a save may need), its settlement grace and
+ * two reaper periods before the deadline, and never exceeds the rotation lead.
  */
 export function sandboxDeadlineMandatoryCaptureLeadMs(
   settings: Pick<
@@ -7658,15 +7660,22 @@ export function sandboxDeadlineMandatoryCaptureLeadMs(
     | "sandboxRotationLeadMs"
     | "sandboxSnapshotTimeoutMs"
     | "sandboxDrainSnapshotTimeoutMs"
+    | "sandboxDrainProviderSnapshotTimeoutMs"
     | "sandboxLeaseReaperPeriodMs"
   >,
 ): number {
   return Math.min(
     settings.sandboxRotationLeadMs,
     SANDBOX_DEADLINE_COMMAND_STOP_GRACE_MS +
-      sandboxArchiveCaptureTimeoutMs({
-        sandboxSnapshotTimeoutMs: effectiveSandboxDrainSnapshotTimeoutMs(settings),
-      }) +
+      Math.max(
+        sandboxArchiveCaptureTimeoutMs({
+          sandboxSnapshotTimeoutMs: effectiveSandboxDrainSnapshotTimeoutMs(settings),
+        }),
+        effectiveSandboxDrainProviderSnapshotTimeoutMs(
+          settings,
+          settings.sandboxSnapshotTimeoutMs,
+        ) + SANDBOX_ARCHIVE_CAPTURE_SETTLEMENT_GRACE_MS,
+      ) +
       2 * settings.sandboxLeaseReaperPeriodMs,
   );
 }
