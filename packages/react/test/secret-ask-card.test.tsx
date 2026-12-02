@@ -30,6 +30,7 @@ const {
   secretFieldLabel,
   secretInputMode,
   secretPatternMismatch,
+  secretSaveToChange,
   secretUsernameLabel,
   secretVaultForTarget,
   secretWebsiteHost,
@@ -722,9 +723,20 @@ describe("secret ask card: Save to", () => {
       ),
     ).not.toBeNull();
     expect(container.textContent).toContain("Saves to the Release vault");
+    expect(container.querySelector("[data-secret-save-to-changed]")).toBeNull();
     await choose(container, "workspace");
     expect(checkedTarget(container)).toBe("workspace");
     expect(container.textContent).not.toContain("Saves to the Release vault");
+    const note = container.querySelector('[data-secret-save-to-changed="chosen"]');
+    expect(note?.textContent).toBe(
+      "The agent suggested this chat. This will be saved to this workspace instead.",
+    );
+    expect(container.querySelector("[data-secret-save-to]")?.getAttribute("aria-describedby")).toBe(
+      note?.id,
+    );
+    await choose(container, "task");
+    expect(container.querySelector("[data-secret-save-to-changed]")).toBeNull();
+    await choose(container, "workspace");
     await typeSecret(secretInput(container), SECRET);
     await submit(container);
     expect(secretAnswersOf(submissions[0])).toEqual([
@@ -761,21 +773,30 @@ describe("secret ask card: Save to", () => {
     expect(checkedTarget(container)).toBe("user");
     expect(radios(container).map((radio) => radio.value)).toEqual(["user", "task"]);
     expect(container.querySelector("[data-secret-save-to-requested]")).toBeNull();
+    expect(
+      container.querySelector('[data-secret-save-to-changed="unavailable"]')?.textContent,
+    ).toBe("You can't save to this workspace, so it will be saved to Only me.");
+    // The note follows the person's pick, not only the first fallback.
+    await choose(container, "task");
     expect(container.textContent).toContain(
-      "You can't save to this workspace, so it will be saved to Only me.",
+      "You can't save to this workspace, so it will be saved to this chat.",
     );
+    await choose(container, "user");
     await typeSecret(secretInput(container), SECRET);
     await submit(container);
     expect(secretAnswersOf(submissions[0])?.[0]?.saveTo).toBe("user");
   });
 
-  test("a single allowed target is a plain line, whichever it is", async () => {
+  test("a single allowed target is a plain line, and says when it isn't the agent's", async () => {
     const { container, submissions } = await renderForm(
       [secretQuestion({ item: "Example", saveTo: "user" })],
       { allowedSaveTo: ["workspace"] },
     );
     expect(radios(container)).toHaveLength(0);
     expect(container.textContent).toContain("Save to: Whole workspace");
+    expect(
+      container.querySelector('[data-secret-save-to-changed="unavailable"]')?.textContent,
+    ).toBe("You can't save to Only me, so it will be saved to this workspace.");
     await typeSecret(secretInput(container), SECRET);
     await submit(container);
     expect(secretAnswersOf(submissions[0])?.[0]?.saveTo).toBe("workspace");
@@ -798,6 +819,15 @@ describe("secret ask card: Save to", () => {
       initial: "task",
       downgraded: false,
     });
+    const asked = resolveSecretSaveTo({ item: "a", saveTo: "user" });
+    expect(secretSaveToChange(asked, "user")).toBeNull();
+    expect(secretSaveToChange(asked, "workspace")).toEqual({
+      requested: "user",
+      actual: "workspace",
+      reason: "chosen",
+    });
+    const unavailable = resolveSecretSaveTo({ item: "a", saveTo: "user" }, ["task", "workspace"]);
+    expect(secretSaveToChange(unavailable, "task")).toMatchObject({ reason: "unavailable" });
     expect(secretVaultForTarget({ item: "a", vault: "Ops" }, "user")).toBe("Ops");
     expect(secretVaultForTarget({ item: "a", vault: "Ops" }, "task")).toBeNull();
   });

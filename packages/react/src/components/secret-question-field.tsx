@@ -15,6 +15,7 @@ import {
   secretFieldLabel,
   secretInputMode,
   secretPatternMismatch,
+  secretSaveToChange,
   secretUsernameLabel,
   secretVaultForTarget,
   secretWebsiteHost,
@@ -110,9 +111,28 @@ export function SecretQuestionField({
   const warningId = `${fieldId}-pattern`;
   const errorId = `${fieldId}-error`;
   const vaultHintId = `${fieldId}-vault`;
-  const downgradeId = `${fieldId}-downgrade`;
+  const saveToNoteId = `${fieldId}-save-to-note`;
   const vault = secretVaultForTarget(spec, saveTo);
+  // Saving anywhere but where the agent asked is always said on the card.
+  const saveToChanged = secretSaveToChange(saveToChoice, saveTo);
   const showWarning = patternMismatch && touched && !serverGenerate;
+  const saveToNote = saveToChanged ? (
+    <p
+      id={saveToNoteId}
+      data-secret-save-to-changed={saveToChanged.reason}
+      className="m-0 flex items-start gap-1.5 text-og-xs text-og-fg"
+    >
+      <TriangleAlertIcon
+        aria-hidden="true"
+        className="mt-px size-3.5 shrink-0 text-og-status-running"
+      />
+      <span>
+        {saveToChanged.reason === "unavailable"
+          ? messages.secretSaveToDowngraded(saveToChanged.requested, saveToChanged.actual)
+          : messages.secretSaveToChanged(saveToChanged.requested, saveToChanged.actual)}
+      </span>
+    </p>
+  ) : null;
 
   // A callback ref clears an input as it leaves the DOM (unmount, or the
   // server-generate swap), so the browser never keeps a detached value.
@@ -324,15 +344,18 @@ export function SecretQuestionField({
       </div>
 
       {singleTarget && !vault ? (
-        <p className="m-0 text-og-sm text-og-fg-muted">
-          {messages.secretSaveTo}: {messages.secretSaveToOptions[saveTo]}
-        </p>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <p className="m-0 text-og-sm text-og-fg-muted">
+            {messages.secretSaveTo}: {messages.secretSaveToOptions[saveTo]}
+          </p>
+          {saveToNote}
+        </div>
       ) : (
         <fieldset
           id={saveToId}
           data-secret-save-to=""
           aria-describedby={
-            [vault ? vaultHintId : null, saveToChoice.downgraded ? downgradeId : null]
+            [vault ? vaultHintId : null, saveToChanged ? saveToNoteId : null]
               .filter(Boolean)
               .join(" ") || undefined
           }
@@ -399,11 +422,7 @@ export function SecretQuestionField({
               {messages.secretVaultHint(saveTo, vault)}
             </p>
           ) : null}
-          {saveToChoice.downgraded ? (
-            <p id={downgradeId} className="m-0 text-og-xs text-og-fg-muted">
-              {messages.secretSaveToDowngraded(saveToChoice.requested, saveToChoice.initial)}
-            </p>
-          ) : null}
+          {saveToNote}
         </fieldset>
       )}
     </div>

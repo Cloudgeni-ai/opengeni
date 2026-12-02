@@ -108,6 +108,11 @@ export type HumanInputFormMessages = {
     requested: HumanInputSecretSaveTo,
     actual: HumanInputSecretSaveTo,
   ) => string;
+  /** The person picked a Save to other than the one the agent asked for. */
+  secretSaveToChanged: (
+    requested: HumanInputSecretSaveTo,
+    actual: HumanInputSecretSaveTo,
+  ) => string;
   secretLooksLike: (example: string) => string;
   /** Soft warning only: the value does not match the agent's pattern. */
   secretPatternWarning: (looksLike: string | null) => string;
@@ -179,10 +184,9 @@ export const defaultHumanInputFormMessages = (t: OpenGeniText): HumanInputFormMe
           ? t("humanInputModel.savesToThisTask")
           : t("humanInputModel.savesToTheWorkspaceVault"),
   secretSaveToDowngraded: (requested, actual) =>
-    t("humanInputModel.youCanTSaveTo", {
-      requested: SAVE_TO_IN_SENTENCE(t)[requested],
-      actual: SAVE_TO_IN_SENTENCE(t)[actual],
-    }),
+    secretSaveToChangeText(t, { requested, actual, reason: "unavailable" }),
+  secretSaveToChanged: (requested, actual) =>
+    secretSaveToChangeText(t, { requested, actual, reason: "chosen" }),
   secretLooksLike: (example) => t("humanInputModel.looksLikeExample", { example }),
   secretPatternWarning: (looksLike) =>
     looksLike
@@ -443,6 +447,40 @@ export type SecretSaveToChoice = {
   /** Allowed choices in display order. */
   options: HumanInputSecretSaveTo[];
 };
+
+/**
+ * Where the card will save, when that is not where the agent asked:
+ * `unavailable` when the person can't save there, `chosen` when they picked
+ * another target. Null when it saves where the agent asked.
+ */
+export type SecretSaveToChange = {
+  requested: HumanInputSecretSaveTo;
+  actual: HumanInputSecretSaveTo;
+  reason: "unavailable" | "chosen";
+};
+
+export function secretSaveToChange(
+  choice: SecretSaveToChoice,
+  saveTo: HumanInputSecretSaveTo,
+): SecretSaveToChange | null {
+  if (saveTo === choice.requested) return null;
+  return {
+    requested: choice.requested,
+    actual: saveTo,
+    reason: choice.downgraded ? "unavailable" : "chosen",
+  };
+}
+
+/** The card's note for a changed Save to, shared by the web and native cards. */
+export function secretSaveToChangeText(t: OpenGeniText, change: SecretSaveToChange): string {
+  const names = SAVE_TO_IN_SENTENCE(t);
+  return t(
+    change.reason === "unavailable"
+      ? "humanInputModel.youCanTSaveTo"
+      : "humanInputModel.agentSuggestedSaveTo",
+    { requested: names[change.requested], actual: names[change.actual] },
+  );
+}
 
 /**
  * Filter Save to by what this person may write. A request that is not allowed
