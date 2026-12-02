@@ -8,6 +8,26 @@ import { describeChildFailure } from "./editable-artifact-materializer-subproces
 const MAX_PROBE_BYTES = 16 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
 
+/**
+ * Virtual address space the child's own runtime takes before it does any work.
+ * The materializer is a compiled Bun program: its executable image, its
+ * allocator's arena reservation, JavaScriptCore's reserved regions, the native
+ * kernel and a handful of thread stacks come to roughly 450 MiB of address
+ * space, almost none of it committed memory. `prlimit --as` counts address
+ * space, not memory, so a limit equal to the memory budget left the runtime a
+ * few tens of MiB: whether the kernel's shared object could still be mapped
+ * depended on how many threads happened to exist at that moment, and a busy
+ * node made a fresh child fail to start. The address-space limit is the
+ * memory budget plus this allowance, so the budget is memory the codec can
+ * actually use.
+ */
+export const EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024;
+
+/** The `prlimit --as` value for a child whose memory budget is `memoryLimitBytes`. */
+export function editableArtifactAddressSpaceLimitBytes(memoryLimitBytes: number): number {
+  return memoryLimitBytes + EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES;
+}
+
 export type LinuxEditableArtifactLauncherOptions = Readonly<{
   materializerExecutable: string;
   bubblewrapExecutable: string;
@@ -214,7 +234,11 @@ export async function createLinuxEditableArtifactProcessLauncher(
     evidence.net === parentNetworkNamespace ||
     typeof evidence.limits !== "string" ||
     !hasResourceLimit(evidence.limits, "Max cpu time", String(cpuSeconds)) ||
-    !hasResourceLimit(evidence.limits, "Max address space", String(options.memoryLimitBytes)) ||
+    !hasResourceLimit(
+      evidence.limits,
+      "Max address space",
+      String(editableArtifactAddressSpaceLimitBytes(options.memoryLimitBytes)),
+    ) ||
     !hasResourceLimit(evidence.limits, "Max open files", String(options.fileDescriptorLimit)) ||
     !hasResourceLimit(evidence.limits, "Max processes", String(options.processLimit)) ||
     !hasResourceLimit(evidence.limits, "Max file size", String(options.fileSizeLimitBytes)) ||
@@ -324,7 +348,7 @@ export function linuxEditableArtifactPrlimitArguments(
   }>,
 ): readonly string[] {
   return Object.freeze([
-    `--as=${input.memoryLimitBytes}`,
+    `--as=${editableArtifactAddressSpaceLimitBytes(input.memoryLimitBytes)}`,
     `--cpu=${input.cpuSeconds}`,
     `--nofile=${input.fileDescriptorLimit}`,
     `--nproc=${input.processLimit}`,

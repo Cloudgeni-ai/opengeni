@@ -821,7 +821,12 @@ async function loadRuntime(
 ): Promise<Awaited<ReturnType<typeof loadConfiguredArtifactKernelRuntime>>> {
   try {
     return await loadConfiguredArtifactKernelRuntime(environment);
-  } catch {
+  } catch (cause) {
+    // The typed result stays kernel_incompatible; stderr keeps why, so a
+    // runtime that cannot load (for example an unmappable kernel) is diagnosable.
+    process.stderr.write(
+      `${JSON.stringify({ runtimeLoadFailure: String(cause instanceof Error ? cause.message : cause).slice(0, 1_024) })}\n`,
+    );
     throw incompatible();
   }
 }
