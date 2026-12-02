@@ -21,7 +21,7 @@
 -- never reads.
 SET LOCAL lock_timeout = '5s';
 
-CREATE TABLE IF NOT EXISTS personal_instruction_revisions (
+CREATE TABLE personal_instruction_revisions (
   id uuid NOT NULL,
   account_id uuid NOT NULL,
   workspace_id uuid NOT NULL,
@@ -44,7 +44,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS personal_instruction_revisions_operation_idx
   ON personal_instruction_revisions (workspace_id, subject_id, operation_id)
   WHERE operation_id IS NOT NULL;
 
-CREATE TABLE IF NOT EXISTS personal_instruction_heads (
+CREATE TABLE personal_instruction_heads (
   account_id uuid NOT NULL,
   workspace_id uuid NOT NULL,
   subject_id text NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 512),
