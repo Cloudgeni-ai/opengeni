@@ -60,6 +60,10 @@ const IMAGE_PREFIX: &str = "image=";
 #[cfg(unix)]
 const VERSION_PREFIX: &str = "version=";
 
+/// The lock-file line of an agent a desktop app runs as its helper.
+#[cfg(unix)]
+const APP_HOST_LINE: &str = "host=app";
+
 /// The file name every agent binary is installed under.
 #[cfg(unix)]
 const AGENT_BINARY: &str = "opengeni-agent";
@@ -137,6 +141,18 @@ impl InstanceLock {
     }
 }
 
+#[cfg(unix)]
+impl InstanceLock {
+    /// Records that a desktop app runs this agent as its helper and starts it
+    /// again when it exits, so it is left to the app.
+    pub fn record_app_host(&mut self) {
+        write_holder(
+            &mut self.flock,
+            &format!("{}\n{APP_HOST_LINE}\n", std::process::id()),
+        );
+    }
+}
+
 /// The agent holding the lock, as its lock file describes it.
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +165,8 @@ pub struct Holder {
     pub image: Option<String>,
     /// The holder's agent version, if it recorded one.
     pub version: Option<String>,
+    /// Whether a desktop app runs it (and would start it again).
+    pub app: bool,
 }
 
 #[cfg(unix)]
@@ -165,6 +183,8 @@ impl Holder {
                 holder.image = Some(image.to_owned());
             } else if let Some(version) = line.strip_prefix(VERSION_PREFIX) {
                 holder.version = Some(version.to_owned());
+            } else if line == APP_HOST_LINE {
+                holder.app = true;
             }
         }
         holder
@@ -177,6 +197,7 @@ impl Holder {
             restarts: false,
             image: None,
             version: None,
+            app: false,
         }
     }
 }
@@ -185,6 +206,12 @@ impl Holder {
 ///
 /// On Linux the kernel's lock table names the holder, so nothing is locked and
 /// a pid the file records but that does not hold the lock is never returned.
+/// The table names the file by device and inode, but its device can differ
+/// from the one `stat` reports (btrfs subvolumes), so it is matched by inode
+/// and the holder confirmed by having this very file open. When the table
+/// can't be read or the holder can't be inspected (another user's process),
+/// it probes the lock as other systems do.
+///
 /// Elsewhere it probes with a non-blocking shared lock that is released at
 /// once; an agent starting in that instant retries (see [`acquire_in`]) only
 /// when it is the same process restarting, so a racing fresh start can still
@@ -193,74 +220,93 @@ impl Holder {
 /// # Errors
 ///
 /// [`LockError::Io`] when the lock file exists but cannot be opened or probed.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn running_in(dir: &Path) -> Result<Option<Holder>, LockError> {
-    use std::os::unix::fs::MetadataExt as _;
-
     let path = dir.join(LOCK_FILE);
-    let metadata = match std::fs::metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(LockError::io(&path, error)),
-    };
-    let table = std::fs::read_to_string("/proc/locks")
-        .map_err(|error| LockError::io("/proc/locks", error))?;
-    let dev = metadata.dev();
-    let Some(pid) = flock_holder(
-        &table,
-        nix::sys::stat::major(dev),
-        nix::sys::stat::minor(dev),
-        metadata.ino(),
-    ) else {
-        return Ok(None);
-    };
-    let recorded = Holder::parse(&std::fs::read_to_string(&path).unwrap_or_default());
-    // A description written by another pid is not this holder's.
-    Ok(Some(if recorded.pid == Some(pid) {
-        recorded
-    } else {
-        Holder::bare(Some(pid))
-    }))
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(LockError::io(&path, error)),
+        };
+        if let Ok(table) = std::fs::read_to_string("/proc/locks") {
+            let candidates = flock_candidates(&table, metadata.ino());
+            // Nothing holds a lock on any file with this inode.
+            if candidates.is_empty() {
+                return Ok(None);
+            }
+            if let Some(pid) = candidates
+                .into_iter()
+                .find(|pid| has_open(*pid, metadata.dev(), metadata.ino()))
+            {
+                let recorded = Holder::parse(&std::fs::read_to_string(&path).unwrap_or_default());
+                // A description written by another pid is not this holder's.
+                return Ok(Some(if recorded.pid == Some(pid) {
+                    recorded
+                } else {
+                    Holder::bare(Some(pid))
+                }));
+            }
+        }
+    }
+    probe_lock(&path)
 }
 
-/// The pid holding a `flock` on the file `major:minor:inode`, from the
-/// kernel's lock table (`/proc/locks`). Waiters (`->` lines) hold nothing.
+/// The pids holding a `flock` on a file with this inode, from the kernel's
+/// lock table (`/proc/locks`). Waiters (`->` lines) hold nothing.
 #[cfg(target_os = "linux")]
-fn flock_holder(table: &str, major: u64, minor: u64, inode: u64) -> Option<u32> {
-    let file = format!("{major:02x}:{minor:02x}:{inode}");
-    table.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        // `N: FLOCK ADVISORY WRITE <pid> <maj:min:ino> <start> <end>`
-        match fields.as_slice() {
-            [_, "FLOCK", _, _, pid, id, ..] if *id == file => pid.parse().ok(),
-            _ => None,
-        }
+fn flock_candidates(table: &str, inode: u64) -> Vec<u32> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            // `N: FLOCK ADVISORY WRITE <pid> <maj:min:ino> <start> <end>`
+            match fields.as_slice() {
+                [_, "FLOCK", _, _, pid, id, ..]
+                    if id.rsplit(':').next().and_then(|ino| ino.parse().ok()) == Some(inode) =>
+                {
+                    pid.parse().ok()
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Whether process `pid` has the file `dev`/`inode` open.
+#[cfg(target_os = "linux")]
+fn has_open(pid: u32, dev: u64, inode: u64) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        std::fs::metadata(entry.path())
+            .is_ok_and(|metadata| metadata.dev() == dev && metadata.ino() == inode)
     })
 }
 
-/// See the Linux [`running_in`].
-///
-/// # Errors
-///
-/// [`LockError::Io`] when the lock file exists but cannot be opened or probed.
-#[cfg(all(unix, not(target_os = "linux")))]
-pub fn running_in(dir: &Path) -> Result<Option<Holder>, LockError> {
+/// Finds the holder by trying a non-blocking shared lock, released at once.
+#[cfg(unix)]
+fn probe_lock(path: &Path) -> Result<Option<Holder>, LockError> {
     use nix::errno::Errno;
     use nix::fcntl::{Flock, FlockArg};
 
-    let path = dir.join(LOCK_FILE);
-    let file = match std::fs::File::open(&path) {
+    let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(LockError::io(&path, error)),
+        Err(error) => return Err(LockError::io(path, error)),
     };
     match Flock::lock(file, FlockArg::LockSharedNonblock) {
         Ok(_free) => Ok(None),
         Err((_file, errno)) if errno == Errno::EWOULDBLOCK => Ok(Some(Holder::parse(
-            &std::fs::read_to_string(&path).unwrap_or_default(),
+            &std::fs::read_to_string(path).unwrap_or_default(),
         ))),
         Err((_file, errno)) => Err(LockError::io(
-            &path,
+            path,
             std::io::Error::from_raw_os_error(errno as i32),
         )),
     }
@@ -599,15 +645,58 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_lock_table_is_read_by_file() {
+    fn the_lock_table_is_read_by_inode() {
         let table = "1: FLOCK  ADVISORY  WRITE 25577 fe:00:88 0 EOF\n\
                      1: -> FLOCK  ADVISORY  WRITE 99 fe:00:88 0 EOF\n\
                      2: POSIX  ADVISORY  WRITE 31 fe:00:90 0 EOF\n\
-                     3: FLOCK  ADVISORY  WRITE 668 fe:00:130823 0 EOF\n";
-        assert_eq!(flock_holder(table, 0xfe, 0, 88), Some(25577));
-        assert_eq!(flock_holder(table, 0xfe, 0, 130_823), Some(668));
-        assert_eq!(flock_holder(table, 0xfe, 0, 90), None);
-        assert_eq!(flock_holder(table, 0xfe, 1, 88), None);
+                     3: FLOCK  ADVISORY  WRITE 668 fe:00:130823 0 EOF\n\
+                     4: FLOCK  ADVISORY  WRITE 700 00:2f:88 0 EOF\n";
+        assert_eq!(flock_candidates(table, 88), vec![25577, 700]);
+        assert_eq!(flock_candidates(table, 130_823), vec![668]);
+        assert_eq!(flock_candidates(table, 90), Vec::<u32>::new());
+        assert_eq!(flock_candidates(table, 8), Vec::<u32>::new());
+    }
+
+    /// btrfs: the lock table names the filesystem's device, `stat` a
+    /// subvolume's. The holder is still found, by inode and its open file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_holder_listed_under_another_device_is_found_by_its_open_file() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _held = acquire_in(dir.path()).expect("acquire");
+        let metadata = std::fs::metadata(dir.path().join(LOCK_FILE)).unwrap();
+        let me = std::process::id();
+        let table = format!(
+            "1: FLOCK  ADVISORY  WRITE {me} 00:2f:{} 0 EOF\n",
+            metadata.ino()
+        );
+        let candidates = flock_candidates(&table, metadata.ino());
+        assert_eq!(candidates, vec![me]);
+        assert!(has_open(me, metadata.dev(), metadata.ino()));
+        // A process without the file open is not the holder.
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        assert!(!has_open(other.id(), metadata.dev(), metadata.ino()));
+        other.kill().unwrap();
+        other.wait().unwrap();
+        // The probe used when the table can't confirm a holder finds it too.
+        let probed = probe_lock(&dir.path().join(LOCK_FILE))
+            .expect("probe")
+            .expect("held");
+        assert_eq!(probed.pid, Some(me));
+    }
+
+    #[test]
+    fn an_app_hosted_agent_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut held = acquire_in(dir.path()).expect("acquire");
+        held.record_app_host();
+        let holder = running_in(dir.path()).expect("probe").expect("held");
+        assert!(holder.app);
+        assert!(!holder.restarts);
     }
 
     #[test]

@@ -2491,18 +2491,24 @@ agent's privileges.
   workspace administration action; it is not wrapped as a typed method on the
   `@opengeni/sdk` client as of 0.5.0.
 - **From the machine itself**, `opengeni-agent uninstall --purge` (or
-  `uninstall.sh --purge`) stops an agent started by hand, removes the machine
-  from every deployment it is connected to, then deletes its credentials. Each
+  `uninstall.sh --purge`) stops a running agent, removes the machine from every
+  deployment it is connected to, then deletes its credentials. An agent run by
+  systemd or launchd is stopped and removed through the service manager (as
+  root, an installed system service is removed even when stopped, if the
+  folder purged is root's default); one started by hand gets `SIGTERM`; one the
+  Opengeni app runs is left running with a note to quit the app. Each
   connection is removed only at the server it was connected with, so its
   credentials are never sent elsewhere; a `--api-url` typed on the command line
-  limits removal to that server, and `$OPENGENI_API_URL` changes nothing. The
+  limits removal to that server (others print `skipped <server>`), and
+  `$OPENGENI_API_URL` changes nothing. The
   agent signs `POST /v1/enrollments/remove` with its install key (proof
   `opengeni:enrollment-remove:v1\n<signedAt>\n<bearer>`, the same key and clock
   window as renewal). The API revokes the enrollment like the Machines page
   does, records `actor: "machine"` in the audit metadata and keeps the history.
   The machine gets back only `outcome`, `code`, `message` and `action`. An
   already-removed machine gets `already_removed` and nothing is written. When
-  active work blocks removal, the agent prints the server's message and action.
+  active work blocks removal, the agent prints the server's message and action,
+  then points to the Machines page.
   If a deployment can't be reached or refuses, the local uninstall still
   finishes and prints that the machine must be removed on the Machines page.
 
@@ -2511,14 +2517,19 @@ agent's privileges.
 Re-running `install.sh` without a token or workspace id replaces the binary
 and, when the new binary differs, runs `opengeni-agent restart` so a running
 agent moves onto it. The agent is found through the instance lock in its config
-directory (on Linux through the kernel's lock table, without taking the lock).
+directory. On Linux it is read from the kernel's lock table without taking the
+lock, matched by inode (btrfs reports another device there than `stat` does)
+and confirmed by the process having that lock file open; when the table can't
+confirm it, a shared-lock probe finds it, as on macOS.
 Before anything is sent to it, the process must be a live `opengeni-agent` of
 the same user; run as root, the lock file must be root's. When systemd (user or
 system scope) or launchd runs it, `systemctl restart` or `launchctl kickstart -k`
 restarts the service. A hand-started agent (`opengeni-agent run`) advertises
 `restart=SIGUSR2` and its `version=` in its lock file; on that signal it goes
 offline cleanly and re-execs the installed binary in the same process, as a
-verified self-update does. A stop already under way wins over a restart. An
+verified self-update does. A stop that arrives before the agent hands its
+running commands over wins over a restart; a verified self-update is never
+turned into a stop. An agent run by the Opengeni app is left to the app. An
 agent that isn't running is not started, `restart` exits with status 3 and
 prints nothing through `install.sh`, and a fresh install prints the usual next
 steps.

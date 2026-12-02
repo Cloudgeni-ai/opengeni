@@ -482,6 +482,17 @@ impl EpochCell {
     }
 }
 
+/// Starts replacing the process after a verified self-update was applied.
+/// A stop requested meanwhile wins; the applied update then runs at the next
+/// start.
+fn start_verified_update(shutdown: &ShutdownSignal) -> bool {
+    let started = shutdown.request_update();
+    if !started {
+        warn!("a stop was already requested; stopping instead of starting the update");
+    }
+    started
+}
+
 /// A LEVEL-triggered clean-shutdown signal shared between the signal handler and
 /// the supervise loop.
 ///
@@ -502,36 +513,94 @@ pub struct ShutdownSignal {
     notify: Arc<Notify>,
 }
 
+/// No shutdown requested.
+const SHUTDOWN_NONE: u8 = 0;
+/// A stop: the process exits.
+const SHUTDOWN_STOP: u8 = 1;
+/// A sealed process replacement (a verified self-update, or a restart past
+/// its handover decision): a later stop no longer changes it.
+const SHUTDOWN_UPDATE: u8 = 2;
+/// A restart onto the installed binary that was asked for by hand: a stop
+/// that arrives before it is sealed turns it back into a stop.
+const SHUTDOWN_RESTART: u8 = 3;
+
 impl ShutdownSignal {
     /// Requests a clean shutdown: latch the flag FIRST (so any subsequent
     /// [`is_requested`](Self::is_requested) sees it), then wake current waiters.
+    /// It overrides a restart that is not sealed yet, never an update.
     pub fn request(&self) {
-        let _ = self
-            .reason
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
-        self.requested.store(true, Ordering::Release);
-        self.notify.notify_waiters();
+        self.transition(&[SHUTDOWN_NONE, SHUTDOWN_RESTART], SHUTDOWN_STOP);
+        self.wake();
     }
 
-    /// Requests process replacement (a verified self-update, or a restart onto
-    /// the installed binary). A stop already requested wins: this returns
-    /// `false` and the process stops instead.
+    /// Requests a verified self-update's process replacement. A stop already
+    /// requested wins: this returns `false` and the process stops instead.
     pub fn request_update(&self) -> bool {
+        if self.transition(&[SHUTDOWN_NONE, SHUTDOWN_RESTART], SHUTDOWN_UPDATE) {
+            self.wake();
+        }
+        self.is_update()
+    }
+
+    /// Requests a restart onto the installed binary, asked for by hand. A stop
+    /// already requested wins (`false`), and a stop requested before
+    /// [`seal_update`](Self::seal_update) still does.
+    pub fn request_restart(&self) -> bool {
         if self
             .reason
-            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
+            .compare_exchange(
+                SHUTDOWN_NONE,
+                SHUTDOWN_RESTART,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
         {
-            return self.is_update();
+            self.wake();
         }
-        self.requested.store(true, Ordering::Release);
-        self.notify.notify_waiters();
-        true
+        self.is_update()
     }
 
+    /// Commits a pending restart, from the point where running work is handed
+    /// to the successor: a later stop no longer changes it. Returns whether
+    /// the process is being replaced.
+    pub fn seal_update(&self) -> bool {
+        let _ = self.reason.compare_exchange(
+            SHUTDOWN_RESTART,
+            SHUTDOWN_UPDATE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        self.is_update()
+    }
+
+    /// Whether the process is to be replaced rather than stopped.
     #[must_use]
     pub fn is_update(&self) -> bool {
-        self.reason.load(Ordering::Acquire) == 2
+        matches!(
+            self.reason.load(Ordering::Acquire),
+            SHUTDOWN_UPDATE | SHUTDOWN_RESTART
+        )
+    }
+
+    /// Moves the reason to `to` if it is one of `from`; whether it did.
+    fn transition(&self, from: &[u8], to: u8) -> bool {
+        let mut current = self.reason.load(Ordering::Acquire);
+        while from.contains(&current) {
+            match self
+                .reason
+                .compare_exchange(current, to, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        false
+    }
+
+    fn wake(&self) {
+        self.requested.store(true, Ordering::Release);
+        self.notify.notify_waiters();
     }
 
     /// Whether a clean shutdown has been requested (level-triggered — true forever
@@ -2790,7 +2859,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                     )
                     .await;
                     let _ = client.flush().await;
-                    shutdown.request_update();
+                    start_verified_update(&shutdown);
                 }
                 Ok(Err(code)) => {
                     if let Some(backend) = browser_control.as_ref() {
@@ -3292,14 +3361,22 @@ impl<P: Platform + 'static> Supervisor<P> {
         if link.reconfiguring.load(Ordering::Acquire) && !self.shutdown.is_requested() {
             return;
         }
-        let updating = self.shutdown.is_update();
         #[cfg(unix)]
-        if updating
-            && self
-                .handover
-                .as_ref()
-                .is_some_and(|handover| handover.is_pending())
-        {
+        let handing_over = self
+            .handover
+            .as_ref()
+            .is_some_and(|handover| handover.is_pending());
+        #[cfg(not(unix))]
+        let handing_over = false;
+        // Handing running commands over commits the replacement; otherwise a
+        // stop may still overtake a restart until the process is replaced.
+        let updating = if handing_over {
+            self.shutdown.seal_update()
+        } else {
+            self.shutdown.is_update()
+        };
+        #[cfg(unix)]
+        if updating && handing_over {
             // Running commands continue in the successor image on this same
             // connection instance: to the server this is a short reconnect,
             // not a machine going offline.
@@ -5972,6 +6049,51 @@ mod tests {
         signal.request();
         let mut replacement = std::pin::pin!(signal.notified());
         assert!(futures::poll!(replacement.as_mut()).is_ready());
+    }
+
+    #[test]
+    fn a_stop_wins_over_a_restart_until_the_restart_is_sealed() {
+        // Stop, then restart: stays a stop.
+        let signal = ShutdownSignal::default();
+        signal.request();
+        assert!(!signal.request_restart());
+        assert!(!signal.is_update());
+        // Restart, then stop before the handover decision: a stop.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.is_requested());
+        signal.request();
+        assert!(!signal.seal_update());
+        assert!(!signal.is_update());
+        // Restart sealed at the handover decision, then stop: still a restart.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.seal_update());
+        signal.request();
+        assert!(signal.is_update());
+        // A verified update is sealed from the start.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_update());
+        signal.request();
+        assert!(signal.is_update());
+        assert!(signal.request_restart());
+        // A verified update takes over a pending restart.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.request_update());
+        signal.request();
+        assert!(signal.is_update());
+    }
+
+    #[test]
+    fn a_verified_update_does_not_override_a_stop() {
+        let signal = ShutdownSignal::default();
+        signal.request();
+        assert!(!start_verified_update(&signal));
+        assert!(!signal.is_update());
+        let signal = ShutdownSignal::default();
+        assert!(start_verified_update(&signal));
+        assert!(signal.is_update());
     }
 
     #[tokio::test]

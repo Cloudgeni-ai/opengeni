@@ -47,6 +47,7 @@ pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(),
     let dir = config::config_dir().map_err(|e| format!("could not resolve the config dir: {e}"))?;
     if dir.exists() {
         stop_running_agent(&dir).await;
+        remove_idle_system_service();
         remove_from_deployments(&dir, only_api_url).await;
         std::fs::remove_dir_all(&dir)
             .map_err(|e| format!("could not remove {}: {e}", dir.display()))?;
@@ -60,10 +61,11 @@ pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(),
 #[cfg(unix)]
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Stops an agent still running from `dir` (one started by hand, or by the
-/// system service; the user service was removed already), so it neither keeps
-/// serving nor recreates what is about to be deleted. Only a verified agent of
-/// this user is signalled.
+/// Stops an agent still running from `dir`, so it neither keeps serving nor
+/// recreates what is about to be deleted. A service is stopped and removed
+/// through its manager, which would otherwise start it again; an agent the
+/// Opengeni app runs is left to the app, for the same reason. Only a verified
+/// agent of this user is signalled.
 #[cfg(unix)]
 async fn stop_running_agent(dir: &Path) {
     use opengeni_agent_platform::service::ServiceScope;
@@ -82,15 +84,26 @@ async fn stop_running_agent(dir: &Path) {
         println!("did not stop the running opengeni-agent: {reason}");
         return;
     }
-    // The system service would start a signalled agent again: remove it.
-    if crate::service::running_pid(ServiceScope::System) == Some(pid) {
-        let system = ServiceArgs {
-            action: ServiceAction::Uninstall(ServiceScopeArgs { system: true }),
-        };
-        if let Err(error) = crate::service::run(&system) {
-            println!("could not remove the system service ({error}); run `sudo opengeni-agent service uninstall --system`.");
-        }
+    if holder.app {
+        println!("the Opengeni app runs this agent (pid {pid}); quit the app first.");
         return;
+    }
+    for scope in [ServiceScope::User, ServiceScope::System] {
+        if crate::service::running_pid(scope) == Some(pid) {
+            let system = scope == ServiceScope::System;
+            let service = ServiceArgs {
+                action: ServiceAction::Uninstall(ServiceScopeArgs { system }),
+            };
+            if let Err(error) = crate::service::run(&service) {
+                println!(
+                    "could not remove the {} service ({error}); run `{}opengeni-agent service uninstall{}`.",
+                    if system { "system" } else { "user" },
+                    if system { "sudo " } else { "" },
+                    if system { " --system" } else { "" },
+                );
+            }
+            return;
+        }
     }
     let target = i32::try_from(pid).map(nix::unistd::Pid::from_raw);
     let sent = target.map_err(|e| e.to_string()).and_then(|target| {
@@ -114,6 +127,27 @@ async fn stop_running_agent(dir: &Path) {
 #[cfg(not(unix))]
 async fn stop_running_agent(_dir: &Path) {}
 
+/// Removes an installed system service that is not running, when the folder
+/// being purged is the one it uses: root's default config folder.
+#[cfg(unix)]
+fn remove_idle_system_service() {
+    if !nix::unistd::geteuid().is_root()
+        || std::env::var_os("OPENGENI_CONFIG_DIR").is_some()
+        || !crate::service::system_service_installed()
+    {
+        return;
+    }
+    let system = ServiceArgs {
+        action: ServiceAction::Uninstall(ServiceScopeArgs { system: true }),
+    };
+    if let Err(error) = crate::service::run(&system) {
+        println!("could not remove the system service ({error}); run `opengeni-agent service uninstall --system`.");
+    }
+}
+
+#[cfg(not(unix))]
+fn remove_idle_system_service() {}
+
 /// Asks the deployment behind each saved connection to remove this machine,
 /// printing one line per connection. With `only_api_url`, connections to other
 /// deployments are skipped and named.
@@ -134,10 +168,7 @@ async fn remove_from_deployments(dir: &Path, only_api_url: Option<&str>) {
     for connection in &connections {
         let target = connection.api_url.as_str();
         if only_api_url.is_some_and(|only| !same_deployment(only, target)) {
-            println!(
-                "{}",
-                removal_line(target, connection, &Err(Skipped.to_string()))
-            );
+            println!("{}", skipped_line(target));
             continue;
         }
         let outcome = match &identity {
@@ -159,16 +190,18 @@ async fn remove_from_deployments(dir: &Path, only_api_url: Option<&str>) {
     }
 }
 
-/// Why a connection was not asked: `--api-url` named another deployment.
-#[derive(Debug, thiserror::Error)]
-#[error("not the --api-url deployment")]
-struct Skipped;
+/// The line printed for a connection `--api-url` excluded.
+fn skipped_line(api_url: &str) -> String {
+    format!(
+        "skipped {} (not the --api-url deployment).",
+        config::normalize_api_url(api_url)
+    )
+}
 
-/// Whether two API URLs name the same deployment.
+/// Whether two API URLs name the same deployment, as saved connections
+/// compare them.
 fn same_deployment(a: &str, b: &str) -> bool {
-    a.trim()
-        .trim_end_matches('/')
-        .eq_ignore_ascii_case(b.trim().trim_end_matches('/'))
+    config::normalize_api_url(a) == config::normalize_api_url(b)
 }
 
 /// The line printed for one connection's removal.
@@ -234,20 +267,27 @@ mod tests {
             ),
             "could not remove this machine from https://staging.example (workspace ws-1): Work is still running. Stop it, then retry."
         );
-        for failure in [
-            Err("machine removal unavailable".into()),
-            Err(Skipped.to_string()),
-        ] {
-            let line = removal_line(url, &connection, &failure);
-            assert!(line.starts_with("could not remove this machine from https://staging.example"));
-            assert!(line.ends_with("Remove it on the Machines page in Opengeni."));
-        }
+        let line = removal_line(url, &connection, &Err("machine removal unavailable".into()));
+        assert!(line.starts_with("could not remove this machine from https://staging.example"));
+        assert!(line.ends_with("Remove it on the Machines page in Opengeni."));
+    }
+
+    #[test]
+    fn a_connection_the_api_url_excludes_is_named_as_skipped() {
+        assert_eq!(
+            skipped_line("https://app.example/"),
+            "skipped https://app.example (not the --api-url deployment)."
+        );
     }
 
     #[test]
     fn an_api_url_matches_its_own_deployment_only() {
         assert!(same_deployment(
             "https://Staging.example/",
+            "https://staging.example"
+        ));
+        assert!(same_deployment(
+            " https://staging.example/?x=1#y",
             "https://staging.example"
         ));
         assert!(!same_deployment(

@@ -461,9 +461,14 @@ pub(crate) async fn remove_own_enrollment(
 /// Why a deployment kept the machine and what to do, from its own words when
 /// they are short plain text.
 fn kept_reason(message: &str, action: &str) -> String {
+    const APP: &str = "Remove it on the Machines page in Opengeni.";
     let message = printable(message).unwrap_or("the deployment kept it.");
-    let action = printable(action).unwrap_or("Remove it on the Machines page in Opengeni.");
-    format!("{message} {action}")
+    match printable(action) {
+        Some(action) => {
+            format!("{message} {action} Then remove it on the Machines page in Opengeni.")
+        }
+        None => format!("{message} {APP}"),
+    }
 }
 
 /// A server-supplied text, only if it is short plain text.
@@ -1356,7 +1361,7 @@ mod tests {
                 "200 OK",
                 removal("blocked", "Work is still running.", "Stop it, then retry."),
                 Ok(OwnRemoval::Kept(
-                    "Work is still running. Stop it, then retry.".into(),
+                    "Work is still running. Stop it, then retry. Then remove it on the Machines page in Opengeni.".into(),
                 )),
             ),
             (

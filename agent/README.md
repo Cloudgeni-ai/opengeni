@@ -108,7 +108,7 @@ pages or guarantee graceful completion for a permanently stuck controller.
   on the host. `OPENGENI_MINISIGN_BOOTSTRAP_BASE_URL` may point to a mirror of those
   exact archives; it cannot override their checksum pins.
   [`install/uninstall.sh`](install/uninstall.sh)
-  removes it (`--purge` also stops a hand-started agent, removes the machine from each deployment it is connected to, at that deployment, and deletes credentials).
+  removes it (`--purge` also stops a running agent (through its service manager when one runs it), removes the machine from each deployment it is connected to, at that deployment, and deletes credentials).
 - **Signing key** — the minisign **public** key is committed at
   [`install/opengeni-agent-minisign.pub`](install/opengeni-agent-minisign.pub) and
   embedded in both install scripts + `opengeni-agent-update` (one key, one verify

@@ -140,6 +140,14 @@ fn systemd_main_pid(output: &str) -> Option<u32> {
         .filter(|pid| *pid != 0)
 }
 
+/// Whether the systemd system service is installed (its unit file exists),
+/// running or not. Other service managers have no system service here.
+#[must_use]
+pub fn system_service_installed() -> bool {
+    matches!(ServiceSpec::backend(), ServiceBackend::Systemd)
+        && systemd_unit_path_for_scope(ServiceScope::System).is_ok_and(|path| path.exists())
+}
+
 /// Restarts the running service in `install_scope` through its manager, so it
 /// starts again from the binary its definition names.
 ///

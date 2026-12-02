@@ -563,7 +563,7 @@ describe("install.sh re-install restarts a running agent", () => {
     expect(result.stdout).toContain("Opengeni Runner installed.");
     expect(result.stdout).toContain("Next:");
     expect(result.stdout).not.toContain("is not running");
-    expect(result.stderr).toBe("");
+    expect(result.stderr).toBe("opengeni-install: restarting opengeni-agent if it is running…\n");
   });
 
   test("a failed restart is reported and the install still finishes", async () => {

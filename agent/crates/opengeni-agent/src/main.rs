@@ -684,12 +684,14 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     // asks a hand-started agent to replace its process image with the
     // installed binary, as a verified self-update does. A desktop app restarts
     // its own helper, so its agent does not offer this.
+    // Its lock file says so instead, so `restart` and `uninstall` leave it to
+    // the app, which would start it again.
     #[cfg(unix)]
-    if !hosted_by_desktop_app() {
-        if let Some(lock) = instance_lock_guard.as_mut() {
-            if spawn_restart_handler(shutdown.clone()) {
-                lock.advertise_restart();
-            }
+    if let Some(lock) = instance_lock_guard.as_mut() {
+        if hosted_by_desktop_app() {
+            lock.record_app_host();
+        } else if spawn_restart_handler(shutdown.clone()) {
+            lock.advertise_restart();
         }
     }
 
@@ -741,7 +743,8 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
         sidecars.shutdown().await;
     }
     supervisor_result.map_err(to_boxed)?;
-    if shutdown_status.is_update() {
+    // A restart asked for by hand that a stop has not overtaken is final here.
+    if shutdown_status.seal_update() {
         // The running path has already been atomically replaced and health-gated.
         // Release the single-process lock before replacing/spawning the successor.
         drop(instance_lock_guard);
@@ -1714,6 +1717,10 @@ fn spawn_signal_handler(shutdown: supervisor::ShutdownSignal) {
     });
 }
 
+/// How long a restart request waits for a stop sent together with it.
+#[cfg(unix)]
+const RESTART_STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Wires [`instance_lock::RESTART_SIGNAL`] to replacing this process image
 /// with the installed binary. Without a handler the signal would end the
 /// process, so the lock advertises it only when this returns `true`.
@@ -1729,7 +1736,10 @@ fn spawn_restart_handler(shutdown: supervisor::ShutdownSignal) -> bool {
     };
     tokio::spawn(async move {
         while restart.recv().await.is_some() {
-            if shutdown.request_update() {
+            // A stop sent with it is delivered after it (lower signal numbers
+            // come first): give that stop a moment to win.
+            tokio::time::sleep(RESTART_STOP_GRACE).await;
+            if shutdown.request_restart() {
                 info!("asked to restart; starting the installed binary in this process");
                 return;
             }

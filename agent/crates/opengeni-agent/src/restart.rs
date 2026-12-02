@@ -70,6 +70,11 @@ pub async fn run() -> crate::anyhow_lite::Result {
             return Ok(());
         }
     }
+    if holder.app {
+        return Err(message(format!(
+            "the Opengeni app runs opengeni-agent (pid {pid}); quit and reopen the app to use the installed version."
+        )));
+    }
     if !holder.restarts {
         return Err(message(format!(
             "opengeni-agent (pid {pid}) can't restart itself; stop it and start it again to use the installed version."
@@ -129,6 +134,7 @@ mod tests {
             restarts: true,
             image: image.map(str::to_owned),
             version: None,
+            app: false,
         }
     }
 
@@ -145,6 +151,7 @@ mod tests {
                 restarts: false,
                 image: None,
                 version: None,
+                app: false,
             }
         ));
         // Another agent took over the lock.
