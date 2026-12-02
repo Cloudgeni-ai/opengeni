@@ -138,6 +138,8 @@ export {
   secretFieldLabel,
   secretInputMode,
   secretPatternMismatch,
+  secretSaveToChange,
+  secretSaveToChangeText,
   secretVaultForTarget,
   secretWebsiteHost,
 } from "./human-input-model";
@@ -146,6 +148,7 @@ export type {
   HumanInputFormMessages,
   SecretAutocomplete,
   SecretFieldReading,
+  SecretSaveToChange,
   SecretSaveToChoice,
 } from "./human-input-model";
 export { secretReferenceLabel, secretReferenceLabelText } from "./secret-reference-label";

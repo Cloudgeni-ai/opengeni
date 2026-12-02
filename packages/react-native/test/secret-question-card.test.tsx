@@ -223,6 +223,10 @@ async function renderCard(
 }
 
 /** Every useState/useReducer value in the mounted tree (refs excluded). */
+function changedNote(container: HTMLElement): Element | null {
+  return container.querySelector('[data-testid="secret-save-to-changed"]');
+}
+
 function reactStateValues(container: HTMLElement): unknown[] {
   const rootKey = Object.keys(container).find((key) => key.startsWith("__reactContainer$"));
   const values: unknown[] = [];
@@ -385,9 +389,13 @@ describe("native ask card: secret question", () => {
     expect(view.container.textContent).toContain(
       "Only this chat and the agents it starts can use it.",
     );
+    expect(changedNote(view.container)).toBeNull();
     await press("Whole workspace");
     expect(button("Whole workspace").getAttribute("data-checked")).toBe("true");
     expect(view.container.textContent).not.toContain("Saves to the Deploys vault");
+    expect(changedNote(view.container)?.textContent).toBe(
+      "The agent suggested this chat. This will be saved to this workspace instead.",
+    );
     await type("secret-input-pw", "k");
     await press("Send answer");
     expect(submitted[0]).toMatchObject({
@@ -417,10 +425,35 @@ describe("native ask card: secret question", () => {
       ["task"],
     );
     expect(view.container.textContent).toContain("This chat · Only this chat");
+    expect(changedNote(view.container)?.textContent).toBe(
+      "You can't save to Only me, so it will be saved to this chat.",
+    );
     await type("secret-input-pw", "k");
     await press("Send answer");
     expect(submitted[0]).toMatchObject({
       secretAnswers: [{ questionId: "pw", value: "k", saveTo: "task" }],
+    });
+    await view.unmount();
+  });
+
+  test("picking a wider target than the agent asked for is said on the card", async () => {
+    const { view, submitted, button, type, press } = await renderCard(
+      [secretQuestion({ item: "Example", saveTo: "user" })],
+      ["user", "task", "workspace"],
+    );
+    expect(button("Only me, Suggested").getAttribute("data-checked")).toBe("true");
+    expect(changedNote(view.container)).toBeNull();
+    await press("Whole workspace");
+    expect(changedNote(view.container)?.textContent).toBe(
+      "The agent suggested Only me. This will be saved to this workspace instead.",
+    );
+    await press("Only me, Suggested");
+    expect(changedNote(view.container)).toBeNull();
+    await press("Whole workspace");
+    await type("secret-input-pw", "k");
+    await press("Send answer");
+    expect(submitted[0]).toMatchObject({
+      secretAnswers: [{ questionId: "pw", value: "k", saveTo: "workspace" }],
     });
     await view.unmount();
   });

@@ -1,5 +1,5 @@
 import type { HumanInputQuestion, HumanInputSecretSaveTo } from "@opengeni/sdk";
-import { secretWebsiteHost } from "@opengeni/react/timeline-model";
+import { secretSaveToChange, secretWebsiteHost } from "@opengeni/react/timeline-model";
 import { useEffect, useRef, useState, type ComponentRef, type RefObject } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Button } from "./controls";
@@ -62,6 +62,8 @@ export function SecretQuestionField({
   const [revealed, setRevealed] = useState(false);
   const [mismatch, setMismatch] = useState(false);
   const saveToChoice = secretSaveToChoice(spec, allowedSaveTo);
+  // Saving anywhere but where the agent asked is always said on the card.
+  const saveToChanged = secretSaveToChange(saveToChoice, draft.saveTo);
   const defaultSaveTo = spec?.saveTo ?? "user";
   const site = spec ? secretWebsiteHost(spec) : null;
 
@@ -261,6 +263,19 @@ export function SecretQuestionField({
             })}
           </View>
         )}
+        {saveToChanged ? (
+          <View
+            testID="secret-save-to-changed"
+            style={{ flexDirection: "row", alignItems: "flex-start", gap: 6, paddingTop: 2 }}
+          >
+            <View style={{ paddingTop: 1 }}>
+              <Icon scaleWithText name="triangle-alert" size={12} color={c["status-waiting"]} />
+            </View>
+            <Text style={{ ...note, flex: 1, color: c.fg }}>
+              {messages.saveToChanged(saveToChanged)}
+            </Text>
+          </View>
+        ) : null}
         {spec?.vault && draft.saveTo === defaultSaveTo ? (
           <Text style={{ ...note, color: c["fg-subtle"] }}>{messages.vaultHint(spec.vault)}</Text>
         ) : null}

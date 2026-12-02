@@ -9,7 +9,11 @@ import type {
   HumanInputSecretSpec,
 } from "@opengeni/sdk";
 import { type OpenGeniText } from "@opengeni/react/messages";
-import { resolveSecretSaveTo } from "@opengeni/react/timeline-model";
+import {
+  resolveSecretSaveTo,
+  secretSaveToChangeText,
+  type SecretSaveToChange,
+} from "@opengeni/react/timeline-model";
 
 /* ----------------------------------------------------------------------------
    Pure rules for the native secret question: which keyboard and autofill
@@ -276,6 +280,8 @@ export type SecretFieldMessages = {
   saveToDescription: Record<HumanInputSecretSaveTo, string>;
   /** Tag on the choice the agent asked for. */
   saveToRequested: string;
+  /** Saving anywhere but where the agent asked: it isn't allowed here, or the person picked another. */
+  saveToChanged: (change: SecretSaveToChange) => string;
   /** The site line: "Your login for example.com" (`login`) or "For example.com". */
   forSite: (site: string, login: boolean) => string;
   vaultHint: (vault: string) => string;
@@ -303,6 +309,7 @@ export const defaultSecretFieldMessages = (t: OpenGeniText): SecretFieldMessages
     workspace: t("native.timeline.secretFieldModel.workspaceDescription"),
   },
   saveToRequested: t("native.timeline.secretFieldModel.suggested"),
+  saveToChanged: (change) => secretSaveToChangeText(t, change),
   forSite: (site, login) =>
     login
       ? t("native.timeline.secretFieldModel.yourLoginForSite", { site })
