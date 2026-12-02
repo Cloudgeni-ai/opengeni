@@ -9,8 +9,11 @@ export {
   type ThisComputerDeps,
 } from "./this-computer";
 export {
+  COMPUTER_NOT_LISTED_CODE,
+  ComputerNotListedError,
   allowAgentsOnComputer,
   disallowAgentsOnComputer,
+  isComputerNotListedError,
   type ComputerGrantClient,
   type ComputerGrantRevokeClient,
 } from "@opengeni/sdk/this-computer";

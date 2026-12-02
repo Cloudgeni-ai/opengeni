@@ -42852,10 +42852,13 @@
     },
     "@opengeni/sdk/this-computer": {
       "allowAgentsOnComputer": "value",
+      "COMPUTER_NOT_LISTED_CODE": "value",
       "ComputerGrantClient": "type",
       "ComputerGrantRevokeClient": "type",
+      "ComputerNotListedError": "value",
       "disallowAgentsOnComputer": "value",
       "ENGLISH_MAC_SYSTEM_NAMES": "value",
+      "isComputerNotListedError": "value",
       "MAC_FOLDERS_ALLOWED_ENV": "value",
       "MacSystemNameCatalog": "type",
       "macSystemNames": "value",
@@ -46771,6 +46774,9 @@
     ],
     "ComputerClipboardResource": [
       "read"
+    ],
+    "ComputerNotListedError": [
+      "code"
     ],
     "ComputerSessionCollection": [
       "currentOrOpen",
@@ -65088,6 +65094,11 @@
         "{\"kind\":\"property\",\"static\":false,\"optional\":false,\"readonly\":true,\"generics\":null,\"parameters\":[],\"result\":null}"
       ],
       "retryable": [
+        "{\"kind\":\"property\",\"static\":false,\"optional\":false,\"readonly\":true,\"generics\":null,\"parameters\":[],\"result\":null}"
+      ]
+    },
+    "@opengeni/sdk/this-computer:ComputerNotListedError": {
+      "code": [
         "{\"kind\":\"property\",\"static\":false,\"optional\":false,\"readonly\":true,\"generics\":null,\"parameters\":[],\"result\":null}"
       ]
     },
