@@ -30,63 +30,77 @@ export function speakerDetectionBytes(audioMilliseconds: number | undefined): nu
 
 /**
  * The memory this worker may use: its container's limit, else the machine's.
- * On cgroup v2 this is the tightest `memory.max` on its own cgroup and the
- * ones above it, found the same way as `workerCpuCount`.
+ * This is the tightest limit on its own cgroup and the ones above it, on
+ * cgroup v2 (`memory.max`) or else v1 (`memory.limit_in_bytes`), found the
+ * same way as `workerCpuCount`.
  */
 export function workerMemoryBytes(read: (path: string) => string = readText): number {
   const machine = totalmem();
   // "max" (v2) or a huge number (v1) means no limit.
-  const bytes = (text: string): number | null => {
-    const limit = Number(text);
-    return text !== "max" && Number.isFinite(limit) && limit > 0 ? limit : null;
-  };
-  const v2 = tightestCgroupV2Limit(read, "memory.max", (text) => bytes(text.trim()));
+  const v2 = tightestCgroupLimit(read, "/sys/fs/cgroup", ownCgroupPath(read, null), (dir) =>
+    wholeNumber(read(posix.join(dir, "memory.max"))),
+  );
   if (v2.found) return Math.min(machine, v2.limit ?? machine);
-  try {
-    return Math.min(
-      machine,
-      bytes(read("/sys/fs/cgroup/memory/memory.limit_in_bytes").trim()) ?? machine,
-    );
-  } catch {}
-  return machine;
+  const v1 = tightestCgroupLimit(
+    read,
+    "/sys/fs/cgroup/memory",
+    ownCgroupPath(read, "memory"),
+    (dir) => wholeNumber(read(posix.join(dir, "memory.limit_in_bytes"))),
+  );
+  return Math.min(machine, v1.limit ?? machine);
 }
 
 function readText(path: string): string {
   return readFileSync(path, "utf8");
 }
 
+/** A positive whole number, else null ("max", "-1", empty or anything else). */
+function wholeNumber(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 /**
- * This process's cgroup v2 path from /proc/self/cgroup, so a container
- * sharing the host's cgroup namespace still finds its own. A path outside
- * the namespace (with a `..` segment) or none at all means the root.
+ * This process's cgroup path from /proc/self/cgroup: the cgroup v2 entry
+ * (`0::/path`) when `controller` is null, else the v1 hierarchy listing that
+ * controller (`N:cpu,cpuacct:/path`). It lets a container sharing the host's
+ * cgroup namespace find its own cgroup. A path outside the namespace (with a
+ * `..` segment) or none at all means the root.
  */
-function ownCgroupV2Path(read: (path: string) => string): string {
+function ownCgroupPath(read: (path: string) => string, controller: string | null): string {
   try {
-    const path = read("/proc/self/cgroup")
-      .split("\n")
-      .find((entry) => entry.startsWith("0::"))
-      ?.slice(3)
-      .trim();
-    if (path?.startsWith("/") && !path.split("/").includes("..")) return posix.normalize(path);
+    for (const entry of read("/proc/self/cgroup").split("\n")) {
+      const [, controllers, ...rest] = entry.split(":");
+      const path = rest.join(":").trim();
+      const matches =
+        controller === null
+          ? entry.startsWith("0::")
+          : controllers !== undefined && controllers.split(",").includes(controller);
+      if (!matches) continue;
+      return path.startsWith("/") && !path.split("/").includes("..") ? posix.normalize(path) : "/";
+    }
   } catch {}
   return "/";
 }
 
 /**
- * The tightest cgroup v2 limit in `file` on this process's cgroup and the
- * ones above it. `found` is false when no cgroup v2 file was readable, so
- * the caller falls back to cgroup v1; a null `limit` means unlimited.
+ * The tightest limit `limitAt` reads in this process's cgroup under `mount`
+ * and the ones above it. `found` is false when no cgroup there was readable;
+ * a null `limit` means unlimited.
  */
-function tightestCgroupV2Limit(
+function tightestCgroupLimit(
   read: (path: string) => string,
-  file: string,
-  parse: (text: string) => number | null,
+  mount: string,
+  own: string,
+  limitAt: (directory: string) => number | null,
 ): { found: boolean; limit: number | null } {
   let found = false;
   let limit: number | null = null;
-  for (let path = ownCgroupV2Path(read); ; path = posix.dirname(path)) {
+  for (let path = own; ; path = posix.dirname(path)) {
     try {
-      const value = parse(read(posix.join("/sys/fs/cgroup", path, file)));
+      const value = limitAt(posix.join(mount, path));
       found = true;
       if (value !== null) limit = limit === null ? value : Math.min(limit, value);
     } catch {}
@@ -97,33 +111,29 @@ function tightestCgroupV2Limit(
 
 /**
  * The CPUs this worker may use: its container's CPU limit, rounded down and
- * at least one, else the machine's. On cgroup v2 this is the tightest limit
- * on its own cgroup and the ones above it, found through /proc/self/cgroup
- * so a container sharing the host's cgroup namespace still sees its own.
+ * at least one, else the machine's. This is the tightest limit on its own
+ * cgroup and the ones above it, on cgroup v2 or else v1, found through
+ * /proc/self/cgroup so a container sharing the host's cgroup namespace still
+ * sees its own.
  */
 export function workerCpuCount(read: (path: string) => string = readText): number {
   const machine = availableParallelism();
+  // cgroup v2 writes "max 100000" when unlimited; v1 writes a quota of -1.
   const quota = (quotaText: string, periodText: string): number | null => {
-    const quotaMicros = Number(quotaText);
-    const periodMicros = Number(periodText);
-    if (!Number.isFinite(quotaMicros) || quotaMicros <= 0) return null;
-    if (!Number.isFinite(periodMicros) || periodMicros <= 0) return null;
+    const quotaMicros = wholeNumber(quotaText);
+    const periodMicros = wholeNumber(periodText);
+    if (quotaMicros === null || periodMicros === null) return null;
     return Math.max(1, Math.floor(quotaMicros / periodMicros));
   };
-  // cgroup v2 writes "max 100000" when unlimited; v1 writes a quota of -1.
-  const v2 = tightestCgroupV2Limit(read, "cpu.max", (text) => {
-    const [quotaText = "", periodText = ""] = text.trim().split(/\s+/u);
+  const v2 = tightestCgroupLimit(read, "/sys/fs/cgroup", ownCgroupPath(read, null), (dir) => {
+    const [quotaText = "", periodText = ""] = read(posix.join(dir, "cpu.max")).trim().split(/\s+/u);
     return quota(quotaText, periodText);
   });
   if (v2.found) return Math.min(machine, v2.limit ?? machine);
-  try {
-    const v1Limit = quota(
-      read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").trim(),
-      read("/sys/fs/cgroup/cpu/cpu.cfs_period_us").trim(),
-    );
-    return Math.min(machine, v1Limit ?? machine);
-  } catch {}
-  return machine;
+  const v1 = tightestCgroupLimit(read, "/sys/fs/cgroup/cpu", ownCgroupPath(read, "cpu"), (dir) =>
+    quota(read(posix.join(dir, "cpu.cfs_quota_us")), read(posix.join(dir, "cpu.cfs_period_us"))),
+  );
+  return Math.min(machine, v1.limit ?? machine);
 }
 
 /**

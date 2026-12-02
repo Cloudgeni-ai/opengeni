@@ -78,6 +78,24 @@ describe("the aligner's CPU", () => {
     ).toBe(Math.min(machine, 2));
   });
 
+  test("on cgroup v1, finds the tightest quota on its own cgroup and the ones above it", () => {
+    const machine = availableParallelism();
+    expect(
+      workerCpuCount(
+        files({
+          "/proc/self/cgroup":
+            "5:memory:/system.slice/w.service\n4:cpu,cpuacct:/system.slice/w.service\n",
+          "/sys/fs/cgroup/cpu/system.slice/w.service/cpu.cfs_quota_us": "-1",
+          "/sys/fs/cgroup/cpu/system.slice/w.service/cpu.cfs_period_us": "100000",
+          "/sys/fs/cgroup/cpu/system.slice/cpu.cfs_quota_us": "200000",
+          "/sys/fs/cgroup/cpu/system.slice/cpu.cfs_period_us": "100000",
+          "/sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1",
+          "/sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000",
+        }),
+      ),
+    ).toBe(Math.min(machine, 2));
+  });
+
   test("a cgroup path outside the namespace counts as the root", () => {
     const machine = availableParallelism();
     expect(
@@ -152,6 +170,22 @@ describe("the speaker models' memory", () => {
         }),
       ),
     ).toBe(Math.min(totalmem(), 2 * 1024 * MIB));
+    // On cgroup v1 too, a systemd-scoped worker finds its own limit.
+    expect(
+      workerMemoryBytes(
+        files({
+          "/proc/self/cgroup": "9:memory:/system.slice/w.service\n4:cpu,cpuacct:/\n",
+          "/sys/fs/cgroup/memory/system.slice/w.service/memory.limit_in_bytes": "536870912",
+          "/sys/fs/cgroup/memory/system.slice/memory.limit_in_bytes": "1073741824",
+          "/sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712",
+        }),
+      ),
+    ).toBe(Math.min(totalmem(), 512 * MIB));
+    // Only a plain whole number is a limit.
+    for (const text of ["1e9", "0x40000000", "-1", "1073741824.5", "", "max"])
+      expect(workerMemoryBytes(files({ "/sys/fs/cgroup/memory.max": `${text}\n` }))).toBe(
+        totalmem(),
+      );
     // Hybrid: no v2 memory controller, so cgroup v1.
     expect(
       workerMemoryBytes(
