@@ -1741,6 +1741,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "decidePersonalInstructionChange",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action{undo|apply|dismiss}",
+    "request": [],
+    "response": [
+      "PersonalInstructionChange"
+    ]
+  },
+  {
     "id": "declineAgentCall",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/agent-calls/:callId/decline",
@@ -4614,6 +4623,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getPersonalInstructionChange",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId",
+    "request": [],
+    "response": [
+      "PersonalInstructionChange"
+    ]
+  },
+  {
+    "id": "getPersonalInstructions",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions",
+    "request": [],
+    "response": [
+      "PersonalInstructions"
+    ]
+  },
+  {
     "id": "getPreferenceRegistry",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/preferences/:preferenceId",
@@ -6882,6 +6909,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "GitHubRepositoryBranchesResponse"
     ],
     "permission": "connections:read"
+  },
+  {
+    "id": "listPersonalInstructionHistory",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/history",
+    "request": [],
+    "response": [
+      "PersonalInstructionHistory"
+    ]
   },
   {
     "id": "listPreferenceRegistry",
@@ -10065,6 +10101,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "NewSessionDraft"
     ],
     "permission": "sessions:create"
+  },
+  {
+    "id": "savePersonalInstructions",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions",
+    "request": [
+      "PersonalInstructionsSaveRequest"
+    ],
+    "response": [
+      "PersonalInstructions"
+    ]
   },
   {
     "id": "saveWorkspaceSkill",

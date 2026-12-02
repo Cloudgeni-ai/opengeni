@@ -173,18 +173,19 @@ describe("worker prompt tool availability", () => {
     // Skills learning Off does not disable installed Skills: reading guidance stays.
     expect(allOff).toContain("# Using skills");
 
-    // With Skills learning Off, a personal preference is reported as not
-    // saved instead of widened into a workspace rule.
+    // With Skills and Instructions learning Off, a personal preference is
+    // reported as not saved instead of widened into a workspace rule.
     expect(allOff).toContain("standing preference; report it as not saved.");
+    // A personal preference is a personal instruction: the Instructions
+    // learning mode decides it, not Skills learning.
     const skillsOff = withLearning({
       knowledge: "automatic",
       instructions: "automatic",
       skills: "off",
     });
     expect(skillsOff).not.toContain("skill_save");
-    expect(skillsOff).not.toContain("save it in the same turn with instruction_policy_save");
     expect(skillsOff).toContain(
-      "save a workspace rule in the same turn with instruction_policy_save, without asking first, and report a personal preference as not saved",
+      'save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first',
     );
     expect(skillsOff).toContain("knowledge_save");
   });

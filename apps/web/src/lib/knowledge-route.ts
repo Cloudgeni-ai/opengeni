@@ -14,7 +14,10 @@ export type KnowledgeSubpage =
   | "instructions"
   | "identity"
   | "edit-instructions"
-  | "instructions-history";
+  | "instructions-history"
+  /** Instructions > Personal: the signed-in person's own instructions. */
+  | "edit-personal-instructions"
+  | "personal-instructions-history";
 
 export interface KnowledgeSearch {
   /** Library is the default tab. `files` and `skills` are old links. */
@@ -36,6 +39,8 @@ export interface KnowledgeSearch {
   review?: boolean;
   /** Opens the Library filtered to one scope (old Documents links, Organization documents). */
   scope?: KnowledgeScopeFilter;
+  /** The Instructions tab shows the signed-in person's own instructions. */
+  instructions?: "personal";
 }
 
 export type KnowledgeScopeFilter = "organization" | "workspace" | "personal";
@@ -54,6 +59,8 @@ const SUBPAGES: readonly KnowledgeSubpage[] = [
   "identity",
   "edit-instructions",
   "instructions-history",
+  "edit-personal-instructions",
+  "personal-instructions-history",
 ];
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/u;
@@ -108,5 +115,8 @@ export function parseKnowledgeSearch(search: Record<string, unknown>): Knowledge
     ...(proposal ? { proposal } : {}),
     ...(search.review === true ? { review: true } : {}),
     ...(scope ? { scope } : {}),
+    ...(view === "instructions" && search.instructions === "personal"
+      ? { instructions: "personal" as const }
+      : {}),
   };
 }

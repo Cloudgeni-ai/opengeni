@@ -13,12 +13,16 @@ import {
   PreferenceRegistryInitiatorError,
   resolveSessionAttemptPersonalResources,
   freezeAgentLearningPolicy,
+  pinSessionPromptWorkspacePersona,
+  readPersonalInstructionsForPrompt,
 } from "@opengeni/db";
 import {
   restoreGenericDispatchHistoryItems,
   projectModelInputForCapabilities,
   hasActiveWorkspaceInstructionPolicy,
   renderWorkspaceGovernanceContext,
+  renderPromptPersonaChangeNote,
+  renderPersonalInstructions,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import {
@@ -289,15 +293,36 @@ export async function prepareGovernanceAndModel(
     codeSearchDeploymentPolicy(capabilitySettings),
   );
   const contextSelection = await resolveCompanyBrainContextSelection(db, governanceClaims);
-  const workspaceAgentInstructions = contextSelection.legacyWorkspaceInstructions;
-  const workspaceAgentIdentity = resolveWorkspaceDefaultAgentIdentity(
-    workspace.settings,
-    workspaceAgentInstructions,
-  ).identity;
+  // The system prompt is built from the persona this chat pinned on its first
+  // turn; a later edit arrives as a note in the governance item below, so the
+  // prompt's start (and its provider cache) never changes mid-chat.
+  const currentPersona = {
+    identity:
+      resolveWorkspaceDefaultAgentIdentity(
+        workspace.settings,
+        contextSelection.legacyWorkspaceInstructions,
+      ).identity || null,
+    template: hasActiveWorkspaceInstructionPolicy(instructionPolicySnapshot)
+      ? null
+      : contextSelection.legacyWorkspaceInstructions || null,
+  };
+  const pinnedPersona = await pinSessionPromptWorkspacePersona(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    current: currentPersona,
+  });
+  const workspaceAgentInstructions = pinnedPersona.template;
+  const workspaceAgentIdentity = pinnedPersona.identity;
+  const promptPersonaChangeNote = renderPromptPersonaChangeNote({
+    agentComposition: Boolean(session.agent),
+    pinned: pinnedPersona,
+    current: currentPersona,
+  });
   const memoryPromptMode = contextSelection.receipt.memoryPromptMode;
   assertWorkspaceHumanInputAllowed(agentHumanInputEnabled, "resume", humanInputResume !== null);
   const companyProfileIncluded = contextSelection.receipt.companyProfileIncluded;
-  const workspaceGovernance = renderWorkspaceGovernanceContext(
+  const renderedGovernance = renderWorkspaceGovernanceContext(
     {
       // Learning settings only steer an agent that can save Knowledge,
       // instructions or Skills; a configured agent without those is not told them.
@@ -311,8 +336,22 @@ export async function prepareGovernanceAndModel(
       sharedSkillReader: true,
     },
   );
-  const structuredWorkspacePolicyActive =
-    hasActiveWorkspaceInstructionPolicy(instructionPolicySnapshot);
+  // The person this turn works for (a worker's turn carries the person who
+  // started its chat) brings their own instructions; nobody else's apply.
+  const personalSubjectId = preferenceSnapshotHumanSubjectId(turn);
+  const personalInstructions = personalSubjectId
+    ? await readPersonalInstructionsForPrompt(db, {
+        workspaceId: input.workspaceId,
+        subjectId: personalSubjectId,
+      })
+    : null;
+  const workspaceGovernance =
+    [renderedGovernance, renderPersonalInstructions(personalInstructions), promptPersonaChangeNote]
+      .filter(Boolean)
+      .join("\n\n") || null;
+  // The pinned prompt keeps its earlier-settings instructions until the chat
+  // ends; an instruction policy activated since then is in the governance item.
+  const structuredWorkspacePolicyActive = workspaceAgentInstructions === null;
   const workspaceMemory = contextSelection.workspaceMemory;
   const buildCompanyBrainContributionReceiptFor = (skillCatalogText: string) =>
     buildCompanyBrainContributionReceipt({

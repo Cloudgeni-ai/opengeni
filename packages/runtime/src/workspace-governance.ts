@@ -63,6 +63,42 @@ export function hasActiveWorkspaceInstructionPolicy(
 }
 
 /**
+ * The personal instructions of the person who started this turn (a worker's
+ * turn carries the person who started its parent chat). They follow the
+ * workspace's governance, which wins on conflict.
+ */
+export function renderPersonalInstructions(content: string | null): string | null {
+  const text = content?.trim();
+  if (!text) return null;
+  return `# Personal instructions\n\nThe person you work for in this turn set these for themselves. They apply to their requests only. If one conflicts with a workspace rule above, follow the workspace rule and tell them briefly.\n\n${text}`;
+}
+
+/**
+ * A running chat keeps the workspace persona its system prompt was built
+ * with, so editing the agent identity or the earlier-settings workspace
+ * instructions never rewrites the prompt's start. This note carries the edit
+ * to the chat instead; it rides in the workspace governance item appended
+ * before the next turn. Null when the chat's prompt still matches.
+ */
+export function renderPromptPersonaChangeNote(input: {
+  /** The chat composes its prompt from the agent identity (configured agents). */
+  agentComposition: boolean;
+  pinned: { identity: string | null; template: string | null };
+  current: { identity: string | null; template: string | null };
+}): string | null {
+  if (input.agentComposition) {
+    if (input.pinned.identity === input.current.identity) return null;
+    return input.current.identity
+      ? `# Workspace agent identity changed\n\nThe workspace agent identity was edited after this chat started. Use this one instead of the identity in your system prompt:\n\n${input.current.identity}`
+      : "# Workspace agent identity changed\n\nThe workspace agent identity was removed after this chat started; disregard the one in your system prompt.";
+  }
+  if (input.pinned.template === input.current.template) return null;
+  return input.current.template
+    ? `# Workspace instructions changed\n\nThe workspace instructions in your system prompt were edited after this chat started. Follow this version instead:\n\n${input.current.template}`
+    : "# Workspace instructions changed\n\nThe workspace instructions in your system prompt were replaced after this chat started; follow the workspace governance in this item instead.";
+}
+
+/**
  * Render the exact-attempt governance snapshot. Preference full content is
  * intentionally absent: descriptors are prompt-visible and their frozen
  * retrieval handles are the only path to on-demand content. Documents/RAG are

@@ -509,6 +509,59 @@ export const workspaceMemberExecutionDefaults = pgTable(
   ],
 );
 
+// Personal instructions (1709): one person's own instruction text per
+// workspace. RLS: own subject only.
+export const personalInstructionRevisions = pgTable(
+  "personal_instruction_revisions",
+  {
+    id: uuid("id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    content: text("content").notNull(),
+    source: text("source").$type<"human" | "agent" | "undo">().notNull(),
+    status: text("status").$type<"applied" | "pending" | "dismissed">().notNull(),
+    baseRevisionId: uuid("base_revision_id"),
+    sessionId: uuid("session_id"),
+    operationId: uuid("operation_id"),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("personal_instruction_revisions_subject_idx").on(
+      table.workspaceId,
+      table.subjectId,
+      table.createdAt,
+    ),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const personalInstructionHeads = pgTable(
+  "personal_instruction_heads",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    revisionId: uuid("revision_id")
+      .notNull()
+      .references(() => personalInstructionRevisions.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const workspaceArtifactUploads = pgTable(
   "workspace_artifact_uploads",
   {
@@ -5362,6 +5415,12 @@ export const sessions = pgTable(
     // not part of this row model; see `sessionSkillSets` below.
     tools: jsonb("tools").$type<unknown[]>().notNull().default([]),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    // The workspace persona this chat's system prompt is built from, pinned by
+    // its first turn (session-prompt-persona.ts); null until then.
+    promptWorkspacePersona: jsonb("prompt_workspace_persona").$type<{
+      identity: string | null;
+      template: string | null;
+    } | null>(),
     // Frozen creator fact. This is used for creation attribution and for the
     // idempotent first-turn repair only; later turns capture their own actor.
     createdByKind: text("created_by_kind").notNull().default("service"),

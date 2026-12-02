@@ -1,0 +1,107 @@
+import {
+  PersonalInstructionChange,
+  PersonalInstructionHistory,
+  PersonalInstructions,
+  PersonalInstructionsSaveRequest,
+} from "@opengeni/contracts";
+import { requireAccessGrant, type ApiRouteDeps } from "@opengeni/core";
+import {
+  decidePendingPersonalInstruction,
+  getPersonalInstructionChange,
+  getPersonalInstructions,
+  listPersonalInstructionHistory,
+  PersonalInstructionNotFoundError,
+  PersonalInstructionsConflictError,
+  savePersonalInstructions,
+  undoPersonalInstructionChange,
+} from "@opengeni/db";
+import type { Context, Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { parseRequestBody } from "../http/request-body";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * Personal instructions (Knowledge > Instructions > Personal): the caller's
+ * own text in one workspace. Every route acts on the caller's own subject
+ * from the access grant; no route names another person, so nobody, admins
+ * included, can read or change someone else's.
+ */
+export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps): void {
+  async function person(c: Context) {
+    const workspaceId = c.req.param("workspaceId")!;
+    const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
+    return { accountId: grant.accountId, workspaceId, subjectId: grant.subjectId };
+  }
+  function revisionId(c: Context): string {
+    const id = c.req.param("revisionId") ?? "";
+    if (!UUID.test(id)) throw new HTTPException(404, { message: "Change not found" });
+    return id;
+  }
+  async function mapErrors<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (error) {
+      if (error instanceof PersonalInstructionsConflictError)
+        throw new HTTPException(409, { message: error.message });
+      if (error instanceof PersonalInstructionNotFoundError)
+        throw new HTTPException(404, { message: error.message });
+      throw error;
+    }
+  }
+
+  app.get("/v1/workspaces/:workspaceId/personal-instructions", async (c) => {
+    const key = await person(c);
+    return c.json(PersonalInstructions.parse(await getPersonalInstructions(deps.db, key)));
+  });
+
+  app.put("/v1/workspaces/:workspaceId/personal-instructions", async (c) => {
+    const key = await person(c);
+    const body = parseRequestBody(PersonalInstructionsSaveRequest, await c.req.json(), {
+      status: 400,
+      message: "invalid personal instructions",
+    });
+    await mapErrors(() =>
+      savePersonalInstructions(deps.db, {
+        ...key,
+        content: body.content,
+        expectedVersion: body.expectedVersion,
+        source: "human",
+        status: "applied",
+      }),
+    );
+    return c.json(PersonalInstructions.parse(await getPersonalInstructions(deps.db, key)));
+  });
+
+  app.get("/v1/workspaces/:workspaceId/personal-instructions/history", async (c) => {
+    const key = await person(c);
+    return c.json(
+      PersonalInstructionHistory.parse(await listPersonalInstructionHistory(deps.db, key)),
+    );
+  });
+
+  app.get("/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId", async (c) => {
+    const key = await person(c);
+    const id = revisionId(c);
+    return c.json(
+      PersonalInstructionChange.parse(
+        await mapErrors(() => getPersonalInstructionChange(deps.db, { ...key, revisionId: id })),
+      ),
+    );
+  });
+
+  app.post(
+    "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action{undo|apply|dismiss}",
+    async (c) => {
+      const key = await person(c);
+      const id = revisionId(c);
+      const action = c.req.param("action") as "undo" | "apply" | "dismiss";
+      const change = await mapErrors(() =>
+        action === "undo"
+          ? undoPersonalInstructionChange(deps.db, { ...key, revisionId: id })
+          : decidePendingPersonalInstruction(deps.db, { ...key, revisionId: id, decision: action }),
+      );
+      return c.json(PersonalInstructionChange.parse(change));
+    },
+  );
+}
