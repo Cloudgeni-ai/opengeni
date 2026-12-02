@@ -1,6 +1,7 @@
 import type { ConfiguredModel, ResolvedModelProvider } from "@opengeni/config";
 import {
   OPENGENI_GATEWAY_MODELS,
+  bedrockChatModelProfile,
   gatewayRequestPolicyForUpstreamModel,
   isDirectOpenAiApiBaseUrl,
 } from "@opengeni/config";
@@ -344,9 +345,12 @@ function hasExplicitChatCacheControl(body: Record<string, unknown>): boolean {
  * cache points). Marks the system prompt, the end of the previous request's
  * conversation and the newest message: three of Claude's four breakpoints.
  * Earlier messages keep their exact form, so the cached prefix still matches.
+ * `marker` is the field set on each marked part; Bedrock's Chat Completions
+ * route takes `prompt_cache_breakpoint` in the same places.
  */
 export function withClaudeChatCacheBreakpoints(
   messages: readonly unknown[],
+  marker: Readonly<Record<string, unknown>> = { cache_control: { type: "ephemeral" } },
 ): unknown[] | undefined {
   const hasContent = (message: unknown) => {
     const content = (message as { content?: unknown } | null)?.content;
@@ -378,7 +382,6 @@ export function withClaudeChatCacheBreakpoints(
     }
   }
   if (marks.size === 0) return undefined;
-  const cache = { type: "ephemeral" };
   return messages.map((message, index) => {
     if (!marks.has(index)) return message;
     const content = (message as { content: unknown }).content;
@@ -386,10 +389,19 @@ export function withClaudeChatCacheBreakpoints(
       typeof content === "string" ? [{ type: "text", text: content }] : [...(content as unknown[])];
     const last = parts.at(-1);
     if (!last || typeof last !== "object") return message;
-    parts[parts.length - 1] = { ...(last as Record<string, unknown>), cache_control: cache };
+    parts[parts.length - 1] = { ...(last as Record<string, unknown>), ...marker };
     return { ...(message as Record<string, unknown>), content: parts };
   });
 }
+
+const BEDROCK_CACHE_BREAKPOINT = { prompt_cache_breakpoint: { mode: "explicit" } } as const;
+
+/**
+ * Internal header from the request policy to the Bedrock transport: the cache
+ * fields were added by Opengeni, so the transport may step back from them.
+ * Removed before signing; never sent.
+ */
+export const BEDROCK_INJECTED_CACHE_HEADER = "x-opengeni-bedrock-injected-cache";
 
 /** Compatible endpoints (by provider id) that refused content-part `cache_control`. */
 const cacheControlRefusingEndpoints = new Set<string>();
@@ -550,6 +562,29 @@ export function modelRequestPolicyForProvider(
     ) {
       const messages = withClaudeChatCacheBreakpoints(body.messages);
       return messages ? { body: { ...body, messages } } : undefined;
+    }
+    if (
+      provider.bedrock &&
+      (path.split("?", 1)[0] ?? path).endsWith("/chat/completions") &&
+      Array.isArray(body.messages)
+    ) {
+      // Bedrock caches open-weight models only at `prompt_cache_breakpoint`
+      // markers once `prompt_cache_options.mode` is explicit (docs/amazon-bedrock.md).
+      // Caller-owned cache fields win.
+      const profile = bedrockChatModelProfile(String(body.model ?? ""));
+      if (!profile || hasExplicitChatCacheControl(body) || body.prompt_cache_options != null)
+        return undefined;
+      const messages = withClaudeChatCacheBreakpoints(body.messages, BEDROCK_CACHE_BREAKPOINT);
+      return {
+        body: {
+          ...body,
+          ...(messages ? { messages } : {}),
+          ...(profile.cacheMode === "explicit"
+            ? { prompt_cache_options: { mode: "explicit" } }
+            : {}),
+        },
+        headers: { [BEDROCK_INJECTED_CACHE_HEADER]: "1" },
+      };
     }
     if (provider.wireProfile === "azure-openai") {
       return azureModelRequestPolicy({ path, body });

@@ -27,9 +27,11 @@ export * from "./web-search";
 export * from "./side-feature-residency";
 export * from "./bedrock";
 import {
+  BEDROCK_CHAT_PROVIDER_ID,
   BEDROCK_MODEL_ID_PREFIX,
   BEDROCK_PROVIDER_ID,
   bedrockApplicationProfileBase,
+  bedrockChatModelProfile,
   bedrockClaudeBaseModelId,
   bedrockDiscoveredModels,
   bedrockPriceMultiplier,
@@ -8473,8 +8475,7 @@ function configuredRegistryProviders(settings: Settings): InternalRegistryProvid
     ? opperRegistryProvider(settings, { kind: "opper-managed", apiKey: settings.opperApiKey })
     : null;
   if (opper) injected.push(opper);
-  const bedrock = bedrockRegistryProvider(settings);
-  if (bedrock) injected.push(bedrock);
+  injected.push(...bedrockRegistryProviders(settings));
   return injected;
 }
 
@@ -8541,8 +8542,28 @@ function scaledPricing(price: ModelPricing, factor: number): ModelPricing {
   };
 }
 
-/** Bedrock's price for a Claude route: Anthropic's list price at the route's multiplier. */
+/**
+ * Bedrock's price for a route: for Claude, Anthropic's list price at the
+ * route's multiplier; for a Chat Completions model, its model card price at
+ * the same multiplier.
+ */
 export function bedrockModelPricing(upstreamModelId: string): ModelPricingScheduleV1 | undefined {
+  const chat = bedrockChatModelProfile(upstreamModelId);
+  if (chat) {
+    const micros = (usd: number) => Math.round(usd * 1_000_000);
+    return {
+      default: scaledPricing(
+        {
+          inputMicrosPerMillionTokens: micros(chat.price.input),
+          cachedInputMicrosPerMillionTokens: micros(chat.price.cacheRead),
+          cacheWriteMicrosPerMillionTokens: micros(chat.price.cacheWrite),
+          outputMicrosPerMillionTokens: micros(chat.price.output),
+          marginBps: 500,
+        },
+        bedrockPriceMultiplier(upstreamModelId) ?? 1,
+      ),
+    };
+  }
   const base = bedrockClaudeBaseModelId(upstreamModelId);
   const factor = bedrockPriceMultiplier(upstreamModelId);
   const schedule = base === undefined ? undefined : reviewedModelListPricing[base];
@@ -8562,14 +8583,15 @@ export function bedrockModelPricing(upstreamModelId: string): ModelPricingSchedu
 }
 
 /**
- * The Amazon Bedrock provider (docs/amazon-bedrock.md): native Claude
- * Messages on bedrock-runtime, signed with the deployment's AWS identity.
- * Its models are the configured ids, the ids the account offers (discovery)
- * and a `bedrock/` default model, each priced and placed from its profile.
+ * The Amazon Bedrock providers (docs/amazon-bedrock.md), signed with the
+ * deployment's AWS identity: native Claude Messages, and OpenAI Chat
+ * Completions for the other reviewed models (`BEDROCK_CHAT_MODELS`). Their
+ * models are the configured ids, the ids the account offers (discovery) and
+ * a `bedrock/` default model, each priced and placed from its profile.
  */
-function bedrockRegistryProvider(settings: Settings): InternalRegistryProvider | null {
+function bedrockRegistryProviders(settings: Settings): InternalRegistryProvider[] {
   const region = settings.bedrockRegion;
-  if (!region) return null;
+  if (!region) return [];
   const endpoint = (
     settings.bedrockEndpointUrl ?? `https://bedrock-runtime.${region}.amazonaws.com`
   ).replace(/\/+$/u, "");
@@ -8594,10 +8616,26 @@ function bedrockRegistryProvider(settings: Settings): InternalRegistryProvider |
     if (upstream && !upstream.includes("/") && !names.has(upstream)) names.set(upstream, undefined);
   }
   const models: RegistryProvider["models"] = [];
+  const chatModels: RegistryProvider["models"] = [];
   for (const [upstreamModelId, name] of names) {
+    const chat = bedrockChatModelProfile(upstreamModelId);
+    if (chat) {
+      const geo = bedrockProfileGeo(upstreamModelId);
+      const pricing = bedrockModelPricing(upstreamModelId);
+      const residency = bedrockModelResidency(upstreamModelId, region);
+      chatModels.push({
+        ...bedrockChatModelDefinition(settings, chat),
+        id: bedrockProductModelId(upstreamModelId),
+        upstreamModelId,
+        label: `${chat.label} (${geo ? (BEDROCK_GEO_LABELS[geo] ?? geo) : "Global"})`,
+        ...(pricing ? { pricing } : {}),
+        ...(residency ? { residency } : {}),
+      });
+      continue;
+    }
     const base = bedrockClaudeBaseModelId(upstreamModelId);
-    // Only Claude runs on this route (Messages API). An application profile
-    // is offered once its base model is known, so it is priced and placed.
+    // Claude runs on the Messages route. An application profile is offered
+    // once its base model is known, so it is priced and placed.
     if (base === undefined) continue;
     const scope = bedrockRouteScope(upstreamModelId);
     // `claude-opus-4-6` → "Claude Opus 4.6"; a trailing date is left out.
@@ -8638,28 +8676,93 @@ function bedrockRegistryProvider(settings: Settings): InternalRegistryProvider |
       ...(residency ? { residency } : {}),
     });
   }
-  if (!models.length) return null;
+  const bedrock = {
+    region,
+    ...(settings.bedrockAttributionRoleArn
+      ? { attributionRoleArn: settings.bedrockAttributionRoleArn }
+      : {}),
+  };
+  const providers: InternalRegistryProvider[] = [];
+  if (models.length)
+    providers.push({
+      id: BEDROCK_PROVIDER_ID,
+      label: "Amazon Bedrock",
+      kind: "api-key",
+      api: "anthropic-messages",
+      wireProfile: "openai",
+      baseUrl: `${endpoint}/anthropic/v1`,
+      anthropic: {
+        auth: "api-key",
+        cacheTtl: "5m",
+        maxOutputTokens: 128000,
+        streamIdleTimeoutMs: 600000,
+      },
+      bedrock,
+      models,
+    } as InternalRegistryProvider);
+  // The other reviewed models: the same signing and identity, Chat Completions.
+  if (chatModels.length)
+    providers.push({
+      id: BEDROCK_CHAT_PROVIDER_ID,
+      label: "Amazon Bedrock",
+      kind: "api-key",
+      api: "chat",
+      wireProfile: "openai",
+      baseUrl: `${endpoint}/openai/v1`,
+      bedrock,
+      models: chatModels,
+    } as InternalRegistryProvider);
+  return providers;
+}
+
+/** A Bedrock Chat Completions model: limits, reasoning and caching from its model card. */
+function bedrockChatModelDefinition(
+  settings: Settings,
+  profile: NonNullable<ReturnType<typeof bedrockChatModelProfile>>,
+): Omit<RegistryProvider["models"][number], "id" | "upstreamModelId" | "label"> {
+  const reasoning = profile.efforts.length > 0;
   return {
-    id: BEDROCK_PROVIDER_ID,
-    label: "Amazon Bedrock",
-    kind: "api-key",
-    api: "anthropic-messages",
-    wireProfile: "openai",
-    baseUrl: `${endpoint}/anthropic/v1`,
-    anthropic: {
-      auth: "api-key",
-      cacheTtl: "5m",
-      maxOutputTokens: 128000,
-      streamIdleTimeoutMs: 600000,
-    },
-    bedrock: {
-      region,
-      ...(settings.bedrockAttributionRoleArn
-        ? { attributionRoleArn: settings.bedrockAttributionRoleArn }
-        : {}),
-    },
-    models,
-  } as InternalRegistryProvider;
+    contextWindowTokens: profile.contextWindowTokens,
+    effectiveContextWindowTokens: profile.contextWindowTokens - profile.maxOutputTokens,
+    autoCompactTokenLimit:
+      profile.contextWindowTokens >= 1_000_000
+        ? 800_000
+        : Math.min(150_000, profile.contextWindowTokens - profile.maxOutputTokens - 18_000),
+    reasoningEffort: reasoning,
+    hostedWebSearch: false,
+    toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
+    capabilities: ModelCapabilitiesV1Schema.parse({
+      reasoning: {
+        upstream: reasoning ? "supported" : "unknown",
+        runnable: reasoning,
+        efforts: [...profile.efforts],
+        defaultEffort: profile.defaultEffort,
+        required: profile.reasoningRequired,
+      },
+      functionCalling: { upstream: "supported", runnable: true },
+      structuredOutput: {
+        upstream: profile.structuredOutput ? "supported" : "unknown",
+        runnable: profile.structuredOutput,
+      },
+      hostedTools: {
+        webSearch: { upstream: "unsupported", runnable: false },
+        xSearch: { upstream: "unsupported", runnable: false },
+        codeExecution: { upstream: "unsupported", runnable: false },
+        imageGeneration: { upstream: "unsupported", runnable: false },
+      },
+      inputModalities: ["text"],
+      inputFileMediaTypes: [],
+      outputModalities: ["text"],
+      transports: {
+        sse: { upstream: "supported", runnable: true },
+        responsesWebSocket: { upstream: "unsupported", runnable: false },
+        realtimeAudio: { upstream: "unsupported", runnable: false },
+      },
+      // Opengeni marks the stable prefix with explicit cache breakpoints.
+      promptCaching: { upstream: "supported", runnable: true, mode: "automatic" },
+      latencyModes: [{ id: "standard", upstream: "supported", runnable: true }],
+    }),
+  };
 }
 
 /**
@@ -11026,6 +11129,9 @@ export function configuredModels(
   const isRegistryNamespaced = (id: string): boolean =>
     id.startsWith(CODEX_MODEL_ID_PREFIX) ||
     id.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX) ||
+    // `bedrock/` ids belong to Bedrock (or a registry provider that lists
+    // them); the built-in OpenAI provider never claims one.
+    id.startsWith(BEDROCK_MODEL_ID_PREFIX) ||
     registryAliases.has(id) ||
     (id.includes("/") && registryOwnedIds.has(id));
   const builtinProvider = providerById.get(builtinId);
@@ -15070,7 +15176,10 @@ export function validateModelCatalogSettings(
         `OPENGENI_MODEL_PROVIDERS_JSON provider id ${provider.id} is reserved for a reviewed Opengeni provider`,
       );
     }
-    if (provider.id === BEDROCK_PROVIDER_ID && settings.bedrockRegion) {
+    if (
+      (provider.id === BEDROCK_PROVIDER_ID || provider.id === BEDROCK_CHAT_PROVIDER_ID) &&
+      settings.bedrockRegion
+    ) {
       throw new Error(
         `OPENGENI_MODEL_PROVIDERS_JSON provider id ${provider.id} is used by Amazon Bedrock while OPENGENI_BEDROCK_REGION is set`,
       );
