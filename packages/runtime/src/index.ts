@@ -93,6 +93,7 @@ export {
 } from "./anthropic-compaction";
 export {
   AnthropicProviderRejection,
+  AnthropicProtocolError,
   AnthropicStreamInterruptedError,
   ANTHROPIC_API_KEYS_OUT_OF_CREDITS,
   anthropicApiKeyOrder,
