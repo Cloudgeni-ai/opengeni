@@ -1864,6 +1864,12 @@ works too. A tap never turns it on. The first time someone lands on such a level
 the control says "Hold for Ultrafast" once, and its usage cost shows when it
 turns on.
 
+`ultrafast: "always"` instead runs a level at Ultrafast whenever its model can,
+and at standard speed when it can't. Such a level looks like any plain level:
+no hold, hint, cost or Ultrafast mark. Picking it (and a new chat that starts on
+it) sets Ultrafast, and a chat on its model and effort shows as that level at
+either speed.
+
 Omit `levels`, or pass an empty list, to show the full picker; that is the
 switch for people who should keep every model. Levels whose model the workspace
 cannot run are left out, and with none left the full picker is shown. A new
