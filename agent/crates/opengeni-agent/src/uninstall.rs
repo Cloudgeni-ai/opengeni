@@ -63,8 +63,8 @@ pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(),
     // `uninstall.sh` deletes the binary right after; it says so itself.
     let quiet = std::env::var_os("OPENGENI_AGENT_UNINSTALL_SCRIPT").is_some();
     // install.sh links the macOS bundle's binary onto the PATH here.
-    let link = std::env::var_os("HOME")
-        .map(|home| Path::new(&home).join(".local/bin/opengeni-agent"));
+    let link =
+        std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/opengeni-agent"));
     let leftovers = std::env::current_exe()
         .map(|exe| installed_paths(&exe, link.as_deref(), cfg!(target_os = "macos")))
         .unwrap_or_default();
@@ -381,7 +381,10 @@ mod tests {
             [PathBuf::from("/Users/me/Applications/OpenGeni Agent.app")]
         );
         // Elsewhere a folder named *.app is just a folder.
-        assert_eq!(installed_paths(exe, Some(missing), false), [exe.to_path_buf()]);
+        assert_eq!(
+            installed_paths(exe, Some(missing), false),
+            [exe.to_path_buf()]
+        );
         let plain = Path::new("/home/me/.local/bin/opengeni-agent");
         assert_eq!(installed_paths(plain, None, true), [plain.to_path_buf()]);
     }
@@ -414,7 +417,7 @@ mod tests {
         let other = home.path().join("other-opengeni-agent");
         std::fs::write(&other, b"").unwrap();
         std::fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink(&other, &link).unwrap();
+        std::os::unix::fs::symlink(other, &link).unwrap();
         assert_eq!(installed_paths(&exe, Some(&link), true), [bundle.clone()]);
         std::fs::remove_file(&link).unwrap();
         std::fs::write(&link, b"").unwrap();
