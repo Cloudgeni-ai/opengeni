@@ -13,7 +13,7 @@
 //! keeps the machine never stops the local uninstall; the machine is then
 //! named so the person can remove it in the app.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tracing::info;
@@ -62,35 +62,53 @@ pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(),
     note_system_service();
     // `uninstall.sh` deletes the binary right after; it says so itself.
     let quiet = std::env::var_os("OPENGENI_AGENT_UNINSTALL_SCRIPT").is_some();
-    let binary = std::env::current_exe()
-        .ok()
-        .map(|exe| installed_binary(&exe));
-    println!("{}", purged_line(binary.as_deref(), quiet));
+    // install.sh links the macOS bundle's binary onto the PATH here.
+    let link = std::env::var_os("HOME")
+        .map(|home| Path::new(&home).join(".local/bin/opengeni-agent"))
+        .filter(|link| link.symlink_metadata().is_ok_and(|meta| meta.is_symlink()));
+    let leftovers = std::env::current_exe()
+        .map(|exe| installed_paths(&exe, link.as_deref(), cfg!(target_os = "macos")))
+        .unwrap_or_default();
+    println!("{}", purged_line(&leftovers, quiet));
     Ok(())
 }
 
-/// What to delete to remove the binary: on macOS the app bundle the binary
-/// runs from, otherwise the binary itself.
-fn installed_binary(exe: &Path) -> std::path::PathBuf {
-    exe.ancestors()
-        .find(|path| path.extension().is_some_and(|extension| extension == "app"))
-        .unwrap_or(exe)
-        .to_path_buf()
+/// What to delete to remove the binary: the binary itself, or on macOS the
+/// app bundle it runs from and the `link` to it that install.sh made.
+fn installed_paths(exe: &Path, link: Option<&Path>, macos: bool) -> Vec<PathBuf> {
+    let bundle = if macos {
+        exe.ancestors()
+            .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+    } else {
+        None
+    };
+    match bundle {
+        Some(bundle) => std::iter::once(bundle)
+            .chain(link)
+            .map(Path::to_path_buf)
+            .collect(),
+        None => vec![exe.to_path_buf()],
+    }
 }
 
 /// The closing line of a purge. The binary cannot remove itself while it
 /// runs, so the line names what to delete, unless `uninstall.sh` (`quiet`)
 /// deletes it next.
-fn purged_line(binary: Option<&Path>, quiet: bool) -> String {
+fn purged_line(leftovers: &[PathBuf], quiet: bool) -> String {
     const DONE: &str = "opengeni-agent uninstalled (credentials purged).";
     if quiet {
         return DONE.to_string();
     }
-    let binary = binary.map_or_else(
-        || "the opengeni-agent binary".to_string(),
-        |path| path.display().to_string(),
-    );
-    format!("{DONE} This command leaves its binary; delete {binary} to finish.")
+    let leftovers = if leftovers.is_empty() {
+        "the opengeni-agent binary".to_string()
+    } else {
+        leftovers
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    format!("{DONE} This command leaves its binary; delete {leftovers} to finish.")
 }
 
 /// How long a stopped agent may take to go offline and exit.
@@ -319,30 +337,45 @@ mod tests {
 
     #[test]
     fn a_purge_names_the_binary_it_leaves() {
-        let line = purged_line(Some(Path::new("/home/me/.local/bin/opengeni-agent")), false);
+        let line = purged_line(
+            &[PathBuf::from("/home/me/.local/bin/opengeni-agent")],
+            false,
+        );
         assert!(line.starts_with("opengeni-agent uninstalled (credentials purged)."));
         assert!(line.ends_with("delete /home/me/.local/bin/opengeni-agent to finish."));
         assert!(!line.contains("fully"));
-        assert!(purged_line(None, false).ends_with("delete the opengeni-agent binary to finish."));
+        assert!(purged_line(&[], false).ends_with("delete the opengeni-agent binary to finish."));
         // uninstall.sh deletes the binary itself.
         assert_eq!(
-            purged_line(None, true),
+            purged_line(&[], true),
             "opengeni-agent uninstalled (credentials purged)."
         );
     }
 
     #[test]
-    fn on_macos_the_app_bundle_is_what_to_delete() {
+    fn on_macos_the_app_bundle_and_its_link_are_what_to_delete() {
+        let exe =
+            Path::new("/Users/me/Applications/OpenGeni Agent.app/Contents/MacOS/opengeni-agent");
+        let link = Path::new("/Users/me/.local/bin/opengeni-agent");
         assert_eq!(
-            installed_binary(Path::new(
-                "/Users/me/Applications/OpenGeni Agent.app/Contents/MacOS/opengeni-agent"
-            )),
-            Path::new("/Users/me/Applications/OpenGeni Agent.app")
+            installed_paths(exe, Some(link), true),
+            [
+                PathBuf::from("/Users/me/Applications/OpenGeni Agent.app"),
+                link.to_path_buf()
+            ]
         );
         assert_eq!(
-            installed_binary(Path::new("/home/me/.local/bin/opengeni-agent")),
-            Path::new("/home/me/.local/bin/opengeni-agent")
+            purged_line(&installed_paths(exe, Some(link), true), false),
+            "opengeni-agent uninstalled (credentials purged). This command leaves its binary; delete /Users/me/Applications/OpenGeni Agent.app and /Users/me/.local/bin/opengeni-agent to finish."
         );
+        assert_eq!(
+            installed_paths(exe, None, true),
+            [PathBuf::from("/Users/me/Applications/OpenGeni Agent.app")]
+        );
+        // Elsewhere a folder named *.app is just a folder.
+        assert_eq!(installed_paths(exe, Some(link), false), [exe.to_path_buf()]);
+        let plain = Path::new("/home/me/.local/bin/opengeni-agent");
+        assert_eq!(installed_paths(plain, None, true), [plain.to_path_buf()]);
     }
 
     #[test]

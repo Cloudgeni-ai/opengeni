@@ -11,6 +11,7 @@ import {
   type ReleaseProducerMetadata,
   type TrustedReleaseArtifact,
 } from "./release-provenance";
+import { fetchGitHubRead } from "./github-read-retry";
 
 type GitHubRun = {
   id?: unknown;
@@ -290,7 +291,7 @@ function githubApi(token: string, baseUrl: string): ReleaseProvenanceApi {
   const base = baseUrl.replace(/\/$/, "");
   return {
     async get(path: string): Promise<unknown> {
-      const response = await fetch(`${base}${path}`, {
+      const response = await fetchGitHubRead(`${base}${path}`, {
         headers: {
           accept: "application/vnd.github+json",
           authorization: `Bearer ${token}`,
