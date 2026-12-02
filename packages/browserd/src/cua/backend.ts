@@ -153,6 +153,16 @@ const SETTLE_TEXT_MAX_MS = 2_500;
  * that finishes is seen within about a tenth of a second. */
 const SETTLE_POLL_MS = 100;
 
+/** Chromium on macOS builds the accessibility of its pages only once an
+ * assistive client first reads the app, and keeps rebuilding it for a few
+ * seconds afterwards (a heading gains its level, an element is replaced).
+ * A page element pressed meanwhile reports the press delivered, but the
+ * page never acts on it. So the first reading of such an app's window is
+ * read again until two readings agree, for up to this long, before it is
+ * returned; a press on its elements then lands. Each app pays this once. */
+const FIRST_READ_SETTLE_MAX_MS = 5_000;
+const FIRST_READ_POLL_MS = 250;
+
 /** CUA owns OS delivery. Opengeni owns authority, receipts and public media.
  * Every call is serialized, including preview captures and shutdown. */
 export class CuaComputerBackend implements ComputerBackend {
@@ -178,6 +188,12 @@ export class CuaComputerBackend implements ComputerBackend {
   /** Readings the app did not answer (see unansweredObservation). They show
    * no focused element, so keys are not sent on them. */
   private readonly unansweredReadings = new WeakSet<ComputerBackendObservation>();
+  /** Readings of a window whose app is Chromium-based (CUA's
+   * web_content_takes_press): its page accessibility is built lazily. */
+  private readonly webContentReadings = new WeakSet<ComputerBackendObservation>();
+  /** The processes of the Chromium-based apps whose first reading was
+   * already read until it settled (see FIRST_READ_SETTLE_MAX_MS). */
+  private readonly settledWebApps = new Set<number>();
   /** CUA's element token behind each ref of a window's latest reading. CUA
    * accepts only the tokens of a window's latest snapshot; a ref outlives
    * readings for as long as its element stays (see stabilizeRefs). */
@@ -397,7 +413,7 @@ export class CuaComputerBackend implements ComputerBackend {
   observe(targetId: string): Promise<ComputerBackendObservation> {
     return this.run(async () => {
       const observation = await this.whileOnScreen(false, () =>
-        this.readOnScreen(targetId, () => this.observeTarget(targetId)),
+        this.readOnScreen(targetId, () => this.observeSettledApp(targetId)),
       );
       const personInputSecondsAgo = this.recentPersonInput();
       return personInputSecondsAgo === undefined
@@ -783,6 +799,30 @@ export class CuaComputerBackend implements ComputerBackend {
     const again = await this.observeTarget(targetId).catch(() => null);
     if (!again && latest) this.recentObservations.set(targetId, recent);
     return again;
+  }
+
+  /** A reading of the window, read again until two readings agree when it
+   * is the first of a Chromium-based app (see FIRST_READ_SETTLE_MAX_MS).
+   * Each reading taken meanwhile replaces the one before it, so the refs
+   * the caller gets come from the settled tree. */
+  private async observeSettledApp(targetId: string): Promise<ComputerBackendObservation> {
+    let reading = await this.observeTarget(targetId);
+    const pid = reading.target.processId;
+    if (!this.webContentReadings.has(reading) || pid === null || this.settledWebApps.has(pid))
+      return reading;
+    this.settledWebApps.add(pid);
+    while (this.settledWebApps.size > 64)
+      this.settledWebApps.delete(this.settledWebApps.values().next().value!);
+    const start = Date.now();
+    while (Date.now() + FIRST_READ_POLL_MS < start + FIRST_READ_SETTLE_MAX_MS) {
+      await new Promise((resolve) => setTimeout(resolve, FIRST_READ_POLL_MS));
+      const again = await this.rereadInPlace(reading);
+      if (again?.target.id !== reading.target.id) break;
+      const settled = sameTree(reading, again);
+      reading = again;
+      if (settled) break;
+    }
+    return reading;
   }
 
   /** After an element action macOS did not confirm: the window's reading if
@@ -1850,6 +1890,7 @@ export class CuaComputerBackend implements ComputerBackend {
     this.observations.set(targetId, observation);
     this.progress.set(observation, signs);
     this.documents.set(observation, document);
+    if (state.web_content_takes_press === true) this.webContentReadings.add(observation);
     while (this.observations.size > 32)
       this.observations.delete(this.observations.keys().next().value!);
     const recent = (this.recentObservations.get(targetId) ?? []).slice(-(RECENT_OBSERVATIONS - 1));
@@ -2949,6 +2990,20 @@ const NAMED_STEP_FIND_MS = 1_000;
 /** Roles pressed alike: CUA's step that names one may use the one element
  * of the other with that name, once the window has settled. */
 const PRESSED_ALIKE_ROLES: ReadonlySet<string> = new Set(["button", "link"]);
+
+/** Whether two readings of a window show the same elements in the same
+ * order, with the same roles, names, values, states and actions, wherever
+ * each sits and whichever refs they carry. */
+function sameTree(a: ComputerBackendObservation, b: ComputerBackendObservation): boolean {
+  const content = (node: InteractionSemanticNodeValue) =>
+    JSON.stringify(node, (key, value: unknown) =>
+      key === "bounds" || key === "ref" ? undefined : value,
+    );
+  return (
+    a.roots.length === b.roots.length &&
+    a.roots.every((node, index) => content(node) === content(b.roots[index]!))
+  );
+}
 
 /** CUA's ambiguity message, worded for an action here: CUA's lookup can take
  * an `nth`, while an action here names one element of several by its ref.
