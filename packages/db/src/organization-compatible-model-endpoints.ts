@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
-import type { CompatibleModelReasoning } from "@opengeni/contracts";
+import { COMPATIBLE_MODEL_NO_API_KEY, type CompatibleModelReasoning } from "@opengeni/contracts";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { type Database, withRlsContext } from "./database";
@@ -155,19 +155,39 @@ async function endpointRow(
 }
 
 /**
- * The organization's active endpoints with their active models and
- * encrypted keys, for its administrators. The key is never returned to a client.
+ * Whether an endpoint's stored key is a real key rather than the no-key
+ * marker. Assumes a key when it can't be read, so a page never offers to add
+ * one over a key it couldn't check.
+ */
+function storedHasKey(
+  key: Uint8Array | null,
+  row: Pick<ConnectionRow, "id" | "credentialEncrypted">,
+): boolean {
+  if (!key || !row.credentialEncrypted) return Boolean(row.credentialEncrypted);
+  try {
+    return decryptEnvironmentValue(key, row.credentialEncrypted) !== COMPATIBLE_MODEL_NO_API_KEY;
+  } catch {
+    console.warn("compatible endpoint key could not be decrypted", { connectionId: row.id });
+    return true;
+  }
+}
+
+/**
+ * The organization's active endpoints with their active models, and whether
+ * each sends an API key, for its administrators.
  */
 export async function listOrganizationCompatibleEndpoints(
   db: Database,
+  settings: Settings,
   input: { organizationId: string; actorSubjectId: string },
 ): Promise<
   {
     endpoint: OrganizationCompatibleEndpoint;
     models: OrganizationCompatibleEndpointModel[];
-    credentialEncrypted: string;
+    hasKey: boolean;
   }[]
 > {
+  const key = environmentsEncryptionKeyBytes(settings);
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     const rows = await scopedDb
       .select()
@@ -200,7 +220,7 @@ export async function listOrganizationCompatibleEndpoints(
     return rows.map((row) => ({
       endpoint: mapEndpoint(row),
       models: modelRows.filter((model) => model.connectionId === row.id).map(mapModel),
-      credentialEncrypted: row.credentialEncrypted,
+      hasKey: storedHasKey(key, row),
     }));
   });
 }

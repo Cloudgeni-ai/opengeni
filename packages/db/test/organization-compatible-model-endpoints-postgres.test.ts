@@ -142,15 +142,16 @@ test("an organization connects several endpoints, each with its own models", asy
     upstreamModelId: "alpha/large",
     operationId: crypto.randomUUID(),
   });
-  const listed = await listOrganizationCompatibleEndpoints(client.db, actor(one));
+  const listed = await listOrganizationCompatibleEndpoints(client.db, settings, actor(one));
   expect(
     listed.map(({ endpoint, models }) => [endpoint.baseUrl, models.map((m) => m.upstreamModelId)]),
   ).toEqual([
     ["https://api.alpha.example/v1", ["shared/model", "alpha/large"]],
     ["https://api.beta.example/v1", ["shared/model"]],
   ]);
+  expect(listed.map(({ hasKey }) => hasKey)).toEqual([true, true]);
   // Another organization sees none of them.
-  expect(await listOrganizationCompatibleEndpoints(client.db, actor(two))).toEqual([]);
+  expect(await listOrganizationCompatibleEndpoints(client.db, settings, actor(two))).toEqual([]);
   expect(await visible(two, two.sharedId)).toEqual([]);
 });
 
@@ -165,7 +166,7 @@ test("a replayed connect returns what it created; a changed request under its id
   await expect(connect(two, { ...request, model: "m-2" }, operationId)).rejects.toBeInstanceOf(
     OrganizationModelProviderConflictError,
   );
-  const endpoints = await listOrganizationCompatibleEndpoints(client.db, actor(two));
+  const endpoints = await listOrganizationCompatibleEndpoints(client.db, settings, actor(two));
   expect(endpoints.filter(({ endpoint }) => endpoint.baseUrl === request.baseUrl)).toHaveLength(1);
 });
 
@@ -280,7 +281,7 @@ test("replacing a key is versioned; revoking hides the endpoint and its models",
       connectionId: created.endpoint.id,
     }),
   ).toBeNull();
-  const listed = await listOrganizationCompatibleEndpoints(client.db, actor(one));
+  const listed = await listOrganizationCompatibleEndpoints(client.db, settings, actor(one));
   expect(listed.map(({ endpoint }) => endpoint.id)).not.toContain(created.endpoint.id);
 });
 

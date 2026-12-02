@@ -1546,7 +1546,11 @@ export function ReplaceKeyDialog({
               ? `Add a key to ${config.title}`
               : `Replace the ${config.title} key`
       }
-      description="New work uses the new credential right away. Work already running finishes on the old one."
+      description={
+        state.hasKey === false
+          ? "New work uses the key right away."
+          : "New work uses the new credential right away. Work already running finishes on the old one."
+      }
       submitLabel={
         config.provider === "claude_subscription"
           ? "Replace token"
@@ -2058,7 +2062,7 @@ export function ProviderConnectionPage({
           open={removingKey}
           onOpenChange={setRemovingKey}
           title={`Remove the ${config.title} key?`}
-          description="Requests then go without a key. You can add one again at any time."
+          description="Opengeni stops sending a key to this endpoint. You can add one again at any time."
           confirmLabel="Remove key"
           pendingLabel="Removing…"
           onConfirm={async () => (await state.removeKey?.()) ?? false}

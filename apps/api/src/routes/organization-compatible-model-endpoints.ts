@@ -16,7 +16,6 @@ import {
 } from "@opengeni/contracts";
 import {
   connectedModelPriceBasisModelIds,
-  environmentsEncryptionKeyBytes,
   organizationConnectedModelListPrice,
   type Settings,
 } from "@opengeni/config";
@@ -30,7 +29,6 @@ import {
 import {
   createOrganizationCompatibleEndpoint,
   createOrganizationCompatibleEndpointModel,
-  decryptEnvironmentValue,
   encryptEnvironmentValue,
   listOrganizationCompatibleEndpointModels,
   listOrganizationCompatibleEndpoints,
@@ -93,20 +91,9 @@ function modelJson(settings: Settings, model: StoredModel) {
   });
 }
 
-/** Whether a stored key (decrypted) is a real key rather than the no-key marker. */
+/** Whether a key about to be stored is a real key rather than the no-key marker. */
 function hasKey(apiKey: string): boolean {
   return apiKey !== COMPATIBLE_MODEL_NO_API_KEY;
-}
-
-/** Whether an endpoint's encrypted key is a real key; assumes one when it can't be read. */
-function storedHasKey(settings: Settings, credentialEncrypted: string): boolean {
-  const key = environmentsEncryptionKeyBytes(settings);
-  if (!key || !credentialEncrypted) return Boolean(credentialEncrypted);
-  try {
-    return hasKey(decryptEnvironmentValue(key, credentialEncrypted));
-  } catch {
-    return true;
-  }
 }
 
 function endpointJson(
@@ -206,16 +193,11 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
 
   app.get(BASE, async (c) => {
     const actor = await administrator(c, false);
-    const endpoints = await listOrganizationCompatibleEndpoints(deps.db, actor);
+    const endpoints = await listOrganizationCompatibleEndpoints(deps.db, deps.settings, actor);
     return c.json(
       OrganizationCompatibleEndpointsResponse.parse({
-        endpoints: endpoints.map(({ endpoint, models, credentialEncrypted }) =>
-          endpointJson(
-            deps.settings,
-            endpoint,
-            models,
-            storedHasKey(deps.settings, credentialEncrypted),
-          ),
+        endpoints: endpoints.map(({ endpoint, models, hasKey: keyed }) =>
+          endpointJson(deps.settings, endpoint, models, keyed),
         ),
         priceBasisModelIds: connectedModelPriceBasisModelIds(deps.settings),
       }),
