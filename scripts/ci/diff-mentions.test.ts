@@ -24,16 +24,22 @@ const diff = [
   "+++ b/packages/runtime/test/knowledge.test.ts",
   "@@ -1 +1 @@",
   "+  onlyInTheChangedTest()",
+  "diff --git a/scripts/ci/fixtures/recorded.diff b/scripts/ci/fixtures/recorded.diff",
+  "--- /dev/null",
+  "+++ b/scripts/ci/fixtures/recorded.diff",
+  "@@ -0,0 +1 @@",
+  "+  recordedFixtureName",
 ].join("\n");
 const changed = changedTextOfDiff(diff);
 
-test("changed text keeps code names from non-test files only", () => {
+test("changed text keeps code names from source files, not tests or fixtures", () => {
   expect([...changed.symbols].sort()).toEqual([
     "OPENGENI_EXPERIMENT_RETRIEVAL_GUIDANCE",
     "experimentRetrievalGuidance",
     "knowledge_search",
   ]);
   expect(changed.text).not.toContain("onlyInTheChangedTest");
+  expect(changed.text).not.toContain("recordedFixtureName");
 });
 
 test("a test mentions a changed code name or a changed phrase it asserts on", () => {

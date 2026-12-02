@@ -17,6 +17,8 @@ export type ChangedText = {
 };
 
 const TEST_PATH = /\.(?:test\.tsx?|integration\.ts|e2e\.ts)$/;
+/** Recorded data a test reads links to it by path (the graph), not by its text. */
+const FIXTURE_PATH = /(?:^|\/)(?:__fixtures__|fixtures?)\//;
 const SYMBOL = /[A-Za-z_$][\w$-]*[\w$]/g;
 const MIN_SYMBOL_LENGTH = 8;
 /** JavaScript's own names (`setTimeout`, `endsWith`), which say nothing about a change. */
@@ -71,7 +73,7 @@ function trigramsOf(list: readonly string[]) {
   return trigrams;
 }
 
-/** The changed text of a unified diff, skipping test files and binary hunks. */
+/** The changed text of a unified diff, skipping tests, fixtures and binary hunks. */
 export function changedTextOfDiff(diff: string): ChangedText {
   const lines: string[] = [];
   let size = 0;
@@ -83,7 +85,7 @@ export function changedTextOfDiff(diff: string): ChangedText {
     }
     if (line.startsWith("+++ ") || line.startsWith("--- ")) {
       const path = line.slice(4).replace(/^[ab]\//, "");
-      if (path !== "/dev/null") include = !TEST_PATH.test(path);
+      if (path !== "/dev/null") include = !TEST_PATH.test(path) && !FIXTURE_PATH.test(path);
       continue;
     }
     if (!include || !(line.startsWith("+") || line.startsWith("-"))) continue;
