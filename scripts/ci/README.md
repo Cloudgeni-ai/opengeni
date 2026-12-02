@@ -35,8 +35,10 @@ do not fit are listed as deferred and still run in Batch.
 `pr-fast-plan.ts` runs, from the impact plan's unit files, in every mode but
 docs: the PR's own added or changed test files (up to
 `PR_AUTHORED_UNIT_CAP`), the pinned inventory tests and closure suites
-(`PR_CLOSURE_SUITES`: aggregate locks such as the composed prompt, run when
-any file in their dependency closure changes), and a sample of
+(`PR_CLOSURE_SUITES`: aggregate locks such as the composed prompt, run for
+any change to a module `PR_PROMPT_COMPOSITION` imports, followed by
+`importClosure`, and otherwise when the nearest is within
+`PR_CLOSURE_SUITE_DISTANCE`), and a sample of
 at most `PR_UNIT_FILE_CAP` files and `PR_UNIT_SAMPLE_SECONDS` estimated
 seconds (less for a full-mode PR): tests mentioning the change (at most half),
 then by dependency distance, then the touched packages' tests, with ties to a

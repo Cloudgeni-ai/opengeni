@@ -24,6 +24,8 @@ import { createWorkspaceGraph, type WorkspaceGraph } from "./workspace";
 export type FileDependencyGraph = {
   files: ReadonlySet<string>;
   dependencies: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The subset of `dependencies` a file imports (not only names by path). */
+  imports: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 const DIRECTORY_REFERENCE_LIMIT = 64;
@@ -340,7 +342,7 @@ class GraphBuilder {
   }
 
   /** Every file one source depends on, by import or by naming its path. */
-  dependencies(from: string, original: string): Set<string> {
+  dependencies(from: string, original: string): { all: Set<string>; imports: Set<string> } {
     const dependencies = new Set<string>();
     const add = (paths: readonly string[]) => {
       for (const path of paths) if (path !== from) dependencies.add(path);
@@ -368,6 +370,7 @@ class GraphBuilder {
         if (defining) add([defining]);
       }
     }
+    const imports = new Set(dependencies);
     const directory = posix.dirname(from);
     for (const match of source.matchAll(RELATIVE_REFERENCE)) {
       if (/^[./]*$/.test(match[1]!)) continue; // "../.." is a root variable, not a dependency.
@@ -382,7 +385,7 @@ class GraphBuilder {
     for (const reference of joinReferences(from, source)) {
       add(resolveReference(this.resolver, reference, false));
     }
-    return dependencies;
+    return { all: dependencies, imports };
   }
 }
 
@@ -418,13 +421,41 @@ export function createFileDependencyGraph(
     read,
   );
   const dependencies = new Map<string, ReadonlySet<string>>();
+  const imports = new Map<string, ReadonlySet<string>>();
   for (const file of list) {
     if (!SOURCE_PATTERN.test(file) || file.includes("node_modules/")) continue;
     const source = read(file);
     if (source === null) continue;
-    dependencies.set(file, builder.dependencies(file, source));
+    const edges = builder.dependencies(file, source);
+    dependencies.set(file, edges.all);
+    imports.set(file, edges.imports);
   }
-  return { files, dependencies };
+  return { files, dependencies, imports };
+}
+
+/**
+ * The modules a composition imports, followed transitively from its roots
+ * (files, or directories standing for every file below them) through
+ * imports only, not through a package barrel (`index.ts`): what its output is
+ * built from, including the module defining each name it imports from
+ * another package, without everything a package index re-exports.
+ */
+export function importClosure(graph: FileDependencyGraph, roots: readonly string[]): Set<string> {
+  const isRoot = (path: string) =>
+    roots.some((root) => (root.endsWith("/") ? path.startsWith(root) : path === root));
+  const pending = [...graph.files].filter(isRoot);
+  const closure = new Set<string>();
+  while (pending.length > 0) {
+    const path = pending.pop()!;
+    if (closure.has(path)) continue;
+    closure.add(path);
+    for (const target of graph.imports.get(path) ?? []) {
+      if (closure.has(target)) continue;
+      if (/\/index\.[cm]?[jt]sx?$/.test(target) && !isRoot(target)) continue;
+      pending.push(target);
+    }
+  }
+  return closure;
 }
 
 /**

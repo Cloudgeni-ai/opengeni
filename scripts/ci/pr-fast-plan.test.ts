@@ -278,6 +278,13 @@ test("closure suites run when the change is in their dependency closure", () => 
     mention: () => 0,
   });
   expect(unreached.unitTests).toEqual([]);
+  // A prompt edit runs every lock, however far the graph puts them.
+  const prompt = selectPrFastPlan({ ...input, unitTests: [suite, far] }, dirs, () => true, {
+    distance: () => PR_CLOSURE_SUITE_DISTANCE + 3,
+    mention: () => 0,
+    promptChanged: true,
+  });
+  expect(prompt.prAdmissionUnits.closureSuites).toEqual([suite, far]);
   // Without a graph, a change in the prompt's source areas selects them.
   expect(selectPrFastPlan(input, dirs).unitTests).toEqual([suite]);
   expect(
@@ -292,21 +299,40 @@ test("a release note does not hide units; a broad fence still samples them", () 
   const product = createImpactPlan(paths);
   // A changeset note no longer fences; the product change selects its own plan.
   expect(product.mode).toBe("focused");
-  const focused = selectPrFastPlan(product, ["packages/runtime"]);
+  // A flat cost: this is about which tests, not about reading their sources.
+  const select = (input: typeof product) =>
+    selectPrFastPlan(input, ["packages/runtime"], existsSync, undefined, () => 1);
+  const focused = select(product);
   const suites = closureSuiteTests(product.unitTests);
   expect(focused.unitTests).toHaveLength(suites.length + PR_UNIT_FILE_CAP);
   expect(focused.unitTests).toContain(promptLock);
   for (const fence of ["package.json", ".github/workflows/pr-ci.yml"]) {
     const broad = createImpactPlan([...paths, fence]);
     expect(broad.mode).toBe("full");
-    const units = selectPrFastPlan(broad, ["packages/runtime"]).unitTests;
+    const selected = select(broad);
+    const units = selected.unitTests;
     expect(units).toContain(promptLock);
     if (fence.startsWith(".github/"))
       expect(units).toContain("scripts/workflow-execution-graph.test.ts");
-    expect(selectPrFastPlan(broad, ["packages/runtime"]).prAdmissionUnits.reason).toBe(
-      "ranked-sample-cap",
-    );
+    expect(selected.prAdmissionUnits.reason).toBe("ranked-sample-cap");
   }
+});
+
+test("the sample reads a test's cost only once it reaches that test's group", () => {
+  const unitTests = Array.from({ length: 500 }, (_, i) => `packages/a/test/t${i}.test.ts`);
+  const costed = new Set<string>();
+  const selected = selectPrFastPlan(
+    { ...plan, changedFiles: ["packages/a/src/x.ts"], unitTests },
+    dirs,
+    () => true,
+    // Every test at its own distance, the last nearest.
+    { distance: (path) => 1000 - Number(/t(\d+)\./.exec(path)![1]), mention: () => 0 },
+    (path) => (costed.add(path), 1),
+  );
+  expect(selected.unitTests[0]).toBe("packages/a/test/t499.test.ts");
+  expect(selected.unitTests).toHaveLength(PR_UNIT_FILE_CAP);
+  // Only the tests the sample reached, not each of the 500 candidates.
+  expect(costed.size).toBe(PR_UNIT_FILE_CAP);
 });
 
 test("inventory tests run whenever their area changes, beyond the cap and broad deferral", () => {

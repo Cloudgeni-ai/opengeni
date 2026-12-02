@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   changeDistances,
   createFileDependencyGraph,
+  importClosure,
   withoutComments,
 } from "./test-dependency-graph";
 import type { WorkspaceGraph } from "./workspace";
@@ -104,6 +105,24 @@ test("files named by path count: a config read at run time, build output, joined
 
 test("paths only a comment names are not dependencies", () => {
   expect(dependencies("scripts/commented.test.ts")).toEqual([]);
+});
+
+test("an import closure follows imports, not a package barrel or names by path", () => {
+  // The test imports the barrel and, through it, the defining module.
+  expect([...importClosure(graph, ["packages/lib/test/prompt.test.ts"])].sort()).toEqual([
+    "packages/lib/src/prompt.ts",
+    "packages/lib/src/text.ts",
+    "packages/lib/test/prompt.test.ts",
+  ]);
+  // A directory root stands for every file below it, barrel included.
+  expect(importClosure(graph, ["packages/lib/src/"]).has("packages/lib/src/m3.ts")).toBe(true);
+  // A config read by path is a dependency, not part of what the test imports.
+  expect([...importClosure(graph, ["apps/web/src/config.test.ts"])]).toEqual([
+    "apps/web/src/config.test.ts",
+  ]);
+});
+
+test("comments are stripped before scanning for paths", () => {
   expect(withoutComments('a // x\n/* y */ "// z" `${b}/d`; /\\/\\//.test(e) / f // g')).toBe(
     'a  \n  "// z" `${b}/d`; /\\/\\//.test(e) / f  ',
   );

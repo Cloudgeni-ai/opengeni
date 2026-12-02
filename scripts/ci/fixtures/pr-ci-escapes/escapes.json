@@ -87,7 +87,9 @@
         "packages/react/test/chat-open-turn-policy-reads.test.ts"
       ],
       "missedUnitTests": [],
-      "missedE2eTests": ["test/e2e/session-lazy-panels.browser.e2e.ts"]
+      "missedE2eTests": [
+        "test/e2e/session-lazy-panels.browser.e2e.ts"
+      ]
     },
     {
       "name": "#8377 changed vite.config.ts and a workflow; its chunk boundary tests failed in Batch",
@@ -138,8 +140,12 @@
       "pr": 8377,
       "mergeCommit": "bf58405616456a7d601cfb94283f4d4b364f164c",
       "diff": "8377.diff",
-      "diffPaths": ["apps/web/vite.config.ts"],
-      "changedFiles": ["apps/web/vite.config.ts"],
+      "diffPaths": [
+        "apps/web/vite.config.ts"
+      ],
+      "changedFiles": [
+        "apps/web/vite.config.ts"
+      ],
       "missedUnitTests": [
         "apps/web/src/vite-contract-runtime-boundary.test.ts",
         "apps/web/src/vite-management-boundary.test.ts"
@@ -169,6 +175,32 @@
         "apps/worker/test/claim-read-overlap.test.ts",
         "apps/worker/test/database-pool.test.ts",
         "packages/db/test/database-pool-observer-postgres.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "A one-sentence goals.ts prompt edit with an .env.example change: the prompt locks fail on it, so they must run",
+      "diff": "goals-prompt-edit.diff",
+      "changedFiles": [
+        ".env.example",
+        "packages/runtime/src/agent-instructions/modules/goals.ts"
+      ],
+      "missedUnitTests": [
+        "packages/runtime/test/agent-instructions/legacy-prompt-lock.test.ts",
+        "packages/runtime/test/agent-instructions/modular-parity-lock.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "A one-sentence skills.ts prompt edit with an .env.example change: the prompt locks fail on it, so they must run",
+      "diff": "skills-prompt-edit.diff",
+      "changedFiles": [
+        ".env.example",
+        "packages/runtime/src/agent-instructions/modules/skills.ts"
+      ],
+      "missedUnitTests": [
+        "packages/runtime/test/agent-instructions/legacy-prompt-lock.test.ts",
+        "packages/runtime/test/agent-instructions/modular-parity-lock.test.ts"
       ],
       "missedE2eTests": []
     }

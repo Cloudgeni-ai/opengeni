@@ -9,7 +9,7 @@ import {
   sourceUsesExplicitTestConcurrency,
   sourceUsesWallClockPerformanceAssertion,
 } from "./run-unit-shard";
-import { changeDistances, createFileDependencyGraph } from "./test-dependency-graph";
+import { changeDistances, createFileDependencyGraph, importClosure } from "./test-dependency-graph";
 import {
   createWorkspaceGraph,
   deterministicShards,
@@ -90,6 +90,12 @@ export type PrSelectionSignals = {
    * browser lanes; undefined when it reaches none.
    */
   harnessDistance?: (path: string) => number | undefined;
+  /**
+   * Whether the change edits the composed prompt itself: a module in the
+   * import closure of PR_PROMPT_COMPOSITION (test-dependency-graph.ts
+   * `importClosure`).
+   */
+  promptChanged?: boolean;
 };
 
 /**
@@ -120,6 +126,19 @@ export const PR_CLOSURE_SUITES: readonly string[] = [
   "apps/worker/test/prompt-tool-availability.test.ts",
   "apps/worker/test/compaction-instructions.test.ts",
   "apps/worker/test/context-compaction-agent-instructions.test.ts",
+  // Its golden fixture records the composed instructions of a new session.
+  "apps/api/test/session-create-golden-postgres.test.ts",
+];
+/**
+ * Where the composed prompt is built. A change to any module these import
+ * (followed through imports only, not through a package barrel) is a prompt
+ * edit and always runs the closure suites, however far the graph puts the
+ * suites from it: a prompt module sits about 6 steps from the locks, as far
+ * as unrelated code that only reaches them through a package index.
+ */
+export const PR_PROMPT_COMPOSITION = [
+  "packages/runtime/src/agent-instructions/",
+  "packages/runtime/src/operational-instructions.ts",
 ];
 export const PR_CLOSURE_SUITE_FALLBACK_AREAS = [
   "packages/runtime/src/",
@@ -591,7 +610,15 @@ export function selectPrFastPlan<T extends Input>(
     ...reachedSuites.map((test) => signals?.distance(test) ?? 0),
     Number.POSITIVE_INFINITY,
   );
-  const closureSuites = nearestSuite <= PR_CLOSURE_SUITE_DISTANCE ? reachedSuites : [];
+  // A prompt edit runs every lock; another change runs those it reaches once
+  // the nearest is close.
+  const closureSuites = docs
+    ? []
+    : signals?.promptChanged
+      ? closureSuiteTests(inventory)
+      : nearestSuite <= PR_CLOSURE_SUITE_DISTANCE
+        ? reachedSuites
+        : [];
   const pinned = [...new Set([...pinnedInventory, ...closureSuites])].filter(
     (path) => !authored.includes(path),
   );
@@ -599,38 +626,61 @@ export function selectPrFastPlan<T extends Input>(
   const candidates = docs ? [] : inventory.filter((path) => !taken.has(path) && !changed.has(path));
   const distance = (path: string) => signals?.distance(path) ?? Number.POSITIVE_INFINITY;
   const mention = (path: string) => signals?.mention(path) ?? 0;
-  const cost = new Map(
-    [...authored, ...pinned, ...candidates].map((path) => [path, Math.max(0, seconds(path))]),
-  );
+  // Costed lazily: a source is read only once the sample reaches its group of
+  // equally related tests, not for each of thousands of candidates.
+  const costs = new Map<string, number>();
+  const cost = (path: string) => {
+    let value = costs.get(path);
+    if (value === undefined) costs.set(path, (value = Math.max(0, seconds(path))));
+    return value;
+  };
   // Equally related tests: a touched workspace's own first, then the cheapest.
   // Path order alone always gave a central module's change (the database
   // client, contracts, config) the alphabetically first apps/api tests.
-  const tie = (a: string, b: string) =>
-    Number(!touched.has(owner(a) ?? "")) - Number(!touched.has(owner(b) ?? "")) ||
-    cost.get(a)! - cost.get(b)! ||
-    byPath(a, b);
-  const mentioned = candidates
-    .filter((path) => mention(path) > 0)
-    .sort((a, b) => mention(b) - mention(a) || distance(a) - distance(b) || tie(a, b))
-    .slice(0, PR_UNIT_MENTION_CAP);
+  const foreign = (path: string) => Number(!touched.has(owner(path) ?? ""));
+  const mentionRank = (a: string, b: string) =>
+    mention(b) - mention(a) || distance(a) - distance(b) || foreign(a) - foreign(b);
+  const nearRank = (a: string, b: string) => distance(a) - distance(b) || foreign(a) - foreign(b);
+  /** Sorted by rank; each group of equal rank cheapest first, costed when reached. */
+  function* cheapestWithinRank(paths: string[], rank: (a: string, b: string) => number) {
+    paths.sort((a, b) => rank(a, b) || byPath(a, b));
+    for (let start = 0; start < paths.length;) {
+      let end = start + 1;
+      while (end < paths.length && rank(paths[start]!, paths[end]!) === 0) end += 1;
+      yield* paths.slice(start, end).sort((a, b) => cost(a) - cost(b) || byPath(a, b));
+      start = end;
+    }
+  }
+  const mentioned: string[] = [];
+  for (const path of cheapestWithinRank(
+    candidates.filter((candidate) => mention(candidate) > 0),
+    mentionRank,
+  )) {
+    if (mentioned.length >= PR_UNIT_MENTION_CAP) break;
+    mentioned.push(path);
+  }
+  const mentionedSet = new Set(mentioned);
   const near = candidates
-    .filter((path) => !mentioned.includes(path))
-    .filter((path) => Number.isFinite(distance(path)) || touched.has(owner(path) ?? ""))
-    .sort((a, b) => distance(a) - distance(b) || tie(a, b));
+    .filter((path) => !mentionedSet.has(path))
+    .filter((path) => Number.isFinite(distance(path)) || touched.has(owner(path) ?? ""));
   const budget =
     plan.mode === "full" ? PR_UNIT_SAMPLE_SECONDS.full : PR_UNIT_SAMPLE_SECONDS.focused;
   const sampled: string[] = [];
   let sampleSeconds = 0;
-  for (const path of [...mentioned, ...near]) {
-    if (sampled.length >= PR_UNIT_FILE_CAP) break;
-    if (sampleSeconds + cost.get(path)! > budget) continue;
+  const ranked = function* () {
+    yield* mentioned;
+    yield* cheapestWithinRank(near, nearRank);
+  };
+  for (const path of ranked()) {
+    if (sampled.length >= PR_UNIT_FILE_CAP || sampleSeconds >= budget) break;
+    if (sampleSeconds + cost(path) > budget) continue;
     sampled.push(path);
-    sampleSeconds += cost.get(path)!;
+    sampleSeconds += cost(path);
   }
   const unitTests = [...authored, ...pinned, ...sampled];
   const selected = new Set(unitTests);
   const reachable = mentioned.length + near.length;
-  const estimatedSeconds = unitTests.reduce((sum, path) => sum + cost.get(path)!, 0);
+  const estimatedSeconds = unitTests.reduce((sum, path) => sum + cost(path), 0);
   // Full impact lists every workspace as affected, so it builds the bundle too.
   const webBundle =
     plan.mode !== "docs" &&
@@ -682,6 +732,8 @@ export function prSelectionSignals(
     const graph = createFileDependencyGraph();
     const distances = changeDistances(graph, plan.changedFiles);
     const harness = changeDistances(graph, plan.changedFiles.filter(isHarnessFile));
+    const composition = importClosure(graph, PR_PROMPT_COMPOSITION);
+    const promptChanged = plan.changedFiles.some((path) => composition.has(path));
     const text = diff ?? (plan.base && plan.head ? gitDiff(plan.base, plan.head) : "");
     const scores = mentionScores(
       [...plan.unitTests, ...plan.e2eTests],
@@ -699,6 +751,7 @@ export function prSelectionSignals(
         distance: (path) => distances.get(path),
         mention: (path) => scores.get(path) ?? 0,
         harnessDistance: (path) => harness.get(path),
+        promptChanged,
       },
     };
   } catch (error) {

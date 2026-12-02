@@ -18,7 +18,9 @@ the PR instead of failing a batch of PRs:
   more get a warning), whatever the plan's mode, so a workflow, root-file or
   dependency-patch change that makes Batch run everything no longer defers
   them. Closure suites that lock an aggregate (the composed system prompt)
-  run when any file they depend on changes. Then a sample of at most 40 files
+  always run for a prompt edit (any module the prompt composition imports),
+  and otherwise when the change is near them in the dependency graph. Then a
+  sample of at most 40 files
   and 60 estimated seconds (30 for a broad-impact PR): tests that mention a
   symbol or phrase the diff changed, then tests by dependency distance to the
   change (imports, and files a test names by path outside comments, such as a
