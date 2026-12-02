@@ -1993,7 +1993,9 @@ export function ProviderConnectionPage({
                   : status.status === "unavailable"
                     ? "Unavailable"
                     : state.connected
-                      ? "Stored encrypted"
+                      ? state.hasKey === false
+                        ? "None"
+                        : "Stored encrypted"
                       : "Not connected"}
               </DetailAsideItem>
             )}

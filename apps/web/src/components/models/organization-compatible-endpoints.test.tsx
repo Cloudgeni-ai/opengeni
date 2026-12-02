@@ -508,6 +508,7 @@ test("a keyed endpoint offers Replace key and Remove key, which stops sending a 
   expect(buttonNames()).toContain("Replace key");
   expect(buttonNames()).not.toContain("Add key");
   expect(container.textContent).not.toContain("No API key");
+  expect(container.textContent).toContain("Stored encrypted");
   await act(async () => button("Remove key").click());
   await settle();
   expect(container.textContent).toContain("Remove the Inference key?");
@@ -519,6 +520,7 @@ test("a keyed endpoint offers Replace key and Remove key, which stops sending a 
   expect(buttonNames()).not.toContain("Replace key");
   expect(buttonNames()).not.toContain("Remove key");
   expect(container.textContent).toContain("No API key");
+  expect(container.textContent).not.toContain("Stored encrypted");
 });
 
 test("a keyless endpoint offers Add key, which saves the key", async () => {
