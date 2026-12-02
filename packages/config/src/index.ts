@@ -7671,8 +7671,10 @@ export function sandboxDeadlineMandatoryCaptureLeadMs(
         sandboxArchiveCaptureTimeoutMs({
           sandboxSnapshotTimeoutMs: effectiveSandboxDrainSnapshotTimeoutMs(settings),
         }),
-        effectiveSandboxDrainProviderSnapshotTimeoutMs(settings, settings.sandboxSnapshotTimeoutMs) +
-          SANDBOX_ARCHIVE_CAPTURE_SETTLEMENT_GRACE_MS,
+        effectiveSandboxDrainProviderSnapshotTimeoutMs(
+          settings,
+          settings.sandboxSnapshotTimeoutMs,
+        ) + SANDBOX_ARCHIVE_CAPTURE_SETTLEMENT_GRACE_MS,
       ) +
       2 * settings.sandboxLeaseReaperPeriodMs,
   );
