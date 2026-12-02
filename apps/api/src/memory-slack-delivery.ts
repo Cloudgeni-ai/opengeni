@@ -4,8 +4,10 @@ import {
   currentMemorySlackConfigurationMatches,
   deferMemorySlackPublication,
   failMemorySlackPublication,
+  sessionListChangesFor,
   type ClaimedMemorySlackPublication,
 } from "@opengeni/db";
+import { startWakeablePump } from "./queue-wake-pump";
 import { sanitizeSlackPublicationText, type ApiRouteDeps } from "@opengeni/core";
 import {
   createOpenGeniSlackBotInteractionClient,
@@ -79,39 +81,33 @@ export async function drainMemorySlackPublicationsOnce(deps: ApiRouteDeps): Prom
   return true;
 }
 
+/** When idle it waits for the database's hint that a publication was queued. */
 export function startMemorySlackPublicationPump(
   deps: ApiRouteDeps,
   options: { intervalMs?: number; maxPerTick?: number } = {},
 ): () => Promise<void> {
-  let stopped = false;
-  let running: Promise<void> | undefined;
-  const intervalMs = Math.max(250, options.intervalMs ?? 1_000);
   const maxPerTick = Math.max(1, Math.min(50, options.maxPerTick ?? 10));
-  const tick = () => {
-    if (stopped || running) return;
-    running = (async () => {
-      for (let index = 0; index < maxPerTick; index += 1) {
-        if (!(await drainMemorySlackPublicationsOnce(deps))) break;
-      }
-    })()
-      .catch((error) => {
+  return startWakeablePump({
+    queues: ["memory_slack"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs: Math.max(250, options.intervalMs ?? 1_000),
+    pass: async () => {
+      let delivered = 0;
+      try {
+        while (delivered < maxPerTick && (await drainMemorySlackPublicationsOnce(deps))) {
+          delivered += 1;
+        }
+        return delivered > 0;
+      } catch (error) {
         deps.observability?.error("Memory Slack publication claim failed", {
           errorClass: error instanceof Error ? error.name : "MemorySlackPublicationPumpError",
           errorCode: deliveryErrorCode(error),
           origin: "api",
         });
-      })
-      .finally(() => {
-        running = undefined;
-      });
-  };
-  const timer = setInterval(tick, intervalMs);
-  queueMicrotask(tick);
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+        return true;
+      }
+    },
+  });
 }
 
 export function formatMemorySlackPublicationMessage(

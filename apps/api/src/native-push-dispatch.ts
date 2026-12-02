@@ -7,12 +7,14 @@ import {
   claimNativePushDeliveries,
   listSessionHumanInputRequests,
   pruneNativePushDeliveries,
+  sessionListChangesFor,
   settleNativePushDelivery,
   type ClaimedNativePushDelivery,
   type Database,
   type NativePushOutcome,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
+import { startWakeablePump } from "./queue-wake-pump";
 
 // Sends queued native app pushes (0638) through APNs (token auth over HTTP/2)
 // and FCM HTTP v1. At-least-once: a delivery is settled only after the
@@ -21,7 +23,8 @@ import type { Observability } from "@opengeni/observability";
 const POLL_INTERVAL_MS = 1_000;
 const CLAIM_SECONDS = 60;
 const MAX_ATTEMPTS = 6;
-const PRUNE_EVERY_TICKS = 600;
+/** Settled deliveries are pruned about every ten minutes. */
+const PRUNE_EVERY_MS = 600_000;
 
 export type NativePushSendResult = { outcome: NativePushOutcome; error?: string };
 
@@ -632,30 +635,30 @@ export async function drainNativePushDeliveries(
   return { claimed: claimed.length, delivered };
 }
 
+/**
+ * Claims queued pushes every second while there are some; when idle it waits
+ * for the database's hint that a push was queued (see `startWakeablePump`).
+ */
 export function startNativePushDispatchPump(deps: NativePushDispatchDeps): () => Promise<void> {
   const senders = deps.senders ?? configuredNativePushSenders(deps.settings);
-  let stopped = false;
-  let ticks = 0;
-  let running: Promise<void> | null = null;
-  const tick = async () => {
-    ticks += 1;
-    try {
-      const { claimed } = await drainNativePushDeliveries({ ...deps, senders });
-      if (claimed > 0) deps.observability?.info("Native push batch", { claimed });
-      if (ticks % PRUNE_EVERY_TICKS === 0) await pruneNativePushDeliveries(deps.db);
-    } catch (error) {
-      deps.observability?.error("Native push dispatch failed", { error: String(error) });
-    }
-  };
-  const timer = setInterval(() => {
-    if (stopped || running) return;
-    running = tick().finally(() => {
-      running = null;
-    });
-  }, POLL_INTERVAL_MS);
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+  let prunedAt = Date.now();
+  return startWakeablePump({
+    queues: ["native_push"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs: POLL_INTERVAL_MS,
+    pass: async () => {
+      try {
+        const { claimed } = await drainNativePushDeliveries({ ...deps, senders });
+        if (claimed > 0) deps.observability?.info("Native push batch", { claimed });
+        if (Date.now() - prunedAt >= PRUNE_EVERY_MS) {
+          prunedAt = Date.now();
+          await pruneNativePushDeliveries(deps.db);
+        }
+        return claimed > 0;
+      } catch (error) {
+        deps.observability?.error("Native push dispatch failed", { error: String(error) });
+        return true;
+      }
+    },
+  });
 }

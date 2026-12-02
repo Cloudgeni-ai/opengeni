@@ -12,6 +12,20 @@ import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "./lossless-json";
 export const SESSION_LIST_NOTIFICATION_CHANNEL = "opengeni_session_lists";
 /** A workspace's recording events or activity facts were written (migration 1706). */
 export const WORKSPACE_FACTS_NOTIFICATION_CHANNEL = "opengeni_workspace_facts";
+/**
+ * Work became due in a delivery queue the API drains (migration 1709): a
+ * native push, Slack interaction or App Home refresh, memory Slack
+ * publication or Temporal schedule cleanup. Pumps wait for it when idle.
+ */
+export const QUEUE_WAKE_NOTIFICATION_CHANNEL = "opengeni_queue_wakes";
+export const QUEUE_WAKE_QUEUES = [
+  "native_push",
+  "slack_interaction",
+  "slack_app_home",
+  "memory_slack",
+  "temporal_schedule_cleanup",
+] as const;
+export type QueueWakeQueue = (typeof QUEUE_WAKE_QUEUES)[number];
 
 /** Database-private hint. Never forward this payload directly to a client. */
 export type SessionListDatabaseChange = {
@@ -33,10 +47,15 @@ export type SessionListNotification =
 export type WorkspaceFactsNotification =
   | { type: "connected" | "disconnected" }
   | { type: "facts"; workspaceId: string };
+export type QueueWakeNotification =
+  | { type: "connected" | "disconnected" }
+  | { type: "wake"; queue: QueueWakeQueue };
 export type SessionListChangeSource = {
   subscribe(listener: (event: SessionListNotification) => void): () => void;
   /** Hints that a workspace's facts were committed, on the same connection. */
   subscribeWorkspaceFacts?(listener: (event: WorkspaceFactsNotification) => void): () => void;
+  /** Hints that a queue has due work, on the same connection. */
+  subscribeQueueWakes?(listener: (event: QueueWakeNotification) => void): () => void;
   close(): Promise<void>;
 };
 
@@ -60,6 +79,20 @@ function parseChange(payload: string): SessionListDatabaseChange | null {
   )
     return null;
   return row as SessionListDatabaseChange;
+}
+
+/** A queue in `opengeni_private` (native pushes) names no data schema. */
+function parseQueueWake(payload: string): { schema: string | null; queue: QueueWakeQueue } | null {
+  try {
+    const value = JSON.parse(payload) as { schema?: unknown; queue?: unknown } | null;
+    return value &&
+      (value.schema === undefined || typeof value.schema === "string") &&
+      (QUEUE_WAKE_QUEUES as readonly unknown[]).includes(value.queue)
+      ? { schema: value.schema ?? null, queue: value.queue as QueueWakeQueue }
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function parseFacts(payload: string): { schema: string; workspaceId: string } | null {
@@ -109,6 +142,7 @@ export function createSessionListChangeSource(
   const credential = options.credential;
   const listeners = new Set<(event: SessionListNotification) => void>();
   const factListeners = new Set<(event: WorkspaceFactsNotification) => void>();
+  const queueListeners = new Set<(event: QueueWakeNotification) => void>();
   const stop = new AbortController();
   let loop: Promise<void> | undefined;
   let driver: postgres.Sql | undefined;
@@ -133,6 +167,7 @@ export function createSessionListChangeSource(
   const emitState = (type: "connected" | "disconnected") => {
     emit({ type });
     emitTo(factListeners, { type });
+    emitTo(queueListeners, { type });
   };
   const disconnect = () => {
     generation++;
@@ -164,6 +199,12 @@ export function createSessionListChangeSource(
       onclose: disconnect,
       onnotify: (channel, payload) => {
         if (!connected) return;
+        if (channel === QUEUE_WAKE_NOTIFICATION_CHANNEL) {
+          const due = queueListeners.size ? parseQueueWake(payload) : null;
+          if (due && (due.schema === null || due.schema === schema))
+            emitTo(queueListeners, { type: "wake", queue: due.queue });
+          return;
+        }
         if (channel === WORKSPACE_FACTS_NOTIFICATION_CHANNEL) {
           const facts = factListeners.size ? parseFacts(payload) : null;
           if (facts && facts.schema === schema)
@@ -187,6 +228,7 @@ export function createSessionListChangeSource(
         // earlier change is in that read; any later commit reaches the socket.
         await driver.unsafe(`listen ${SESSION_LIST_NOTIFICATION_CHANNEL}`);
         await driver.unsafe(`listen ${WORKSPACE_FACTS_NOTIFICATION_CHANNEL}`);
+        await driver.unsafe(`listen ${QUEUE_WAKE_NOTIFICATION_CHANNEL}`);
         const [row] = await driver<{ schema: string }[]>`select current_schema() as schema`;
         if (stop.signal.aborted) break;
         if (generation !== observedGeneration) continue;
@@ -254,6 +296,15 @@ export function createSessionListChangeSource(
         factListeners.delete(listener);
       };
     },
+    subscribeQueueWakes(listener) {
+      if (stop.signal.aborted) throw new Error("Session list listener closed");
+      queueListeners.add(listener);
+      listener({ type: connected ? "connected" : "disconnected" });
+      loop ??= run();
+      return () => {
+        queueListeners.delete(listener);
+      };
+    },
     async close() {
       stop.abort();
       disconnect();
@@ -261,6 +312,7 @@ export function createSessionListChangeSource(
       await loop;
       listeners.clear();
       factListeners.clear();
+      queueListeners.clear();
     },
   };
 }

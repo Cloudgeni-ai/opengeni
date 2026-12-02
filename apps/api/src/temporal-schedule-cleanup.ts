@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
   claimTemporalScheduleCleanups,
+  sessionListChangesFor,
   settleTemporalScheduleCleanup,
   type Database,
   type TemporalScheduleCleanupClaim,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
+import { startWakeablePump } from "./queue-wake-pump";
 
 const CLEANUP_BATCH_SIZE = 32;
 const CLEANUP_CLAIM_SECONDS = 15;
@@ -96,40 +98,31 @@ export async function drainTemporalScheduleCleanupOutbox(
 /**
  * Start one non-overlapping reconciliation loop. PostgreSQL claims coordinate
  * replicas; an API crash merely delays the exact row until its short claim
- * expires.
+ * expires. When idle it waits for the database's hint that a cleanup was
+ * queued (see `startWakeablePump`).
  */
 export function startTemporalScheduleCleanupPump(
   deps: TemporalScheduleCleanupDependencies,
-  options: { intervalMs?: number } = {},
+  options: { intervalMs?: number; idleMaxMs?: number } = {},
 ): () => Promise<void> {
-  const intervalMs = Math.max(100, options.intervalMs ?? CLEANUP_POLL_INTERVAL_MS);
-  let stopped = false;
-  let running: Promise<void> | undefined;
-
-  const tick = (): void => {
-    if (stopped || running) return;
-    running = drainTemporalScheduleCleanupOutbox(deps)
-      .then((result) => {
+  return startWakeablePump({
+    queues: ["temporal_schedule_cleanup"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs: Math.max(100, options.intervalMs ?? CLEANUP_POLL_INTERVAL_MS),
+    ...(options.idleMaxMs === undefined ? {} : { idleMaxMs: options.idleMaxMs }),
+    pass: async () => {
+      try {
+        const result = await drainTemporalScheduleCleanupOutbox(deps);
         if (result.claimed > 0) {
           deps.observability?.info("Temporal schedule cleanup batch settled", result);
         }
-      })
-      .catch((error: unknown) => {
+        return result.claimed > 0;
+      } catch (error) {
         deps.observability?.error("Temporal schedule cleanup claim failed", {
           error: cleanupError(error),
         });
-      })
-      .finally(() => {
-        running = undefined;
-      });
-  };
-
-  const timer = setInterval(tick, intervalMs);
-  queueMicrotask(tick);
-
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+        return true;
+      }
+    },
+  });
 }

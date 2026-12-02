@@ -1726,8 +1726,10 @@ export type {
   SessionListDatabaseChange,
   SessionListNotification,
   WorkspaceFactsNotification,
+  QueueWakeNotification,
+  QueueWakeQueue,
 } from "./session-list-notifications";
-export { notifyActorDraftChanged } from "./session-list-notifications";
+export { notifyActorDraftChanged, QUEUE_WAKE_QUEUES } from "./session-list-notifications";
 export {
   BROKERED_CREDENTIAL_SHAPE_HINT,
   brokeredCredentialBundleProblem,

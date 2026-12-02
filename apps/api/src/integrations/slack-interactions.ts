@@ -168,7 +168,9 @@ import {
   type SlackInteractionInboxEntry,
   type SlackInteractionTriggerKind,
   type SlackThreadContextMessage,
+  sessionListChangesFor,
 } from "@opengeni/db";
+import { startWakeablePump } from "../queue-wake-pump";
 import {
   acceptSessionUserMessage,
   agentMemoryAccess,
@@ -1959,17 +1961,14 @@ export function startSlackInteractionPump(
   deps: ApiRouteDeps,
   options: { intervalMs?: number; maxPerTick?: number } = {},
 ): () => void {
-  let stopped = false;
-  let running = false;
-  const intervalMs = Math.max(250, options.intervalMs ?? 1_000);
   const maxPerTick = Math.max(1, Math.min(50, options.maxPerTick ?? 10));
-  const tick = async () => {
-    if (stopped || running) return;
-    running = true;
+  // When idle it waits for the database's hint that an interaction or App
+  // Home refresh was queued (see `startWakeablePump`).
+  const pass = async (): Promise<boolean> => {
+    let drained = 0;
     try {
-      for (let index = 0; index < maxPerTick; index += 1) {
-        if (!(await drainSlackInteractionsOnce(deps))) break;
-      }
+      while (drained < maxPerTick && (await drainSlackInteractionsOnce(deps))) drained += 1;
+      return drained > 0;
     } catch (error) {
       // A failed claim (for example a database connection terminated during a
       // deploy drain) leaves every durable interaction pending; the next tick
@@ -1984,16 +1983,16 @@ export function startSlackInteractionPump(
       } catch {
         // An observer failure must not turn a recovered tick into a crash.
       }
-    } finally {
-      running = false;
+      return true;
     }
   };
-  const timer = setInterval(() => void tick(), intervalMs);
-  void tick();
-  return () => {
-    stopped = true;
-    clearInterval(timer);
-  };
+  const stop = startWakeablePump({
+    queues: ["slack_interaction", "slack_app_home"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs: Math.max(250, options.intervalMs ?? 1_000),
+    pass,
+  });
+  return () => void stop();
 }
 
 /**
