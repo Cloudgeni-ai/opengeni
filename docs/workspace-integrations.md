@@ -480,16 +480,21 @@ Turn events also carry what the turn cost in `data.usage`; see
   person (a key or service started it), so Opengeni notified nobody; there is
   no recipient or sender, and the receiver may deliver it itself.
 
-A post with the same `key` updates the earlier one (`replaced: true`) and names
-the same person. `session.notification.withdrawn` has `key` and, when it
-withdraws one person's copy, `recipientSubjectId`; without it, every copy of
-that key in the session is withdrawn.
+A notification is identified by workspace, session, recipient and `key`. A
+post with the same four updates the earlier one in place (`replaced: true`);
+the same `key` may be used for different recipients in one session, each its
+own notification. `session.notification.withdrawn` has `key` and, when it
+withdraws one person's copy, `recipientSubjectId`; without a recipient it
+withdraws every copy of that key in that session, whoever it was for.
 
 Subject ids are Opengeni subjects (`user:…`, `external_user:…`), not your
 product's user ids. A relay that delivers notifications maps them with its own
 tenant-scoped user mapping (for `external_user:` subjects, the external
-identity you provisioned), scoped by `workspace`, and checks that the person
-may still read the chat before showing its content or a link to it.
+identity you provisioned), scoped by `workspace`. The notification's own
+fields may be delivered to its recipient as they are, also to a member who
+cannot open the chat it came from (a notification to another member is sent
+on purpose, to someone who allowed it). Check that the recipient may read the
+chat only before showing a link to it or anything you read from it.
 Deliveries queued before this field existed may lack it.
 
 Delivery is at least once. Dedupe on `id`, also sent as `OpenGeni-Event-Id`.
