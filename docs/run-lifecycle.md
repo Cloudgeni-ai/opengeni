@@ -3171,8 +3171,9 @@ runs pass `background: true` (or use a TTY) to keep the requested short wait;
 the turn-cancellation layer removes the flag before the SDK and providers see
 the arguments. The floor applies wherever the turn-cancellation layer is
 installed. Connected Machine (op-stream) commands
-are sent the effective wait as their requested yield (the 60-second floor for a
-non-TTY foreground call, otherwise the requested wait) and cap it at 60 seconds
+are sent the effective wait as their requested yield (for a non-TTY foreground
+call, the larger of the requested wait and the 60-second floor; otherwise the
+requested wait) and cap it at 60 seconds
 (`SELFHOSTED_BACKGROUND_MAX_YIELD_MS`, equal to the floor), so a command that
 ends within a minute returns in the same call there too. The machine waits that
 window in one block; when a Steer is waiting, the turn ends the block early

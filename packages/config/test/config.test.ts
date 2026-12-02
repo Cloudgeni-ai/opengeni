@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import {
@@ -1190,6 +1190,7 @@ describe("retired deployment switches", () => {
     ["OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT", "experimentSystemPromptCacheSplit"],
     ["OPENGENI_EXPERIMENT_CUT_POLLING", "experimentCutPolling"],
     ["OPENGENI_EXPERIMENT_OUTPUT_COST", "experimentOutputCost"],
+    ["OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE", "experimentKnowledgeRetrievalGuidance"],
   ])(
     "%s is accepted and ignored for any value so existing deployments keep booting",
     (name, key) => {
@@ -1228,20 +1229,29 @@ describe("retired deployment switches", () => {
     expect(warnings).toHaveLength(names.length);
   });
 
-  test("no retired name is still read as a setting", () => {
-    const sourceDirectory = fileURLToPath(new URL("../src/", import.meta.url));
+  test("no retired name is still used in app or package source", () => {
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
     const listStart = "const RETIRED_DEPLOYMENT_SWITCHES";
     const names = retiredDeploymentSwitchNames();
     expect(new Set(names).size).toBe(names.length);
-    for (const file of readdirSync(sourceDirectory, { recursive: true })) {
-      const path = String(file);
-      if (!path.endsWith(".ts")) continue;
-      let text = readFileSync(`${sourceDirectory}${path}`, "utf8");
-      const start = text.indexOf(listStart);
-      if (start >= 0) text = text.slice(0, start) + text.slice(text.indexOf("\n];\n", start));
-      for (const name of names)
-        expect(`${path}: ${text.includes(`"${name}"`)}`).toBe(`${path}: false`);
+    const patterns = names.map((name) => ({ name, pattern: new RegExp(`\\b${name}\\b`) }));
+    const found: string[] = [];
+    for (const group of ["apps", "packages"]) {
+      for (const project of readdirSync(`${root}${group}`)) {
+        const sourceDirectory = `${root}${group}/${project}/src/`;
+        if (!existsSync(sourceDirectory)) continue;
+        for (const file of readdirSync(sourceDirectory, { recursive: true })) {
+          const path = String(file);
+          if (!/\.(?:[cm]?[jt]sx?)$/.test(path) || path.includes("node_modules")) continue;
+          let text = readFileSync(`${sourceDirectory}${path}`, "utf8");
+          const start = text.indexOf(listStart);
+          if (start >= 0) text = text.slice(0, start) + text.slice(text.indexOf("\n];\n", start));
+          for (const { name, pattern } of patterns)
+            if (pattern.test(text)) found.push(`${group}/${project}/src/${path}: ${name}`);
+        }
+      }
     }
+    expect(found).toEqual([]);
   });
 });
 

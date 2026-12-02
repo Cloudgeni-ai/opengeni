@@ -1657,9 +1657,6 @@ const SettingsSchema = z.object({
   // default pinned by runtime tests.
   agentInstructionsTemplate: z.string().default(DEFAULT_AGENT_INSTRUCTIONS),
   deploymentAgentInstructions: z.string().optional(),
-  // Knowledge retrieval, correction and standing-preference guidance (on by default after the
-  // instruction-following A/B; set false to disable).
-  experimentKnowledgeRetrievalGuidance: EnvBoolean.default(true), // OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE
   azureOpenaiBaseUrl: z.string().optional(),
   azureOpenaiEndpoint: z.string().optional(),
   azureOpenaiDeployment: z.string().optional(),
@@ -6801,9 +6798,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     codeSearchMode: optional("OPENGENI_CODE_SEARCH_MODE"),
     agentInstructionsTemplate: optional("OPENGENI_AGENT_INSTRUCTIONS_TEMPLATE"),
     deploymentAgentInstructions: optional("OPENGENI_DEPLOYMENT_AGENT_INSTRUCTIONS"),
-    experimentKnowledgeRetrievalGuidance: optional(
-      "OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE",
-    ),
     azureOpenaiBaseUrl: optional("OPENGENI_AZURE_OPENAI_BASE_URL"),
     azureOpenaiEndpoint: optional("OPENGENI_AZURE_OPENAI_ENDPOINT"),
     azureOpenaiDeployment: optional("OPENGENI_AZURE_OPENAI_DEPLOYMENT"),
@@ -7388,6 +7382,11 @@ const RETIRED_DEPLOYMENT_SWITCHES: ReadonlyArray<{
     name: "OPENGENI_EXPERIMENT_CUT_POLLING",
     retiredIn: "2026-12-01",
     reason: "long model-requested shell waits are always honored",
+  },
+  {
+    name: "OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE",
+    retiredIn: "2026-12-02",
+    reason: "the Knowledge retrieval, correction and standing-preference guidance is always on",
   },
   {
     name: "OPENGENI_EXPERIMENT_OUTPUT_COST",

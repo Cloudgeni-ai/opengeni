@@ -63,7 +63,7 @@ export {
   type SoftSetupFailure,
 } from "./sandbox-setup-soft-failure";
 import { DRIVE_MCP_BRIDGE_ADAPTER, type DriveMcpBridgeContext } from "./drive-mcp";
-import { sharedKnowledgeGuidance } from "./agent-instructions/modules/knowledge";
+import { KNOWLEDGE_GUIDANCE } from "./agent-instructions/modules/knowledge";
 import { connectedMachineGuidance } from "./agent-instructions/modules/machines";
 import { measureMcpPhase } from "@opengeni/observability";
 import { interactionToolErrorOutput, type InteractionToolErrorResult } from "./interaction-tools";
@@ -3220,13 +3220,12 @@ export type CoreInstructionsSession = {
 export function coreInstructions(
   workspaceEnvironment?: WorkspaceEnvironmentContext,
   rig?: RigInstructionsContext,
-  experiments?: AgentPromptExperiments,
   session?: CoreInstructionsSession,
 ): string[] {
   return [
     "If the session has a goal, you own it: keep working until you call opengeni__goal_complete with concrete evidence or opengeni__goal_pause with a rationale; revise it with opengeni__goal_update; create one with opengeni__goal_set when given a long-running objective. Resume a paused goal with opengeni__goal_resume when the user asks you to continue, regardless of who paused it, or when the blocker you paused for has cleared. A question alone is not such a request: answer it and leave the goal paused.",
     "Goal completion records short ledger proof, not the user-facing deliverable. After goal_complete succeeds, finish the same turn with the requested answer, or a concise summary and retained artifact link. Never use evidence as the final reply. A later child result after completion is context to integrate, not a reason to stay silent or restart the completed goal.",
-    ...sharedKnowledgeGuidance(experiments?.knowledgeRetrievalGuidance === true),
+    ...KNOWLEDGE_GUIDANCE,
     ...(workspaceEnvironment ? workspaceEnvironmentInstructions(workspaceEnvironment) : []),
     // Rig doctrine (M3): data-conditional, inside the non-bypassable CORE so a
     // white-label persona template can never drop it. Absent for rig-less sessions.
@@ -3249,10 +3248,9 @@ export function composeAgentInstructions(
   template: string,
   workspaceEnvironment?: WorkspaceEnvironmentContext,
   rig?: RigInstructionsContext,
-  experiments?: AgentPromptExperiments,
   session?: CoreInstructionsSession,
 ): string {
-  const core = coreInstructions(workspaceEnvironment, rig, experiments, session).join(" ");
+  const core = coreInstructions(workspaceEnvironment, rig, session).join(" ");
   if (template.includes(AGENT_INSTRUCTIONS_CORE_PLACEHOLDER)) {
     return template.split(AGENT_INSTRUCTIONS_CORE_PLACEHOLDER).join(core);
   }
@@ -3541,7 +3539,6 @@ export function agentPromptExperimentsFor(settings: Settings): {
   experiments?: AgentPromptExperiments;
 } {
   const experiments: AgentPromptExperiments = {
-    ...(settings.experimentKnowledgeRetrievalGuidance ? { knowledgeRetrievalGuidance: true } : {}),
     ...(settings.experimentApplyPatchThen ? { applyPatchThenGuidance: true } : {}),
   };
   return Object.keys(experiments).length > 0 ? { experiments } : {};
@@ -3621,7 +3618,6 @@ export function inspectPersistentAgentInstructions(
       personaTemplate,
       options.workspaceEnvironment,
       options.rig,
-      agentPromptExperimentsFor(settings).experiments,
       options.unattended ? { unattended: true } : undefined,
     ),
     settings,
