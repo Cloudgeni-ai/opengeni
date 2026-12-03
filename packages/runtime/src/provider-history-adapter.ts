@@ -25,6 +25,15 @@ export type ProviderHistoryOptions = {
    */
   hoistsSystemMessages?: boolean;
   /**
+   * The Responses route moves system and developer messages out of the
+   * conversation to the top of the prompt (see
+   * responsesRouteHoistsSystemMessages), so one that arrives after the
+   * conversation has started rewrites the prompt from its first token. Those
+   * later messages then go in place as machine-origin user messages; the ones
+   * that open the conversation keep their role.
+   */
+  laterSystemMessagesAsMachineInput?: boolean;
+  /**
    * The Responses route accepts the `additional_tools` input item (see
    * responsesRouteDeclaresAdditionalTools). Other Responses routes get the
    * same declaration as a developer message carrying the definitions as text.
@@ -73,6 +82,9 @@ export const ARTIFACT_ORIGIN_KEY = "opengeni.artifact_origin.v1";
 const TOOL_DISCLOSURE_TEXT_WITH_INVOKE =
   "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:";
 const MACHINE_ORIGIN_PREFIX = "Opengeni tool update (machine-origin input; no new human message).";
+/** Leads a later system or developer message sent as a user message. */
+const MACHINE_NOTICE_PREFIX =
+  "Opengeni runtime notice (machine-origin input; no new human message).";
 /**
  * The request-local user turn placed before a system message that follows
  * the model's own reply with nothing to answer (see withContinuationAnchors).
@@ -133,6 +145,31 @@ function disclosedTools(item: Record<string, unknown>): Record<string, unknown>[
 /** True when a Chat route is known to hoist mid-conversation system messages. */
 export function chatRouteHoistsSystemMessages(modelId: string): boolean {
   return /^(google\/|gemini)/i.test(modelId) || /\/gemini/i.test(modelId);
+}
+
+/**
+ * True when a Responses route is known to move mid-conversation system and
+ * developer messages to the top of the prompt. Amazon Ergo through Vercel AI
+ * Gateway is served by Bedrock first, whose prompt cache reads only when a
+ * request extends the previous one exactly: measured on 2026-12-03, the system
+ * notice Opengeni adds after each new user message made the first request of
+ * every turn read nothing and write the whole prompt again, while the same
+ * text as a user message kept the cache.
+ */
+export function responsesRouteHoistsSystemMessages(providerKind: string, modelId: string): boolean {
+  return providerKind.startsWith("vercel-gateway-") && /^amazon\/ergo/i.test(modelId);
+}
+
+/**
+ * A system or developer message as the user message a hoisting route keeps in
+ * place, or null when its content is not plain text. It depends only on the
+ * item, so every later request reproduces the same prefix.
+ */
+function machineOriginNotice(item: Record<string, unknown>): Record<string, unknown> | null {
+  const text = chatSystemContent(item.content);
+  if (typeof text !== "string") return null;
+  const prefix = disclosedTools(item) ? MACHINE_ORIGIN_PREFIX : MACHINE_NOTICE_PREFIX;
+  return { type: "message", role: "user", content: `${prefix}\n${text}` };
 }
 
 export class ProviderHistoryIncompatibleError extends Error {
@@ -615,7 +652,18 @@ function projectWireHistory(
     // agents-js 0.14's message converter supports system/user/assistant only.
     // The Responses API itself supports developer; use the SDK's raw-item adapter.
     let changed = false;
+    // Set once the conversation has started: at the first item that is not a
+    // system or developer message.
+    let started = false;
     const projected = items.map((item): Projected => {
+      if (!isSystemMessage(item)) started = true;
+      else if (started && options.laterSystemMessagesAsMachineInput) {
+        const notice = machineOriginNotice(item);
+        if (notice) {
+          changed = true;
+          return notice;
+        }
+      }
       const tools = disclosedTools(item);
       const next = tools
         ? options.declaresAdditionalTools

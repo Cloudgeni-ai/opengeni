@@ -8,6 +8,7 @@ import {
   projectHistoryForProvider,
   ProviderHistoryIncompatibleError,
   responsesRouteDeclaresAdditionalTools,
+  responsesRouteHoistsSystemMessages,
   toolDisclosureItem,
 } from "../src/provider-history-adapter";
 
@@ -883,5 +884,114 @@ describe("machine-started continuation after an answered turn", () => {
     const projected = projectHistoryForProvider([ask, reply, update, reminder], "responses");
     expect(roles(projected)).toEqual(["user", "assistant", "user", "system", "unknown:developer"]);
     expect(projected[2]).toEqual(anchor);
+  });
+});
+
+describe("Responses routes that move later system messages to the top of the prompt", () => {
+  const NOTICE = "Opengeni runtime notice (machine-origin input; no new human message).";
+  const hoisting = { laterSystemMessagesAsMachineInput: true } as const;
+  const layout: Item = { type: "message", role: "developer", content: "Workspace layout." };
+  const rules: Item = { type: "message", role: "system", content: "Workspace rules." };
+  const ask: Item = { type: "message", role: "user", content: "List the files" };
+  const turnNotice: Item = { type: "message", role: "system", content: "Sandbox is ready." };
+  const reply: Item = {
+    type: "message",
+    role: "assistant",
+    content: [{ type: "output_text", text: "Two files." }],
+  };
+  const nextAsk: Item = { type: "message", role: "user", content: "Open the first" };
+  const nextNotice: Item = {
+    type: "message",
+    role: "developer",
+    content: [
+      { type: "input_text", text: "Layout changed." },
+      { type: "input_text", text: "Start in /workspace." },
+    ],
+  };
+  const firstTurn = [layout, rules, ask, turnNotice, C("a"), R("a"), reply];
+  const secondTurn = [...firstTurn, nextAsk, nextNotice];
+
+  test("only Amazon Ergo through Vercel AI Gateway counts as hoisting", () => {
+    for (const kind of [
+      "vercel-gateway-managed",
+      "vercel-gateway-workspace",
+      "vercel-gateway-organization",
+    ]) {
+      expect(responsesRouteHoistsSystemMessages(kind, "amazon/ergo-1.0")).toBe(true);
+      expect(responsesRouteHoistsSystemMessages(kind, "moonshotai/kimi-k3")).toBe(false);
+      expect(responsesRouteHoistsSystemMessages(kind, "amazon/nova-pro")).toBe(false);
+    }
+    expect(responsesRouteHoistsSystemMessages("codex-subscription", "amazon/ergo-1.0")).toBe(false);
+    expect(responsesRouteHoistsSystemMessages("api-key", "amazon/ergo-1.0")).toBe(false);
+  });
+
+  test("the messages that open the conversation keep their role and the later ones stay in place as user messages", () => {
+    const original = JSON.stringify(secondTurn);
+    const projected = projectHistoryForProvider(secondTurn, "responses", hoisting);
+    expect(projected).toEqual([
+      { type: "unknown", providerData: layout },
+      rules,
+      ask,
+      { type: "message", role: "user", content: `${NOTICE}\nSandbox is ready.` },
+      C("a"),
+      R("a"),
+      reply,
+      nextAsk,
+      {
+        type: "message",
+        role: "user",
+        content: `${NOTICE}\nLayout changed.\nStart in /workspace.`,
+      },
+    ]);
+    // Canonical history is never rewritten.
+    expect(JSON.stringify(secondTurn)).toBe(original);
+  });
+
+  test("a new turn only extends the previous request, so an exact-prefix cache still reads", () => {
+    const first = projectHistoryForProvider(firstTurn, "responses", hoisting);
+    const second = projectHistoryForProvider(secondTurn, "responses", hoisting);
+    expect(second.slice(0, first.length)).toEqual(first);
+    // No system or developer message remains after the conversation started.
+    for (const item of second.slice(2)) {
+      expect(item.role === "system" || item.role === "developer").toBe(false);
+      expect(item.type).not.toBe("unknown");
+    }
+  });
+
+  test("a machine-started turn ends on the notice itself, without a separate anchor", () => {
+    const update: Item = { type: "message", role: "system", content: "Setup completed." };
+    const projected = projectHistoryForProvider([ask, reply, update], "responses", hoisting);
+    expect(projected).toEqual([
+      ask,
+      reply,
+      { type: "message", role: "user", content: `${NOTICE}\nSetup completed.` },
+    ]);
+  });
+
+  test("a later tool declaration keeps its tool-update wording", () => {
+    const disclosure = toolDisclosureItem([OBSERVE], { viaToolInvoke: true });
+    const projected = projectHistoryForProvider([ask, C("a"), R("a"), disclosure], "responses", {
+      ...hoisting,
+    });
+    expect(projected[3]!.role).toBe("user");
+    expect(String(projected[3]!.content)).toBe(
+      `Opengeni tool update (machine-origin input; no new human message).\n${String(disclosure.content)}`,
+    );
+  });
+
+  test("a later system message that is not plain text keeps its role", () => {
+    const pictured: Item = {
+      type: "message",
+      role: "system",
+      content: [{ type: "input_image", image: "data:image/png;base64,AAAA" }],
+    };
+    const projected = projectHistoryForProvider([ask, pictured], "responses", hoisting);
+    expect(projected).toEqual([ask, pictured]);
+  });
+
+  test("other Responses routes are unchanged", () => {
+    const projected = projectHistoryForProvider(secondTurn, "responses");
+    expect(projected[3]).toBe(turnNotice);
+    expect(projected.at(-1)).toEqual({ type: "unknown", providerData: nextNotice });
   });
 });

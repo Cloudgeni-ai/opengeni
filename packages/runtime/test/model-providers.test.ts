@@ -2355,6 +2355,104 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
     expect(capturedHeaders.get("x-opengeni-gateway-request-body-normalized")).toBeNull();
   });
 
+  test("Amazon Ergo through the Gateway keeps later system notices in place as user messages", async () => {
+    const bodies: Array<Record<string, any>> = [];
+    const provider: ResolvedModelProvider = {
+      id: "gateway",
+      label: "Gateway",
+      kind: "vercel-gateway-managed",
+      api: "responses",
+      wireProfile: "openai",
+      baseUrl: "https://ai-gateway.vercel.sh/v1",
+      builtin: false,
+    };
+    const policies = new Map([
+      [
+        "amazon/ergo-1.0",
+        {
+          gateway: {
+            only: ["bedrock", "morph"] as [string, ...string[]],
+            caching: "auto" as const,
+          },
+        },
+      ],
+    ]);
+    const gatewayClient = new ReplayableJsonOpenAI(
+      {
+        apiKey: "test",
+        baseURL: "https://ai-gateway.vercel.sh/v1",
+        maxRetries: 0,
+        fetch: vercelGatewayRoutingFetch(
+          "vercel-gateway-managed",
+          async (_input, init) => {
+            bodies.push(JSON.parse(await requestBodyText(init?.body)) as Record<string, any>);
+            return new Response(
+              'data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":null}}\n\n',
+              { status: 200, headers: { "content-type": "text/event-stream" } },
+            );
+          },
+          policies,
+        ),
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(provider, policies) },
+    );
+    const firstTurn = [
+      { type: "message", role: "developer", content: "Workspace layout." },
+      { type: "message", role: "user", content: "List the files" },
+      { type: "message", role: "system", content: "Sandbox is ready." },
+      {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "Two files." }],
+      },
+    ];
+    const secondTurn = [
+      ...firstTurn,
+      { type: "message", role: "user", content: "Open the first" },
+      { type: "message", role: "system", content: "Sandbox is still ready." },
+    ];
+    for (const [modelId, input] of [
+      ["amazon/ergo-1.0", firstTurn],
+      ["amazon/ergo-1.0", secondTurn],
+    ] as const) {
+      const model = buildModelInstance(provider, gatewayClient, modelId);
+      for await (const _event of model.getStreamedResponse({
+        systemInstructions: "You are an agent.",
+        input,
+        modelSettings: {},
+        tools: [],
+        handoffs: [],
+        outputType: "text",
+        tracing: false,
+      } as never)) {
+        // consume
+      }
+    }
+    const roles = (body: Record<string, any>) =>
+      (body.input as Array<Record<string, any>>).map((item) => item.role);
+    // The system prompt and the opening developer block lead; nothing after the
+    // first user message is a system or developer message.
+    expect(roles(bodies[0]!)).toEqual(["system", "developer", "user", "user", "assistant"]);
+    expect(roles(bodies[1]!)).toEqual([
+      "system",
+      "developer",
+      "user",
+      "user",
+      "assistant",
+      "user",
+      "user",
+    ]);
+    expect(JSON.stringify(bodies[1]!.input[3])).toContain(
+      "Opengeni runtime notice (machine-origin input; no new human message).\\nSandbox is ready.",
+    );
+    // Bedrock reads its cache only when a request extends the previous one.
+    expect(bodies[1]!.input.slice(0, bodies[0]!.input.length)).toEqual(bodies[0]!.input);
+    expect(bodies[1]!.providerOptions).toEqual({
+      gateway: { only: ["bedrock", "morph"], order: ["bedrock", "morph"], caching: "auto" },
+    });
+  });
+
   test("applies the same Gateway object policy to Chat Completions", async () => {
     let capturedBody: Record<string, unknown> | null = null;
     const provider: ResolvedModelProvider = {

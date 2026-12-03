@@ -1232,6 +1232,23 @@ that decode to `$ref` to `_$ref` inside valid-JSON function/tool outputs, so a
 `tool_search` schema result cannot fail the turn with a 400. Canonical history
 is unchanged and the projection is deterministic for prompt caching.
 
+Amazon Ergo (upstream ids starting `amazon/ergo`) is served by Bedrock first.
+Bedrock moves system and developer messages to the top of the prompt, and its
+prompt cache reads only when a request extends the previous one exactly. The
+system notice Opengeni adds after each new user message therefore made the first
+request of every turn read nothing and write the whole prompt again. A
+request-local projection (`laterSystemMessagesAsMachineInput` in
+`packages/runtime/src/provider-history-adapter.ts`) sends system and developer
+messages that arrive after the conversation has started as user messages in
+place, led by `Opengeni runtime notice (machine-origin input; no new human
+message).`; the ones that open the conversation keep their role and canonical
+history is unchanged. A session already running on Ergo misses the cache once
+when it first gets this form. Measured through the Gateway on 2026-12-03 with a
+12.8K-token prompt: with a system notice after each user message Bedrock cached 0
+tokens on every turn, and with the same text as a user message it cached all but
+the new tokens. Requests within one turn were never affected. Other Gateway
+models, and Bedrock's direct Chat Completions route, are unchanged.
+
 Every Gateway request replaces caller routing options with the reviewed provider
 list in both `only` and `order`, sends no model fallback list, and disables OpenAI
 SDK retries. Gateway may advance only through that ordered allowlist. Unknown
