@@ -2860,8 +2860,29 @@ canary and release-candidate workload image carries
 `org.opencontainers.image.source` label; inspect those labels together with the
 immutable digest when diagnosing a deployed image.
 Each attempt refuses pre-existing run-scoped tags and builds the complete image
-set from scratch. A retry receives a different tag, so an interrupted attempt's
+set from scratch, except the images it promotes as described next. A retry
+receives a different tag, so an interrupted attempt's
 partial registry state can never be mistaken for the next attempt's output.
+
+**Promoted main CI images (lane=release).** With the repository variable
+`RELEASE_REUSE_MAIN_CI_IMAGES=true`, a lane=release candidate reuses the
+`canary-sha-<source_sha>` digests of the sandbox, relay and desktop images
+instead of rebuilding them. Main CI builds those three with exactly the
+candidate's build inputs; the API, worker, web and artifact images bake the
+release version and are always rebuilt, as is every image of a hotfix. A digest
+is reused only when GitHub build provenance signed by `.github/workflows/ci.yml`
+for a `push` to `refs/heads/main` at exactly `source_sha`, on a GitHub-hosted
+runner, names that image and digest (`gh attestation verify` plus a re-check of
+every certificate field), and the index has the candidate's platforms. Main CI's
+`Attest reusable canary images` job creates that provenance; nothing waits on it.
+Any doubt about an image (no canary, no or mismatched provenance, other
+platforms, a lookup error) rebuilds that image as before. The candidate
+publishes `release-candidate-reuse.json` (`kind: main-ci-promotion`: each
+promoted digest with its verified provenance bundle) with its release, attests
+it from its own run, and still proves anonymous pull of every digest. Rollback:
+set the variable to anything but `true`, or delete it, and every image is
+rebuilt. See `scripts/release/plan-main-image-reuse.ts`.
+
 Before acceptance, the same workflow packages the Helm chart twice through the
 deterministic release packager, requires byte-for-byte equality, and freezes the
 resulting `.tgz` and SHA-256 in the candidate Actions artifact. It does **not**

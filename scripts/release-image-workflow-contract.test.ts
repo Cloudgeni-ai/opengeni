@@ -976,6 +976,28 @@ describe("release image workflow contract", () => {
     const candidateSteps = parsed.jobs.candidate?.steps ?? [];
     const candidateStepIndex = (id: string) => candidateSteps.findIndex((step) => step.id === id);
     expect(candidateStepIndex("reuse")).toBeGreaterThan(-1);
+    // lane=release promotes only the three images main CI builds with the
+    // candidate's exact inputs, behind the rollback variable; the rest, and
+    // every hotfix image, never take a main CI digest.
+    const mainReuse = candidateSteps[candidateStepIndex("main-reuse")];
+    expect(mainReuse?.if).toBe(
+      "${{ inputs.lane == 'release' && vars.RELEASE_REUSE_MAIN_CI_IMAGES == 'true' }}",
+    );
+    expect(mainReuse?.run).toContain(
+      'bun scripts/release/plan-main-image-reuse.ts "$GITHUB_WORKSPACE/evidence/release-candidate-reuse.json"',
+    );
+    expect(mainReuse?.run).toContain("cd .release/controller");
+    const promotionAttest = candidateSteps.find(
+      (step) => step.name === "Attest the main CI image promotion",
+    );
+    expect(promotionAttest?.uses).toBe(
+      "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+    );
+    expect(promotionAttest?.with?.["subject-path"]).toBe("evidence/release-candidate-reuse.json");
+    expect(candidateSteps.indexOf(promotionAttest!)).toBeGreaterThan(
+      candidateStepIndex("main-reuse"),
+    );
+    const mainReusable = new Set(["sandbox", "relay", "desktop"]);
     for (const role of [
       "api",
       "worker",
@@ -988,12 +1010,48 @@ describe("release image workflow contract", () => {
     ]) {
       const key = role.replaceAll("-", "_");
       expect(candidateStepIndex(`build-${role}`)).toBeGreaterThan(candidateStepIndex("reuse"));
+      expect(candidateStepIndex(`build-${role}`)).toBeGreaterThan(candidateStepIndex("main-reuse"));
       expect(candidateSteps[candidateStepIndex(`build-${role}`)]?.if).toBe(
-        `\${{ steps.reuse.outputs.${key} != 'true' }}`,
+        mainReusable.has(role)
+          ? `\${{ steps.reuse.outputs.${key} != 'true' && steps.main-reuse.outputs.${key} != 'true' }}`
+          : `\${{ steps.reuse.outputs.${key} != 'true' }}`,
       );
       expect(candidateSteps[candidateStepIndex(role)]?.env?.REUSED_DIGEST).toBe(
-        `\${{ steps.reuse.outputs.${key}_digest }}`,
+        mainReusable.has(role)
+          ? `\${{ steps.reuse.outputs.${key}_digest || steps.main-reuse.outputs.${key}_digest }}`
+          : `\${{ steps.reuse.outputs.${key}_digest }}`,
       );
+    }
+    // Main CI signs the provenance the candidate requires, only on main pushes.
+    const ciParsed = Bun.YAML.parse(await workflow("ci.yml")) as {
+      jobs: Record<
+        string,
+        { if?: string; needs?: string[]; permissions?: unknown; steps?: WorkflowStep[] }
+      >;
+    };
+    const provenanceJob = ciParsed.jobs["canary-image-provenance"];
+    expect(provenanceJob?.if).toBe(
+      "${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+    );
+    expect(provenanceJob?.needs).toEqual(["plan", "sandbox-image", "relay-image", "desktop-image"]);
+    expect(provenanceJob?.permissions).toEqual({ attestations: "write", "id-token": "write" });
+    expect(
+      (provenanceJob?.steps ?? []).map((step) => [
+        step.uses,
+        step.with?.["subject-name"],
+        step.with?.["subject-digest"],
+      ]),
+    ).toEqual(
+      ["sandbox", "relay", "desktop"].map((role) => [
+        "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+        `ghcr.io/cloudgeni-ai/opengeni-${role}`,
+        `\${{ needs.${role}-image.outputs.${role}_digest }}`,
+      ]),
+    );
+    // Nothing in CI waits on the provenance job.
+    for (const [name, job] of Object.entries(ciParsed.jobs)) {
+      if (name === "canary-image-provenance") continue;
+      expect([job.needs ?? []].flat()).not.toContain("canary-image-provenance");
     }
     expect(parsed.jobs["artifact-runtime"]?.needs).toBe("admission");
     expect(parsed.jobs.candidate?.needs).toEqual(["admission", "artifact-runtime"]);
