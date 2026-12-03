@@ -46,7 +46,7 @@ import {
 import { cn } from "@opengeni/react/app/lib/utils";
 import { CheckIcon, ChevronRightIcon, CopyIcon, DownloadIcon } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useEffect, useId, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { localFontsSupported, queryLocalFontFamilies } from "@/lib/local-fonts";
 
 const PRESET_LABELS: Record<AppearancePreset, string> = {
@@ -262,6 +262,7 @@ function AccentControl({
   onChange: (accent: AppearanceTheme["accent"]) => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const anchor = useRef<HTMLSpanElement>(null);
   const shown = themeColors(theme, mode).accent;
   const preset = APPEARANCE_ACCENT_PRESETS.find((candidate) => candidate.color === theme.accent);
   const value = theme.accent === "default" ? "default" : preset ? preset.color : "custom";
@@ -282,7 +283,7 @@ function AccentControl({
   return (
     <Popover.Root open={pickerOpen} onOpenChange={setPickerOpen}>
       <Popover.Anchor asChild>
-        <span className="inline-flex">
+        <span ref={anchor} className="inline-flex">
           <SelectMenu
             size="sm"
             align="end"
@@ -293,13 +294,20 @@ function AccentControl({
             onValueChange={(next) => {
               if (next === "custom") {
                 if (value !== "custom") onChange(shown as `#${string}`);
-                setPickerOpen(true);
+                // Open once the menu has closed and handed focus back to its button.
+                window.setTimeout(() => setPickerOpen(true));
               } else onChange(next as AppearanceTheme["accent"]);
             }}
           />
         </span>
       </Popover.Anchor>
-      <ColorPickerContent aria-label="Accent">
+      <ColorPickerContent
+        aria-label="Accent"
+        // Focus returning to the Accent menu button doesn't close the picker.
+        onFocusOutside={(event) => {
+          if (anchor.current?.contains(event.target as Node)) event.preventDefault();
+        }}
+      >
         <ColorPicker
           label="Accent"
           value={theme.accent === "default" ? shown : theme.accent}

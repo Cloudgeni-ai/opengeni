@@ -571,8 +571,14 @@ export function isCustomTheme(theme: AppearanceTheme): boolean {
 }
 
 /** Every color token of a theme in one mode, after readability adjustment. */
-export function themeTokens(theme: AppearanceTheme, mode: ThemeMode): Tokens {
+export function themeTokens(
+  theme: AppearanceTheme,
+  mode: ThemeMode,
+  /** Values the default preset starts from instead of stock (another base palette). */
+  base?: Tokens,
+): Tokens {
   const tokens = presetTokens(theme.preset, mode);
+  if (base && theme.preset === "default") Object.assign(tokens, base);
   const ownColors = theme.background !== "default" || theme.foreground !== "default";
   if (ownColors) applyBackgroundAndForeground(tokens, theme, mode);
   enforceTextContrast(tokens, mode);
@@ -597,6 +603,63 @@ export function appearanceColorTokens(theme: AppearanceTheme, mode: ThemeMode): 
     if (stock[name] !== value) changed[`--og-color-${name}`] = value;
   }
   return changed;
+}
+
+/**
+ * The simplified interface's own palette (`apps/web/src/styles.css`, kept in
+ * sync by a test), so a theme on top of it starts from, and checks contrast
+ * against, what that interface really shows.
+ */
+export const SIMPLIFIED_INTERFACE_TOKENS: Readonly<Record<ThemeMode, Readonly<Tokens>>> = {
+  light: {
+    bg: "#fafaf8",
+    "surface-2": "#f1f2ef",
+    "surface-3": "#e8e9e5",
+    selection: "#e6e7e3",
+    border: "#e6e6e2",
+    "border-strong": "#d2d3ce",
+    accent: "#237058",
+    "accent-strong": "#126b50",
+    "accent-deep": "#126b50",
+    "accent-fg": "#ffffff",
+    primary: "#242424",
+    "primary-fg": "#ffffff",
+    "primary-border": "#242424",
+  },
+  dark: {
+    accent: "#83cbb0",
+    "accent-strong": "#a6dcc8",
+    "accent-deep": "#a6dcc8",
+    "accent-fg": "#202020",
+    primary: "#e6e6e6",
+    "primary-fg": "#202020",
+    "primary-border": "#e6e6e6",
+  },
+};
+
+/**
+ * The same theme under the simplified interface: every color the plain rule
+ * sets or that interface's palette sets, computed from that palette, so its
+ * colors are contrast-checked too and a chosen preset replaces it whole.
+ */
+function simplifiedColorTokens(theme: AppearanceTheme, mode: ThemeMode, plain: Tokens): Tokens {
+  if (isDefaultTheme(theme)) return {};
+  const palette = SIMPLIFIED_INTERFACE_TOKENS[mode];
+  const tokens = themeTokens(theme, mode, palette);
+  const shown: Tokens = { ...stockTokens(mode), ...palette };
+  const names = new Set([
+    ...Object.keys(plain),
+    ...Object.keys(palette).map((name) => `--og-color-${name}`),
+    ...Object.keys(tokens)
+      .filter((name) => tokens[name] !== shown[name])
+      .map((name) => `--og-color-${name}`),
+  ]);
+  const result: Tokens = {};
+  for (const name of names) {
+    const value = tokens[name.slice("--og-color-".length)];
+    if (value) result[name] = value;
+  }
+  return result;
 }
 
 /** Font and size declarations for the document root. Empty for the defaults. */
@@ -654,6 +717,14 @@ export function appearanceStylesheet(settings: AppearanceSettings): string {
     rules.push(
       `html:root[data-og-theme="light"], html:root [data-og-theme="light"]${KEEP_STOCK}, html:root .og-light${KEEP_STOCK} { ${declarations(light)} }`,
     );
+  }
+  for (const mode of ["light", "dark"] as const) {
+    const simplified = simplifiedColorTokens(settings[mode], mode, mode === "dark" ? dark : light);
+    if (Object.keys(simplified).length) {
+      rules.push(
+        `html:root[data-og-simplified-interface][data-og-theme="${mode}"], html:root[data-og-simplified-interface] [data-og-theme="${mode}"]${KEEP_STOCK} { ${declarations(simplified)} }`,
+      );
+    }
   }
   // A subtree kept stock gets the stock value of every changed color, so it
   // doesn't inherit the person's colors from the page around it.

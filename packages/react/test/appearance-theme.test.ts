@@ -16,6 +16,7 @@ import {
   contrastRatio,
   isDefaultAppearance,
   readableBackground,
+  SIMPLIFIED_INTERFACE_TOKENS,
   themeTokens,
   uiFontFamily,
   type ThemeMode,
@@ -58,8 +59,13 @@ const STATUS = [
   "status-failed",
 ];
 
-function readabilityFailures(theme: AppearanceTheme, mode: ThemeMode, statusToo: boolean) {
-  const tokens = themeTokens(theme, mode);
+function readabilityFailures(
+  theme: AppearanceTheme,
+  mode: ThemeMode,
+  statusToo: boolean,
+  base?: Record<string, string>,
+) {
+  const tokens = themeTokens(theme, mode, base);
   const t = (name: string) => tokens[name]!;
   const grounds = ["canvas", "bg", "surface-1", "surface-2"].map(t);
   const failures: string[] = [];
@@ -162,6 +168,50 @@ describe("appearance tokens", () => {
       );
     }
     expect(failures.slice(0, 5)).toEqual([]);
+  });
+
+  test("under the simplified interface, themes start from its palette and stay readable", () => {
+    const failures: string[] = [];
+    for (const mode of MODES) {
+      for (const background of OWN_COLORS) {
+        for (const foreground of OWN_COLORS) {
+          for (const accent of ["default", "#ffff00", "#3b82f6"] as const) {
+            const theme = { ...DEFAULT_APPEARANCE_THEME, accent, background, foreground };
+            failures.push(
+              ...readabilityFailures(theme, mode, true, SIMPLIFIED_INTERFACE_TOKENS[mode]).map(
+                (failure) => `${JSON.stringify(theme)} ${mode} ${failure}`,
+              ),
+            );
+          }
+        }
+      }
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+    // A background alone keeps that interface's green accent where it reads.
+    const css = appearanceStylesheet({
+      ...DEFAULT_APPEARANCE_SETTINGS,
+      light: { ...DEFAULT_APPEARANCE_THEME, background: "#fff8f0" },
+    });
+    const rule = css.split("\n").find((line) => line.includes("[data-og-simplified-interface]"));
+    expect(rule).toContain('html:root[data-og-simplified-interface][data-og-theme="light"]');
+    const accent = /--og-color-accent: #([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2});/u.exec(rule!)!;
+    const [red, green, blue] = accent.slice(1).map((channel) => Number.parseInt(channel, 16));
+    expect(green!).toBeGreaterThan(Math.max(red!, blue!));
+  });
+
+  test("the simplified interface palette matches its stylesheet", async () => {
+    const css = await Bun.file(`${import.meta.dir}/../../../apps/web/src/styles.css`).text();
+    for (const mode of MODES) {
+      const start = css.indexOf(`[data-og-simplified-interface][data-og-theme="${mode}"],`);
+      const block = css.slice(start, css.indexOf("}", start));
+      const declared = Object.fromEntries(
+        [...block.matchAll(/--og-color-([a-z0-9-]+):\s*(#[0-9a-f]{6});/gu)].map((match) => [
+          match[1]!,
+          match[2]!,
+        ]),
+      );
+      expect(declared).toEqual({ ...SIMPLIFIED_INTERFACE_TOKENS[mode] });
+    }
   });
 
   test("an own background alone leaves the accent family as it was", () => {

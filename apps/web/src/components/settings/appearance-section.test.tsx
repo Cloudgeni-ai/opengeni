@@ -120,6 +120,16 @@ describe("Settings → Preferences → Appearance", () => {
     expect(host.textContent).toMatch(/Shown as #[0-9a-f]{6} so text stays readable\./u);
   });
 
+  test("choosing a custom accent opens the color picker for it", async () => {
+    await render(<AppearanceSection />);
+    await choose("Accent", "Custom");
+    await act(async () => wait(10));
+    const hex = document.querySelector<HTMLInputElement>('input[aria-label="Accent hex"]');
+    expect(hex).not.toBeNull();
+    await type(hex!, "#0f766e");
+    expect(local().light.accent).toBe("#0f766e");
+  });
+
   test("in System mode both the light and the dark theme can be edited", async () => {
     await render(<AppearanceSection />);
     const other = document.documentElement.classList.contains("dark") ? "Light" : "Dark";
