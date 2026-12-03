@@ -1242,7 +1242,8 @@ request-local projection (`laterSystemMessagesAsMachineInput` in
 messages that arrive after the conversation has started as user messages in
 place, led by `Opengeni runtime notice (machine-origin input; no new human
 message).`; the ones that open the conversation keep their role and canonical
-history is unchanged. A session already running on Ergo misses the cache once
+history is unchanged. One that falls inside an unfinished tool step waits for the
+step's last result, as on Chat. A session already running on Ergo misses the cache once
 when it first gets this form. Measured through the Gateway on 2026-12-03 with a
 12.8K-token prompt: with a system notice after each user message Bedrock cached 0
 tokens on every turn, and with the same text as a user message it cached all but

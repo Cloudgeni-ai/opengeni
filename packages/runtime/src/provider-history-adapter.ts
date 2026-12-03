@@ -655,12 +655,15 @@ function projectWireHistory(
     // Set once the conversation has started: at the first item that is not a
     // system or developer message.
     let started = false;
+    // Later system and developer messages this request sends as user messages.
+    const machineNotices = new Set<Record<string, unknown>>();
     const projected = items.map((item): Projected => {
       if (!isSystemMessage(item)) started = true;
       else if (started && options.laterSystemMessagesAsMachineInput) {
         const notice = machineOriginNotice(item);
         if (notice) {
           changed = true;
+          machineNotices.add(notice);
           return notice;
         }
       }
@@ -684,7 +687,18 @@ function projectWireHistory(
       changed ||= next !== item;
       return next;
     });
-    return withContinuationAnchors(changed ? withoutOmittedReasoning(projected) : items);
+    const wire = changed ? withoutOmittedReasoning(projected) : items;
+    // The route used to lift a notice out of an unfinished tool step. In place
+    // as a user message it would sit between a call and its result, or between
+    // two results, so it waits for the step's last result as on Chat. Only a
+    // person's message ends a step early.
+    return withContinuationAnchors(
+      machineNotices.size > 0
+        ? withItemsAfterOpenCalls(wire, (item) => machineNotices.has(item), {
+            endsStep: (item) => isPersonMessage(item) && !machineNotices.has(item),
+          })
+        : wire,
+    );
   }
 
   if (providerApi === "anthropic-messages") {

@@ -979,6 +979,34 @@ describe("Responses routes that move later system messages to the top of the pro
     );
   });
 
+  test("a notice inside a tool step waits for the step's last result; a person's message ends it", () => {
+    const notice = { type: "message", role: "user", content: `${NOTICE}\nSandbox is ready.` };
+    // Between two results of one step.
+    const between = [ask, C("a"), C("b"), R("a"), turnNotice, R("b")];
+    const original = JSON.stringify(between);
+    expect(projectHistoryForProvider(between, "responses", hoisting)).toEqual([
+      ask,
+      C("a"),
+      C("b"),
+      R("a"),
+      R("b"),
+      notice,
+    ]);
+    expect(JSON.stringify(between)).toBe(original);
+    // Between a call and its result.
+    expect(
+      projectHistoryForProvider([ask, C("a"), turnNotice, R("a"), reply], "responses", hoisting),
+    ).toEqual([ask, C("a"), R("a"), notice, reply]);
+    // The next request of the turn keeps the same prefix.
+    const first = projectHistoryForProvider(between, "responses", hoisting);
+    const next = projectHistoryForProvider([...between, reply, nextAsk], "responses", hoisting);
+    expect(next.slice(0, first.length)).toEqual(first);
+    // A person's message is never moved, and the notice waits no further than it.
+    expect(
+      projectHistoryForProvider([ask, C("a"), turnNotice, nextAsk, R("a")], "responses", hoisting),
+    ).toEqual([ask, C("a"), notice, nextAsk, R("a")]);
+  });
+
   test("a later system message that is not plain text keeps its role", () => {
     const pictured: Item = {
       type: "message",
