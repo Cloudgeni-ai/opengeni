@@ -32,6 +32,7 @@ rather than choose. The canonical product boundary is in
 | Host run credentials | Provider-neutral environment values and credential files | Embedding host through `ConnectionCredentialsPort.runCredentials`, or a standalone product through the workspace credential provider (`docs/workspace-integrations.md`) | Upstream cloud/service CLIs and SDKs | Host-defined, proactively renewed during the active attempt | Agent commands and session-scoped Channel-A terminal processes; never the box-global shared `ttyd` process |
 | Credential profile variables | Environment variables (for example `GH_TOKEN`, `AZURE_CLIENT_SECRET`) mapped to vault references by an opt-in workspace or chat profile | Workspace admins or a chat's controllers ([`secrets.md`](secrets.md#credential-profiles)); values come from vaults | Upstream CLIs and SDKs (`gh`, `az`, git through the optional helper) | Resolved again for every command | One agent command's process environment, on Connected Machines and managed sandboxes; never command text, stored arguments, config or files |
 | Sandbox Codemode bearer | Narrow `ogd_…`; protected attempt file via `OPENGENI_CODEMODE_TOKEN_FILE` on managed boxes, direct `OPENGENI_CODEMODE_TOKEN` only in an exact Connected Machine child exec | Opengeni worker from first-party signing authority | Exact-attempt Codemode API | One hour per bearer, proactively renewed during the active attempt | `@opengeni/codemode`/`ogtool` on managed sandboxes; native `opengeni-agent codemode` or an installed client in Connected Machine commands. Group-global ttyd and stable machine state receive no bearer |
+| Sandbox Azure service principal | `ARM_*`/`AZURE_*` client ID, secret and tenant in the sandbox environment; the Azure CLI's sign-in files in `/tmp/opengeni-azure-cli` on the box ([below](#azure-cli-sign-in-in-sandboxes)) | Operator, through the `azure` sandbox preparation profile | Microsoft Entra ID | Until the operator rotates it | Every command in every managed sandbox of the deployment; never Connected Machines |
 | Signed storage URLs | Time-limited URL | API via object storage | Storage provider | Minutes | File upload/download without exposing storage credentials |
 
 Rules that hold across the table:
@@ -144,3 +145,69 @@ Rules that hold across the table:
   outage backoff or stop established op-stream commands. A
   re-enrollment atomically advances the row's credential generation, so the old
   `oge_` bearer can neither authenticate nor self-revoke the new generation.
+
+## Azure CLI sign-in in sandboxes
+
+The `azure` sandbox preparation profile (`OPENGENI_SANDBOX_PREPARATION_PROFILES`)
+gives every managed sandbox the deployment's Azure service principal: the
+allowlisted `ARM_*`/`AZURE_*` variables are part of the sandbox environment,
+and the `azure-cli-login` hook runs `az login --service-principal` before the
+agent starts. It is one long-lived secret for the whole deployment, readable by
+every command in every sandbox, so give that identity only the roles agents
+need.
+
+On Linux the Azure CLI stores a sign-in as plain files in its configuration
+directory: the service principal secret (`service_principal_entries.json`) and
+the token cache (`msal_token_cache.json`). The directory defaults to
+`$HOME/.azure`, and a managed sandbox's home directory is its workspace, which
+workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
+(`packages/runtime/src/sandbox/azure-cli-config.ts`):
+
+- **Where.** `/tmp/opengeni-azure-cli`, created with mode 0700 by the user
+  that runs the hook. The hook refuses a path that is a link or belongs to
+  another user. It is on the box's own disk, outside the workspace: a box that
+  replaces this one, or a workspace restored from an archive, starts without
+  it, and the hook signs in again at the start of the next turn.
+- **How commands find it.** `AZURE_CONFIG_DIR` is not part of the sandbox
+  manifest, because a live box rejects a changed manifest environment. The hook
+  sets it for its own sign-in. Every command Opengeni runs for the agent
+  selects the directory when the hook created it on that box, and the hook
+  installs the same line in `/etc/profile.d` for login shells such as a
+  person's terminal. `az`, and tools that call it (Terraform's Azure CLI
+  authentication, the Azure SDKs' CLI credential), then use the hook's
+  sign-in. An `AZURE_CONFIG_DIR` that is already set always wins: in the box's
+  environment through `OPENGENI_SANDBOX_ENV_ALLOWLIST` (the hook then signs in
+  there, so leave it unset unless you mean to choose the location), or in a
+  command the agent writes.
+- **What else lives there.** Everything the Azure CLI keeps in its
+  configuration directory: settings from `az config set`, and extensions when
+  the image does not set `AZURE_EXTENSION_DIR`. They no longer survive a
+  replaced box. The stock sandbox image keeps extensions in
+  `/opt/az/extensions`.
+- **Rotation.** The hook records which service principal and secret the
+  directory is signed in with and signs in again when the configured one
+  differs, so a rotated secret takes effect at the next turn on a box that was
+  already signed in.
+- **Connected Machines.** The hook never runs there and the directory does not
+  exist, so nothing is selected and the machine's own Azure CLI sign-in is
+  untouched. On the `local` backend the hook's sign-in also goes to
+  `/tmp/opengeni-azure-cli`, not to the developer's own `~/.azure`.
+
+Releases before this change signed in under `.azure` in the workspace, and
+that copy was saved with the workspace. At the start of a turn the hook removes
+it when the home directory is the workspace and the service principal store
+there names the service principal the deployment signs in with: it deletes the
+CLI's sign-in files in that directory (`service_principal_entries.json`,
+`msal_token_cache.json`, `msal_http_cache.bin`, `azureProfile.json`) and
+nothing else. Settings, extensions and every other file stay, and a `.azure`
+directory without that service principal is not touched. Another account that
+was signed in under the same directory shares its token cache and has to sign
+in again. Workspace archives and snapshots taken before the upgrade still
+contain the old copy, and a workspace whose sandbox does not run again is not
+cleaned, so rotate the service principal secret after upgrading.
+
+Two limits remain. Modal's opt-in `snapshot_filesystem` persistence
+(`OPENGENI_MODAL_WORKSPACE_PERSISTENCE`) saves the whole machine, `/tmp`
+included; the default `snapshot_directory` and `tar` modes save only the
+workspace. And the secret is still an environment variable of the sandbox, so
+a command that prints it puts it in the session's history.

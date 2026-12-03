@@ -509,6 +509,17 @@ export {
   withCodemodeTokenClient,
 } from "./codemode-token";
 
+// The Azure CLI sign-in of the `azure` preparation profile lives outside the
+// workspace; the agent's commands select it off-manifest.
+export {
+  SANDBOX_AZURE_CLI_CONFIG_DIR,
+  azureCliConfigEnvironmentLine,
+  azureCliLoginCommand,
+  withAzureCliConfigClient,
+  withAzureCliConfigEnvironment,
+  withAzureCliConfigSession,
+} from "./azure-cli-config";
+
 // Per-chat Git credential directories on a shared box: every chat's commands
 // select their own broker pass, routes, helper and provider CLI selection.
 export {
