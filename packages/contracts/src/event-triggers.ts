@@ -552,7 +552,11 @@ export const WEBHOOK_FORMAT_PRESETS = {
    * alert's monitor condition, `Fired` or `Resolved`. The alert's id with
    * that condition and the time it fired is the event's id: a notification
    * sent twice runs automations once, an alert's resolution is its own event,
-   * and so is each test alert an action group sends under one mock id.
+   * and so is each test alert an action group sends under one mock id. An id
+   * longer than 200 bytes, such as a test alert's rule path with a long rule
+   * name, is kept as its start and a hash of the whole id. An alert happened
+   * when it resolved, else when it fired: Azure sends a resolved time only
+   * for metric alerts, so a resolved log alert reads at the time it fired.
    */
   "azure-monitor": {
     preset: "azure-monitor",

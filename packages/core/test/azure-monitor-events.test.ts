@@ -171,6 +171,66 @@ describe("Azure Monitor's format: the common alert schema with a secret in the a
     ).toBeNull();
   });
 
+  test("a long rule path as the alert id still tells firings apart, and a resend is still the same event", () => {
+    // An activity log test alert's id is its rule's resource ID; a long
+    // resource group and rule name make it longer than an id is kept whole.
+    const alertId =
+      "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourceGroups/rg-platform-monitoring-prod-westeurope/providers/microsoft.insights/activityLogAlerts/Service Health - Azure OpenAI and AKS incidents in West Europe";
+    expect(alertId.length).toBeGreaterThan(200);
+    const firing = (firedDateTime: string) => ({
+      ...samples.activityLogFired,
+      data: {
+        ...samples.activityLogFired.data,
+        essentials: { ...samples.activityLogFired.data.essentials, alertId, firedDateTime },
+      },
+    });
+    const monday = read(firing("2026-11-30T08:15:02.1234567Z"));
+    const tuesday = read(firing("2026-12-01T08:15:02.1234567Z"));
+    const resent = read(JSON.parse(JSON.stringify(firing("2026-11-30T08:15:02.1234567Z"))));
+    expect(monday.externalId).not.toBe(tuesday.externalId);
+    expect(resent.externalId).toBe(monday.externalId);
+    expect(monday.externalId).toStartWith(alertId.slice(0, 120));
+    expect(monday.externalId).toMatch(/#sha256:[0-9a-f]{64}$/u);
+    // The id is stored whole, so the unique index tells the two firings apart.
+    for (const event of [monday, tuesday]) {
+      expect(boundEvent(event, receivedAt).externalId).toBe(event.externalId);
+      expect(encoder.encode(event.externalId!).byteLength).toBeLessThanOrEqual(200);
+    }
+    // An id in characters of several bytes each is still stored whole.
+    const wide = read(firing(`2026-11-30T08:15:02.1234567Z${"Ø".repeat(150)}`));
+    expect(boundEvent(wide, receivedAt).externalId).toBe(wide.externalId);
+    // A custom format that isn't this preset cuts a long id at 200 characters,
+    // as before, so the ids it stored still match a resend.
+    const custom = webhookAdapterFor({
+      adapter: "custom",
+      format: WebhookFormat.parse({
+        signature: { scheme: "url_token" },
+        type: { path: "data.essentials.monitorCondition" },
+        eventId: "data.essentials.alertId",
+      }),
+    }).read({
+      headers: new Headers(),
+      body: bodyOf(firing("2026-11-30T08:15:02.1234567Z")),
+      receivedAt,
+    });
+    if (custom.kind !== "events") throw new Error("expected events");
+    expect(custom.events[0]!.externalId).toBe(alertId.slice(0, 200));
+  });
+
+  test("a resolved alert without a resolved time reads at the time it fired", () => {
+    // Azure sends a resolved time only for metric alerts.
+    const essentials = samples.logV1Fired.data.essentials;
+    const resolved = read({
+      ...samples.logV1Fired,
+      data: {
+        ...samples.logV1Fired.data,
+        essentials: { ...essentials, monitorCondition: "Resolved" },
+      },
+    });
+    expect(resolved.type).toBe("Resolved");
+    expect(resolved.occurredAt).toEqual(new Date(essentials.firedDateTime as string));
+  });
+
   test("log and activity log alerts read the same way; the link is the one the schema gives at a fixed place", () => {
     const logV1 = read(samples.logV1Fired);
     expect(logV1).toMatchObject({

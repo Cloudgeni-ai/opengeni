@@ -85,7 +85,9 @@ Event types are `Fired` and `Resolved`; trigger on `Fired` unless the user
 also wants resolutions. The whole alert is the event's data, so conditions
 read it under `data.data`, such as `data.data.essentials.severity` (`Sev0`
 most severe to `Sev4`), and `data.data.essentials.alertTargetIDs` holds the
-affected resources' Azure IDs.
+affected resources' Azure IDs. Azure doesn't retry a refused call and then
+stops calling the URL for 15 minutes, so check the source's delivery log
+after the action group's Test.
 
 ## Wake this chat
 

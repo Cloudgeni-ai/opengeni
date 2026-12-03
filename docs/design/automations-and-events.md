@@ -198,7 +198,13 @@ identical to one that spells the format out, and a new preset is a format plus
 its catalog. A preset's name is lower-case letters, digits and hyphens, as a
 stored format's `preset` has always allowed, so an API or worker from before
 a preset existed reads its sources unchanged and a new preset needs no
-migration.
+migration. One rule follows the name rather than a format field: a format
+whose `preset` is in `HASHED_EVENT_ID_PRESETS` (only `azure-monitor`) keeps an
+event id longer than 200 UTF-8 bytes as its first 120 bytes plus
+`#sha256:<hash of the whole id>`, while every other format cuts its id at 200
+characters as it always has, so the ids it stored still match a resend. It is
+not a format field because a server from before such a field would refuse the
+format.
 
 ##### Azure Monitor
 
@@ -220,8 +226,8 @@ schema has no `data.essentials` and its deliveries fail with
 | Event field  | Read from                                                                                                                                      |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `type`       | `data.essentials.monitorCondition`: `Fired` or `Resolved`                                                                                      |
-| event id     | `data.essentials.alertId`, `monitorCondition` and `firedDateTime`, joined with dots                                                            |
-| `occurredAt` | `data.essentials.resolvedDateTime` when present, else `firedDateTime`                                                                          |
+| event id     | `data.essentials.alertId`, `monitorCondition` and `firedDateTime`, joined with dots; over 200 bytes, its start and a hash of the whole id        |
+| `occurredAt` | `data.essentials.resolvedDateTime` when present, else `firedDateTime` (Azure sends a resolved time only for metric alerts)                       |
 | `summary`    | `data.essentials.description`, else `alertRule` (a rule often has no description)                                                              |
 | `subject`    | `data.essentials.alertRule`                                                                                                                    |
 | `url`        | `data.essentials.investigationLink`, else a log alert's `data.alertContext.LinkToFilteredSearchResultsUI` or `LinkToSearchResults`; often none |
@@ -230,19 +236,28 @@ schema has no `data.essentials` and its deliveries fail with
 - **Fired and resolved are separate events.** An automation that should act
   on a problem triggers on `Fired`; one that also tidies up afterwards adds
   `Resolved`. Alerts that keep no state, such as activity log alerts, never
-  send `Resolved`.
+  send `Resolved`. Microsoft sends `resolvedDateTime` only for metric alerts,
+  so a resolved log search alert's `occurredAt` is the time it fired; the
+  delivery's received time is when it resolved.
 - **One alert in one state runs automations once.** Azure retries a webhook
-  call that failed, up to five times. A retry with the same bytes is the same delivery; the same alert id, state and fired
-  time in other bytes is the same event. The resolution carries the alert's
+  call only when it answers 408, 429, 503 or 504 or the connection fails, up
+  to five times. A retry with the same bytes is the same delivery; the same
+  alert id, state and fired time in other bytes is the same event. The resolution carries the alert's
   id with `Resolved`, so it is a new event, and so is the same rule firing
   again later, at a new fired time. The fired time is in the id because the
   mock alerts an action group's **Test** sends share one alert id in
-  Microsoft's samples.
-- **A refused delivery says why.** A wrong secret answers 401 and a body that
-  isn't a common alert schema alert answers 400; both show in the source's
-  delivery log with the reason. Microsoft documents that once its retries
-  fail, an action group stops calling the endpoint for 15 minutes, so alerts
-  in that window don't arrive.
+  Microsoft's samples. A test alert's id is its rule's resource ID, which a
+  long resource group and rule name can push past 200 bytes; such an id is
+  kept as its start and a hash of the whole id, so each firing stays its own
+  event and a resend still matches.
+- **A refused delivery is lost, and says why.** A wrong secret answers 401
+  and a body that isn't a common alert schema alert answers 400; both show in
+  the source's delivery log with the reason. Azure doesn't retry either, so
+  that alert never arrives. Microsoft
+  [documents](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups)
+  that once a call fails, after any retries, no action group calls the
+  endpoint for 15 minutes, so other alerts in that window are lost too. Send
+  the action group's **Test** and check the delivery log before relying on it.
 - **Conditions read the alert under `data.data`**, since the event's data is
   the whole body and the body has its own `data`:
   `data.data.essentials.severity` (`Sev0` most severe to `Sev4`),
