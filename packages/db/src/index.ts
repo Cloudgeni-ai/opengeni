@@ -46880,8 +46880,10 @@ async function ensureSessionContextSnapshot(
 /**
  * Freeze several context channels for the turn under one attempt fence, in
  * order. Each channel behaves exactly as its own transaction would, in the
- * same order (a later channel's item lands after an earlier one's, before the
- * turn's first item); the turn metadata is written once.
+ * same order: each new item goes before the turn's earliest item, so a later
+ * channel's item lands before an earlier one's (skill catalog, governance,
+ * layout are stored as layout, governance, catalog, then the user message).
+ * The turn metadata is written once.
  */
 async function ensureSessionContextSnapshots(
   db: Database,
@@ -46902,7 +46904,10 @@ async function ensureSessionContextSnapshots(
           executionGeneration: input.expectedExecutionGeneration,
           attemptId: input.expectedAttemptId,
         });
-        if (!fence.allowed) throw new Error(`${first.channel.label} attempt is fenced`);
+        if (!fence.allowed) {
+          const labels = entries.map((entry) => entry.channel.label).join(", ");
+          throw new Error(`${labels} attempt is fenced`);
+        }
         const scope = and(
           eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
           eq(schema.sessionHistoryItems.sessionId, input.sessionId),
