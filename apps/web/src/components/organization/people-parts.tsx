@@ -91,7 +91,7 @@ export function WorkspaceChips({
               className="z-50 w-72 rounded-[16px] border border-border bg-surface p-1.5 text-fg shadow-og-md outline-none"
             >
               <p className="px-2.5 pt-1.5 pb-1 text-xs leading-4.5 font-medium text-fg-subtle">
-                {firstName(name)}'s workspaces
+                {hasPage ? `${firstName(name)}'s workspaces` : "Workspaces"}
               </p>
               <ul className="flex flex-col">
                 {sorted.map((grant) => (

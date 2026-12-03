@@ -131,7 +131,7 @@ export const OrganizationProductUser = /* @__PURE__ */ defineSchema(() =>
     organizationId: primitives.uuid,
     subjectId: z.string().min(1).max(1024),
     /** The product's namespace for its ids (`identity.source`, "default" when unset). */
-    source: z.string().min(1).max(200).nullable(),
+    source: z.string().min(1).max(400).nullable(),
     /**
      * The product's own id for the user (`asUser(id)`), when Opengeni knows it.
      * These limits are UTF-16 units, double the database's character limits.

@@ -538,7 +538,8 @@ function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: Pe
   const directory = useOrganizationDirectory();
   const list = useListSearch(peopleListKey(directory.identity.organizationId), PEOPLE_LIST_PARAMS);
   const [productUsers, setProductUsers] = useProductUserCount();
-  const tab = list.values.tab === "product-users" ? "product-users" : "members";
+  const tab =
+    directory.canAdminister && list.values.tab === "product-users" ? "product-users" : "members";
   if (tab === "members" && !productUsers) {
     return <PeopleList nav={nav} actions={actions} list={list} />;
   }
@@ -561,6 +562,9 @@ function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: Pe
           query={list.values.pq}
           onQueryChange={(pq) => list.set({ pq })}
           onTotal={setProductUsers}
+          onRemoved={() => {
+            if (productUsers) setProductUsers(productUsers - 1);
+          }}
         />
       )}
     </LineTabs>

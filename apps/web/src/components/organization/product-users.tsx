@@ -119,12 +119,15 @@ export function ProductUsersList({
   query,
   onQueryChange,
   onTotal,
+  onRemoved,
 }: {
   /** The search box's text, kept in the address by the page. */
   query: string;
   onQueryChange: (query: string) => void;
   /** The organization's product-user count, after each unfiltered read. */
   onTotal?: (total: number) => void;
+  /** A product user was removed while a search was showing. */
+  onRemoved?: () => void;
 }) {
   const directory = useOrganizationDirectory();
   const { readProductUsers } = directory;
@@ -177,16 +180,20 @@ export function ProductUsersList({
   // A changed row is updated in place, so the pages already shown stay.
   const changed = useCallback(
     (user: OrganizationProductUser, removed: boolean) => {
-      setState((current) => {
-        const users = removed
+      const total = removed ? Math.max(0, state.total - 1) : state.total;
+      setState((current) => ({
+        ...current,
+        users: removed
           ? current.users.filter((each) => each.id !== user.id)
-          : current.users.map((each) => (each.id === user.id ? user : each));
-        const total = removed ? Math.max(0, current.total - 1) : current.total;
-        if (removed && !search) onTotal?.(total);
-        return { ...current, users, total };
-      });
+          : current.users.map((each) => (each.id === user.id ? user : each)),
+        total: removed ? Math.max(0, current.total - 1) : current.total,
+      }));
+      if (!removed) return;
+      // The tab counts every product user, the summary only the matches.
+      if (search) onRemoved?.();
+      else onTotal?.(total);
     },
-    [onTotal, search],
+    [onRemoved, onTotal, search, state.total],
   );
 
   const restore = async (user: OrganizationProductUser) => {

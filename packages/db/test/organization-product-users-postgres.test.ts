@@ -7,7 +7,11 @@
  * provisions them.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireOwnerMigratedTestDatabase,
+  acquireSharedTestDatabase,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
 import {
   createDb,
@@ -15,6 +19,8 @@ import {
   InvalidOrganizationDirectoryCursorError,
   listOrganizationAdministrationMembers,
   listOrganizationProductUsers,
+  migrate,
+  provisionRoles,
   rememberEndUserLabel,
   resetRememberedEndUserLabels,
   updateOrganizationMember,
@@ -403,4 +409,72 @@ describe("product users are not organization members", () => {
     expect(page.productUsers).toHaveLength(50);
     expect(page.nextCursor).not.toBeNull();
   });
+});
+
+// The shared template's functions are owned by a superuser, which ignores row
+// security. Production's owner doesn't, so the definer must set the right
+// lifecycle marker to read identities and grants. Check it as production runs.
+describe("product users under a production-like owner", () => {
+  test("reads unlabeled identities and grants with row security in force", async () => {
+    const owned = await acquireOwnerMigratedTestDatabase("organization-product-users-owner");
+    if (!owned) throw new Error("Owner-migrated PostgreSQL database unavailable");
+    let app: DbClient | undefined;
+    try {
+      await migrate(owned.ownerUrl, undefined, { applicationDatabaseRoles: ["opengeni_app"] });
+      await provisionRoles(owned.adminUrl, {
+        appRole: "opengeni_app",
+        appPassword: owned.appPassword,
+        rlsStrategy: "force",
+      });
+      const runtimeUrl = new URL(owned.adminUrl);
+      runtimeUrl.username = "opengeni_app";
+      runtimeUrl.password = owned.appPassword;
+      app = createDb(runtimeUrl.toString(), { max: 2 });
+
+      const admin = owned.admin;
+      const [account] = await admin<{ id: string }[]>`
+        insert into managed_accounts (name) values ('Owner fixture') returning id::text as id`;
+      const accountId = account!.id;
+      const userId = `product-users-owner-${crypto.randomUUID()}`;
+      await admin`
+        insert into auth_users (id, name, email, email_verified)
+        values (${userId}, 'Olive Owner', ${`${userId}@example.test`}, true)`;
+      const [personal] = await admin<{ id: string }[]>`
+        insert into workspaces (account_id, name) values (${accountId}::uuid, 'Personal')
+        returning id::text as id`;
+      const ownerSubject = `user:${userId}`;
+      await admin`
+        insert into organization_memberships (account_id, subject_id, role, status, personal_workspace_id)
+        values (${accountId}::uuid, ${ownerSubject}, 'owner', 'active', ${personal!.id}::uuid)`;
+      const [tenant] = await admin<{ id: string }[]>`
+        insert into workspaces (account_id, name) values (${accountId}::uuid, 'Tenant')
+        returning id::text as id`;
+
+      // No label: only the identity knows the product's id.
+      const identity = await ensureExternalIdentity(app.db, {
+        accountId,
+        source: "kontali",
+        externalId: "owner-unlabeled-1",
+      });
+      await admin`
+        insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+        values (${accountId}::uuid, ${tenant!.id}::uuid, ${identity.subjectId},
+          'member', '["sessions:read"]'::jsonb)`;
+
+      const as = { organizationId: accountId, actorSubjectId: ownerSubject };
+      const page = await listOrganizationProductUsers(app.db, as);
+      expect(page.total).toBe(1);
+      expect(page.productUsers[0]).toMatchObject({
+        subjectId: identity.subjectId,
+        source: "kontali",
+        externalId: "owner-unlabeled-1",
+        sharedWorkspaceCount: 1,
+      });
+      const members = await listOrganizationAdministrationMembers(app.db, as);
+      expect(members.map((each) => each.subjectId)).toEqual([ownerSubject]);
+    } finally {
+      await app?.close();
+      await owned.release();
+    }
+  }, 900_000);
 });

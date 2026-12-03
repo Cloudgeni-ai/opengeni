@@ -115,6 +115,8 @@ BEGIN
         OR pg_catalog.jsonb_typeof(request->'after'->'source') <> 'string'
         OR pg_catalog.jsonb_typeof(request->'after'->'key') <> 'string'
         OR pg_catalog.jsonb_typeof(request->'after'->'id') <> 'string'
+        OR pg_catalog.length(request->'after'->>'source') > 1024
+        OR pg_catalog.length(request->'after'->>'key') > 4096
         OR (request->'after'->>'id') !~
           '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
       THEN
