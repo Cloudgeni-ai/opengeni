@@ -1348,6 +1348,8 @@ describe("Product users", () => {
     // Members and invitations only: two people and two invitations.
     expect(button(view.container, /^All/).textContent).toContain("4");
     expect(view.container.querySelector('[role="tablist"]')).toBeNull();
+    // Without tabs the list is the page, not a tab panel.
+    expect(view.container.querySelector('[role="tabpanel"]')).toBeNull();
     await view.unmount();
   });
 
@@ -1370,6 +1372,10 @@ describe("Product users", () => {
     const tabs = members.container.querySelector('[role="tablist"]');
     expect(tabs?.textContent).toContain("Members");
     expect(tabs?.textContent).toContain("Product users2");
+    // The tabs control real panels.
+    const panel = members.container.querySelector('[role="tabpanel"]');
+    expect(panel?.textContent).toContain("Maria Chen");
+    expect(panel?.getAttribute("aria-labelledby")).toBeTruthy();
     expect(members.container.textContent).not.toContain("Kari Nordmann");
     await members.unmount();
 
@@ -1426,6 +1432,9 @@ describe("Product users", () => {
     const confirm = view.container.querySelector('[data-testid="confirm"]')!;
     expect(confirm.textContent).toContain("Remove Kari Nordmann?");
     expect(confirm.textContent).toContain("They lose access to kontali-dev:a right away.");
+    expect(confirm.textContent).toContain(
+      "Their saved tool sign-ins, and the name and email your product sent, are deleted.",
+    );
     await act(async () => button(confirm, "Remove").click());
     await flush();
     expect(updateOrganizationMember.mock.calls[0]?.[1]).toBe("a");

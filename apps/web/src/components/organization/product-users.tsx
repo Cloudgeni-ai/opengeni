@@ -393,6 +393,7 @@ function ProductUserConfirm({
           : "They lose access right away.",
         "Their unfinished work is stopped.",
         "Schedules they own stop running for good.",
+        "Their saved tool sign-ins, and the name and email your product sent, are deleted.",
         "Your product can't use this user's id again.",
       ]}
       confirmLabel="Remove"

@@ -32,7 +32,12 @@ import { EmptyState, EmptyStateLink } from "@opengeni/react/ui/empty-state";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { CheckboxField, Field, FieldStack } from "@opengeni/react/ui/field";
 import { InlineHelp } from "@opengeni/react/ui/inline-help";
-import { LineTabs, LineTabsList, LineTabsTrigger } from "@opengeni/react/ui/line-tabs";
+import {
+  LineTabs,
+  LineTabsContent,
+  LineTabsList,
+  LineTabsTrigger,
+} from "@opengeni/react/ui/line-tabs";
 import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni/react/ui/list-row";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
@@ -540,33 +545,42 @@ function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: Pe
   const [productUsers, setProductUsers] = useProductUserCount();
   const tab =
     directory.canAdminister && list.values.tab === "product-users" ? "product-users" : "members";
-  if (tab === "members" && !productUsers) {
-    return <PeopleList nav={nav} actions={actions} list={list} />;
-  }
+  // One tree whether or not the tabs show, so the Members list never remounts
+  // when the count arrives.
+  const showTabs = tab === "product-users" || Boolean(productUsers);
+  // Without tabs the Members list is the page, not a tab panel.
+  const plain = showTabs
+    ? {}
+    : { role: undefined, "aria-labelledby": undefined, tabIndex: undefined };
   return (
     <LineTabs
       value={tab}
       onValueChange={(value) => list.set({ tab: value === "product-users" ? value : "" })}
       className="flex min-w-0 flex-col gap-4"
     >
-      <LineTabsList aria-label="People">
-        <LineTabsTrigger value="members">Members</LineTabsTrigger>
-        <LineTabsTrigger value="product-users" count={productUsers ?? undefined}>
-          Product users
-        </LineTabsTrigger>
-      </LineTabsList>
-      {tab === "members" ? (
+      {showTabs ? (
+        <LineTabsList aria-label="People">
+          <LineTabsTrigger value="members">Members</LineTabsTrigger>
+          <LineTabsTrigger value="product-users" count={productUsers ?? undefined}>
+            Product users
+          </LineTabsTrigger>
+        </LineTabsList>
+      ) : null}
+      <LineTabsContent value="members" {...plain}>
         <PeopleList nav={nav} actions={actions} list={list} />
-      ) : (
-        <ProductUsersList
-          query={list.values.pq}
-          onQueryChange={(pq) => list.set({ pq })}
-          onTotal={setProductUsers}
-          onRemoved={() => {
-            if (productUsers) setProductUsers(productUsers - 1);
-          }}
-        />
-      )}
+      </LineTabsContent>
+      {showTabs ? (
+        <LineTabsContent value="product-users">
+          <ProductUsersList
+            query={list.values.pq}
+            onQueryChange={(pq) => list.set({ pq })}
+            onTotal={setProductUsers}
+            onRemoved={() => {
+              if (productUsers) setProductUsers(productUsers - 1);
+            }}
+          />
+        </LineTabsContent>
+      ) : null}
     </LineTabs>
   );
 }
