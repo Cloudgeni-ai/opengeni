@@ -31,7 +31,7 @@ rather than choose. The canonical product boundary is in
 | Personal GitHub Git broker bearer | Encrypted opaque `oggh1.…` password used only by Git smart HTTP | Opengeni worker from an exact accepted personal repository snapshot | Opengeni API broker plus live connection/repository/provider revalidation | Five minutes, proactively renewed without changing routes | One active managed-sandbox attempt; delivered through private editor/file ingress, never provider CLIs, Connected Machines, model context, manifests, remotes, argv, logs, events, or audit text |
 | Host run credentials | Provider-neutral environment values and credential files | Embedding host through `ConnectionCredentialsPort.runCredentials`, or a standalone product through the workspace credential provider (`docs/workspace-integrations.md`) | Upstream cloud/service CLIs and SDKs | Host-defined, proactively renewed during the active attempt | Agent commands and session-scoped Channel-A terminal processes; never the box-global shared `ttyd` process |
 | Credential profile variables | Environment variables (for example `GH_TOKEN`, `AZURE_CLIENT_SECRET`) mapped to vault references by an opt-in workspace or chat profile | Workspace admins or a chat's controllers ([`secrets.md`](secrets.md#credential-profiles)); values come from vaults | Upstream CLIs and SDKs (`gh`, `az`, git through the optional helper) | Resolved again for every command | One agent command's process environment, on Connected Machines and managed sandboxes; never command text, stored arguments, config or files |
-| Sandbox Codemode bearer | Narrow `ogd_…`; protected attempt file via `OPENGENI_CODEMODE_TOKEN_FILE` on managed boxes, direct `OPENGENI_CODEMODE_TOKEN` only in an exact Connected Machine child exec | Opengeni worker from first-party signing authority | Exact-attempt Codemode API | One hour per bearer, proactively renewed during the active attempt | `@opengeni/codemode`/`ogtool` on managed sandboxes; native `opengeni-agent codemode` or an installed client in Connected Machine commands. Group-global ttyd and stable machine state receive no bearer |
+| Sandbox Codemode bearer | Narrow `ogd_…`; protected attempt file via `OPENGENI_CODEMODE_TOKEN_FILE` on managed boxes (in `/tmp/opengeni-credentials`, outside the workspace: [below](#platform-credential-files-in-sandboxes)), direct `OPENGENI_CODEMODE_TOKEN` only in an exact Connected Machine child exec | Opengeni worker from first-party signing authority | Exact-attempt Codemode API | One hour per bearer, proactively renewed during the active attempt | `@opengeni/codemode`/`ogtool` on managed sandboxes; native `opengeni-agent codemode` or an installed client in Connected Machine commands. Group-global ttyd and stable machine state receive no bearer |
 | Signed storage URLs | Time-limited URL | API via object storage | Storage provider | Minutes | File upload/download without exposing storage credentials |
 
 Rules that hold across the table:
@@ -97,7 +97,8 @@ Rules that hold across the table:
   its launch value.
 - **Sandbox git auth is pointer-based and binding-scoped.** The manifest carries stable paths such
   as `OPENGENI_GIT_CREDENTIALS_DIR` and `OPENGENI_GIT_TOKEN_FILE`, while the
-  worker/runtime seed current token values into files inside the sandbox.
+  worker/runtime seed current token values into files inside the sandbox,
+  outside its workspace ([below](#platform-credential-files-in-sandboxes)).
   Binding ids are SHA-256-derived before entering filenames. Git selects by
   protocol + host + path. A host smart-Git transport rewrites only its exact
   selected remotes through a credential-free HTTPS broker URI; the bearer never
@@ -144,3 +145,79 @@ Rules that hold across the table:
   outage backoff or stop established op-stream commands. A
   re-enrollment atomically advances the row's credential generation, so the old
   `oge_` bearer can neither authenticate nor self-revoke the new generation.
+
+## Platform credential files in sandboxes
+
+On a managed sandbox the platform keeps a few credentials as files that tools
+read when they run: the Git provider tokens (`OPENGENI_GIT_TOKEN_FILE` and the
+provider files in `OPENGENI_GIT_CREDENTIALS_DIR`), each chat's binding tokens
+and personal GitHub broker passes (`<credentials dir>/sessions/<key>/`), and
+the Codemode bearer (`OPENGENI_CODEMODE_TOKEN_FILE`, one file per chat in
+`codemode-tokens/` beside it). Earlier releases kept them under
+`$HOME/.opengeni`, and a managed sandbox's home directory is its workspace,
+which workspace archives and snapshots save and later boxes restore. So they
+now live elsewhere (`packages/runtime/src/sandbox/platform-credentials.ts`):
+
+- **Where.** `/tmp/opengeni-credentials`, created with mode 0700 by the user
+  that runs the setup command. A command that writes a credential refuses a
+  path that is a link or belongs to another user. It is on the box's own disk,
+  outside the workspace: a box that replaces this one, or a workspace restored
+  from an archive, starts without it, and the next turn's setup and renewal
+  write the files again.
+- **How tools find it.** The manifest names the new paths, so a box created
+  after this change sees them everywhere, terminals included. A box that was
+  already running keeps the manifest it was created with, because a live box
+  rejects a changed manifest environment, and that manifest names the old
+  paths. Every command Opengeni runs, and every helper it installs (askpass,
+  the Git credential helper, the `git`, `gh`, `glab` and `az` wrappers),
+  therefore first replaces exactly the old default value with the new path. A
+  path set to anything else is used as given. The wrappers themselves hold no
+  credential and stay in `$HOME/.opengeni/bin`; so do the askpass script, the
+  secret-free `git-bindings.json` inventory and the cached setup programs.
+- **Connected Machines.** Untouched: the platform writes no credential files
+  there, the variables are not set there, and the per-command line then
+  changes nothing. On the `local` backend the files also go to
+  `/tmp/opengeni-credentials` on the host.
+
+Releases before this change wrote the files into the workspace, and those
+copies were saved with it. When a setup or renewal command writes the files in
+the new place, it removes the old copies, but only when HOME is the directory
+the command runs in (the workspace; never a developer's home on the `local`
+backend) and `$HOME/.opengeni` is a real directory: `git-token`,
+`codemode-token`, the provider and binding token files in `git-credentials`
+and its chat directories, the per-chat files in `codemode-tokens`, and their
+`.tmp.*` leftovers. Only regular files with those names go. Links are never
+followed or removed, and every other file stays, including the helpers and
+broker routes, which hold no credential.
+
+How long an old copy stays usable, as of this change (none of these is revoked
+at the provider when a turn ends; renewal stops and the file stays until it
+expires or the next setup replaces it):
+
+- **GitHub App installation tokens** (`git-token`, `github-token`, binding
+  tokens of App repositories): one hour from minting, set by GitHub.
+- **Codemode bearer**: one hour from minting, and the API refuses it as soon
+  as its turn attempt is no longer the live one.
+- **Personal GitHub broker pass**: five minutes, and the broker refuses it once
+  its turn attempt is no longer current.
+- **GitLab, Azure DevOps and other host-provided binding tokens**: whatever the
+  embedding host issues. Opengeni sets no lifetime; a host that hands out a
+  long-lived token should rotate it.
+
+Archives taken before the upgrade still contain the copies that were present
+when they were taken, and a workspace whose sandbox never runs again is not
+cleaned. Limits that remain:
+
+- Modal's opt-in `snapshot_filesystem` persistence
+  (`OPENGENI_MODAL_WORKSPACE_PERSISTENCE`) saves the whole machine, `/tmp`
+  included, and a session already saved in that mode can keep it across
+  restores. The default `snapshot_directory` and `tar` modes save
+  only the workspace.
+- A personal GitHub broker pass is still staged for a moment in
+  `/workspace/.opengeni/git-broker-seeds/` (the sandbox file editor writes only
+  inside the workspace). The setup command moves it into the private directory
+  and deletes the staged file in the same command, and a failed setup deletes it
+  too.
+- During a rolling upgrade a turn served by an older worker still writes the
+  old paths, and a newer worker's setup on the same box removes those copies,
+  so that turn's tools may miss a token until its next renewal.

@@ -358,7 +358,9 @@ Several chats can share one sandbox (a parent and the workers it starts, for
 example), and each has its own bearer. The binding file, the broker
 `insteadOf` routes, the credential helper and the `gh` wrapper logic therefore
 live in one directory per chat,
-`~/.opengeni/git-credentials/sessions/<key>` (`key` is a hash of the chat id).
+`$OPENGENI_GIT_CREDENTIALS_DIR/sessions/<key>` (`key` is a hash of the chat id;
+on a managed sandbox that is `/tmp/opengeni-credentials/git-credentials`,
+outside the workspace, see [`credentials.md`](credentials.md#platform-credential-files-in-sandboxes)).
 Every command the runtime and worker run for a chat (agent commands, setup
 including rig setup, credential renewal and the chat's terminal) exports that directory as
 `OPENGENI_GIT_SESSION_DIR` and adds the chat's routes to Git through

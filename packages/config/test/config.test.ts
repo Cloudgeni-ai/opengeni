@@ -1972,7 +1972,7 @@ describe("sandbox preparation profiles", () => {
     const local = withEnv({}, () => getSettings());
     expect(local.ogtoolPackageSpec).toBeUndefined();
     expect(stableSandboxEnvironmentForRun(local, { workspaceId: "ws-1" })).toMatchObject({
-      OPENGENI_CODEMODE_TOKEN_FILE: "/workspace/.opengeni/codemode-token",
+      OPENGENI_CODEMODE_TOKEN_FILE: "/tmp/opengeni-credentials/codemode-token",
       OPENGENI_CODEMODE_URL: "http://host.docker.internal:8000/v1/workspaces/ws-1/codemode",
     });
 
@@ -1986,7 +1986,7 @@ describe("sandbox preparation profiles", () => {
     );
     expect(configured.ogtoolPackageSpec).toBe("@opengeni/ogtool@0.1.0");
     expect(stableSandboxEnvironmentForRun(configured, { workspaceId: "ws-1" })).toMatchObject({
-      OPENGENI_CODEMODE_TOKEN_FILE: "/workspace/.opengeni/codemode-token",
+      OPENGENI_CODEMODE_TOKEN_FILE: "/tmp/opengeni-credentials/codemode-token",
       OPENGENI_CODEMODE_URL: "http://host.docker.internal:8000/v1/workspaces/ws-1/codemode",
       OPENGENI_OGTOOL_PACKAGE_SPEC: "@opengeni/ogtool@0.1.0",
     });
@@ -2022,8 +2022,8 @@ describe("sandbox preparation profiles", () => {
     const settings = withEnv({}, () => getSettings());
     const env = stableSandboxEnvironmentForRun(settings, { workspaceId: "ws-1" });
 
-    expect(env.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/workspace/.opengeni/git-credentials");
-    expect(env.OPENGENI_GIT_TOKEN_FILE).toBe("/workspace/.opengeni/git-token");
+    expect(env.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/tmp/opengeni-credentials/git-credentials");
+    expect(env.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
     expect(env.OPENGENI_GIT_CLI_WRAPPER_DIR).toBe("/workspace/.opengeni/bin");
     expect(env.PATH?.split(":")[0]).toBe("/workspace/.opengeni/bin");
     expect(Object.values(env)).not.toContain("ghs_liveToken123");

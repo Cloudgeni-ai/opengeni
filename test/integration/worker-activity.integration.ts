@@ -2720,7 +2720,7 @@ describe("worker activities integration", () => {
       expect(environment.GH_TOKEN).toBeUndefined();
       expect(environment.GITHUB_TOKEN).toBeUndefined();
       expect(environment.GIT_ASKPASS).toBe("/workspace/.opengeni/askpass");
-      expect(environment.OPENGENI_GIT_TOKEN_FILE).toBe("/workspace/.opengeni/git-token");
+      expect(environment.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
       // Commit identity is per repository (written into its local git config),
       // never sandbox-wide env, so App and personal repositories can share a box.
       expect(environment.GIT_AUTHOR_NAME).toBeUndefined();
@@ -2812,7 +2812,7 @@ describe("worker activities integration", () => {
     ).toBe(false);
     expect(
       String(sandboxExecCalls[tokenSeed]?.cmd).includes(
-        "OPENGENI_CODEMODE_TOKEN_FILE='/workspace/.opengeni/codemode-tokens/",
+        "OPENGENI_CODEMODE_TOKEN_FILE='/tmp/opengeni-credentials/codemode-tokens/",
       ),
     ).toBe(true);
     const launchers = sandboxExecCalls.flatMap(({ cmd }, index) =>

@@ -1116,7 +1116,9 @@ setup.
 
 The worker never writes token values into the sandbox manifest or attach-time
 environment delta. The runtime stores each token at
-`OPENGENI_GIT_CREDENTIALS_DIR/<sha256(binding-id)>-token`, installs a Git
+`OPENGENI_GIT_CREDENTIALS_DIR/<sha256(binding-id)>-token` (on a managed sandbox
+in `/tmp/opengeni-credentials`, outside the saved workspace; see
+[`credentials.md`](credentials.md#platform-credential-files-in-sandboxes)), installs a Git
 credential helper that selects by protocol + host + path with
 `credential.useHttpPath`, and resets broader helpers so an unbound remote cannot
 fall through to a sibling credential. Because that setup rewrites the executing

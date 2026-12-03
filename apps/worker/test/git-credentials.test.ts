@@ -512,7 +512,7 @@ describe("sandbox git credentials", () => {
     ).toBeUndefined();
     expect(result.environment.GIT_ASKPASS).toBe("/workspace/.opengeni/askpass");
     expect(result.environment.OPENGENI_GIT_CREDENTIALS_DIR).toBe(
-      "/workspace/.opengeni/git-credentials",
+      "/tmp/opengeni-credentials/git-credentials",
     );
     expect(Object.values(result.environment)).not.toContain("gitlab-token");
     expect(Object.values(result.environment)).not.toContain("azure_devops-token");

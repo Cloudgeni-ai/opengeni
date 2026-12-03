@@ -688,6 +688,13 @@ import {
 } from "./sandbox/operation-purpose";
 import { shellCodemodePath } from "./sandbox/codemode-token";
 import {
+  ensurePlatformCredentialsDirectoryLines,
+  legacyWorkspaceCodemodeTokenCleanupLines,
+  platformCredentialSelectionLine,
+  platformGitCredentialSetupLines,
+  SANDBOX_PLATFORM_CREDENTIALS_DIR,
+} from "./sandbox/platform-credentials";
+import {
   installManagedCodemodeClient,
   loadManagedCodemodeClient,
   managedCodemodeClientDirectory,
@@ -16347,6 +16354,7 @@ function gitHttpBrokerConfigCommandLines(routes: RuntimeGitHttpBrokerRouteDescri
 const GIT_COMMAND_WRAPPER_HEAD_LINES = [
   "#!/bin/sh",
   "# Opengeni git wrapper: per-repository commit identity.",
+  platformCredentialSelectionLine(),
   '[ "${OPENGENI_GIT_WRAPPER_PID:-}" = "$$" ] || OPENGENI_GIT_WRAPPERS_SEEN=',
   "OPENGENI_GIT_WRAPPER_HOPS=$((${OPENGENI_GIT_WRAPPER_HOPS:-0} + 1))",
   'if [ "$OPENGENI_GIT_WRAPPER_HOPS" -gt 32 ]; then',
@@ -16902,6 +16910,9 @@ function gitCredentialHelperCommandLines(
     'mkdir -p "$(dirname "$git_askpass")"',
     "cat > \"$git_askpass.tmp.$$\" <<'ASKPASS_EOF'",
     "#!/usr/bin/env sh",
+    // A box created before the credential files left the workspace still
+    // names their old paths in its environment (sandbox/platform-credentials.ts).
+    platformCredentialSelectionLine(),
     "prompt_host() {",
     "  prompt_lower=\"$(printf '%s\\n' \"$1\" | tr '[:upper:]' '[:lower:]')\"",
     '  case "$prompt_lower" in',
@@ -16957,6 +16968,7 @@ function gitCredentialHelperCommandLines(
     'mkdir -p "$(dirname "$git_credential_helper")"',
     "cat > \"$git_credential_helper.tmp.$$\" <<'GIT_CREDENTIAL_HELPER_EOF'",
     "#!/usr/bin/env sh",
+    platformCredentialSelectionLine(),
     `session_helper="${GIT_SESSION_DIR_OR_LATEST}/helper"`,
     '[ -x "$session_helper" ] || exit 0',
     'exec "$session_helper" "$@"',
@@ -16996,6 +17008,8 @@ function gitCredentialHelperCommandLines(
     "install_git_credential_helper() {",
     // Earlier releases included one box-wide copy of the broker routes.
     '  git_global_config --unset-all include.path "$git_credentials_root/http-broker.gitconfig" >/dev/null 2>&1 || true',
+    // ... and that file where they kept it, in the workspace.
+    '  git_global_config --unset-all include.path "$HOME/.opengeni/git-credentials/http-broker.gitconfig" >/dev/null 2>&1 || true',
     "  git_global_config --unset-all credential.helper >/dev/null 2>&1 || true",
     "  git_global_config --add credential.helper ''",
     '  git_global_config --add credential.helper "$git_credential_helper"',
@@ -17155,6 +17169,7 @@ function gitCredentialHelperCommandLines(
     "  cat > \"$wrapper.tmp.$$\" <<'CLI_WRAPPER_EOF'",
     "#!/usr/bin/env sh",
     "set -eu",
+    platformCredentialSelectionLine(),
     `opengeni_git_session_dir="${GIT_SESSION_DIR_OR_LATEST}"`,
     'tool="${0##*/}"',
     // Sets the chat's credentials for the tool (or runs gh as the person and
@@ -17201,6 +17216,7 @@ export function gitProviderTokenRefreshCommand(seeds: GitTokenSeeds): string {
     "set -eu",
     ...sandboxGitProvisioningGuardLines(),
     'export HOME="${HOME:-/workspace}"',
+    ...platformGitCredentialSetupLines(),
     ...gitCredentialTokenWriterCommandLines(),
   ].join("\n");
 }
@@ -17221,6 +17237,7 @@ export function gitCredentialBindingTokenRefreshCommand(
     "set -eu",
     ...sandboxGitProvisioningGuardLines(),
     'export HOME="${HOME:-/workspace}"',
+    ...platformGitCredentialSetupLines(),
     ...(options.gitSessionKey ? [gitSessionDirectoryExport(options.gitSessionKey)] : []),
     ...gitCredentialTokenWriterCommandLines(bindings, stagedSeeds),
   ].join("\n");
@@ -17758,6 +17775,9 @@ export function repositoryCloneCommand(
     "set -eu",
     ...sandboxGitProvisioningGuardLines(),
     'export HOME="${HOME:-/workspace}"',
+    // Credential files go to the private directory outside the workspace, and
+    // the ones an earlier release left in the workspace go.
+    ...platformGitCredentialSetupLines(),
     'export GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-0}"',
     "ensure_git() {",
     // The per-turn `git` wrapper lives on PATH too; only a real git counts.
@@ -17873,6 +17893,14 @@ export function codemodeTokenSeedCommand(
     options.legacyTokenFile
       ? `  legacy_token_file=${shellCodemodePath(options.legacyTokenFile)}`
       : '  legacy_token_file=""',
+    // The bearer lives outside the workspace (sandbox/platform-credentials.ts):
+    // that directory must be this user's own, never a link.
+    '  case "$token_file" in',
+    `    ${shellCodemodePath(SANDBOX_PLATFORM_CREDENTIALS_DIR)}/*)`,
+    ...ensurePlatformCredentialsDirectoryLines().map((line) => `      ${line}`),
+    "      ;;",
+    "  esac",
+    ...legacyWorkspaceCodemodeTokenCleanupLines("token_file").map((line) => `  ${line}`),
     '  mkdir -p "$(dirname "$token_file")"',
     '  printf \'%s\' "$OPENGENI_CODEMODE_TOKEN_SEED" > "$token_file.tmp.$$"',
     '  mv -f "$token_file.tmp.$$" "$token_file"',
