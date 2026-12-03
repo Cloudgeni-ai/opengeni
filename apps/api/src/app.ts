@@ -541,6 +541,7 @@ import {
   requireAiProcessingConsent,
 } from "./routes/ai-processing-consent";
 import { registerAccountDeletionRoutes } from "./routes/account-deletion";
+import { registerAppearanceRoutes } from "./routes/appearance";
 import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
@@ -1454,6 +1455,7 @@ export function createAppComposition(
   registerManagedPasskeyRoutes(app, routeDeps, { newSignupsGate: managedAuthNewSignupsGate });
   registerNativeAppAuthRoutes(app, routeDeps);
   registerAiProcessingConsentRoutes(app, routeDeps);
+  registerAppearanceRoutes(app, routeDeps);
   registerAccountDeletionRoutes(app, routeDeps);
   registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {

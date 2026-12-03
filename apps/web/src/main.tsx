@@ -10,6 +10,7 @@ import "./lib/simplified-interface-landing-boot";
 // Backs the shared session UI with this app's router and API helpers.
 import "./app-host";
 import { AppearanceProvider } from "@opengeni/react/app/lib/appearance";
+import { loadAppearanceFonts } from "./lib/appearance-fonts";
 import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
 import { SimplifiedInterfaceProvider } from "@opengeni/react/app/lib/simplified-interface";
 import { markClassicScrollbars } from "@opengeni/react/scrollbars";
@@ -118,7 +119,7 @@ function renderApp() {
     <React.StrictMode>
       <PurchasePresentationProvider showPurchasePrompts={!iosAppContext}>
         <SimplifiedInterfaceProvider>
-          <AppearanceProvider>
+          <AppearanceProvider loadFonts={loadAppearanceFonts}>
             <SimplifiedInterfaceChrome>
               <App />
             </SimplifiedInterfaceChrome>

@@ -85,6 +85,7 @@ export {
 } from "@opengeni/react/app/app-state";
 import { desktopCapability } from "@opengeni/react/app/lib/desktop";
 import { passkeysNeedBrowser } from "@/lib/passkeys";
+import { AppearanceAccountSync } from "@/lib/appearance-account-sync";
 
 const AnalyticsManager = lazy(() =>
   import("@/components/analytics-consent").then((module) => ({
@@ -615,6 +616,10 @@ export function RootRouteComponent() {
       <SiteToolConsentProvider>
         <Outlet />
       </SiteToolConsentProvider>
+      {/* A signed-in person's appearance follows them to every device. */}
+      {managedAuthRequired && authSession ? (
+        <AppearanceAccountSync key={authSession.user.id} client={client} />
+      ) : null}
       {/* The dictation shortcut works in every app, so it records here, above
       the workspace pages: switching workspace never stops a dictation. */}
       {desktopCapability("dictation") ? (
