@@ -429,9 +429,10 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       }),
   );
   // The provider catalog's database inputs depend on no capability setting,
-  // so they load alongside the capability settings. The overlay below still
-  // applies to the capability settings, and reads its inputs again when the
-  // settings it derives would read different ones.
+  // so they load alongside the capability settings and join with the other
+  // reads below. The overlay still applies to the capability settings, and
+  // reads its inputs again when the settings it derives would read different
+  // ones.
   const providerInputsRead = loadModelProviderExecutionInputs(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -507,32 +508,37 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       funding.isOwnSubscriptionTurn,
     );
   };
+  const triggerRead = getSessionEvent(db, input.workspaceId, turn.triggerEventId);
   // Run admission (task usage limit, funding, allowance, static limits) needs
   // the accepted policy and the provider settings, not the session. With the
-  // policy frozen at acceptance it starts once both are read, alongside the
-  // session and trigger reads. Its outcome is used at its usual place below
-  // only when that place resolves these very settings and policy objects;
-  // otherwise (a legacy policy install, a serving revision, a failure while
-  // deriving them) the check runs there as before. It only reads (and first
-  // saves usage receipts this process still holds, as every admission does),
-  // so a turn that stops earlier simply discards it.
+  // policy frozen at acceptance it starts once those and the trigger are read,
+  // alongside the session read, and the reads join below waits for it, so it
+  // never outlives a failed claim. Its outcome is raised at its usual place,
+  // and only when that place resolves these very settings and policy objects;
+  // otherwise (a legacy policy install, a failure while deriving them) the
+  // check runs there as before. A serving revision re-derives both, so with
+  // failover on admission keeps its usual place.
   const earlyRunAdmission =
     claimedPolicy.kind === "valid"
-      ? Promise.all([providerRead, policyRead]).then(([providerSettings, policy]) => {
-          if (!providerSettings || !policy?.accepted) return null;
-          const accepted = acceptedTurnSettings(providerSettings, policy.policy);
-          const verified = assertTurnExecutionPolicyMatchesConfigV1(
-            accepted,
-            policy.policy,
-            acceptedPolicyExpectation,
-          );
-          const allowed = checkRunAllowed(accepted, verified);
-          void allowed.catch(() => undefined);
-          return { providerSettings, policy, settings: accepted, verified, allowed };
-        })
+      ? Promise.all([providerRead, policyRead, triggerRead]).then(
+          async ([providerSettings, policy, trigger]) => {
+            if (!providerSettings || !policy?.accepted || !trigger) return null;
+            if (providerSettings.subscriptionCrossProviderFailoverEnabled) return null;
+            const accepted = acceptedTurnSettings(providerSettings, policy.policy);
+            const verified = assertTurnExecutionPolicyMatchesConfigV1(
+              accepted,
+              policy.policy,
+              acceptedPolicyExpectation,
+            );
+            const allowed = await checkRunAllowed(accepted, verified).then(
+              (value) => ({ ok: true as const, value }),
+              (error: unknown) => ({ ok: false as const, error }),
+            );
+            return { providerSettings, policy, settings: accepted, verified, allowed };
+          },
+        )
       : Promise.resolve(null);
   void earlyRunAdmission.catch(() => undefined);
-  const triggerRead = getSessionEvent(db, input.workspaceId, turn.triggerEventId);
   const resumeReads = triggerRead.then(async (event) => {
     if (!event) return null;
     const humanInputResume = await getHumanInputResumeForEvent(
@@ -550,7 +556,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     return { humanInputResume, interactionInterventionResume };
   });
   // The capability settings reach the claim only through provider settings.
-  const [loadedSession, , preparedPolicy, trigger, providerSettingsRead, resumeRead] =
+  const [loadedSession, , preparedPolicy, trigger, providerSettingsRead, resumeRead, earlyRead] =
     await Promise.allSettled([
       sessionRead,
       capabilitiesRead,
@@ -558,7 +564,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       triggerRead,
       providerRead,
       resumeReads,
-    ]).then(([session, capabilities, policy, triggerEvent, provider, resumes]) => {
+      earlyRunAdmission,
+      providerInputsRead,
+    ]).then(([session, capabilities, policy, triggerEvent, provider, resumes, early]) => {
       if (session.status === "rejected") throw session.reason;
       if (capabilities.status === "rejected") throw capabilities.reason;
       if (policy.status === "rejected") throw policy.reason;
@@ -570,6 +578,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         triggerEvent.value,
         provider,
         resumes,
+        early,
       ] as const;
     });
   let session = loadedSession;
@@ -612,17 +621,6 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   if (!installedPolicy.accepted) {
     throw new TurnAttemptFencedError(`turn execution policy was fenced: ${installedPolicy.reason}`);
   }
-  // The early admission applies only to the exact inputs this claim joined.
-  const earlyAdmission =
-    preparedPolicy !== null && installedPolicy === preparedPolicy
-      ? await earlyRunAdmission.then(
-          (early) =>
-            early?.policy === installedPolicy && early.providerSettings === capabilitySettings
-              ? early
-              : null,
-          () => null,
-        )
-      : null;
   // A Codex remote_v2 chat may switch to any other model. This turn runs with
   // portable compaction. Codex's opaque checkpoint is unreadable elsewhere, so
   // when one is active the forced pre-turn compaction requested here rebuilds
@@ -650,7 +648,14 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       ...(converted ? { compactRequested: converted.compactRequested } : {}),
     };
   }
-  // The same pure derivation the early admission made from the same objects.
+  // The early admission applies only to the exact objects derived here: the
+  // same pure derivation from the same settings and policy.
+  const earlyAdmission =
+    earlyRead.status === "fulfilled" &&
+    earlyRead.value?.policy === installedPolicy &&
+    earlyRead.value.providerSettings === capabilitySettings
+      ? earlyRead.value
+      : null;
   capabilitySettings =
     earlyAdmission?.settings ?? acceptedTurnSettings(capabilitySettings, installedPolicy.policy);
   const verifiedAcceptedPolicy =
@@ -756,7 +761,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       earlyAdmission &&
         earlyAdmission.settings === capabilitySettings &&
         earlyAdmission.verified === verifiedExecutionPolicy
-        ? earlyAdmission.allowed
+        ? earlyAdmission.allowed.ok
+          ? Promise.resolve(earlyAdmission.allowed.value)
+          : Promise.reject(earlyAdmission.allowed.error)
         : checkRunAllowed(capabilitySettings, verifiedExecutionPolicy),
       cancellationSignal,
       undefined,

@@ -521,9 +521,9 @@ export async function settingsWithModelProviderCredentials(
     codexSubscriptionActive: boolean;
     /**
      * This attempt's provider inputs, read by the caller alongside its other
-     * reads. Used only when read for the same subscription and credential
-     * settings this overlay derives; otherwise (or when that read failed)
-     * they are read here.
+     * reads. Used only when read for the same account, workspace, subscription
+     * and credential settings this overlay derives; otherwise (or when that
+     * read failed) they are read here.
      */
     preparedInputs?: Promise<ModelProviderExecutionInputs>;
   },
@@ -545,6 +545,8 @@ export async function settingsWithModelProviderCredentials(
   const early = input.preparedInputs
     ? await input.preparedInputs.then(
         (read) =>
+          read.accountId === accountId &&
+          read.workspaceId === workspaceId &&
           read.claudeSubscriptionEnabled === inputs.claudeSubscriptionEnabled &&
           read.loadOrganizationCredentials === inputs.loadOrganizationCredentials
             ? read

@@ -15,9 +15,9 @@ import * as capabilities from "../src/activities/capabilities";
 // the session read; their outcomes are still taken where the claim always
 // took them.
 
-const settings = testSettings({ sandboxBackend: "none" });
-const policy = config.resolveTurnExecutionPolicyV1(settings, {
-  modelId: settings.openaiModel,
+const baseSettings = testSettings({ sandboxBackend: "none" });
+const policy = config.resolveTurnExecutionPolicyV1(baseSettings, {
+  modelId: baseSettings.openaiModel,
   requestedModelId: null,
   modelSource: "continuation",
   reasoningEffort: "low",
@@ -44,16 +44,23 @@ type FixtureOptions = {
   frozenPolicy?: boolean;
   admission?: (call: number) => Promise<number | undefined>;
   servingRevision?: boolean;
+  servingFailure?: Error;
+  failover?: boolean;
+  trigger?: boolean;
+  providerInputs?: Promise<unknown>;
 };
 
 function fixture(options: FixtureOptions = {}) {
+  const settings = options.failover
+    ? { ...baseSettings, subscriptionCrossProviderFailoverEnabled: true }
+    : baseSettings;
   const context = createTurnContext({ settings, cancellationRequestedAt: null });
   const session = deferred();
   const capabilityRead = deferred<typeof settings>();
   const calls: string[] = [];
   const admissionArgs: unknown[][] = [];
   const providerCalls: Record<string, unknown>[] = [];
-  const providerInputs = Promise.resolve({ marker: "provider inputs" });
+  const providerInputs = options.providerInputs ?? Promise.resolve({ marker: "provider inputs" });
   const verified = {
     policy,
     model: { label: "Model", providerLabel: "Provider", cost: "credits" },
@@ -87,11 +94,13 @@ function fixture(options: FixtureOptions = {}) {
       calls.push("session");
       return (await session.promise) as Awaited<ReturnType<typeof dbPorts.requireSession>>;
     }),
-    spyOn(dbPorts, "getSessionEvent").mockResolvedValue({
-      id: "trigger",
-      type: "user.message",
-      payload: {},
-    } as unknown as Awaited<ReturnType<typeof dbPorts.getSessionEvent>>),
+    spyOn(dbPorts, "getSessionEvent").mockResolvedValue(
+      (options.trigger === false
+        ? null
+        : { id: "trigger", type: "user.message", payload: {} }) as unknown as Awaited<
+        ReturnType<typeof dbPorts.getSessionEvent>
+      >,
+    ),
     spyOn(dbPorts, "getHumanInputResumeForEvent").mockResolvedValue(null),
     spyOn(dbPorts, "getInteractionInterventionResumeForEvent").mockResolvedValue(null),
     spyOn(capabilities, "settingsWithEnabledCapabilityMcpServers").mockImplementation(async () => {
@@ -125,6 +134,7 @@ function fixture(options: FixtureOptions = {}) {
     spyOn(core, "sessionNeedsPortableModelSwitch").mockReturnValue(false),
     spyOn(servingClaim, "claimServingAttempt").mockImplementation(async () => {
       calls.push("serving_attempt");
+      if (options.servingFailure) throw options.servingFailure;
       return (options.servingRevision ? { revision: { id: "revision" } } : null) as Awaited<
         ReturnType<typeof servingClaim.claimServingAttempt>
       >;
@@ -182,6 +192,7 @@ function fixture(options: FixtureOptions = {}) {
     admissionCalls: () => admissionCalls,
     providerCalls,
     providerInputs,
+    settings,
     outcome,
     stop,
     async cleanup() {
@@ -199,7 +210,7 @@ test("a frozen policy starts run admission while the session read is still held"
   let settled = false;
   void f.outcome.then(() => (settled = true));
   try {
-    f.capabilityRead.resolve(settings);
+    f.capabilityRead.resolve(f.settings);
     await flush();
     expect(f.calls).toContain("admission");
     expect(f.calls).not.toContain("serving_attempt");
@@ -219,19 +230,82 @@ test("a frozen policy starts run admission while the session read is still held"
   }
 });
 
-test("a failed session read still wins over an early admission refusal", async () => {
+test("a failed session read still wins over an early refusal, after admission settles", async () => {
   const refusal = new admission.TurnAdmissionRefusedError("insufficient workspace credits", {
     stopsAsBudgetLimit: true,
   });
+  const held = deferred<number | undefined>();
   const failure = new Error("session read failed");
-  const f = fixture({ admission: async () => Promise.reject(refusal) });
+  const f = fixture({ admission: () => held.promise });
+  let settled = false;
+  void f.outcome.then(() => (settled = true));
   try {
-    f.capabilityRead.resolve(settings);
+    f.capabilityRead.resolve(f.settings);
     await flush();
     expect(f.calls).toContain("admission");
     f.session.reject(failure);
+    await flush();
+    // Nothing the claim started outlives it.
+    expect(settled).toBe(false);
+    held.reject(refusal);
     expect(await f.outcome).toEqual({ error: failure });
     expect(f.calls).not.toContain("serving_attempt");
+  } finally {
+    held.resolve(undefined);
+    await f.cleanup();
+  }
+});
+
+test("a claim failing after the reads join waits for the early admission", async () => {
+  const held = deferred<number | undefined>();
+  const failure = new Error("serving attempt failed");
+  const f = fixture({ admission: () => held.promise, servingFailure: failure });
+  let settled = false;
+  void f.outcome.then(() => (settled = true));
+  try {
+    f.capabilityRead.resolve(f.settings);
+    f.session.resolve({ id: "session", metadata: {} });
+    await flush();
+    expect(f.calls).toContain("admission");
+    expect(f.calls).not.toContain("serving_attempt");
+    expect(settled).toBe(false);
+    held.resolve(undefined);
+    expect(await f.outcome).toEqual({ error: failure });
+    expect(f.admissionCalls()).toBe(1);
+  } finally {
+    held.resolve(undefined);
+    await f.cleanup();
+  }
+});
+
+test("a failed claim waits for the provider inputs read ahead", async () => {
+  const inputs = deferred();
+  const failure = new Error("session read failed");
+  const f = fixture({ providerInputs: inputs.promise });
+  let settled = false;
+  void f.outcome.then(() => (settled = true));
+  try {
+    f.session.reject(failure);
+    f.capabilityRead.resolve(f.settings);
+    await flush();
+    expect(f.calls).toContain("provider_inputs");
+    expect(settled).toBe(false);
+    inputs.resolve({ marker: "provider inputs" });
+    expect(await f.outcome).toEqual({ error: failure });
+  } finally {
+    inputs.resolve({});
+    await f.cleanup();
+  }
+});
+
+test("a missing trigger starts no admission", async () => {
+  const f = fixture({ trigger: false });
+  try {
+    f.capabilityRead.resolve(f.settings);
+    f.session.resolve({ id: "session", metadata: {} });
+    const outcome = await f.outcome;
+    expect((outcome as { error: Error }).error.message).toContain("Trigger event not found");
+    expect(f.admissionCalls()).toBe(0);
   } finally {
     await f.cleanup();
   }
@@ -241,7 +315,7 @@ test("a turn without a frozen policy admits at its usual place", async () => {
   const stop = new Error("stopped after admission");
   const f = fixture({ frozenPolicy: false, admission: async () => Promise.reject(stop) });
   try {
-    f.capabilityRead.resolve(settings);
+    f.capabilityRead.resolve(f.settings);
     await flush();
     expect(f.calls).not.toContain("admission");
     f.session.resolve({ id: "session", metadata: {} });
@@ -253,20 +327,21 @@ test("a turn without a frozen policy admits at its usual place", async () => {
   }
 });
 
-test("a serving revision discards the early admission and admits its own settings", async () => {
-  const early = new Error("early admission result");
+test("with failover on, a serving revision is admitted once at the usual place", async () => {
   const stop = new Error("stopped after admission");
   const f = fixture({
+    failover: true,
     servingRevision: true,
-    admission: async (call) => Promise.reject(call === 1 ? early : stop),
+    admission: async () => Promise.reject(stop),
   });
   try {
-    f.capabilityRead.resolve(settings);
+    f.capabilityRead.resolve(f.settings);
     await flush();
+    expect(f.calls).not.toContain("admission");
     f.session.resolve({ id: "session", metadata: {} });
     expect(await f.outcome).toEqual({ error: stop });
-    expect(f.admissionCalls()).toBe(2);
-    expect(f.admissionArgs[1]![9]).toBe("served-model");
+    expect(f.admissionCalls()).toBe(1);
+    expect(f.admissionArgs[0]![9]).toBe("served-model");
   } finally {
     await f.cleanup();
   }
@@ -278,7 +353,7 @@ test("provider inputs are read alongside the capability settings and handed to t
     await flush();
     expect(f.calls).toContain("provider_inputs");
     expect(f.calls).not.toContain("provider_settings");
-    f.capabilityRead.resolve(settings);
+    f.capabilityRead.resolve(f.settings);
     await flush();
     expect(f.providerCalls).toHaveLength(1);
     expect(f.providerCalls[0]!.preparedInputs).toBe(f.providerInputs);

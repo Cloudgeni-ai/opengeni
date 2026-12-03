@@ -422,7 +422,7 @@ test("the provider reads share their round trips on the one connection", async (
   // one-way delay. One at a time, every read waits a full delay of its own;
   // pipelined, the independent reads wait for one delay together.
   await loadModelProviderExecutionInputs(proxied.db, input);
-  const delayMs = 30;
+  const delayMs = 50;
   proxy.setDelayMs(delayMs);
   proxy.reset();
   const started = performance.now();
@@ -477,6 +477,15 @@ test("inputs read ahead are used only for the flags this overlay derives", async
     await other;
     expect(await run(other)).toBe(1);
   }
+  // Inputs read for another workspace are never used here.
+  const other = await world();
+  const elsewhere = loadModelProviderExecutionInputs(client.db, {
+    ...other,
+    claudeSubscriptionEnabled: true,
+    loadOrganizationCredentials: true,
+  });
+  await elsewhere;
+  expect(await run(elsewhere)).toBe(1);
   const failed = Promise.reject(new Error("read ahead failed")) as ReturnType<typeof readAhead>;
   void failed.catch(() => undefined);
   expect(await run(failed)).toBe(1);

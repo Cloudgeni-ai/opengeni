@@ -25,6 +25,9 @@ import * as schema from "./schema";
 
 /** Attempt-local read results, never a cross-turn credential or authority cache. */
 export type ModelProviderExecutionInputs = {
+  /** The scope these inputs were read for. */
+  accountId: string;
+  workspaceId: string;
   claudeSubscriptionEnabled: boolean;
   loadOrganizationCredentials: boolean;
   workspaceModels: Record<WorkspaceCustomModelProviderKind, WorkspaceProviderCustomModel[]>;
@@ -62,6 +65,35 @@ export type ModelProviderExecutionInputs = {
  * pipelines them, one round trip instead of one per read. Every read settles
  * before a failure is raised, and the first failure in read order is thrown.
  */
+/**
+ * Raise a failure among reads that were in flight together on one
+ * transaction. Once one statement fails, the transaction's other statements
+ * fail with "current transaction is aborted" (25P02), and one of those may
+ * belong to a read listed earlier; the first other failure, in read order, is
+ * the cause.
+ */
+function throwFirstCause(reads: readonly PromiseSettledResult<unknown>[]): void {
+  const failures = reads.filter(
+    (read): read is PromiseRejectedResult => read.status === "rejected",
+  );
+  if (failures.length === 0) return;
+  throw (failures.find((read) => !transactionAborted(read.reason)) ?? failures[0]!).reason;
+}
+
+/** A read that {@link throwFirstCause} found fulfilled. */
+function settledValue<T>(read: PromiseSettledResult<T>): T {
+  return (read as PromiseFulfilledResult<T>).value;
+}
+
+function transactionAborted(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; current && typeof current === "object" && depth < 5; depth += 1) {
+    if ((current as { code?: unknown }).code === "25P02") return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export async function loadModelProviderExecutionInputs(
   db: Database,
   input: {
@@ -110,12 +142,10 @@ export async function loadModelProviderExecutionInputs(
                 ),
               ),
         ),
-      ).then((reads) =>
-        reads.map((read) => {
-          if (read.status === "rejected") throw read.reason;
-          return read.value;
-        }),
-      ),
+      ).then((reads) => {
+        throwFirstCause(reads);
+        return reads.map(settledValue);
+      }),
       (async () =>
         input.loadOrganizationCredentials
           ? await scopedDb
@@ -151,15 +181,17 @@ export async function loadModelProviderExecutionInputs(
         includeCredentials: input.loadOrganizationCredentials,
       }),
     ]);
-    if (euOnlyRead.status === "rejected") throw euOnlyRead.reason;
-    if (workspaceModelsRead.status === "rejected") throw workspaceModelsRead.reason;
-    if (workspaceConnectionsRead.status === "rejected") throw workspaceConnectionsRead.reason;
-    if (organizationModelsRead.status === "rejected") throw organizationModelsRead.reason;
-    if (credentialRowsRead.status === "rejected") throw credentialRowsRead.reason;
-    if (compatibleEndpointsRead.status === "rejected") throw compatibleEndpointsRead.reason;
-    const euOnly = euOnlyRead.value;
-    const workspaceModels = workspaceModelsRead.value;
-    const workspaceConnections = workspaceConnectionsRead.value;
+    throwFirstCause([
+      euOnlyRead,
+      workspaceModelsRead,
+      workspaceConnectionsRead,
+      organizationModelsRead,
+      credentialRowsRead,
+      compatibleEndpointsRead,
+    ]);
+    const euOnly = settledValue(euOnlyRead);
+    const workspaceModels = settledValue(workspaceModelsRead);
+    const workspaceConnections = settledValue(workspaceConnectionsRead);
     const organizationModels: ModelProviderExecutionInputs["organizationModels"] = {
       vercel_gateway: [],
       openrouter: [],
@@ -170,7 +202,7 @@ export async function loadModelProviderExecutionInputs(
       azure_openai: [],
     };
     organizationKinds.forEach((providerKind, index) => {
-      organizationModels[providerKind] = organizationModelsRead.value[index]!.map(
+      organizationModels[providerKind] = settledValue(organizationModelsRead)[index]!.map(
         mapOrganizationModelProviderCustomModel,
       );
     });
@@ -179,7 +211,7 @@ export async function loadModelProviderExecutionInputs(
     const organizationAuthMethods: ModelProviderExecutionInputs["organizationAuthMethods"] = {};
     let organizationAnthropicApiKeys: ModelProviderExecutionInputs["organizationAnthropicApiKeys"] =
       null;
-    for (const row of credentialRowsRead.value) {
+    for (const row of settledValue(credentialRowsRead)) {
       if (row.providerKind !== "elevenlabs" && row.providerKind !== "openai_compatible") {
         encryptedCredentials[row.providerKind] = row.credentialEncrypted;
       }
@@ -193,8 +225,10 @@ export async function loadModelProviderExecutionInputs(
         organizationAnthropicApiKeys = organizationAnthropicApiKeyPool(row);
       }
     }
-    const organizationCompatibleEndpoints = compatibleEndpointsRead.value;
+    const organizationCompatibleEndpoints = settledValue(compatibleEndpointsRead);
     return {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
       claudeSubscriptionEnabled: input.claudeSubscriptionEnabled,
       loadOrganizationCredentials: input.loadOrganizationCredentials,
       workspaceModels,
