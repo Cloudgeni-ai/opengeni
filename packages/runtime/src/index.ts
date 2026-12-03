@@ -7671,12 +7671,17 @@ export async function prepareAgentTools(
     await Promise.all(deferredEntries.map((entry) => entry.server.close().catch(() => undefined)));
     await closePublishedServers();
   };
+  // Set below only in host-joins mode, before any deferred preparation runs.
+  let eagerToolsListed: Promise<void> | undefined;
   const completePreparation = async (): Promise<PreparedAgentTools> => {
     const execution = exposesDeferredPreparation ? "background" : "blocking";
     let attemptToolEnvironment: AttemptToolEnvironment | null = null;
     let toolGatewayCatalog: ToolGatewayCatalog | null = null;
     let toolGateway: ToolGateway | null = null;
     try {
+      // Nothing in the deferred catalog may outrun a failed eager list,
+      // whichever starts first.
+      if (eagerToolsListed) await eagerToolsListed;
       const connectedDeferred = await connectEntryGroups(
         deferredRequiredEntries,
         deferredBestEffortEntries,
@@ -7824,7 +7829,6 @@ export async function prepareAgentTools(
   );
   void ready.catch(() => undefined);
   const hostJoinsEagerListing = options.eagerToolListing === "host-joins";
-  let eagerToolsListed: Promise<void> | undefined;
   try {
     const eagerActive = [
       ...(connectedEagerRequired?.active ?? []),

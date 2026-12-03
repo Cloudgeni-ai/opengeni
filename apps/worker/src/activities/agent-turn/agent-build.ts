@@ -51,6 +51,7 @@ import { rigProviderImageContentSourceImage } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
 import { recordTurnStartupPhase } from "../../observability-metrics";
 import { waitForTurnOperation } from "./sandbox-provision";
+import { publishStartupProgress } from "./model-usage";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
@@ -209,6 +210,8 @@ export type BuildTurnAgentDeps = {
   /** The repository skill index would prepare the workspace before the model. */
   deferRepositorySkillIndex: boolean;
   postToolPreparationStartedAt: number;
+  /** When set, the "tools" startup step is still open and settles at the eager list join. */
+  toolsStepStartedAt?: number | null;
   codexContext: CodexRequestContext | null;
 };
 
@@ -277,6 +280,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     groupBoxBackend,
     postToolPreparationStartedAt,
     codexContext,
+    toolsStepStartedAt,
   } = deps;
   const preparedTools = eventing.preparedTools!;
   // Durable recovery truth is read for every attempt, including reconstruction
@@ -900,6 +904,20 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         outcome: toolListJoinOutcome,
         durationSeconds: (performance.now() - toolListJoinStartedAt) / 1_000,
       });
+      if (toolsStepStartedAt != null) {
+        await publishStartupProgress(eventing, [
+          {
+            type:
+              toolListJoinOutcome === "completed"
+                ? "turn.startup.phase.completed"
+                : "turn.startup.phase.failed",
+            payload: {
+              phase: "tools",
+              durationMs: Math.max(0, Math.round(performance.now() - toolsStepStartedAt)),
+            },
+          },
+        ]);
+      }
     }
   }
   const agent = (() => {
