@@ -3874,6 +3874,15 @@ Agents SDK still does not expose `write_stdin` because OpenSandbox command TTY
 is unsupported; Opengeni's internal finalizer can still poll and Ctrl-C an
 exact retained provider command. `runAs` remains unavailable.
 
+Secret references and credential profiles work on OpenSandbox
+([secrets](secrets.md#where-references-resolve)). A referenced value reaches
+the box as a private file uploaded through the lifecycle service, on the same
+path as commands and their output. That path is plain HTTP between the worker,
+the lifecycle service and the sandbox Pod. Limit who can reach it with a
+NetworkPolicy, or encrypt it (a service mesh with mutual TLS, or a TLS endpoint
+in front of the lifecycle service with an `https` base URL), as for the API key
+and command output it already carries.
+
 Prepare/render the pinned upstream chart without cluster mutation. Helm 3
 accepts `--post-renderer <script>`. Helm 4 treats that flag as a plugin name,
 so pipe the template through the script:
