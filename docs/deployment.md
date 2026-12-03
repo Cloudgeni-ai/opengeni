@@ -4746,9 +4746,17 @@ endpoint, not a delegated subnet, so an existing managed server moves to
 private access in place. An existing AKS cluster cannot move to another
 network or to a private API server without being replaced; add the private
 endpoints only (`aks.nodes_in_virtual_network = false`) or migrate to a new
-cluster. Closing the storage public endpoint means browsers need a private
-route to the signed Blob URLs. The mode is tested against a mocked provider and
-has not been applied to a real subscription from this repository. See
+cluster. A public endpoint can only be closed when the cluster reaches the
+private endpoints: nodes in the virtual network, or an existing network the
+operator confirms with `aks.cluster_reaches_existing_network = true`.
+Closing the storage public endpoint breaks every client of signed Blob URLs
+outside the network: browsers, Modal and other remote sandbox backends that
+download file resources and workspace archives, and Connected Machines. It is
+safe only with OpenSandbox in the same cluster (or another sandbox backend
+inside the network). Egress still leaves through the cluster's public load
+balancer; routing it through Azure Firewall is not modelled. The mode is
+tested against a mocked provider and has not been applied to a real
+subscription from this repository. See
 "Private networking" in `deploy/terraform/azure/README.md`.
 
 Set `object_storage.cors_allowed_origins` to `["*"]` so browser SDK hosts can

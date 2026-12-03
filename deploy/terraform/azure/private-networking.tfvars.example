@@ -26,8 +26,10 @@ object_storage = {
   mode   = "managed"
   api    = "azure-blob"
   bucket = "opengeni-files"
-  # Browsers upload to signed Blob URLs. With the storage public endpoint
-  # disabled below, those browsers need a private route and private DNS too.
+  # Browsers upload to signed Blob URLs, and remote sandboxes (Modal and
+  # others) and Connected Machines download through them. With the storage
+  # public endpoint disabled below, all of those need a private route and
+  # private DNS too: use OpenSandbox in the same cluster.
   cors_allowed_origins = ["https://opengeni.example.com"]
 }
 
@@ -52,6 +54,8 @@ private_networking = {
     # replaces the cluster.
     nodes_in_virtual_network = true
     private_cluster_enabled  = true
+    # Choose a network policy engine when the cluster is created; installing
+    # one later reimages every node pool.
     # Azure's default service range is 10.0.0.0/16. Pick a range that no
     # connected network uses.
     service_cidr   = "172.20.0.0/16"
@@ -128,7 +132,9 @@ storage_data_plane_available = false
 # The cluster stays in its current network and keeps its public API server;
 # nothing about it is replaced. Public endpoints stay open in this first step.
 # Making the endpoints reachable from the cluster's network is your job, see
-# README.md.
+# README.md. Closing a public endpoint later needs an existing network that
+# the cluster already reaches, confirmed with cluster_reaches_existing_network;
+# the module refuses it for a network it creates.
 #
 # private_networking = {
 #   enabled = true

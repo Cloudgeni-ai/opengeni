@@ -717,11 +717,15 @@ variable "private_networking" {
 
     aks = optional(object({
       nodes_in_virtual_network = optional(bool)
-      private_cluster_enabled  = optional(bool, false)
-      private_dns_zone         = optional(string, "System")
-      public_fqdn_enabled      = optional(bool, false)
-      service_cidr             = optional(string)
-      dns_service_ip           = optional(string)
+      # Operator statement, only with nodes outside the virtual network and an
+      # existing network: the cluster already routes to the existing network
+      # (peering or a shared hub) and resolves its private DNS zones.
+      cluster_reaches_existing_network = optional(bool, false)
+      private_cluster_enabled          = optional(bool, false)
+      private_dns_zone                 = optional(string, "System")
+      public_fqdn_enabled              = optional(bool, false)
+      service_cidr                     = optional(string)
+      dns_service_ip                   = optional(string)
     }), {})
 
     postgres = optional(object({
@@ -905,6 +909,32 @@ variable "private_networking" {
   validation {
     condition     = !var.private_networking.enabled || var.private_networking.aks.nodes_in_virtual_network != null
     error_message = "private_networking.aks.nodes_in_virtual_network must be set explicitly when the mode is on. true places the AKS nodes in the virtual network, which is right for a new cluster and replaces an existing one. false leaves the cluster's network alone and only adds the private endpoints."
+  }
+
+  validation {
+    condition = (
+      !var.private_networking.aks.cluster_reaches_existing_network || (
+        var.private_networking.enabled &&
+        !var.private_networking.virtual_network.create &&
+        var.private_networking.aks.nodes_in_virtual_network == false
+      )
+    )
+    error_message = "private_networking.aks.cluster_reaches_existing_network only applies with aks.nodes_in_virtual_network = false and an existing network (virtual_network.create = false). With nodes in the virtual network the cluster reaches the endpoints by construction; a network the module creates has no route from the cluster."
+  }
+
+  validation {
+    condition = (
+      (
+        var.private_networking.postgres.public_network_access_enabled &&
+        var.private_networking.object_storage.public_network_access_enabled &&
+        var.private_networking.key_vault.public_network_access_enabled &&
+        var.private_networking.registry.public_network_access_enabled
+        ) || coalesce(var.private_networking.aks.nodes_in_virtual_network, false) || (
+        !var.private_networking.virtual_network.create &&
+        var.private_networking.aks.cluster_reaches_existing_network
+      )
+    )
+    error_message = "Closing a public endpoint (postgres, object_storage, key_vault, or registry public_network_access_enabled = false) needs a cluster that reaches the private endpoints. Set aks.nodes_in_virtual_network = true, or use an existing network (virtual_network.create = false) that the cluster already routes to and resolves the private DNS zones from, and confirm that with aks.cluster_reaches_existing_network = true. With aks.nodes_in_virtual_network = false and a network the module creates, nothing connects the cluster to it: PostgreSQL would drop its firewall rules and the API and workers would lose the database, and AKS could no longer pull images."
   }
 
   validation {

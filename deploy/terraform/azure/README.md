@@ -426,6 +426,11 @@ change. With it on, the module can:
   the storage account, Key Vault, and the container registry;
 - disable the public endpoint of each of those four services, one by one.
 
+Outbound traffic is not part of this mode. The nodes still reach the internet
+through the cluster's public load balancer and its static egress IP
+(`outbound_type = "loadBalancer"`). Routing egress through Azure Firewall or
+another network virtual appliance is not modelled by this module.
+
 Status: this mode is covered by `terraform validate` and by plan and apply
 tests against a mocked provider. It has not been applied to a real Azure
 subscription from this repository. Prove it in a non-production subscription
@@ -473,6 +478,10 @@ Two things are deliberately explicit:
   `public_network_access_enabled` is `false`. Enabling the mode adds a private
   path; it does not close the public one. The `private_networking` output
   reports which public endpoints are still open.
+- A public endpoint can only be closed when the cluster reaches the private
+  endpoints: `aks.nodes_in_virtual_network = true`, or an existing network
+  that the operator confirms the cluster routes to (see "Existing
+  deployments").
 
 Size the node subnet for Azure CNI: every node reserves `max_pods + 1`
 addresses, for the system pool and the optional sandbox pool together, plus
@@ -533,8 +542,8 @@ private_networking = {
 - The module creates no network security group, route table, or firewall.
   Attach your own to existing subnets. Outbound traffic from the nodes still
   leaves through the cluster load balancer and its static public IP
-  (`outbound_type = "loadBalancer"`); routing egress through a firewall is not
-  modelled yet.
+  (`outbound_type = "loadBalancer"`); routing egress through Azure Firewall is
+  not modelled.
 
 ### PostgreSQL: a private endpoint, not a delegated subnet
 
@@ -568,7 +577,7 @@ server name resolves to the private address inside the linked network.
 | Service | Consequence of `public_network_access_enabled = false` |
 | --- | --- |
 | PostgreSQL | Only clients that reach the private endpoint can connect. Firewall rules are removed. |
-| Storage account | Browsers upload to and download from signed Blob URLs, so every user's browser needs a private route to the endpoint and DNS that resolves the account to it. Terraform itself reads the account's data endpoints unless `storage_data_plane_available = false`. |
+| Storage account | Every client of a signed Blob URL needs a private route to the endpoint and DNS that resolves the account to it. That is not only browsers uploading and downloading files: Modal and other remote sandbox backends download file resources and fetch workspace archives through signed URLs, and Connected Machines download files the same way. All of those break when storage is closed. Closing storage is safe only with OpenSandbox in the same cluster, or another sandbox backend inside the network, and no Connected Machines outside it. Terraform itself reads the account's data endpoints unless `storage_data_plane_available = false`. |
 | Key Vault | Secrets can only be written and read from inside the network, including by operators and by an External Secrets Operator in the cluster. |
 | Container registry | Images can only be pushed and pulled over the private endpoint. A build pipeline on public runners can no longer push. |
 
@@ -612,6 +621,17 @@ Read this before turning the mode on for a deployment that already runs.
   or passing the cluster's network as the existing network) and making the
   private zones resolvable from the cluster are your job. This route has not
   been exercised from this repository.
+- **Closing a public endpoint with the cluster outside the network.** The
+  module cannot see whether the cluster reaches the endpoint network, so it
+  refuses to close any public endpoint in this shape unless you say so. A
+  network the module creates is never connected to the cluster, so closing is
+  refused there outright. With an existing network
+  (`virtual_network.create = false`) that the cluster already routes to and
+  resolves the private zones from, set
+  `aks = { nodes_in_virtual_network = false, cluster_reaches_existing_network = true }`.
+  Check from a pod first: if the statement is wrong, closing PostgreSQL drops
+  its firewall rules and the API and workers lose the database, and closing
+  the registry stops image pulls.
 - **Order.** First add the private endpoints and leave the public endpoints
   open. Check from a pod that each service name resolves to a private
   address. Only then set `public_network_access_enabled = false`, one service
@@ -628,6 +648,9 @@ Among others, the module rejects:
 - private settings (existing IDs, a private API server, a closed public
   endpoint) while `enabled = false`;
 - `enabled = true` without an explicit `aks.nodes_in_virtual_network`;
+- a closed public endpoint while the nodes are outside the virtual network,
+  unless the network is existing and `aks.cluster_reaches_existing_network`
+  is `true`, and that flag in any other shape;
 - a network that is both created and existing, existing subnets inside a
   created network, a subnet that is not part of the given network, missing
   subnets, and one subnet shared by nodes and endpoints;

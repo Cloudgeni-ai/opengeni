@@ -1315,3 +1315,202 @@ run "rejects_closing_the_registry_without_a_private_endpoint" {
 
   expect_failures = [var.private_networking]
 }
+
+# --- Closing a public endpoint needs a cluster that reaches the network ------
+#
+# With nodes outside the virtual network and a network the module creates,
+# nothing connects the cluster to the private endpoints. Closing a public
+# endpoint would then cut the cluster off the service.
+
+run "rejects_closing_postgres_when_the_cluster_is_outside_a_created_network" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = false }
+      postgres = { public_network_access_enabled = false }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "rejects_closing_the_registry_when_the_cluster_is_outside_a_created_network" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = false }
+      registry = { public_network_access_enabled = false }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "rejects_closing_storage_when_the_cluster_is_outside_a_created_network" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled        = true
+      aks            = { nodes_in_virtual_network = false }
+      object_storage = { public_network_access_enabled = false }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "rejects_closing_key_vault_when_the_cluster_is_outside_a_created_network" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled   = true
+      aks       = { nodes_in_virtual_network = false }
+      key_vault = { public_network_access_enabled = false }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "rejects_closing_an_endpoint_on_an_existing_network_without_the_operator_statement" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled = true
+      aks     = { nodes_in_virtual_network = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      postgres = { public_network_access_enabled = false }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "rejects_the_operator_statement_for_a_created_network" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled = true
+      aks = {
+        nodes_in_virtual_network         = false
+        cluster_reaches_existing_network = true
+      }
+      postgres = { public_network_access_enabled = false }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "rejects_the_operator_statement_with_nodes_in_the_network" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled = true
+      aks = {
+        nodes_in_virtual_network         = true
+        cluster_reaches_existing_network = true
+      }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "rejects_the_operator_statement_while_the_mode_is_off" {
+  command = plan
+
+  variables {
+    private_networking = {
+      aks = { cluster_reaches_existing_network = true }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "existing_network_the_cluster_reaches_can_close_public_endpoints" {
+  command = apply
+
+  variables {
+    private_networking = {
+      enabled = true
+      aks = {
+        nodes_in_virtual_network         = false
+        cluster_reaches_existing_network = true
+      }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      postgres       = { public_network_access_enabled = false }
+      object_storage = { public_network_access_enabled = false }
+      key_vault      = { public_network_access_enabled = false }
+      registry       = { public_network_access_enabled = false }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_kubernetes_cluster.this.default_node_pool[0].vnet_subnet_id == null &&
+      length(azurerm_virtual_network.private) == 0 &&
+      length(azurerm_private_endpoint.private_link) == 4 &&
+      azurerm_postgresql_flexible_server.this[0].public_network_access_enabled == false &&
+      azurerm_storage_account.files[0].public_network_access_enabled == false &&
+      azurerm_key_vault.this.public_network_access_enabled == false &&
+      azurerm_container_registry.this.public_network_access_enabled == false &&
+      length(azurerm_postgresql_flexible_server_firewall_rule.aks_egress) == 0
+    )
+    error_message = "With an existing network the operator states the cluster reaches, public endpoints can close while the cluster's own network stays untouched."
+  }
+}
+
+run "endpoints_only_keeps_public_endpoints_open_without_the_operator_statement" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled = true
+      aks     = { nodes_in_virtual_network = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(azurerm_private_endpoint.private_link) == 4 &&
+      azurerm_postgresql_flexible_server.this[0].public_network_access_enabled == null
+    )
+    error_message = "Adding endpoints with public endpoints still open needs no operator statement."
+  }
+}
