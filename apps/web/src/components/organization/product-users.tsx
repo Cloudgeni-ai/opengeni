@@ -31,9 +31,17 @@ const COLUMNS: RowListColumn[] = [
   { id: "workspaces", label: "Workspaces", width: 256, hideLabel: true },
 ];
 
-/** "Ada Lovelace", or the email or product id when the product sent no name. */
+/**
+ * "Ada Lovelace", or the email or product id when the product sent no name,
+ * or a short form of the subject so unnamed rows still differ.
+ */
 export function productUserName(user: OrganizationProductUser): string {
-  return user.displayName || user.email || user.externalId || "Product user";
+  return (
+    user.displayName ||
+    user.email ||
+    user.externalId ||
+    `Product user ${user.subjectId.replace(/^external_user:/, "").slice(0, 8)}`
+  );
 }
 
 function productUserDetail(user: OrganizationProductUser): string | undefined {
@@ -65,21 +73,21 @@ const INITIAL: ProductUsersState = {
 export function useProductUserCount(): [number | null, (count: number) => void] {
   const directory = useOrganizationDirectory();
   const { readProductUsers, canAdminister } = directory;
-  const organizationId = directory.identity.organizationId;
-  // The last count is kept per organization, so coming back to the list
-  // shows the tabs at once instead of inserting them after a read.
+  // The last count is kept per organization and signed-in person, so coming
+  // back to the list shows the tabs at once instead of inserting them later.
+  const countKey = `${directory.identity.organizationId}\u0000${directory.identity.subjectId}`;
   const [count, setLocalCount] = useState<number | null>(
-    () => knownProductUserCounts.get(organizationId) ?? null,
+    () => knownProductUserCounts.get(countKey) ?? null,
   );
   const setCount = useCallback(
     (next: number) => {
-      knownProductUserCounts.set(organizationId, next);
+      knownProductUserCounts.set(countKey, next);
       setLocalCount(next);
     },
-    [organizationId],
+    [countKey],
   );
   useEffect(() => {
-    setLocalCount(knownProductUserCounts.get(organizationId) ?? null);
+    setLocalCount(knownProductUserCounts.get(countKey) ?? null);
     if (!canAdminister) return;
     let live = true;
     readProductUsers({ limit: 1 }).then(
@@ -94,8 +102,8 @@ export function useProductUserCount(): [number | null, (count: number) => void] 
     return () => {
       live = false;
     };
-  }, [canAdminister, organizationId, readProductUsers, setCount]);
-  return [count, setCount];
+  }, [canAdminister, countKey, readProductUsers, setCount]);
+  return [canAdminister ? count : null, setCount];
 }
 
 const knownProductUserCounts = new Map<string, number>();
@@ -191,18 +199,7 @@ export function ProductUsersList({
   };
 
   const firstLoad = state.loading && state.users.length === 0 && !state.error;
-  if (state.error && state.users.length === 0) {
-    return (
-      <ErrorMessage
-        variant="inline"
-        title="Couldn't load the product users."
-        action={<RowButton onClick={() => void load()}>Try again</RowButton>}
-        {...apiErrorDetails(state.error)}
-      >
-        {userErrorText(state.error)}
-      </ErrorMessage>
-    );
-  }
+  const firstPageFailed = Boolean(state.error) && state.users.length === 0;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -212,14 +209,24 @@ export function ProductUsersList({
           onValueChange={setQuery}
           placeholder="Search by name, email or product id"
           aria-label="Search product users"
+          maxLength={200}
         />
       </Toolbar>
-      {search && !firstLoad ? (
+      {search && !firstLoad && !firstPageFailed ? (
         <ToolbarSummary>
           {state.total} {state.total === 1 ? "match" : "matches"}
         </ToolbarSummary>
       ) : null}
-      {firstLoad ? (
+      {firstPageFailed ? (
+        <ErrorMessage
+          variant="inline"
+          title="Couldn't load the product users."
+          action={<RowButton onClick={() => void load()}>Try again</RowButton>}
+          {...apiErrorDetails(state.error)}
+        >
+          {userErrorText(state.error)}
+        </ErrorMessage>
+      ) : firstLoad ? (
         <RowList columns={COLUMNS} label="Product users" busy flush>
           <ListRowSkeleton count={4} />
         </RowList>
@@ -259,6 +266,7 @@ export function ProductUsersList({
                       name={name}
                       grants={user.sharedWorkspaceAccess}
                       total={user.sharedWorkspaceCount}
+                      hasPage={false}
                     />
                   ),
                 }}
@@ -291,7 +299,7 @@ export function ProductUsersList({
           })}
         </RowList>
       )}
-      {state.error ? (
+      {state.error && !firstPageFailed ? (
         <ErrorMessage
           variant="inline"
           title="Couldn't load more product users."

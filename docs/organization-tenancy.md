@@ -848,7 +848,7 @@ members remains and maps to `422 limit_exceeded`. No designed size refusal is a
 
 Product users are not members. Since migration 1714 the members list leaves
 out `external_user:` memberships (the end users an embedding product manages
-through the API), and its 1000-member bound counts people only. Owners and
+through the API), and its 1000-member bound leaves them out too. Owners and
 admins read them with `GET /v1/organizations/:organizationId/product-users`
 (`q`, `cursor`, `limit` up to 100): the same definer with the
 `opengeni.organization_administration_members` setting

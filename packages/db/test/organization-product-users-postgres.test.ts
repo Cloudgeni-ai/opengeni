@@ -1,7 +1,7 @@
 /**
  * Migration 1714: product users (an embedding product's `external_user:`
  * subjects) are not organization members. The administrators' member list
- * returns people only, its 1000-row bound counts people only, and product
+ * leaves product users out, its 1000-row bound does not count them, and product
  * users have their own paged, searchable list. Runs on real PostgreSQL as the
  * application role, with identities provisioned the way an organization key
  * provisions them.
@@ -238,6 +238,39 @@ describe("product users are not organization members", () => {
     expect(results[0]).toMatchObject({ total: 4 });
     expect(Array.isArray(results[1])).toBe(true);
     expect(results[1]).toHaveLength(2);
+  });
+
+  test("both lists leave the caller's lifecycle marker as it was", async () => {
+    const markersAfterCalls = async (initial: string | null) =>
+      withRlsContext(client.db, { accountId: organizationId, workspaceId: null }, async (db) => {
+        await setSubjectRlsContext(db, owner.subjectId);
+        if (initial !== null) {
+          await db.execute(
+            sql`select set_config('opengeni.organization_tenancy_lifecycle', ${initial}, true)`,
+          );
+        }
+        const marker = async () =>
+          (
+            await rawRows<{ marker: string | null }>(
+              db,
+              sql`select coalesce(current_setting('opengeni.organization_tenancy_lifecycle', true), '') as marker`,
+            )
+          )[0]!.marker;
+        const list = () =>
+          db.execute(
+            sql`select list_organization_administration_members(${organizationId}::uuid, ${owner.subjectId})`,
+          );
+        await list();
+        const afterPeople = await marker();
+        await db.execute(
+          sql`select set_config('opengeni.organization_administration_members', ${JSON.stringify({ kind: "product_users" })}, true)`,
+        );
+        await list();
+        const afterProductUsers = await marker();
+        return [afterPeople, afterProductUsers];
+      });
+    expect(await markersAfterCalls("hk-sentinel")).toEqual(["hk-sentinel", "hk-sentinel"]);
+    expect(await markersAfterCalls(null)).toEqual(["", ""]);
   });
 
   test("only active owners and admins can list product users", async () => {

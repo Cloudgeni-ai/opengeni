@@ -45,12 +45,15 @@ export function WorkspaceChips({
   name,
   grants,
   total = grants.length,
+  hasPage = true,
 }: {
   name: string;
   /** The grants to name; may be the first of them only. */
   grants: readonly { workspaceId: string; workspaceName: string; role: string }[];
   /** Every grant, when `grants` is a preview. */
   total?: number;
+  /** Whether the owner of these grants has a page that lists them all. */
+  hasPage?: boolean;
 }) {
   const directory = useOrganizationDirectory();
   const roles = workspaceRoleOptions(directory.overview.value);
@@ -106,7 +109,7 @@ export function WorkspaceChips({
               </ul>
               {unnamed > 0 ? (
                 <p className="px-2.5 pt-1 pb-1.5 text-xs leading-4.5 text-fg-subtle">
-                  And {unnamed} more. Open their page to see every workspace.
+                  And {unnamed} more.{hasPage ? " Open their page to see every workspace." : ""}
                 </p>
               ) : null}
             </PopoverPrimitive.Content>
