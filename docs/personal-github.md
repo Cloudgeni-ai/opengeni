@@ -204,8 +204,8 @@ These `github_personal__*` tools work in chats without a sandbox, as the
 person, through the same REST bridge and action policy (all are reads):
 
 - `organizations_list`: the organizations whose repositories the person can
-  reach. The connection has the `repo` scope (and `workflow`), neither of
-  which `/user/orgs` accepts, so the list comes from the person's
+  reach. The connection has the `repo` scope (and `workflow` when granted),
+  neither of which `/user/orgs` accepts, so the list comes from the person's
   repositories; `complete` is false when the scan stopped early.
 - `owner_repositories_list`: repositories of a user or organization, with
   `filter` (name search through GitHub search) and pagination.

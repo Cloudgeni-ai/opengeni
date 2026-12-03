@@ -1,6 +1,6 @@
 ---
-"@opengeni/contracts": patch
-"@opengeni/config": patch
+"@opengeni/contracts": minor
+"@opengeni/config": minor
 "@opengeni/api-router": patch
 ---
 
