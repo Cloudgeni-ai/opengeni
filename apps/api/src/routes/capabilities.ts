@@ -44,7 +44,10 @@ import { IntegrationChangeRequiresAdminError } from "@opengeni/db";
 import { isPersonalConnectionOwnerPrincipal } from "../connection-ownership";
 import { boundedLimit } from "../http/common";
 import { z } from "zod";
-import { discoverablePlugins } from "../integrations/marketplace-plugin-catalog";
+import {
+  discoverablePluginsFor,
+  installedPluginKeys,
+} from "../integrations/marketplace-plugin-catalog";
 import { inspectMcpAuthentication } from "../integrations/oauth-client";
 import { parseRequestJson } from "../http/request-body";
 import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
@@ -52,7 +55,8 @@ import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organizatio
 export function registerCapabilityRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
   app.get("/v1/workspaces/:workspaceId/capabilities/discovery/plugins", async (c) => {
-    await requireAccessGrant(c, deps, c.req.param("workspaceId"), "workspace:read");
+    const workspaceId = c.req.param("workspaceId");
+    await requireAccessGrant(c, deps, workspaceId, "workspace:read");
     const query = (c.req.query("query") ?? "").trim().toLowerCase();
     const provider = c.req.query("provider");
     const id = c.req.query("id");
@@ -62,7 +66,12 @@ export function registerCapabilityRoutes(app: Hono, deps: ApiRouteDeps): void {
       .min(0)
       .max(10000)
       .parse(c.req.query("offset") ?? 0);
-    const matches = discoverablePlugins.filter(
+    // Without public Skill sources, a plugin that imports Skills is left out
+    // unless already installed here: its install would be refused.
+    const plugins = await discoverablePluginsFor(settings, () =>
+      installedPluginKeys(db, workspaceId),
+    );
+    const matches = plugins.filter(
       (item) =>
         (!id || item.id === id) &&
         (!provider || item.provider === provider) &&

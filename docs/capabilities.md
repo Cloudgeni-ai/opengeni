@@ -778,7 +778,10 @@ can see private repositories still imports only public Skills.
 A deployment can turn public Skill search and import off with
 `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false`. The search, preview and install
 routes then answer `404` without contacting `skills.sh` or `api.github.com`, a
-Plugin with a Skill component is refused the same way, `/v1/config/client`
+Plugin with a Skill component is refused the same way and is left out of Plugin
+discovery and the agent's `capability_catalog_search` unless the workspace
+already installed it (a Plugin with only MCP servers is still offered),
+`/v1/config/client`
 reports `publicSkillSources: false`, and the web app hides the public catalog
 and the import from a URL. Skills written or uploaded directly and the
 built-in library are unaffected. See
