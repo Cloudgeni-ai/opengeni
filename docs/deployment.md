@@ -3090,6 +3090,86 @@ For production Helm releases that enable Connected Machines, pin the
 `opengeni-relay` image by digest as well as tag, the same way API, worker, web,
 and migration images are pinned.
 
+### Verifying release images and the chart
+
+Release images and the official chart carry GitHub artifact attestations:
+SLSA build provenance signed keylessly through Sigstore with the release
+workflow's short-lived GitHub OIDC identity. No long-lived signing key exists.
+Each attestation is bound to an exact digest and is stored both in GitHub's
+attestation store and as an OCI referrer next to the artifact in the registry.
+Releases built before attestation was added carry none.
+
+| Artifact | Digest source | Signing workflow |
+| --- | --- | --- |
+| The seven BOM images (`opengeni-api`, `-worker`, `-web`, `-relay`, `-sandbox`, `-artifact-materializer`, `-artifact-outbox-dispatcher`; migrations reuse the API image) | `images[].digest` in `release-bom.json` | `.github/workflows/release-candidate.yml` |
+| `opengeni-desktop` (the chart's default `desktop.imageRef`) | the digest in the packaged chart's `values.yaml` | `.github/workflows/release-candidate.yml` |
+| Helm chart `charts/opengeni/opengeni` | `chart.manifestDigest` in `release-bom.json` | `.github/workflows/release.yml` or `.github/workflows/release-embedded.yml` |
+
+Images are attested by the candidate run that built them, before its receipt
+exists; release publication promotes those same digests and attests only the
+chart, whose OCI manifest is created by the final release job. A hotfix that
+reuses an image by digest keeps the attestation of the earlier candidate run
+that built it. Every signing workflow runs from an
+`opengeni-release-head-<40-hex controller SHA>` tag, so the certificate identity
+is `https://github.com/Cloudgeni-ai/opengeni/<workflow path>@refs/tags/opengeni-release-head-<sha>`
+and the issuer is `https://token.actions.githubusercontent.com`. Attestations
+describe how and from which source an artifact was built. They are not
+`cosign sign` signatures, so `cosign verify` finds nothing; use the commands
+below.
+
+Verify with the GitHub CLI (fetches the attestation from GitHub; needs
+`gh auth login`):
+
+```bash
+gh attestation verify \
+  oci://ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> \
+  --owner Cloudgeni-ai \
+  --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/release-candidate.yml
+
+gh attestation verify \
+  oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni@sha256:<chart.manifestDigest> \
+  --owner Cloudgeni-ai \
+  --cert-identity-regex '^https://github\.com/Cloudgeni-ai/opengeni/\.github/workflows/release(-embedded)?\.yml@refs/tags/opengeni-release-head-[0-9a-f]{40}$'
+```
+
+Or with cosign 2.4 or later, which reads the attestation from the registry's
+OCI referrers:
+
+```bash
+cosign verify-attestation \
+  --new-bundle-format \
+  --type https://slsa.dev/provenance/v1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/Cloudgeni-ai/opengeni/\.github/workflows/release-candidate\.yml@refs/tags/opengeni-release-head-[0-9a-f]{40}$' \
+  ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest>
+```
+
+For the chart, use the chart reference and the `release(-embedded)?\.yml`
+identity shown above. The verified predicate also records the source
+repository and commit; compare it with the BOM's source SHA.
+
+After mirroring into a private registry, such as Azure Container Registry,
+verify the mirrored reference by the same digest. Copy with a tool that keeps
+the manifest digest (`az acr import`, `oras cp`, `crane copy`, or
+`regctl image copy`); `docker pull`/`docker push` of a multi-platform image
+pushes a different manifest and the attestation no longer matches.
+
+- `gh attestation verify oci://<registry>.azurecr.io/opengeni-api@sha256:<digest> --owner Cloudgeni-ai ...`
+  reads the digest from the mirror and the attestation from GitHub, so the
+  mirror needs no attestation copy.
+- To verify from the mirror alone, copy the referrers too (for example
+  `oras cp -r ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> <registry>.azurecr.io/opengeni-api:<version>`),
+  then run `cosign verify-attestation` against the mirror, or
+  `gh attestation verify ... --bundle-from-oci`. Confirm that the attestation
+  arrived with `oras discover <registry>.azurecr.io/opengeni-api@sha256:<digest>`.
+- Without access to GitHub at verification time, save the bundle beforehand
+  with `gh attestation download oci://ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> --owner Cloudgeni-ai`
+  and the Sigstore root with `gh attestation trusted-root > trusted_root.jsonl`,
+  then pass `--bundle <file> --custom-trusted-root trusted_root.jsonl`.
+
+Admission controllers that verify Sigstore keyless attestations can enforce the
+same issuer and certificate identity at deploy time.
+
 ## Helm
 
 For chart changes that need testing before a stable distribution release, manually

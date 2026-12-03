@@ -1572,6 +1572,83 @@ describe("release image workflow contract", () => {
     }
   });
 
+  test("every built release image and the official chart get a keyless provenance attestation by exact digest", async () => {
+    const attest = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8";
+    type PermissionedWorkflow = {
+      jobs: Record<string, { permissions?: Record<string, string>; steps?: WorkflowStep[] }>;
+    };
+
+    const candidate = Bun.YAML.parse(
+      await workflow("release-candidate.yml"),
+    ) as PermissionedWorkflow;
+    const candidateSteps = candidate.jobs.candidate?.steps ?? [];
+    const anonymous = stepIndex(
+      candidate,
+      "candidate",
+      "Verify candidate images support anonymous pull",
+    );
+    const receipt = stepIndex(candidate, "candidate", "Write immutable candidate receipt");
+    const attestations = candidateSteps.filter((step) => step.uses === attest);
+    const roles = [
+      "api",
+      "worker",
+      "web",
+      "sandbox",
+      "relay",
+      "artifact-materializer",
+      "artifact-outbox-dispatcher",
+      "desktop",
+    ];
+    expect(attestations).toHaveLength(roles.length);
+    for (const role of roles) {
+      const key = role.replaceAll("-", "_");
+      const step = attestations.find(
+        (candidateStep) =>
+          candidateStep.with?.["subject-name"] ===
+          `\${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-${role}`,
+      );
+      expect(step, role).toBeDefined();
+      expect(step!.with).toEqual({
+        "subject-name": `\${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-${role}`,
+        "subject-digest": `\${{ steps.${role}.outputs.digest }}`,
+        "push-to-registry": true,
+      });
+      // Reused hotfix digests were built, and attested, by an earlier run.
+      expect(step!.if, role).toBe(`\${{ steps.reuse.outputs.${key} != 'true' }}`);
+      const index = candidateSteps.indexOf(step!);
+      expect(index, role).toBeGreaterThan(candidateSteps.findIndex((s) => s.id === role));
+      // Before the publishing credential is dropped and before any receipt exists.
+      expect(index, role).toBeLessThan(anonymous);
+      expect(index, role).toBeLessThan(receipt);
+    }
+    expect(candidate.jobs.candidate?.permissions).toMatchObject({
+      attestations: "write",
+      "id-token": "write",
+    });
+
+    for (const [file, job, firstWrite] of [
+      ["release.yml", "images", "Write expected release BOM before alias mutation"],
+      ["release-embedded.yml", "release", "Write complete source-bound BOM"],
+    ] as const) {
+      const parsed = Bun.YAML.parse(await workflow(file)) as PermissionedWorkflow;
+      const steps = parsed.jobs[job]?.steps ?? [];
+      const chartAttestations = steps.filter((step) => step.uses === attest);
+      expect(chartAttestations, file).toHaveLength(1);
+      expect(chartAttestations[0]!.with, file).toEqual({
+        "subject-name": "${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/charts/opengeni/opengeni",
+        "subject-digest": "${{ steps.release-chart.outputs.manifest_digest }}",
+        "push-to-registry": true,
+      });
+      const index = steps.indexOf(chartAttestations[0]!);
+      expect(index, file).toBeGreaterThan(steps.findIndex((step) => step.id === "release-chart"));
+      expect(index, file).toBeLessThan(stepIndex(parsed, job, firstWrite));
+      expect(parsed.jobs[job]?.permissions, file).toMatchObject({
+        attestations: "write",
+        "id-token": "write",
+      });
+    }
+  });
+
   test("acceptance imports only an exact protected operator artifact", async () => {
     const acceptance = await workflow("release-acceptance.yml");
     expect(acceptance).toContain(".github/workflows/release-acceptance.yml");
