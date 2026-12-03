@@ -64,6 +64,10 @@ export const RELEASE_AUTOMATION_CONTRACT = Object.freeze({
       "Deployment artifacts",
       "Workload image builds",
     ]),
+    // CI bakes images only on main and batch pushes, so a production push
+    // (a hotfix merge) skips "Workload image builds". The hotfix candidate
+    // build makes and verifies its own images.
+    hotfixRequiredSource: Object.freeze(["Typecheck and unit tests", "Deployment artifacts"]),
     // A tested-descendant release additionally binds the push run's landed
     // merge-tree audit and full-green publication jobs to the released tip.
     fullGreenJobs: Object.freeze(["Verify landed merge content", "Publish fully green main SHA"]),
@@ -3966,7 +3970,7 @@ async function verifyHotfixRelease({ options, logger, context, api }) {
   const requiredSourceChecks = await verifySuccessfulSourceChecks(
     api,
     sourceChecks,
-    RELEASE_AUTOMATION_CONTRACT.checks.requiredSource,
+    RELEASE_AUTOMATION_CONTRACT.checks.hotfixRequiredSource,
     mergeSha,
     production,
   );
