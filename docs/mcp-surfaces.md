@@ -33,6 +33,15 @@ authorization still run first; unsupported protocol-version headers return 400.
 POST initialization, notifications, tool calls and client-abort handling are
 unchanged. No MCP session ID is issued or required by this stateless endpoint.
 
+A rolling deploy runs newer turn workers beside older API pods, so an older API
+may verify a first-party delegated token signed by a newer worker. After the
+signature check the verifier drops only the tool names and permissions its own
+build doesn't know (they grant or list nothing there) instead of refusing the
+whole token with `401 credential_invalid`. A signed tool list stays a list, even
+if it ends up empty, a token left with no known permission is still refused, and
+every other claim is checked strictly. Minting, session create and the shared
+schema still reject unknown names.
+
 Unexpected API 5xx responses emit a content-free error log with the method,
 route pattern and response correlation ID. Thrown failures also retain a closed
 cause kind and diagnostic ID; the existing opt-in protected diagnostics sink

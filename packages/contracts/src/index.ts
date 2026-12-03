@@ -4886,7 +4886,7 @@ async function signedDelegatedAccessTokenPayload(
   } catch {
     return null;
   }
-  const payload = DelegatedAccessTokenPayload.safeParse(decoded);
+  const payload = DelegatedAccessTokenPayload.safeParse(withoutUnknownSignedVocabulary(decoded));
   if (!payload.success) {
     return null;
   }
@@ -4903,6 +4903,46 @@ async function signedDelegatedAccessTokenPayload(
     return null;
   }
   return payload.data;
+}
+
+/**
+ * Rolling deploys run a newer minter (turn worker) beside older verifiers (API
+ * pods). A release that adds a first-party tool name or permission otherwise
+ * makes every older verifier reject the newer worker's whole token, so turns
+ * fail their first-party MCP connect until the rollout ends. Both lists only
+ * narrow authority here: a permission this build does not know grants nothing
+ * in it, and a tool it does not know is not served by it. After the HMAC check,
+ * drop just those unknown string values. A present tool list stays present (an
+ * absent list must never widen to the default catalog), a token left with no
+ * known permission is still refused, and every other claim parses strictly.
+ * Minting and the shared schema keep rejecting unknown values.
+ */
+function withoutUnknownSignedVocabulary(decoded: unknown): unknown {
+  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return decoded;
+  const claims = decoded as Record<string, unknown>;
+  const knownStrings = (value: unknown, known: (entry: string) => boolean): unknown =>
+    Array.isArray(value)
+      ? value.filter((entry) => typeof entry !== "string" || known(entry))
+      : value;
+  return {
+    ...claims,
+    ...("permissions" in claims
+      ? {
+          permissions: knownStrings(
+            claims["permissions"],
+            (entry) => Permission.safeParse(entry).success,
+          ),
+        }
+      : {}),
+    ...("firstPartyMcpTools" in claims
+      ? {
+          firstPartyMcpTools: knownStrings(
+            claims["firstPartyMcpTools"],
+            (entry) => FirstPartyMcpToolName.safeParse(entry).success,
+          ),
+        }
+      : {}),
+  };
 }
 
 // --- Calling-workspace proof (EU-only content flow) ---
