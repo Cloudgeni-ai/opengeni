@@ -46,7 +46,14 @@ import {
 import { cn } from "@opengeni/react/app/lib/utils";
 import { CheckIcon, ChevronRightIcon, CopyIcon, DownloadIcon } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+} from "react";
 import { localFontsSupported, queryLocalFontFamilies } from "@/lib/local-fonts";
 
 const PRESET_LABELS: Record<AppearancePreset, string> = {
@@ -306,6 +313,11 @@ function AccentControl({
         // Focus returning to the Accent menu button doesn't close the picker.
         onFocusOutside={(event) => {
           if (anchor.current?.contains(event.target as Node)) event.preventDefault();
+        }}
+        // The picker is anchored, not triggered, so it hands focus back itself.
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          anchor.current?.querySelector<HTMLElement>("button")?.focus();
         }}
       >
         <ColorPicker
