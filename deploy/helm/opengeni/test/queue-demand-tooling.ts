@@ -15,10 +15,54 @@ export async function run(command: string[], cwd?: string, env?: NodeJS.ProcessE
   return { stdout, stderr, code };
 }
 
-async function download(url: string): Promise<Uint8Array> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-  if (!response.ok) throw new Error(`Cannot download test tool: ${response.status} ${url}`);
-  return new Uint8Array(await response.arrayBuffer());
+// GitHub release downloads intermittently answer with a 5xx (or a nonstandard
+// 6xx from its CDN) or drop the connection. Retry those a bounded number of
+// times; a 4xx other than 408/425/429 is a wrong URL and fails at once. The
+// caller still verifies every archive against the official checksums.
+const DOWNLOAD_ATTEMPTS = 4;
+
+function transientStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+export async function download(
+  url: string,
+  options: {
+    fetch?: (url: string, init: RequestInit) => Promise<Response>;
+    sleep?: (ms: number) => Promise<unknown>;
+  } = {},
+): Promise<Uint8Array> {
+  const get = options.fetch ?? fetch;
+  const sleep = options.sleep ?? Bun.sleep;
+  for (let attempt = 1; ; attempt += 1) {
+    let failure: string;
+    let retryable: boolean;
+    let cause: unknown;
+    try {
+      const response = await get(url, { signal: AbortSignal.timeout(120_000) });
+      if (response.ok) return new Uint8Array(await response.arrayBuffer());
+      await response.body?.cancel().catch(() => undefined);
+      failure = `${response.status}`;
+      retryable = transientStatus(response.status);
+    } catch (error) {
+      // A refused or reset connection, or a body cut off mid-transfer.
+      failure = error instanceof Error ? error.message : String(error);
+      retryable = true;
+      cause = error;
+    }
+    if (!retryable || attempt >= DOWNLOAD_ATTEMPTS) {
+      throw new Error(
+        `Cannot download test tool: ${failure} ${url}`,
+        cause === undefined ? undefined : { cause },
+      );
+    }
+    // 1 s, 2 s, 4 s: about 7 s in total before the last attempt.
+    const delayMs = 1_000 * 2 ** (attempt - 1);
+    console.warn(
+      `test tool download attempt ${attempt} failed (${failure}); retrying in ${delayMs} ms: ${url}`,
+    );
+    await sleep(delayMs);
+  }
 }
 
 export async function testTool(
