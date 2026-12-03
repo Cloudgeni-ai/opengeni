@@ -605,7 +605,7 @@ export async function replyToUnconnectedTeamsTenant(
       connect ? () => proofLink(deps, m, null) : undefined,
     );
   if (teamsWorkAccountRequired(deps.settings, m.tenantId)) {
-    // Short text either way, so a used-up budget falls back to the reminders'.
+    // A used-up install budget falls back to the reminders' for the same welcome.
     const granted =
       (await budget.reserve(m.tenantId, m.actorId)) ??
       (await budgets.reminder.reserve(m.tenantId, m.actorId));

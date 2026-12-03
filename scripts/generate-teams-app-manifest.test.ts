@@ -311,10 +311,20 @@ describe("Teams app package", () => {
       OPENGENI_TEAMS_TERMS_URL: options.termsOfUseUrl,
     };
     expect(teamsManifestOptionsFromEnv(env)).toMatchObject({
+      webBaseUrl: undefined,
       docsUrl: undefined,
       signupUrl: undefined,
       supportEmail: undefined,
     });
+    // Sign-up opens the web app, which may live apart from the API.
+    const split = teamsManifestOptionsFromEnv({
+      ...env,
+      OPENGENI_PUBLIC_BASE_URL: "https://api.example.test",
+      OPENGENI_WEB_BASE_URL: "https://app.example.test",
+    });
+    expect(buildTeamsAppManifest(split).description.full).toContain(
+      "Sign up for Opengeni: https://app.example.test/?mode=signup\n",
+    );
     expect(
       teamsManifestOptionsFromEnv({
         ...env,

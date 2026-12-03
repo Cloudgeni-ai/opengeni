@@ -6,6 +6,8 @@ export type TeamsManifestOptions = {
   appId: string;
   botId: string;
   publicBaseUrl: string;
+  /** The web app's origin when it isn't `publicBaseUrl`, as `OPENGENI_WEB_BASE_URL`. */
+  webBaseUrl?: string | undefined;
   websiteUrl: string;
   privacyUrl: string;
   termsOfUseUrl: string;
@@ -40,7 +42,7 @@ export type TeamsManifestOptions = {
    * the get-started and contact links. Defaults to Opengeni's guide.
    */
   docsUrl?: string | undefined;
-  /** Where people sign up. Defaults to `publicBaseUrl` with `?mode=signup`. */
+  /** Where people sign up. Defaults to the web app's origin with `?mode=signup`. */
   signupUrl?: string | undefined;
   /** The support address in the description. Undefined uses Opengeni's; null leaves it out. */
   supportEmail?: string | null | undefined;
@@ -120,10 +122,10 @@ export function buildTeamsAppManifest(options: TeamsManifestOptions) {
   if (mpnId !== null && !/^\d{1,10}$/.test(mpnId))
     throw new Error("mpnId must be a numeric Microsoft partner ID");
   const docsUrl = httpsUrl(options.docsUrl ?? DEFAULT_DOCS_URL, "docsUrl").href;
-  const signupUrl = linkUrl(
-    options.signupUrl ?? `${publicUrl.origin}/?mode=signup`,
-    "signupUrl",
-  ).href;
+  const webOrigin = options.webBaseUrl
+    ? httpsUrl(options.webBaseUrl, "webBaseUrl").origin
+    : publicUrl.origin;
+  const signupUrl = linkUrl(options.signupUrl ?? `${webOrigin}/?mode=signup`, "signupUrl").href;
   const supportEmail =
     options.supportEmail === undefined ? DEFAULT_SUPPORT_EMAIL : options.supportEmail;
   if (supportEmail !== null && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail))
@@ -260,6 +262,7 @@ export function teamsManifestOptionsFromEnv(
     appId: required("OPENGENI_TEAMS_APP_ID"),
     botId: required("OPENGENI_TEAMS_BOT_CLIENT_ID"),
     publicBaseUrl: required("OPENGENI_PUBLIC_BASE_URL"),
+    webBaseUrl: env.OPENGENI_WEB_BASE_URL?.trim() || undefined,
     websiteUrl: required("OPENGENI_TEAMS_WEBSITE_URL"),
     privacyUrl: required("OPENGENI_TEAMS_PRIVACY_URL"),
     termsOfUseUrl: required("OPENGENI_TEAMS_TERMS_URL"),

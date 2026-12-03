@@ -222,6 +222,8 @@ export function teamsWelcomeCard(
   connectUrl?: () => string,
 ) {
   const appName = state.appName ?? TEAMS_DEFAULT_APP_NAME;
+  // A personal Microsoft account can't connect or link, so skip the setup steps.
+  const canSetUp = state.setup !== "work_account";
   let step = nextStep({ ...state, personal: true }, "welcome");
   const connect = step?.action?.kind === "link" && connectUrl ? connectUrl() : null;
   if (step?.action?.kind === "link" && !connect) step = { text: TEAMS_CONNECT_REMINDER_TEXT };
@@ -258,13 +260,17 @@ export function teamsWelcomeCard(
     text(
       `${appName} is an AI agent that works on tasks for you: it answers questions, researches, writes and plans, using the tools your organization connects to Opengeni.`,
     ),
-    section("Get started"),
-    text(
-      [
-        "1. A Microsoft 365 Global Administrator or Teams Administrator connects your organization once.",
-        "2. Each person links their Opengeni account.",
-      ].join("\r"),
-    ),
+    ...(canSetUp
+      ? [
+          section("Get started"),
+          text(
+            [
+              "1. A Microsoft 365 Global Administrator or Teams Administrator connects your organization once.",
+              "2. Each person links their Opengeni account.",
+            ].join("\r"),
+          ),
+        ]
+      : []),
     ...(step ? [text(step.text)] : []),
     section("Commands"),
     {
@@ -288,7 +294,9 @@ export function teamsWelcomeCard(
           },
         ]
       : []),
-    { type: "Action.OpenUrl" as const, title: "Get started", url: links.getStarted },
+    ...(canSetUp
+      ? [{ type: "Action.OpenUrl" as const, title: "Get started", url: links.getStarted }]
+      : []),
     { type: "Action.OpenUrl" as const, title: "Help", url: links.help },
   ];
   const summary = teamsPlainPreview(`Welcome to ${appName}. ${step?.text ?? ""}`);

@@ -236,6 +236,10 @@ describe("Teams welcome and help", () => {
     expect(welcomeText({ ...unconnected, setup: "work_account" })).toContain(
       TEAMS_WORK_ACCOUNT_TEXT,
     );
+    // A personal Microsoft account can't connect or link, so no setup steps.
+    const personalWelcome = teamsWelcomeCard({ ...unconnected, setup: "work_account" }, links);
+    expect(welcomeText({ ...unconnected, setup: "work_account" })).not.toContain("Administrator");
+    expect(personalWelcome.card.actions.map((action) => action.title)).toEqual(["Help"]);
     const personalAccount = { ...unconnected, setup: "work_account" } as const;
     expect(teamsHelp(personalAccount).text).toContain(TEAMS_WORK_ACCOUNT_TEXT);
     expect(teamsNotLinkedReply(personalAccount).text).toContain(TEAMS_WORK_ACCOUNT_TEXT);

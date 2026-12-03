@@ -428,6 +428,8 @@ export OPENGENI_TEAMS_MPN_ID='7181379'
 # Optional: the guide (publisherDocsUrl and the help, get-started and contact
 # links), the sign-up link and the support address in the description.
 # export OPENGENI_TEAMS_DOCS_URL='https://docs.opengeni.ai/guides/microsoft-teams'
+# The sign-up link defaults to the web app (OPENGENI_WEB_BASE_URL, else the
+# public base URL) with ?mode=signup.
 # export OPENGENI_TEAMS_SIGNUP_URL='https://app.opengeni.ai/?mode=signup'
 # export OPENGENI_TEAMS_SUPPORT_EMAIL='support@opengeni.ai'
 bun scripts/generate-teams-app-manifest.ts --package-dir /absolute/private/path/teams-package

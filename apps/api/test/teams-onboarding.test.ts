@@ -458,7 +458,7 @@ describe("Teams replies for organizations that haven't connected Opengeni", () =
     expect(await replyToUnconnectedTeamsTenant(deps, app, m, "message", budgetsOf())).toBe(
       "work_account_notice_sent",
     );
-    // Installing gets the welcome card with the notice and no Connect button;
+    // Installing gets the welcome card with the notice and only Help (no setup);
     // a message gets the notice alone.
     const welcome = calls[0]!.activity as {
       attachments: Array<{ content: { body: Array<{ text?: string }>; actions: unknown[] } }>;
@@ -466,7 +466,7 @@ describe("Teams replies for organizations that haven't connected Opengeni", () =
     expect(welcome.attachments[0]!.content.body.map((block) => block.text)).toContain(
       TEAMS_WORK_ACCOUNT_TEXT,
     );
-    expect(welcome.attachments[0]!.content.actions).toHaveLength(2);
+    expect(welcome.attachments[0]!.content.actions).toHaveLength(1);
     expect(calls[1]!.activity).toEqual({
       type: "message",
       text: TEAMS_WORK_ACCOUNT_TEXT,
