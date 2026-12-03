@@ -22,9 +22,11 @@ import {
 import {
   createGitHubSkillSourceClient,
   createPublicSkillSearchClient,
+  PublicSkillSourcesDisabledError,
   portableSkillCapabilityId,
   portableSkillPluginKey,
   readSkill,
+  requirePublicSkillSources,
   resolveSkillImport,
   saveSkill,
   removeSkill,
@@ -148,6 +150,19 @@ function withDefiniteSkillRefusals(definition: AttemptToolDefinition): AttemptTo
       try {
         return await definition.execute(args, context);
       } catch (error) {
+        // The deployment turned public Skill sources off: nothing was sent
+        // and nothing was installed, so this is a definite refusal too.
+        if (error instanceof PublicSkillSourcesDisabledError) {
+          const message =
+            "Nothing was installed. Public Skill import (skills.sh and GitHub) is turned off on this deployment. A curated library entry (library:<id>) and Skills saved with skill_save still work. Tell the person.";
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: message }],
+            structuredContent: {
+              error: { code: "public_skill_sources_off", message, retryable: false },
+            },
+          };
+        }
         if (!(error instanceof SkillLifecycleRefusedError)) throw error;
         const refusal = skillLearningRefusal(error, args);
         const message = skillRefusalMessage(error, refusal);
@@ -389,6 +404,9 @@ export function createWorkspaceSkillTools(input: {
             license: loaded.entry.license,
           };
         } else {
+          // Refused before the source is parsed or anything is sent when the
+          // deployment turned public Skill sources off.
+          requirePublicSkillSources(input.settings);
           const resolved = await resolveSkillImport(
             request.source,
             createGitHubSkillSourceClient(input.settings),

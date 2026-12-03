@@ -9,7 +9,9 @@ import {
   configureContentHosting,
   contentHosting,
   displayImageSrc,
+  setImageProxyAvailable,
   setImageProxyTicket,
+  UNAVAILABLE_IMAGE_SRC,
 } from "../src/lib/content-hosting";
 import { htmlFrameHostSrc, useHtmlFrameHost } from "../src/components/artifacts/html-frame-host";
 import { PublishedHtmlArtifactFrame } from "../src/components/artifacts/published-html-artifact-frame";
@@ -61,6 +63,38 @@ test("a page signed in with a bearer token adds its image proxy ticket", () => {
   );
   setImageProxyTicket(null);
   expect(contentHosting().imageProxy?.ticket).toBeUndefined();
+});
+
+test("where the deployment turned its image proxy off, other sites' images are not requested", () => {
+  const page = "https://app.example.com";
+  // A page without a proxy loads images itself and is unaffected.
+  setImageProxyAvailable(false);
+  expect(contentHosting().imageProxy).toBeUndefined();
+  configureContentHosting(proxy);
+  setImageProxyAvailable(false);
+  expect(contentHosting().imageProxy?.unavailable).toBe(true);
+  // Neither the proxy nor the image's own site is named: nothing is requested.
+  expect(displayImageSrc("https://elsewhere.example/a.png", contentHosting(), page)).toBe(
+    UNAVAILABLE_IMAGE_SRC,
+  );
+  expect(UNAVAILABLE_IMAGE_SRC.startsWith("data:")).toBe(true);
+  // What the page loads directly still loads.
+  for (const direct of [
+    "https://acct.blob.core.windows.net/c/a.png?sig=1",
+    "https://app.example.com/v1/workspaces/ws/files/a.png",
+    "/v1/workspaces/ws/files/a.png",
+    "data:image/png;base64,AAAA",
+  ]) {
+    expect(displayImageSrc(direct, contentHosting(), page)).toBe(direct);
+  }
+  // A ticket change keeps it off; turning it back on restores the proxy.
+  setImageProxyTicket("t1");
+  expect(contentHosting().imageProxy?.unavailable).toBe(true);
+  setImageProxyAvailable(true);
+  expect(contentHosting().imageProxy?.unavailable).toBeUndefined();
+  expect(displayImageSrc("https://elsewhere.example/a.png", contentHosting(), page)).toContain(
+    "/v1/image-proxy?url=",
+  );
 });
 
 test("the frame host address names the embedding page as its parent", () => {

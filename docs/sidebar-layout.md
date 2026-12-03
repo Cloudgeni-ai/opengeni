@@ -175,6 +175,10 @@ linked in the caller's sidebar: its `/favicon.ico`, fetched by the server
 under the outbound network policy (https only, at most 2 redirects and
 100 KB, raster images only, kept a day). A site that isn't in the caller's
 sidebar, or has no such icon, is a 404.
+A deployment that set `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` asks no
+site: the route answers 404, `/v1/config/client` reports
+`remoteImageFetch: false`, and the web app shows the default link icon without
+calling it ([Outbound lookups](deployment.md#outbound-lookups)).
 
 An app package installer (or any integration) adds an app to the default with
 one call:

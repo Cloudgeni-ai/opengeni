@@ -28,8 +28,22 @@ export type ContentHostingConfig = {
      * a bearer token an `<img>` cannot send (see `setImageProxyTicket`).
      */
     ticket?: string;
+    /**
+     * True where the deployment turned its image proxy off
+     * (`ClientConfig.remoteImageFetch === false`, see
+     * `setImageProxyAvailable`): images from origins the page does not load
+     * directly are not requested at all, and components show their fallback.
+     */
+    unavailable?: boolean;
   } | null;
 };
+
+/**
+ * What an image the page can't load resolves to: an inline address that is
+ * not an image, so nothing is requested and the `<img>` reports an error, as
+ * it does for any image that fails to load.
+ */
+export const UNAVAILABLE_IMAGE_SRC = "data:,";
 
 let current: ContentHostingConfig = {};
 const listeners = new Set<() => void>();
@@ -50,6 +64,22 @@ export function setImageProxyTicket(ticket: string | null): void {
   if (!proxy || (proxy.ticket ?? null) === ticket) return;
   const { ticket: _previous, ...rest } = proxy;
   configureContentHosting({ ...current, imageProxy: ticket ? { ...rest, ticket } : rest });
+}
+
+/**
+ * Say whether the configured image proxy fetches images on this deployment.
+ * Unavailable, an image from an origin the page does not load directly
+ * resolves to `UNAVAILABLE_IMAGE_SRC` instead of a proxy URL that would only
+ * answer 404. A page without a proxy is unaffected.
+ */
+export function setImageProxyAvailable(available: boolean): void {
+  const proxy = current.imageProxy;
+  if (!proxy || (proxy.unavailable === true) === !available) return;
+  const { unavailable: _previous, ...rest } = proxy;
+  configureContentHosting({
+    ...current,
+    imageProxy: available ? rest : { ...rest, unavailable: true },
+  });
 }
 
 function subscribe(listener: () => void): () => void {
@@ -87,6 +117,7 @@ export function displayImageSrc(
   // Browsers upgrade http images on https pages; the proxy only fetches https.
   if (url.protocol === "http:") url.protocol = "https:";
   if (proxy.directOrigins.includes(url.origin)) return src;
+  if (proxy.unavailable) return UNAVAILABLE_IMAGE_SRC;
   const separator = proxy.url.includes("?") ? "&" : "?";
   const ticket = proxy.ticket ? `&ticket=${encodeURIComponent(proxy.ticket)}` : "";
   return `${proxy.url}${separator}url=${encodeURIComponent(url.toString())}${ticket}`;

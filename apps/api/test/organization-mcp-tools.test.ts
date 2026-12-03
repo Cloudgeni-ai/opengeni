@@ -7,7 +7,13 @@ import {
   type AccessGrant,
   type OrganizationAccessPolicy,
 } from "@opengeni/contracts";
-import { outsideAgentReach, OUTSIDE_AGENT_GRANT_METADATA_KEY } from "@opengeni/core";
+import {
+  createGitHubSkillSourceClient,
+  outsideAgentReach,
+  OUTSIDE_AGENT_GRANT_METADATA_KEY,
+  readSkillRepository,
+} from "@opengeni/core";
+import { testSettings } from "@opengeni/testing/settings";
 
 import { claimsStoredApproval } from "../src/mcp/stored-approval-claim";
 import {
@@ -482,6 +488,40 @@ describe("organization MCP named tools", () => {
     // Without a repository the direction explains what's missing.
     const missing = await call("skills_sync", { direction: "repository" });
     expect(missing.isError).toBe(true);
+  });
+
+  test("skills_sync from a repository says so when public Skill sources are turned off", async () => {
+    const saves: unknown[] = [];
+    const requests: string[] = [];
+    // The reader the server builds when OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false.
+    const reader = createGitHubSkillSourceClient(
+      testSettings({ publicSkillSourcesEnabled: false }),
+      async (path) => {
+        requests.push(path);
+        return {};
+      },
+    );
+    const { call } = await connect(
+      {
+        [`GET /v1/workspaces/${workspaceId}/skills/content`]: () =>
+          Response.json({ skills: [], nextCursor: null }),
+        [`POST /v1/workspaces/${workspaceId}/skills/content/save`]: (_request, body) => {
+          saves.push(body);
+          return Response.json({ outcome: "published" });
+        },
+      },
+      { readSkillRepository: async (url) => await readSkillRepository(url, reader) },
+    );
+    const result = await call("skills_sync", {
+      direction: "repository",
+      repository: "https://github.com/acme/skills",
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.value)).toContain(
+      "Syncing from a public repository is turned off on this server",
+    );
+    expect(requests).toEqual([]);
+    expect(saves).toEqual([]);
   });
 
   test("session_send keeps its key when the chat moved on, and returns the turn to wait for", async () => {

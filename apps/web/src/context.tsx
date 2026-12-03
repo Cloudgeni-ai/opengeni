@@ -1,5 +1,6 @@
 import { SiteToolConsentProvider } from "@opengeni/react/app/lib/site-tool-consent";
 import { AppContext } from "@opengeni/react/app/app-context";
+import { setImageProxyAvailable } from "@opengeni/react/app/lib/content-hosting";
 import {
   createSlackLinkPrepareController,
   useAppState,
@@ -28,7 +29,7 @@ import type { OnboardingDestination } from "@/components/onboarding/developer-se
 import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import { CheckIcon, LockIcon } from "lucide-react";
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import {
@@ -308,6 +309,12 @@ export function RootRouteComponent() {
   const [browserActorGeneration, handleRecordedBrowserActorTransition] = useBrowserActorGeneration(
     handleBrowserActorTransition,
   );
+  // Where the deployment turned server-side image fetching off, images from
+  // other sites are not requested through the image proxy at all.
+  const remoteImageFetch = clientConfig ? clientConfig.remoteImageFetch !== false : null;
+  useEffect(() => {
+    if (remoteImageFetch !== null) setImageProxyAvailable(remoteImageFetch);
+  }, [remoteImageFetch]);
   const router = useRouter();
   // Sign-in shows on whatever path a signed-out visitor opened. Once signed
   // in, leave a path that has no page (a `/sign-in` link would otherwise end

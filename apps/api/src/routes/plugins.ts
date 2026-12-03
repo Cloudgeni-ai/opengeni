@@ -38,6 +38,7 @@ import {
   requireAccessGrant,
   requireIntegrationSetupAuthorization,
   requireMemberIntegrationSetupAllowed,
+  requirePublicSkillSources,
   resolveSkillImport,
   type ApiRouteDeps,
   type GitHubSkillSourceClient,
@@ -490,6 +491,8 @@ async function resolvePluginPackage(input: {
     : null;
   for (const component of manifest.components) {
     if (component.kind === "skill") {
+      // A Skill component is a public skills.sh or GitHub source.
+      requirePublicSkillSources(input.deps.settings);
       const resolved = await resolveSkillImport(component.url, input.github);
       const capabilityId = portableSkillCapabilityId(resolved.preview);
       const digest = sha256(

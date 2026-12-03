@@ -1201,6 +1201,7 @@ export async function workspaceMcpServerLogo(
     serverInfo,
     endpointUrl: item.endpointUrl,
     objectStorage: input.mcpServerLogoStorage,
+    remoteFetchEnabled: input.settings.remoteImageFetchEnabled !== false,
     fetch: (url, init) =>
       pinnedFetch(url, init, input.settings, {
         label: "MCP server icon",
