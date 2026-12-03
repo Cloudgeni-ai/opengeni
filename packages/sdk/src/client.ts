@@ -13537,7 +13537,7 @@ export class OpenGeniClient {
     );
   }
 
-  /** Dismisses the notice, with earlier notices of the same kind, for the signed-in person. */
+  /** Dismisses the notice for the signed-in person, with earlier notices of its kind and the earlier blocking notices it resolved. */
   async dismissBillingCreditNotification(
     notificationId: string,
     options: { accountId?: string } = {},

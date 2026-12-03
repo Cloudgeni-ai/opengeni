@@ -16,6 +16,7 @@ import { toast } from "./toast";
 import { useAppContext, type AppContextValue } from "../app-context";
 import { userErrorText } from "../../ui/api-error";
 import {
+  billingNoticesDismissedWith,
   groupBillingNotices,
   inboxBillingAccountIds,
   type BillingNoticeGroup,
@@ -242,8 +243,8 @@ export class InboxStore {
 
   /**
    * Dismisses a row of repeated notices at once: they leave now, and the
-   * server dismisses the latest with every earlier one of its kind. A failure
-   * brings them back.
+   * server dismisses the latest with every earlier one of its kind and every
+   * earlier one it resolved. A failure brings them back.
    */
   dismissBilling = async (notices: BillingCreditNotification[]): Promise<void> => {
     const latest = notices[0];
@@ -251,7 +252,14 @@ export class InboxStore {
     const client = this.client;
     if (!client.dismissBillingCreditNotification)
       throw new Error("Billing notifications are unavailable.");
-    for (const notice of notices) this.dismissedBillingIds.add(notice.id);
+    const shownBefore = this.state.data?.billingNotifications ?? [];
+    const hidden = [
+      ...notices,
+      ...billingNoticesDismissedWith(latest, shownBefore).filter(
+        (notice) => !notices.some((each) => each.id === notice.id),
+      ),
+    ];
+    for (const notice of hidden) this.dismissedBillingIds.add(notice.id);
     if (this.state.data) this.set({ data: this.withBillingState(this.state.data) });
     try {
       const result = await client.dismissBillingCreditNotification(latest.id, {
@@ -259,7 +267,7 @@ export class InboxStore {
       });
       if (!result.ok) throw new Error("The notification could not be dismissed.");
     } catch (error) {
-      for (const notice of notices) this.dismissedBillingIds.delete(notice.id);
+      for (const notice of hidden) this.dismissedBillingIds.delete(notice.id);
       if (this.active) {
         // Put them back now rather than wait on a refresh that may fail too.
         const data = this.state.data;
@@ -267,7 +275,7 @@ export class InboxStore {
           const shown = new Set(data.billingNotifications.map((notice) => notice.id));
           const restored = [
             ...data.billingNotifications,
-            ...notices.filter((notice) => !shown.has(notice.id)),
+            ...hidden.filter((notice) => !shown.has(notice.id)),
           ].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
           this.set({ data: this.withBillingState({ ...data, billingNotifications: restored }) });
         }

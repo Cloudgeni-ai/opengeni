@@ -24,6 +24,9 @@ export type BillingNoticeGroup = {
  * A newer notice that shows a blocking state is over: credits added after a
  * failed top-up, or credits added or a balance (low, but above zero) after
  * credits ran out. A resolved notice is informational from then on.
+ * Mirrored by the server's dismissal (dismissBillingCreditNotification in
+ * @opengeni/db): dismissing a resolving notice dismisses what it resolved, so
+ * a resolved notice never returns to Needs you.
  */
 const RESOLVED_BY: Partial<
   Record<BillingCreditNotification["kind"], BillingCreditNotification["kind"][]>
@@ -34,6 +37,23 @@ const RESOLVED_BY: Partial<
 
 const newerThan = (a: BillingCreditNotification, b: BillingCreditNotification) =>
   a.createdAt.localeCompare(b.createdAt) > 0;
+
+/**
+ * The notices dismissing `target` dismisses, as the server applies it: every
+ * notice of its organization up to and including it, of its kind or resolved
+ * by it.
+ */
+export function billingNoticesDismissedWith(
+  target: BillingCreditNotification,
+  notices: BillingCreditNotification[],
+): BillingCreditNotification[] {
+  return notices.filter(
+    (notice) =>
+      notice.accountId === target.accountId &&
+      (notice.kind === target.kind || (RESOLVED_BY[notice.kind] ?? []).includes(target.kind)) &&
+      (notice.createdAt.localeCompare(target.createdAt) || notice.id.localeCompare(target.id)) <= 0,
+  );
+}
 
 /**
  * Groups an organization's notices by kind, newest group first. Dismissing a

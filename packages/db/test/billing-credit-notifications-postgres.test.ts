@@ -270,6 +270,36 @@ test("dismissing a notice clears it and earlier repeats of its kind for that rec
   expect(await listed(a)).toEqual([later, low]);
 });
 
+test("dismissing a notice that resolved a blocking one dismisses what it resolved, never a later blocker", async () => {
+  if (!client) return;
+  const a = await account();
+  const raise = (
+    kind: "topup_failed" | "exhausted" | "topup_success" | "low_balance" | "unusual_spend",
+  ) =>
+    enqueueBillingCreditNotification(client!.db, {
+      accountId: a.accountId,
+      operationKey: crypto.randomUUID(),
+      kind,
+      details: { availableBalanceMicros: 5_000_000 },
+    });
+  const listed = async () =>
+    (await listBillingCreditNotifications(client!.db, a)).map((notice) => notice.id);
+  const failed = await raise("topup_failed");
+  const exhausted = await raise("exhausted");
+  const spend = await raise("unusual_spend");
+  const low = await raise("low_balance");
+  const added = await raise("topup_success");
+  const failedAgain = await raise("topup_failed");
+  expect(await listed()).toEqual([failedAgain, added, low, spend, exhausted, failed]);
+
+  // A low balance resolves used-up credits, not a failed top-up.
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: low });
+  expect(await listed()).toEqual([failedAgain, added, spend, failed]);
+  // Credits added resolve the earlier failure, never the failure after them.
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: added });
+  expect(await listed()).toEqual([failedAgain, spend]);
+});
+
 test("pending plan expiry is exhausted before maintenance writes an expiry debit", async () => {
   if (!client) return;
   const a = await account();

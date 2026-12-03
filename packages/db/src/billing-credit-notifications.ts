@@ -356,7 +356,12 @@ export async function markBillingCreditNotificationRead(
 /**
  * Dismisses a notice for its recipient, with every earlier notice of the same
  * kind: the inbox shows repeats as one row, so dismissing the row clears the
- * repeats it stood for. A later repeat still arrives. Dismissed notices are read.
+ * repeats it stood for. Dismissing a notice that resolves a blocking one
+ * (credits added after a failed top-up or used-up credits; a low, non-zero
+ * balance after used-up credits) also dismisses the earlier notices it
+ * resolved, so they never return as blocking; this mirrors RESOLVED_BY in
+ * @opengeni/react's inbox-billing. A later repeat still arrives. Dismissed
+ * notices are read.
  */
 export async function dismissBillingCreditNotification(
   db: Database,
@@ -369,7 +374,10 @@ export async function dismissBillingCreditNotification(
       where target.account_id=${input.accountId}::uuid and target.id=${input.notificationId}::uuid
       and exists(select 1 from billing_credit_notification_deliveries t
         where t.account_id=target.account_id and t.notification_id=target.id and t.subject_id=${input.subjectId})
-      and n.account_id=target.account_id and n.kind=target.kind and (n.created_at,n.id)<=(target.created_at,target.id)
+      and n.account_id=target.account_id and (n.created_at,n.id)<=(target.created_at,target.id)
+      and (n.kind=target.kind
+        or (target.kind='topup_success' and n.kind in ('topup_failed','exhausted'))
+        or (target.kind='low_balance' and n.kind='exhausted'))
       and d.account_id=n.account_id and d.notification_id=n.id and d.subject_id=${input.subjectId} and d.dismissed_at is null
       and exists(select 1 from billing_credit_notification_recipients r where r.account_id=d.account_id and r.subject_id=d.subject_id)`);
   });

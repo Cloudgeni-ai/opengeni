@@ -11,6 +11,7 @@ import {
   billingInboxActionPath,
   billingInboxCopy,
   billingGroupNeedsYou,
+  billingNoticesDismissedWith,
   groupBillingNotices,
   inboxBillingAccountIds,
   isBlockingBillingNotice,
@@ -216,6 +217,46 @@ describe("billing inbox state", () => {
     expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
     await store.refresh();
     expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
+  });
+
+  test("dismissing credits added takes the failure it resolved with it, so the failure never returns to Needs you", async () => {
+    const at = (id: number, kind: BillingCreditNotification["kind"], day: number) => ({
+      ...notice,
+      id: `44444444-4444-4444-8444-${String(id).padStart(12, "0")}`,
+      kind,
+      eventType: `billing.credits.${kind}` as const,
+      createdAt: `2026-11-${String(day).padStart(2, "0")}T08:00:00Z`,
+      read: true,
+    });
+    const failed = at(1, "topup_failed", 2);
+    const added = at(2, "topup_success", 3);
+    const failedAgain = { ...at(3, "topup_failed", 4), accountId: otherAccountId };
+    const calls: unknown[] = [];
+    const store = new InboxStore({
+      listInbox: async () => ({
+        ...response(),
+        billingNotifications: [failedAgain, added, failed],
+      }),
+      dismissBillingCreditNotification: async (...args) => {
+        calls.push(args);
+        return new Promise(() => undefined);
+      },
+    });
+    await store.refresh();
+    const groups = groupBillingNotices(store.snapshot.data!.billingNotifications!);
+    expect(groups.map((group) => [group.latest.kind, group.blocking])).toEqual([
+      ["topup_failed", true],
+      ["topup_success", false],
+      ["topup_failed", false],
+    ]);
+    void store.dismissBilling(groups[1]!.notices);
+    // Hidden at once with what it resolved; another organization's failure stays.
+    expect(store.snapshot.data?.billingNotifications).toEqual([failedAgain]);
+    expect(calls).toEqual([[added.id, { accountId }]]);
+    expect(billingNoticesDismissedWith(added, [failedAgain, added, failed])).toEqual([
+      added,
+      failed,
+    ]);
   });
 
   test.each(["subject", "credential", "permissions", "organization"])(

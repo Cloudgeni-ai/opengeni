@@ -103,7 +103,10 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   (same account query) marks that person's notice read.
 - `POST /v1/billing/notifications/:notificationId/dismiss` (same account query,
   `billing:read`) dismisses that notice and every earlier notice of the same
-  kind for that person (`dismissed_at` on their delivery row, migration
+  kind for that person, plus the earlier blocking notices it resolved (credits
+  added resolve a failed top-up or used-up credits; a low, non-zero balance
+  resolves used-up credits), so they never return as blocking
+  (`dismissed_at` on their delivery row, migration
   `1715_billing_notice_dismissal.sql`), and marks them read. Dismissed notices
   leave the listing above and the inbox; a later notice of that kind still
   arrives. Other recipients and email delivery are unaffected.
