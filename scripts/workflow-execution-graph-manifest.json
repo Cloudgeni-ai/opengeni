@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "b4d475e7e80f33e6eea24509b2b3adc96ca403d285244dba85e8a6002e025c99"
+      "sha256": "aa272bae53fd33acedb36134a4e78916b975913b7ba07e5ae8cc805a58c15ac1"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -763,9 +763,33 @@
     },
     {
       "workflow": ".github/workflows/ci.yml",
-      "job": "api-image",
+      "job": "api-agent-bake",
       "step": "Bake exact-SHA canary agent",
-      "sha256": "f264206803d4a233919c8fc7d67caf59e58aff9db2031ec0f2947cd343443b18"
+      "sha256": "8993fe9193d99f62700a0ab5b8a50932af3d1a8a807eb21ebbdae4b089090af2"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "api-agent-bake",
+      "step": "Install canary interaction dependencies",
+      "sha256": "d231b1138a4cc5e715674532e15e1d017e9b5962dd47fb027994c748e9be0271"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "api-agent-bake",
+      "step": "Install pinned canary agent build tools",
+      "sha256": "2b38e127b3ef3d6f5c3420dc92a9101328b2df451e041b46ad353bb8b7320f5b"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "api-agent-bake",
+      "step": "Install Rust toolchain for canary agent bake",
+      "sha256": "60a1cb21ff2e229c9e221240baba686b148673a7bdb2b89c6ffd3aaa95c7e1af"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "api-agent-bake",
+      "step": "Package unsigned canary agent bake",
+      "sha256": "0288a7b74c4bdd39fe36352cf2e2a8ceaacaa4f761c85cde9c6efd01c06a1a1c"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -776,20 +800,14 @@
     {
       "workflow": ".github/workflows/ci.yml",
       "job": "api-image",
-      "step": "Install canary interaction dependencies",
-      "sha256": "6f5ba06f7f25a87d374e077e5a840ee49feb8af5033ca04085e9b1675f033ce7"
+      "step": "Install pinned canary agent signing tool",
+      "sha256": "a71bb759daaeedd0eca222d6b483d20aad31fd0ad72aec973d2fddbb9ea2b4dd"
     },
     {
       "workflow": ".github/workflows/ci.yml",
       "job": "api-image",
-      "step": "Install pinned canary agent build and signing tools",
-      "sha256": "16186339ea3ccb7f77d602a4181a3b761a8b6f43a584f39120c128f646726513"
-    },
-    {
-      "workflow": ".github/workflows/ci.yml",
-      "job": "api-image",
-      "step": "Install Rust toolchain for canary agent bake",
-      "sha256": "9dc160cc983219621bf70baa996b8a093366ac86c199df53b8cb41c0a0a6a81e"
+      "step": "Install Rust toolchain for canary agent signing tool",
+      "sha256": "f019101b895dd94c7d83db750f2bc424ad437635a239fe05993c9ffcb16cc345"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -802,6 +820,12 @@
       "job": "api-image",
       "step": "Sign exact-SHA canary agent",
       "sha256": "77954dc5c9c0699273884edf550595e8000aafe4f29238e3d3bb9c22e5529165"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "api-image",
+      "step": "Stage verified unsigned canary agent bakes",
+      "sha256": "4921d303acd9780360572e4d5982775adb56766b2ba95fbb48a5d926ec32c001"
     },
     {
       "workflow": ".github/workflows/ci.yml",
