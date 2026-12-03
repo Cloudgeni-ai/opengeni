@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "6c8e5ae925619e6fac62feceafa4f9f296b6ccfd1d9e26c94c083ac36c316372"
+      "sha256": "b4d475e7e80f33e6eea24509b2b3adc96ca403d285244dba85e8a6002e025c99"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -110,7 +110,7 @@
     },
     {
       "path": ".github/workflows/publish-canary.yml",
-      "sha256": "de62a1452b0fecd5ee5e3a87ffa9307d075335f767eb0db7d9eed457e8a5da77"
+      "sha256": "2a09647a9c8f9d1e66a0d34f6dad23de35857160788f3cba1b517a97e074d345"
     },
     {
       "path": ".github/workflows/publish-cli.yml",
@@ -126,11 +126,11 @@
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
-      "sha256": "9ac219fd68b8a014c10d34fb76f6df3f51d544cf9e4d6c30447f47c4a7b83e10"
+      "sha256": "b19ec78c51b3bbf33ca514e36bd64a56fbd84be690716befc5f9be8f20d98fe2"
     },
     {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "a089b9050896c416116ef6c40daa443b01794b4864f0fb0a9e1883d4c08a31f0"
+      "sha256": "d403da6026bd6a9899eb897bf66c6f701ac375d1a45430e3ffc1ccc518464f5c"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "2e4cb2e6dfe6411f04873b7ae8bc96d29c1b93cef56e38b47bb54d4bb83a6e6b"
+      "sha256": "17263ff0edc669b4f7c1122ba5d1580f2f63a7e86fdc01f1db9c5865b6e05763"
     },
     {
       "path": ".github/workflows/release-embedded.yml",

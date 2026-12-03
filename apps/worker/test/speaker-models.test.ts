@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { getSettings } from "@opengeni/config";
@@ -158,7 +158,7 @@ describe("the pinned speaker models artifact", () => {
     const dockerfile = readFileSync(join(root, "docker/opengeni.Dockerfile"), "utf8");
     for (const file of SPEAKER_MODEL_FILES) {
       expect(dockerfile).toContain(`--checksum=sha256:${file.source.sha256}`);
-      expect(dockerfile).toContain(`/out/models/${file.name}`);
+      expect(dockerfile).toContain(`"$models/${file.name}"`);
     }
     expect(new Set(SPEAKER_MODEL_FILES.map((file) => file.name)).size).toBe(
       SPEAKER_MODEL_FILES.length,
@@ -522,6 +522,25 @@ describe("provisioning the speaker models", () => {
       }).recordingSpeakerModelsArtifact,
     ).toBe("ghcr.io/cloudgeni-ai/opengeni-speaker-models:latest");
   });
+
+  test("keeps the default cache private and trusts a configured one", async () => {
+    const settings = {
+      recordingSpeakersBinaryPath: await binary(),
+      recordingSpeakerModelsArtifact: REFERENCE,
+    };
+    expect(speakerModelsPlan("control", settings)).toEqual({
+      fetch: true,
+      reference: REFERENCE,
+      cacheRoot: join(tmpdir(), "opengeni-speaker-models"),
+      privateRoot: true,
+    });
+    expect(
+      speakerModelsPlan("control", {
+        ...settings,
+        recordingSpeakerModelsCacheDir: join(directory, "cache"),
+      }),
+    ).toMatchObject({ cacheRoot: join(directory, "cache"), privateRoot: false });
+  });
 });
 
 describe("the speaker models cache", () => {
@@ -588,6 +607,46 @@ describe("the speaker models cache", () => {
     }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DOMException);
     expect(readdirSync(cacheRoot)).toEqual([]);
+  });
+
+  test("a private cache is created 0700 and refused when others can write to it", async () => {
+    const cacheRoot = join(directory, "private");
+    const dir = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot,
+      privateRoot: true,
+      files: FILES,
+      fetch: fakeRegistry().fetch,
+    });
+    expect(statSync(cacheRoot).mode & 0o777).toBe(0o700);
+    expect(readFileSync(join(dir, FILES[0]!.name), "utf8")).toBe(FILES[0]!.content);
+
+    const shared = join(directory, "shared");
+    await mkdir(shared);
+    await chmod(shared, 0o777);
+    const registry = fakeRegistry();
+    await expect(
+      fetchSpeakerModels({
+        reference: REFERENCE,
+        cacheRoot: shared,
+        privateRoot: true,
+        files: FILES,
+        fetch: registry.fetch,
+      }),
+    ).rejects.toThrow("not a directory only this user can write to");
+    // A symlink planted at the default path is refused too.
+    const link = join(directory, "link");
+    await symlink(cacheRoot, link);
+    await expect(
+      fetchSpeakerModels({
+        reference: REFERENCE,
+        cacheRoot: link,
+        privateRoot: true,
+        files: FILES,
+        fetch: registry.fetch,
+      }),
+    ).rejects.toThrow("not a directory only this user can write to");
+    expect(registry.seen).toEqual([]);
   });
 
   test("recordings pick up a copy fetched after they first found none", async () => {

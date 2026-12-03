@@ -21,7 +21,7 @@ jobs:
   publish:
     name: Publish pinned speaker models (OCI, by digest)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     # Images still bake the models, so a failed publish must not fail the
     # release yet. Make this blocking before images stop baking them.
     continue-on-error: true

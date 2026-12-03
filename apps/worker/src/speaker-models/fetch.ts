@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   OCI_MANIFEST_MEDIA_TYPE,
@@ -35,6 +35,12 @@ export type FetchSpeakerModelsOptions = {
   reference: string;
   /** Where verified copies live, one directory per manifest digest. */
   cacheRoot: string;
+  /**
+   * The root is the default under the shared temp directory: create it 0700
+   * and use it only when it is a real directory this user owns and nobody
+   * else can write to.
+   */
+  privateRoot?: boolean;
   files?: readonly SpeakerModelFile[];
   fetch?: FetchLike;
   signal?: AbortSignal;
@@ -49,11 +55,12 @@ export async function fetchSpeakerModels(options: FetchSpeakerModelsOptions): Pr
   const files = options.files ?? SPEAKER_MODEL_FILES;
   const reference = parseOciDigestReference(options.reference);
   const finalDir = join(options.cacheRoot, reference.digest.slice("sha256:".length));
+  if (options.privateRoot) await requirePrivateRoot(options.cacheRoot);
   // A copy left by an earlier process is used only when its bytes still
   // match the pins: the cache may be shared or persistent storage.
   if (await verifiedCopy(finalDir, files)) return finalDir;
 
-  await mkdir(options.cacheRoot, { recursive: true, mode: 0o755 });
+  await mkdir(options.cacheRoot, { recursive: true, mode: options.privateRoot ? 0o700 : 0o755 });
   await removeStalePartials(options.cacheRoot);
   const client = new RegistryClient(reference, options.fetch ?? fetch, options.signal);
   const manifest = await client.manifest();
@@ -107,6 +114,18 @@ async function verifiedCopy(dir: string, files: readonly SpeakerModelFile[]): Pr
     if ((await fileSha256(path).catch(() => null)) !== file.sha256) return false;
   }
   return true;
+}
+
+async function requirePrivateRoot(root: string): Promise<void> {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const info = await lstat(root);
+  const uid = process.getuid?.();
+  if (!info.isDirectory() || (uid !== undefined && info.uid !== uid) || (info.mode & 0o022) !== 0) {
+    throw new Error(
+      `speaker models cache ${root} is not a directory only this user can write to; ` +
+        "remove it or set OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR",
+    );
+  }
 }
 
 async function fileSha256(path: string): Promise<string> {

@@ -53,7 +53,7 @@ export type SpeakerModelsPlan =
       reason: "turn_role" | "baked" | "disabled" | "no_binary" | "invalid_reference";
       error?: string;
     }
-  | { fetch: true; reference: string; cacheRoot: string };
+  | { fetch: true; reference: string; cacheRoot: string; privateRoot: boolean };
 
 /** Whether this worker fetches, decided once at startup. */
 export function speakerModelsPlan(
@@ -75,10 +75,13 @@ export function speakerModelsPlan(
   // The executable ships in the image; without it the models are useless.
   const binary = settings.recordingSpeakersBinaryPath;
   if (!binary || !existsSync(binary)) return { fetch: false, reason: "no_binary" };
+  const configured = settings.recordingSpeakerModelsCacheDir;
   return {
     fetch: true,
     reference,
-    cacheRoot: settings.recordingSpeakerModelsCacheDir ?? join(tmpdir(), "opengeni-speaker-models"),
+    cacheRoot: configured ?? join(tmpdir(), "opengeni-speaker-models"),
+    // The shared temp directory is writable by every local user.
+    privateRoot: configured === undefined,
   };
 }
 
@@ -197,6 +200,7 @@ export function startSpeakerModelsProvisioner(
         const dir = await fetchSpeakerModels({
           reference: plan.reference,
           cacheRoot: plan.cacheRoot,
+          privateRoot: plan.privateRoot,
           signal: controller.signal,
           ...(options.fetch ? { fetch: options.fetch } : {}),
           ...(options.files ? { files: options.files } : {}),
