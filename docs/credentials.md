@@ -174,21 +174,36 @@ now live elsewhere (`packages/runtime/src/sandbox/platform-credentials.ts`):
   path set to anything else is used as given. The wrappers themselves hold no
   credential and stay in `$HOME/.opengeni/bin`; so do the askpass script, the
   secret-free `git-bindings.json` inventory and the cached setup programs.
+  The Git credential helpers, the per-chat broker routes and the per-chat CLI
+  selection live beside the tokens, in the private directory. A box may mount
+  `/tmp` noexec, so Git runs the helpers through `/bin/sh`
+  (`credential.helper = !/bin/sh '<path>'`) and the shell reads the rest; none
+  of them needs an exec bit.
+- **Callers that name no file.** A caller of `@opengeni/runtime` whose sandbox
+  environment leaves `OPENGENI_CODEMODE_TOKEN_FILE` unset gets the private
+  directory on a managed backend too; on `local` and Connected Machines the
+  default stays under HOME.
 - **Connected Machines.** Untouched: the platform writes no credential files
   there, the variables are not set there, and the per-command line then
   changes nothing. On the `local` backend the files also go to
   `/tmp/opengeni-credentials` on the host.
 
 Releases before this change wrote the files into the workspace, and those
-copies were saved with it. When a setup or renewal command writes the files in
-the new place, it removes the old copies, but only when HOME is the directory
-the command runs in (the workspace; never a developer's home on the `local`
-backend) and `$HOME/.opengeni` is a real directory: `git-token`,
-`codemode-token`, the provider and binding token files in `git-credentials`
-and its chat directories, the per-chat files in `codemode-tokens`, and their
-`.tmp.*` leftovers. Only regular files with those names go. Links are never
-followed or removed, and every other file stays, including the helpers and
-broker routes, which hold no credential.
+copies were saved with it. Git setup and renewal, and the Codemode bearer seed
+(which runs every turn, so a restored workspace without repositories is cleaned
+too), remove the old copies once the command's paths no longer point there, but
+only when HOME is the directory the command runs in (the workspace; never a
+developer's home on the `local` backend) and `$HOME/.opengeni` is a real
+directory: `git-token`, `codemode-token`, the provider and binding token files
+in `git-credentials` and its chat directories, the per-chat files in
+`codemode-tokens`, and their `.tmp.*` leftovers. Only regular files with those
+names go, and only once nothing has written them for 65 minutes: during a
+rolling upgrade a worker of the earlier release can still be serving a chat on
+the same box and renewing its files there (Codemode every 30 minutes, Git
+tokens before they expire within the hour), so its copies stay until it stops
+and a later setup removes them. Links are never followed or removed, and every
+other file stays, including the old helpers and broker routes, which hold no
+credential.
 
 How long an old copy stays usable, as of this change (none of these is revoked
 at the provider when a turn ends; renewal stops and the file stays until it
@@ -217,7 +232,8 @@ cleaned. Limits that remain:
   `/workspace/.opengeni/git-broker-seeds/` (the sandbox file editor writes only
   inside the workspace). The setup command moves it into the private directory
   and deletes the staged file in the same command, and a failed setup deletes it
-  too.
+  too. A worker that stops in between leaves the staged file; every later setup
+  and Codemode seed removes staged files older than ten minutes.
 - During a rolling upgrade a turn served by an older worker still writes the
-  old paths, and a newer worker's setup on the same box removes those copies,
-  so that turn's tools may miss a token until its next renewal.
+  old paths in the workspace, so workspace captures taken while it runs, and
+  for 65 minutes after its last write, can contain those copies.

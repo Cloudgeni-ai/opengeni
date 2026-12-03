@@ -2,7 +2,8 @@
 // outside the workspace. These tests run the generated shell in a real `sh`
 // against an isolated temporary HOME (the workspace) and a temporary stand-in
 // for the private credential directory: the fixed /tmp path in every command
-// is rewritten to it, so nothing here touches the host's /tmp or HOME.
+// (and the fixed /workspace path of staged broker passes) is rewritten into
+// the test's own directory, so nothing here touches the host's /tmp or HOME.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -14,8 +15,10 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  chmodSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +33,10 @@ import {
 } from "../src/index";
 import { gitSessionEnvironmentLines, gitSessionKey } from "../src/sandbox/git-session";
 import {
+  defaultCodemodeManifestTokenFile,
+  GIT_BROKER_SEED_ROOT,
   platformCredentialSelectionLine,
+  SANDBOX_CODEMODE_TOKEN_FILE,
   SANDBOX_PLATFORM_CREDENTIALS_DIR,
 } from "../src/sandbox/platform-credentials";
 import { isolatedGitEnvironment } from "./isolated-git-home-fixture";
@@ -63,7 +69,14 @@ function box(): Box {
 }
 
 function inCredentials(target: Box, command: string): string {
-  return command.replaceAll(SANDBOX_PLATFORM_CREDENTIALS_DIR, target.credentials);
+  return command
+    .replaceAll(SANDBOX_PLATFORM_CREDENTIALS_DIR, target.credentials)
+    .replaceAll(GIT_BROKER_SEED_ROOT, brokerSeeds(target));
+}
+
+/** Stand-in for GIT_BROKER_SEED_ROOT, in the workspace like the real one. */
+function brokerSeeds(target: Box): string {
+  return join(target.legacy, "git-broker-seeds");
 }
 
 /** The variables a box created before this change has in its manifest. */
@@ -102,6 +115,15 @@ function write(path: string, content: string): void {
   writeFileSync(path, content);
 }
 
+/** Sets a file's modification time `minutes` ago. */
+function age(path: string, minutes: number): void {
+  const time = new Date(Date.now() - minutes * 60_000);
+  utimesSync(path, time, time);
+}
+
+/** Old enough to be removed: nothing has written it for two hours. */
+const STALE_MINUTES = 120;
+
 const CHAT_KEY = gitSessionKey("chat-1");
 const BINDING_HASH = "b".repeat(32);
 const CODEMODE_HASH = "c".repeat(64);
@@ -130,6 +152,14 @@ function plantLegacyState(target: Box): void {
   write(join(chat, "mine.txt"), "mine");
   write(join(target.legacy, "codemode-tokens", "mine.txt"), "mine");
   write(join(target.legacy, "askpass"), "#!/bin/sh\n");
+  // Written by an earlier release's worker that has since stopped.
+  for (const file of [
+    ...legacyCredentialFiles(target),
+    ...legacyCodemodeFiles(target),
+    ...legacyNonCredentialFiles(target).filter((file) => !file.endsWith("latest")),
+  ]) {
+    age(file, STALE_MINUTES);
+  }
 }
 
 /** The earlier release's Git token files. */
@@ -143,6 +173,14 @@ function legacyCredentialFiles(target: Box): string[] {
     join(credentials, `${BINDING_HASH}-token`),
     join(chat, `${BINDING_HASH}-token`),
     join(chat, `${BINDING_HASH}-token.tmp.42`),
+  ];
+}
+
+/** The earlier release's Codemode bearer files. */
+function legacyCodemodeFiles(target: Box): string[] {
+  return [
+    join(target.legacy, "codemode-token"),
+    join(target.legacy, "codemode-tokens", CODEMODE_HASH),
   ];
 }
 
@@ -420,8 +458,110 @@ describe("platform credential directory", () => {
     expect(exists(join(target.legacy, "codemode-tokens", CODEMODE_HASH))).toBe(false);
     expect(readFileSync(join(target.legacy, "codemode-tokens", "mine.txt"), "utf8")).toBe("mine");
     expect(filesContaining(target.home, "ogd_")).toEqual([]);
-    // Git's files are the Git setup's to remove.
+    // Without the box's Git variables nothing says where Git's files are now,
+    // so they stay.
     expect(exists(join(target.legacy, "git-token"))).toBe(true);
+  });
+
+  test("the Codemode seed, which runs every turn, also removes the earlier Git files and stale staged passes", () => {
+    for (const environment of [oldBoxEnvironment, newBoxEnvironment]) {
+      const target = box();
+      plantLegacyState(target);
+      const staleSeed = join(brokerSeeds(target), "stale-seed");
+      const freshSeed = join(brokerSeeds(target), "fresh-seed");
+      write(staleSeed, "pass-stale");
+      age(staleSeed, 11);
+      write(freshSeed, "pass-fresh");
+      const result = run(
+        target,
+        `export OPENGENI_CODEMODE_TOKEN_SEED=ogd_new\n${codemodeTokenSeedCommand({
+          tokenFile: `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/codemode-tokens/${CODEMODE_HASH}`,
+        })}`,
+        environment(target),
+      );
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      for (const file of [...legacyCredentialFiles(target), ...legacyCodemodeFiles(target)]) {
+        expect(exists(file)).toBe(false);
+      }
+      for (const file of legacyNonCredentialFiles(target)) expect(exists(file)).toBe(true);
+      // A pass a stopped worker left goes; this turn's is still needed.
+      expect(exists(staleSeed)).toBe(false);
+      expect(readFileSync(freshSeed, "utf8")).toBe("pass-fresh");
+      // It writes no Git file of its own.
+      expect(exists(join(target.credentials, "git-token"))).toBe(false);
+    }
+  });
+
+  test("files an earlier release's worker still renews are kept until it stops", () => {
+    const target = box();
+    plantLegacyState(target);
+    // A worker of the earlier release still serves a chat on this box: it
+    // wrote these within the hour.
+    const live = [
+      join(target.legacy, "git-token"),
+      join(target.legacy, "git-credentials", "sessions", CHAT_KEY, `${BINDING_HASH}-token`),
+      join(target.legacy, "codemode-tokens", CODEMODE_HASH),
+    ];
+    for (const file of live) age(file, 30);
+    const result = run(
+      target,
+      `export OPENGENI_CODEMODE_TOKEN_SEED=ogd_new\n${codemodeTokenSeedCommand({
+        tokenFile: `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/codemode-tokens/${CODEMODE_HASH}`,
+      })}\n${gitProviderTokenRefreshCommand({ github: "ghs-new" })}`,
+      oldBoxEnvironment(target),
+    );
+    expect(result.status).toBe(0);
+    for (const file of live) expect(exists(file)).toBe(true);
+    // The ones nothing renews any more go.
+    expect(exists(join(target.legacy, "git-credentials", "github-token"))).toBe(false);
+    expect(exists(join(target.legacy, "codemode-token"))).toBe(false);
+    // Once that worker has stopped, a later setup removes them.
+    for (const file of live) age(file, STALE_MINUTES);
+    expect(
+      run(target, gitProviderTokenRefreshCommand({ github: "ghs-new" }), oldBoxEnvironment(target))
+        .status,
+    ).toBe(0);
+    expect(
+      run(
+        target,
+        `export OPENGENI_CODEMODE_TOKEN_SEED=ogd_new\n${codemodeTokenSeedCommand({
+          tokenFile: `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/codemode-tokens/${CODEMODE_HASH}`,
+        })}`,
+      ).status,
+    ).toBe(0);
+    for (const file of live) expect(exists(file)).toBe(false);
+  });
+
+  test("without a named file, a managed box's bearer defaults outside the workspace", () => {
+    expect(defaultCodemodeManifestTokenFile({ HOME: "/workspace" }, "docker")).toBe(
+      SANDBOX_CODEMODE_TOKEN_FILE,
+    );
+    expect(defaultCodemodeManifestTokenFile({ HOME: "/workspace" }, "modal")).toBe(
+      SANDBOX_CODEMODE_TOKEN_FILE,
+    );
+    // The operator's own host, a Connected Machine and an unknown backend keep HOME.
+    for (const backend of ["local", "selfhosted", undefined] as const) {
+      expect(defaultCodemodeManifestTokenFile({ HOME: "/home/user" }, backend)).toBe(
+        "/home/user/.opengeni/codemode-token",
+      );
+    }
+    expect(codemodeTokenSeedCommand({ sandboxBackend: "docker" })).toContain(
+      `token_file="\${OPENGENI_CODEMODE_TOKEN_FILE:-${SANDBOX_CODEMODE_TOKEN_FILE}}"`,
+    );
+    expect(codemodeTokenSeedCommand({ sandboxBackend: "local" })).toContain(
+      'token_file="${OPENGENI_CODEMODE_TOKEN_FILE:-$HOME/.opengeni/codemode-token}"',
+    );
+    // And the seed writes it there (the stand-in for the private directory).
+    const target = box();
+    const result = run(
+      target,
+      `export OPENGENI_CODEMODE_TOKEN_SEED=ogd_new\n${codemodeTokenSeedCommand({ sandboxBackend: "docker" })}`,
+    );
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(target.credentials, "codemode-token"), "utf8")).toBe("ogd_new");
+    expect(mode(target.credentials)).toBe(0o700);
+    expect(filesContaining(target.home, "ogd_")).toEqual([]);
   });
 
   test("a bearer still written to the old place is not removed", () => {
@@ -494,13 +634,28 @@ describe("platform credential directory", () => {
         encoding: "utf8",
       }),
     ).toBe("ghs-new");
-    // The Git credential helper the global config names is the private one.
+    // The Git credential helper the global config names is the private one,
+    // run through /bin/sh because /tmp may be mounted noexec.
     expect(
       execFileSync("git", ["config", "--global", "--get-all", "credential.helper"], {
         cwd: target.home,
         env: terminal,
         encoding: "utf8",
       }),
-    ).toBe(`\n${target.credentials}/git-credentials/helper\n`);
+    ).toBe(`\n!/bin/sh '${target.credentials}/git-credentials/helper'\n`);
+    // Git answers with the token even when no helper may be executed directly.
+    const helpers = [
+      join(target.credentials, "git-credentials", "helper"),
+      join(target.credentials, "git-credentials", "sessions", "default", "helper"),
+    ];
+    for (const helper of helpers) chmodSync(helper, 0o644);
+    expect(
+      execFileSync("git", ["credential", "fill"], {
+        cwd: target.home,
+        env: { ...terminal, GIT_TERMINAL_PROMPT: "0" },
+        input: "protocol=https\nhost=github.com\npath=opengeni/test-fixture.git\n\n",
+        encoding: "utf8",
+      }),
+    ).toContain("password=ghs-new\n");
   });
 });

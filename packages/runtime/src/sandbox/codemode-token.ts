@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { posix as posixPath } from "node:path";
+import type { Settings } from "@opengeni/config";
+
 import { managedCodemodeClientEnvironment } from "./codemode-client";
+import { defaultCodemodeManifestTokenFile } from "./platform-credentials";
 
 import type {
   ExecCommandArgs,
@@ -64,13 +67,20 @@ export function codemodeTokenFileForSession(manifestTokenFile: string, sessionId
   return posixPath.join(posixPath.dirname(normalizedManifestFile), "codemode-tokens", digest);
 }
 
+/**
+ * The per-session token file for a command environment. Where the environment
+ * names no OPENGENI_CODEMODE_TOKEN_FILE, a managed `sandboxBackend` keeps the
+ * bearer outside the workspace and `local`, Connected Machines or an unknown
+ * backend under HOME (sandbox/platform-credentials.ts).
+ */
 export function codemodeTokenFileFromEnvironment(
   environment: Readonly<Record<string, string>>,
   sessionId: string,
+  sandboxBackend?: Settings["sandboxBackend"],
 ): string {
   const manifestTokenFile =
     environment.OPENGENI_CODEMODE_TOKEN_FILE ??
-    `${environment.HOME ?? "/workspace"}/.opengeni/codemode-token`;
+    defaultCodemodeManifestTokenFile(environment, sandboxBackend);
   return codemodeTokenFileForSession(manifestTokenFile, sessionId);
 }
 

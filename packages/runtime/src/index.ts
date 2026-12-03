@@ -689,9 +689,13 @@ import {
 import { shellCodemodePath } from "./sandbox/codemode-token";
 import {
   ensurePlatformCredentialsDirectoryLines,
+  GIT_BROKER_SEED_ROOT,
   legacyWorkspaceCodemodeTokenCleanupLines,
+  legacyWorkspaceCredentialSweepLines,
   platformCredentialSelectionLine,
+  platformCredentialsBackend,
   platformGitCredentialSetupLines,
+  SANDBOX_CODEMODE_TOKEN_FILE,
   SANDBOX_PLATFORM_CREDENTIALS_DIR,
 } from "./sandbox/platform-credentials";
 import {
@@ -12725,7 +12729,11 @@ async function runAgentStreamInternal(
         ? { input, persistedHistoryCount: input.history.length }
         : input;
   const environment = overrides.sandboxEnvironment ?? collectSandboxEnvironment(settings);
-  const codemodeTokenFile = codemodeTokenFileForAgent(agent, environment);
+  const codemodeTokenFile = codemodeTokenFileForAgent(
+    agent,
+    environment,
+    sandboxBackendForAgent(agent, settings),
+  );
   const codemodeUrl = environment.OPENGENI_CODEMODE_URL;
   const codemodeClientDirectory =
     codemodeTokenFile && agentActiveSandboxBackend.get(agent) !== "selfhosted"
@@ -12859,6 +12867,7 @@ async function runAgentStreamInternal(
       ...(chatGitSessionKey ? { gitSessionKey: chatGitSessionKey } : {}),
       ...(ownedCodemodeTokenSeed ? { codemodeTokenSeed: ownedCodemodeTokenSeed } : {}),
       ...(codemodeTokenFile ? { codemodeTokenFile } : {}),
+      sandboxBackend: sandboxBackendForAgent(agent, settings),
       ...(ownedCodemodeClientDownload
         ? { codemodeClientDownload: ownedCodemodeClientDownload }
         : {}),
@@ -13897,7 +13906,11 @@ export async function runOwnedSandboxSetup(
   const ownedCodemodeTokenSeed = opts.codemodeTokenSeedOverride ?? codemodeTokenSeedForAgent(agent);
   const ownedCodemodeClientDownload =
     opts.codemodeClientDownloadOverride ?? agentCodemodeClientDownload.get(agent);
-  const ownedCodemodeTokenFile = codemodeTokenFileForAgent(agent, environment);
+  const ownedCodemodeTokenFile = codemodeTokenFileForAgent(
+    agent,
+    environment,
+    sandboxBackendForAgent(agent, settings),
+  );
   const ownedRigSetup = rigSetupDescriptorForAgent(agent);
   const ownedRigSetupHooks = sandboxRigSetupHooksForAgent(agent);
   const ownedTurnPrivateHooks = [
@@ -13919,6 +13932,7 @@ export async function runOwnedSandboxSetup(
     ...(gitSessionKeyForAgent(agent) ? { gitSessionKey: gitSessionKeyForAgent(agent)! } : {}),
     ...(ownedCodemodeTokenSeed ? { codemodeTokenSeed: ownedCodemodeTokenSeed } : {}),
     ...(ownedCodemodeTokenFile ? { codemodeTokenFile: ownedCodemodeTokenFile } : {}),
+    sandboxBackend: sandboxBackendForAgent(agent, settings),
     ...(ownedCodemodeClientDownload ? { codemodeClientDownload: ownedCodemodeClientDownload } : {}),
     ...(ownedRigSetup ? { rigSetup: ownedRigSetup } : {}),
     ...(opts.commandRunner ? { commandRunner: opts.commandRunner } : {}),
@@ -14745,6 +14759,9 @@ export type SandboxLifecycleHookContext = {
   gitSessionKey?: string;
   codemodeTokenSeed?: string;
   codemodeTokenFile?: string;
+  /** The backend the commands run on; where a Codemode bearer goes when no
+   *  `codemodeTokenFile` names one. */
+  sandboxBackend?: Settings["sandboxBackend"];
   codemodeClientDownload?: ManagedCodemodeClientDownload;
   // M3: the rig setup descriptor for the rig-setup hook (the script + marker
   // version id + the rig's own timeout). Present only on a rig-bound turn.
@@ -15094,16 +15111,25 @@ function codemodeTokenSessionIdForAgent(agent: Agent<any, any>): string | undefi
   return agentCodemodeTokenSessionId.get(agent);
 }
 
+/** The backend an agent's commands run on: the turn's active one, else the deployment's. */
+function sandboxBackendForAgent(
+  agent: Agent<any, any>,
+  settings: Settings,
+): Settings["sandboxBackend"] {
+  return agentActiveSandboxBackend.get(agent) ?? settings.sandboxBackend;
+}
+
 function codemodeTokenFileForAgent(
   agent: Agent<any, any>,
   environment: Readonly<Record<string, string>>,
+  sandboxBackend: Settings["sandboxBackend"],
 ): string | undefined {
   if (!codemodeTokenSeedForAgent(agent)) return undefined;
   const sessionId = codemodeTokenSessionIdForAgent(agent);
   if (!sessionId) {
     throw new Error("Codemode token seed is missing its session identity");
   }
-  return codemodeTokenFileFromEnvironment(environment, sessionId);
+  return codemodeTokenFileFromEnvironment(environment, sessionId, sandboxBackend);
 }
 
 /**
@@ -15556,8 +15582,6 @@ async function stageGitHttpBrokerBindingSeeds(
   }
 }
 
-const GIT_BROKER_SEED_ROOT = "/workspace/.opengeni/git-broker-seeds";
-
 async function stageGhGatewayKit(
   editor: NonNullable<ReturnType<NonNullable<GitCredentialTokenWriterSession["createEditor"]>>>,
 ): Promise<string | null> {
@@ -15592,8 +15616,10 @@ async function cleanupStagedGitCredentialSeeds(
         try {
           await editor.deleteFile({ type: "delete_file", path });
         } catch {
-          // Cleanup is best effort. The staged path is random, excluded from
-          // workspace capture, and the broker bearer expires within five minutes.
+          // Cleanup is best effort. The staged path is random and the broker
+          // bearer expires within five minutes. The path is in the workspace,
+          // so archives would save a leftover: the next setup removes staged
+          // files older than ten minutes (staleGitBrokerSeedSweepLines).
         }
       },
     ),
@@ -16051,6 +16077,17 @@ function sandboxGitProvisioningGuardLines(): string[] {
  *  the result through a sandbox session's exec, never on the host. */
 function sandboxGitProvisioningCommand(command: string): string {
   return ["set +x", SANDBOX_GIT_PROVISIONING_TARGET_ASSIGNMENT, command].join("\n");
+}
+
+/**
+ * A shell word for Git's `credential.helper` value that runs the helper script
+ * at `pathExpression` (a double-quoted shell expression) through /bin/sh. The
+ * credential helpers live in the platform credential directory
+ * (sandbox/platform-credentials.ts), under /tmp, which a box may mount noexec;
+ * Git runs a `!` value through the shell, so the script needs no exec bit.
+ */
+function gitShellHelperValue(pathExpression: string): string {
+  return String.raw`"!/bin/sh '$(printf '%s' ${pathExpression} | sed "s/'/'\\\\''/g")'"`;
 }
 
 /**
@@ -16970,8 +17007,9 @@ function gitCredentialHelperCommandLines(
     "#!/usr/bin/env sh",
     platformCredentialSelectionLine(),
     `session_helper="${GIT_SESSION_DIR_OR_LATEST}/helper"`,
-    '[ -x "$session_helper" ] || exit 0',
-    'exec "$session_helper" "$@"',
+    // Through /bin/sh: the helper may sit on a filesystem mounted noexec.
+    '[ -f "$session_helper" ] || exit 0',
+    'exec /bin/sh "$session_helper" "$@"',
     "GIT_CREDENTIAL_HELPER_EOF",
     'chmod 0755 "$git_credential_helper.tmp.$$"',
     'mv -f "$git_credential_helper.tmp.$$" "$git_credential_helper"',
@@ -17012,7 +17050,7 @@ function gitCredentialHelperCommandLines(
     '  git_global_config --unset-all include.path "$HOME/.opengeni/git-credentials/http-broker.gitconfig" >/dev/null 2>&1 || true',
     "  git_global_config --unset-all credential.helper >/dev/null 2>&1 || true",
     "  git_global_config --add credential.helper ''",
-    '  git_global_config --add credential.helper "$git_credential_helper"',
+    `  git_global_config --add credential.helper ${gitShellHelperValue('"$git_credential_helper"')}`,
     "  git_global_config credential.useHttpPath true",
     "}",
     "with_git_global_config_lock install_git_credential_helper",
@@ -17453,7 +17491,7 @@ const cloneRepositoryFunctionLines: readonly string[] = [
   '    elif [ -n "${OPENGENI_GIT_CREDENTIALS_FILE:-}" ] || [ -n "${OPENGENI_PROVIDER_GIT_CONFIG_COUNT:-}" ]; then',
   // Reset the provider's GIT_CONFIG_* helper for this explicit connection,
   // leaving its platform binding, broker route and askpass behavior intact.
-  '      command git -c credential.helper= -c credential.helper="${OPENGENI_GIT_CREDENTIALS_DIR:-$HOME/.opengeni/git-credentials}/helper" "$@"',
+  `      command git -c credential.helper= -c credential.helper=${gitShellHelperValue('"${OPENGENI_GIT_CREDENTIALS_DIR:-$HOME/.opengeni/git-credentials}/helper"')} "$@"`,
   "    else",
   '      command git "$@"',
   "    fi",
@@ -17878,18 +17916,30 @@ export function repositoryCloneCommand(
 }
 
 export function codemodeTokenSeedCommand(
-  options: { tokenFile?: string; legacyTokenFile?: string } = {},
+  options: {
+    tokenFile?: string;
+    legacyTokenFile?: string;
+    /** Without `tokenFile`, a managed backend's default file is outside the
+     *  workspace (sandbox/platform-credentials.ts). */
+    sandboxBackend?: Settings["sandboxBackend"];
+  } = {},
 ): string {
   return [
     "set +x",
     "set -eu",
     'export HOME="${HOME:-/workspace}"',
+    // This command runs every turn: it also removes credential files an
+    // earlier release left in the workspace, including Git ones when the
+    // workspace has no repository to set up (sandbox/platform-credentials.ts).
+    ...legacyWorkspaceCredentialSweepLines(),
     'if [ -n "${OPENGENI_CODEMODE_TOKEN_SEED:-}" ]; then',
     '  seed_umask="$(umask)"',
     "  umask 077",
     options.tokenFile
       ? `  token_file=${shellCodemodePath(options.tokenFile)}`
-      : '  token_file="${OPENGENI_CODEMODE_TOKEN_FILE:-$HOME/.opengeni/codemode-token}"',
+      : platformCredentialsBackend(options.sandboxBackend)
+        ? `  token_file="\${OPENGENI_CODEMODE_TOKEN_FILE:-${SANDBOX_CODEMODE_TOKEN_FILE}}"`
+        : '  token_file="${OPENGENI_CODEMODE_TOKEN_FILE:-$HOME/.opengeni/codemode-token}"',
     options.legacyTokenFile
       ? `  legacy_token_file=${shellCodemodePath(options.legacyTokenFile)}`
       : '  legacy_token_file=""',
@@ -17925,6 +17975,7 @@ export async function runCodemodeTokenSeedHook(
       ...(context.codemodeTokenFile && context.environment.OPENGENI_CODEMODE_TOKEN_FILE
         ? { legacyTokenFile: context.environment.OPENGENI_CODEMODE_TOKEN_FILE }
         : {}),
+      ...(context.sandboxBackend ? { sandboxBackend: context.sandboxBackend } : {}),
     },
   )}`;
   const result = await runSandboxLifecycleCommand(
@@ -18043,12 +18094,14 @@ export async function refreshCodemodeTokenFile(
     commandRunner?: SandboxLifecycleCommandRunner;
     tokenFile?: string;
     legacyTokenFile?: string;
+    sandboxBackend?: Settings["sandboxBackend"];
   } = {},
 ): Promise<void> {
   const command = `set +x\nexport OPENGENI_CODEMODE_TOKEN_SEED=${shellQuote(token)}\n${codemodeTokenSeedCommand(
     {
       ...(options.tokenFile ? { tokenFile: options.tokenFile } : {}),
       ...(options.legacyTokenFile ? { legacyTokenFile: options.legacyTokenFile } : {}),
+      ...(options.sandboxBackend ? { sandboxBackend: options.sandboxBackend } : {}),
     },
   )}`;
   const result = await runSandboxLifecycleCommand(
