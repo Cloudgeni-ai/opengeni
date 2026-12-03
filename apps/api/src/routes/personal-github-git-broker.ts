@@ -115,13 +115,18 @@ const GITHUB_WORKFLOW_SCOPE_REFUSAL = /without `?workflow`? scope/iu;
 
 /**
  * What Git shows the agent when GitHub refused a workflow file change: the
- * person allows workflow changes with one reconnect, from this link.
+ * person allows workflow changes with one reconnect, from this link. Null
+ * when the deployment has no console origin to link to.
  */
-export function personalGitHubWorkflowScopeHint(settings: Settings, workspaceId: string): string {
+export function personalGitHubWorkflowScopeHint(
+  settings: Settings,
+  workspaceId: string,
+): string | null {
   const base = personalGitHubConsoleBaseUrl({
     webBaseUrl: settings.webBaseUrl,
     publicOrigin: canonicalPublicOrigin(settings.publicBaseUrl),
   });
+  if (!base) return null;
   return [
     "Opengeni: Your GitHub isn't allowed to change GitHub Actions workflows (.github/workflows), so GitHub refused this push.",
     `Opengeni: the person can allow workflow changes with one reconnect: ${base}${personalGitHubWorkflowAccessPath(workspaceId)}`,
@@ -388,7 +393,8 @@ function personalGitHubGitBrokerServices(deps: ApiRouteDeps): PersonalGitHubGitB
     ),
     fetch: deps.githubPersonalFetch ?? fetch,
     workflowScopeHint: (authority) =>
-      personalGitHubWorkflowScopeHint(deps.settings, authority.claims.workspaceId),
+      // The connection's own workspace, where its GitHub sheet reconnects it.
+      personalGitHubWorkflowScopeHint(deps.settings, authority.claims.originWorkspaceId),
   };
 }
 

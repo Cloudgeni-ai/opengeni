@@ -86,6 +86,8 @@ export function personalGitHubOAuthFailureMessage(reason: string | null): string
       return "GitHub didn't approve the connection.";
     case "account_mismatch":
       return "Reconnect with the same GitHub account, or disconnect it first.";
+    case "browser_mismatch":
+      return "This GitHub sign-in was started in another browser or by another person. Start again here.";
     case "not_authorized":
       return "Your Opengeni access changed. Sign in again and retry.";
     case "client_changed":

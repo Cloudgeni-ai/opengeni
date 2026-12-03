@@ -82,7 +82,10 @@ import { isPersonalConnectionOwnerPrincipal } from "../connection-ownership";
 import { connectSetupPermission, requireConnectOwnerAuthority } from "@opengeni/core";
 import { prepareFikenTokenInstall, startFikenOAuth } from "../integrations/fiken";
 import { startSlackBotInstall } from "../integrations/slack-install";
-import { startPersonalGitHubOAuth } from "../integrations/personal-github";
+import {
+  personalGitHubBrowserBinding,
+  startPersonalGitHubOAuth,
+} from "../integrations/personal-github";
 import { socialOAuthClientFor, startSocialOAuth } from "../integrations/social-oauth";
 import {
   githubAppConnectNavigation,
@@ -2174,6 +2177,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                   connectAttemptId: id,
                   ...(input.reconnectAccountId ? { connectionId: input.reconnectAccountId } : {}),
                   ...(input.requestedScopes ? { requestedScopes: input.requestedScopes } : {}),
+                  browserBinding: personalGitHubBrowserBinding(c, deps.settings, authorization),
                 },
               )
             : input.providerId === "slack-bot"

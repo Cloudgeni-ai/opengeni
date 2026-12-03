@@ -1413,7 +1413,7 @@ describe("GitHub connects two ways", () => {
       }),
     );
     try {
-      expect(personalDialog.current?.open).toBe(true);
+      expect(personalDialog.current?.open ?? false).toBe(false);
       expect(section(granted.model(), "github-personal").action?.label).toBe("Choose repos");
     } finally {
       await granted.unmount();

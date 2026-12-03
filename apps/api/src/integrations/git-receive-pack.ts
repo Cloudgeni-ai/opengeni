@@ -139,7 +139,8 @@ const RECEIVE_PACK_HINT_SCAN_TAIL_CHARS = 1024;
  * Pass a receive-pack response through unchanged and, when its text matches
  * `pattern`, add `message()` as `remote:` lines just before its end. Only a
  * side-band response can carry such lines; anything else, or a body that
- * stops looking like pkt-lines, passes through untouched.
+ * stops looking like pkt-lines, passes through untouched. `pattern` must not
+ * be global or sticky.
  */
 export function withReceivePackHint(
   body: ReadableStream<Uint8Array>,
@@ -192,7 +193,8 @@ export function withReceivePackHint(
           }
           if (pending.length < length) break;
           const payload = pending.subarray(4, length);
-          if (sideBand === null)
+          // Decided by the first packet with a payload.
+          if (sideBand === null && payload.length > 0)
             sideBand = payload[0] === 1 || payload[0] === 2 || payload[0] === 3;
           if (sideBand) scan(payload[0]!, payload.subarray(1));
           else scan(0, payload);

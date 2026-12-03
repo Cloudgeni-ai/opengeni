@@ -37,9 +37,11 @@ import {
   canonicalPersonalGitHubConnection,
   completePersonalGitHubOAuthCallback,
   listPersonalGitHubConnections,
+  personalGitHubBrowserBinding,
   personalGitHubReviewUrl,
   startPersonalGitHubOAuth,
 } from "../integrations/personal-github";
+import { oauthCallbackBrowser } from "../integrations/oauth-browser-binding";
 import {
   listLivePersonalGitHubRepositoryBranches,
   listLivePersonalGitHubRepositories,
@@ -88,6 +90,7 @@ export function registerPersonalGitHubRoutes(app: Hono, deps: ApiRouteDeps): voi
         ...(payload.connectionId ? { connectionId: payload.connectionId } : {}),
         ...(payload.returnPath ? { returnPath: payload.returnPath } : {}),
         ...(payload.requestedScopes ? { requestedScopes: payload.requestedScopes } : {}),
+        browserBinding: personalGitHubBrowserBinding(c, deps.settings, access),
       }),
     );
   });
@@ -108,6 +111,7 @@ export function registerPersonalGitHubRoutes(app: Hono, deps: ApiRouteDeps): voi
         connectionId: c.req.param("connectionId"),
         ...(payload.returnPath ? { returnPath: payload.returnPath } : {}),
         ...(payload.requestedScopes ? { requestedScopes: payload.requestedScopes } : {}),
+        browserBinding: personalGitHubBrowserBinding(c, deps.settings, access),
       }),
     );
   });
@@ -351,6 +355,7 @@ export function registerPersonalGitHubRoutes(app: Hono, deps: ApiRouteDeps): voi
       ...(code ? { code } : {}),
       ...(state ? { state } : {}),
       ...(error ? { error } : {}),
+      browser: await oauthCallbackBrowser(c, deps),
     });
     if (result.exactReturn)
       return new Response(null, { status: 302, headers: { Location: result.redirectTo } });

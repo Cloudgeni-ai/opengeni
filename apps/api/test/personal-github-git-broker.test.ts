@@ -32,6 +32,7 @@ import {
   handlePersonalGitHubGitBrokerRequest,
   isPersonalGitHubGitBrokerPath,
   isPersonalGitHubGitBrokerRequest,
+  personalGitHubWorkflowScopeHint,
   registerPersonalGitHubGitBrokerRoutes,
   type PersonalGitHubGitBrokerServices,
 } from "../src/routes/personal-github-git-broker";
@@ -437,6 +438,21 @@ describe("personal GitHub Git broker", () => {
   });
 
   test("GitHub refusing a workflow change without the workflow scope tells Git how to allow it", async () => {
+    expect(
+      personalGitHubWorkflowScopeHint(
+        testSettings({ webBaseUrl: "https://console.example/" }),
+        claims.originWorkspaceId,
+      ),
+    ).toContain(
+      `https://console.example/workspaces/${claims.originWorkspaceId}/plugins?open=integration%3Agithub&github=personal&githubAccess=workflow`,
+    );
+    // Without a console origin there is no link to give.
+    expect(
+      personalGitHubWorkflowScopeHint(
+        testSettings({ webBaseUrl: undefined, publicBaseUrl: undefined }),
+        claims.originWorkspaceId,
+      ),
+    ).toBeNull();
     const pkt = (payload: Buffer) =>
       Buffer.concat([
         Buffer.from((payload.length + 4).toString(16).padStart(4, "0"), "latin1"),

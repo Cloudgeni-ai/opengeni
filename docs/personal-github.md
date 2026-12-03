@@ -228,7 +228,11 @@ the mode to be on.
 The start route accepts only an exact authenticated human with
 `connections:write`. It uses authorization code + PKCE S256 and signed,
 single-use state bound to the Opengeni organization, workspace, subject,
-environment, client marker, return path, and optional reconnect generation.
+environment, client marker, return path, and optional reconnect generation,
+and to the browser or signed-in person that started it, as every other
+integration OAuth (`oauth-browser-binding.ts`): a consent link finished in
+another browser stores nothing (`browser_mismatch`) and leaves the state
+usable by the starter.
 The callback consumes the nonce before provider exchange, requires exactly the
 `repo` scope plus nothing but the allowlisted `workflow` scope (and `workflow`
 when the start asked for it), verifies the immutable numeric GitHub user ID
@@ -294,7 +298,8 @@ refuses anything else, so changing the default is a configuration rollout.
   forced. When a push as the person through the broker or the gateway is
   refused for a missing `workflow` scope, Git shows two `remote: Opengeni:`
   lines saying to reconnect Your GitHub with workflow access, with a console
-  link (`?…&github=personal&githubAccess=workflow`). That link opens the
+  link to the connection's own workspace
+  (`?…&github=personal&githubAccess=workflow`). That link opens the
   person's GitHub sheet with one "Allow workflow changes" action, a reconnect
   that sends `requestedScopes: ["workflow"]`; the callback then requires
   `workflow`, and a declined or partial grant leaves the existing connection

@@ -2,6 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION } from "@opengeni/capabilities";
 import { OPENGENI_DESKTOP_APP_HEADER, type AccessContext } from "@opengeni/contracts";
+import {
+  PERSONAL_GITHUB_TOKEN_URL,
+  PERSONAL_GITHUB_USER_URL,
+} from "@opengeni/contracts/personal-github";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
   createDb,
@@ -53,6 +57,9 @@ const settings = testSettings({
       tokenEndpointAuthMethod: "client_secret_post",
     },
   }),
+  githubPersonalOauthEnabled: true,
+  githubPersonalOauthClientId: "personal-github-binding-client",
+  githubPersonalOauthClientSecret: "personal-github-binding-secret",
 });
 
 function microsoftFixture() {
@@ -82,7 +89,10 @@ function microsoftFixture() {
   return { fetch: fetchImpl, tokenRequests };
 }
 
-function buildApp(fetchImpl?: typeof globalThis.fetch): Hono {
+function buildApp(
+  fetchImpl?: typeof globalThis.fetch,
+  githubPersonalFetch?: typeof globalThis.fetch,
+): Hono {
   const noop = async () => undefined;
   return createApp({
     settings,
@@ -122,6 +132,7 @@ function buildApp(fetchImpl?: typeof globalThis.fetch): Hono {
     ...(fetchImpl
       ? { apiIntegrationOAuthFetch: fetchImpl, apiIntegrationSourceFetch: fetchImpl }
       : {}),
+    ...(githubPersonalFetch ? { githubPersonalFetch } : {}),
   } as unknown as ApiRouteDeps);
 }
 
@@ -318,6 +329,64 @@ describe("integration OAuth is bound to the browser that started it", () => {
     );
     expect(owner.searchParams.get("integration_oauth")).toBe("success");
     expect(provider.tokenRequests).toHaveLength(1);
+    expect(await connectionCount(human)).toBe(1);
+  });
+
+  test("Your GitHub: a consent finished in another browser stores no token; the starter's browser finishes", async () => {
+    if (!shared) return;
+    const human = await provisionManagedHuman();
+    const tokenRequests: string[] = [];
+    const github = (async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === PERSONAL_GITHUB_TOKEN_URL) {
+        tokenRequests.push(url);
+        return Response.json({ access_token: "gho_binding", token_type: "bearer", scope: "repo" });
+      }
+      if (url === PERSONAL_GITHUB_USER_URL)
+        return Response.json(
+          { id: 4242, login: "binding-owner" },
+          { headers: { "x-oauth-scopes": "repo" } },
+        );
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+    const app = buildApp(undefined, github);
+    const response = await app.request(
+      `${PUBLIC_BASE_URL}/v1/workspaces/${human.personalWorkspaceId}/connections/github/oauth/start`,
+      {
+        method: "POST",
+        headers: { cookie: human.cookie, "content-type": "application/json" },
+        body: "{}",
+      },
+    );
+    const body = (await response.json()) as { authorizationUrl?: string };
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    const state = new URL(body.authorizationUrl!).searchParams.get("state")!;
+    const binding = bindingValue(response.headers.get("set-cookie"));
+    const finishGitHub = async (cookie?: string) => {
+      const callback = await app.request(
+        `${PUBLIC_BASE_URL}/v1/integrations/github-personal/oauth/callback?${new URLSearchParams({
+          code: "fixture-code",
+          state,
+        })}`,
+        cookie ? { headers: { cookie } } : {},
+      );
+      expect(callback.status).toBe(302);
+      return new URL(callback.headers.get("location")!);
+    };
+
+    // The starter's consent link, opened in a browser without its binding.
+    const victim = await finishGitHub();
+    expect(victim.searchParams.get("github_personal_oauth")).toBe("error");
+    expect(victim.searchParams.get("reason")).toBe("browser_mismatch");
+    const other = await finishGitHub(`${OAUTH_BROWSER_BINDING_SECURE_COOKIE}=${"A".repeat(43)}`);
+    expect(other.searchParams.get("reason")).toBe("browser_mismatch");
+    expect(tokenRequests).toHaveLength(0);
+    expect(await connectionCount(human)).toBe(0);
+
+    // The refused callbacks consumed nothing: the starter's browser finishes.
+    const owner = await finishGitHub(`${OAUTH_BROWSER_BINDING_SECURE_COOKIE}=${binding}`);
+    expect(owner.searchParams.get("github_personal_oauth")).toBe("success");
+    expect(tokenRequests).toHaveLength(1);
     expect(await connectionCount(human)).toBe(1);
   });
 

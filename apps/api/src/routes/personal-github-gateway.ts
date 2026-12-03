@@ -1235,7 +1235,8 @@ function gatewayGitServices(
     ),
     fetch: fetchImpl,
     workflowScopeHint: (authority) =>
-      personalGitHubWorkflowScopeHint(deps.settings, authority.claims.workspaceId),
+      // The connection's own workspace, where its GitHub sheet reconnects it.
+      personalGitHubWorkflowScopeHint(deps.settings, authority.claims.originWorkspaceId),
   };
 }
 

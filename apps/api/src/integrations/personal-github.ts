@@ -1,7 +1,17 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import {
+  oauthBrowserBindingForStart,
+  oauthCallbackBrowserAccepted,
+  oauthCallbackNeedsSignIn,
+  oauthStateBrowserBinding,
+  type OAuthCallbackBrowser,
+  type OAuthStateBrowserBinding,
+} from "./oauth-browser-binding";
+import type { Context } from "hono";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { ExternalActorContinuation } from "@opengeni/contracts/external-identities";
+import { oauthSignInToFinishPath } from "@opengeni/contracts";
 import { requireConnectOwnerAuthority } from "@opengeni/core";
 import {
   personalGitHubOAuthCallbackUrl,
@@ -85,7 +95,7 @@ type PersonalGitHubOAuthState = {
   requestedScopes?: PersonalGitHubOptionalScope[];
   nonce: string;
   iat: number;
-};
+} & Partial<OAuthStateBrowserBinding>;
 
 type GitHubToken = {
   accessToken: string;
@@ -103,6 +113,7 @@ type GitHubIdentity = {
 
 type PersonalGitHubFailureReason =
   | "account_mismatch"
+  | "browser_mismatch"
   | "client_changed"
   | "connection_conflict"
   | "disabled"
@@ -245,6 +256,21 @@ export async function disconnectPersonalGitHub(
   }
 }
 
+/**
+ * Ties a Your GitHub consent to the browser or person that started it, as
+ * every other integration OAuth does (CASA 3.2.2): a consent link sent to
+ * someone else cannot store their GitHub token under the starter.
+ */
+export function personalGitHubBrowserBinding(
+  c: Context,
+  settings: Settings,
+  access: AccessGrantAuthorization,
+): OAuthStateBrowserBinding {
+  return oauthBrowserBindingForStart(c, settings, access, {
+    externalContinuation: externalActorContinuationForAuthorization(access),
+  });
+}
+
 export async function startPersonalGitHubOAuth(
   deps: ApiRouteDeps,
   input: {
@@ -255,6 +281,8 @@ export async function startPersonalGitHubOAuth(
     connectAttemptId?: string;
     /** Opt-in scopes to ask for besides `repo` (today `workflow`). */
     requestedScopes?: readonly string[];
+    /** How the callback proves it is the starter's browser; absent proves nothing. */
+    browserBinding?: OAuthStateBrowserBinding;
   },
 ) {
   const oauth = requirePersonalGitHubOAuthSettings(deps.settings);
@@ -306,6 +334,7 @@ export async function startPersonalGitHubOAuth(
     oauthClientMarker: oauth.oauthClientMarker,
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
     ...(optionalScopes.length > 0 ? { requestedScopes: optionalScopes } : {}),
+    ...input.browserBinding,
   });
   const authorizationUrl = new URL(PERSONAL_GITHUB_AUTHORIZATION_URL);
   authorizationUrl.searchParams.set("client_id", oauth.clientId);
@@ -333,6 +362,8 @@ export async function completePersonalGitHubOAuthCallback(
     state?: string;
     error?: string;
     requestUrl: string;
+    /** What the callback request proves about its browser. */
+    browser?: OAuthCallbackBrowser;
   },
 ): Promise<{ redirectTo: string; exactReturn?: boolean }> {
   const apiBaseUrl = integrationBaseUrl(deps.settings.publicBaseUrl, input.requestUrl);
@@ -342,6 +373,15 @@ export async function completePersonalGitHubOAuthCallback(
   let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
   try {
     state = readPersonalGitHubOAuthState(input.state, deps.settings);
+    // Before any attempt is claimed or nonce consumed: a consent finished in
+    // someone else's browser leaves the starter's attempt untouched.
+    if (!oauthCallbackBrowserAccepted(state, input.browser)) {
+      // Started in the app and returned to a browser signed in to no one: the
+      // browser signs in and this callback runs again, as that person.
+      if (input.code && !input.error && oauthCallbackNeedsSignIn(state, input.browser))
+        return { redirectTo: `${returnBaseUrl}${oauthSignInToFinishPath(input.requestUrl)}` };
+      throw new PersonalGitHubCallbackError("browser_mismatch");
+    }
     if (state.connectAttemptId) {
       const stored = await getConnectAttempt(deps.db, state, state.connectAttemptId);
       if (
@@ -682,6 +722,7 @@ function readPersonalGitHubOAuthState(
     oauthClientMarker: requiredString(payload.oauthClientMarker),
     ...(connectionId ? { connectionId, connectionVersion: connectionVersion! } : {}),
     ...(requestedScopes.length > 0 ? { requestedScopes } : {}),
+    ...oauthStateBrowserBinding(payload),
     nonce: requiredString(payload.nonce),
     iat,
   };

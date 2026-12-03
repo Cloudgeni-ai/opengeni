@@ -284,8 +284,9 @@ export function useGitHubIntegration({
     const offerWorkflow =
       link.workflow && personalConnected && canManagePersonal && !personalWorkflowAccess;
     if (offerWorkflow) setWorkflowOffered(true);
-    // The chooser saves the allowlist, which needs connections:write.
-    else if (personalConnected && canManagePersonal) {
+    // The chooser saves the allowlist, which needs connections:write. A
+    // workflow link that is already satisfied only shows the section.
+    else if (personalConnected && canManagePersonal && !link.workflow) {
       setPersonalOpen(true);
       return;
     }
