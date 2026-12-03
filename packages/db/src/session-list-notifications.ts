@@ -111,6 +111,40 @@ export async function queueWakeTriggersInstalled(
   }
 }
 
+/** The queues whose earliest later due time `queueEarliestDue` reads. */
+export const QUEUE_EARLIEST_DUE_QUEUES = [
+  "workspace_webhook",
+  "event_trigger",
+  "event_subscription",
+  "account_deletion",
+  "scheduled_task_lifecycle",
+] as const satisfies readonly QueueWakeQueue[];
+
+/**
+ * The earliest time work in a hinted queue comes due later (the webhook
+ * queue includes usage maintenance), from the same indexes its claims use
+ * (migration 1714's `queue_earliest_due_v1`). A pump reads it when its
+ * listener (re)connects, as the hints that announced those times may have
+ * been sent while it wasn't listening. Null when nothing is due later, and
+ * while the runtime can't execute the reader yet (it is withheld for one
+ * release) or the query fails: the pump's idle cap then covers it.
+ */
+export async function queueEarliestDue(
+  db: Database,
+  queue: (typeof QUEUE_EARLIEST_DUE_QUEUES)[number],
+): Promise<Date | null> {
+  try {
+    // Epoch milliseconds: a raw timestamptz comes back as text JavaScript can't parse.
+    const rows = await db.execute<{ due_ms: number | string | null }>(
+      sql`select (extract(epoch from opengeni_private.queue_earliest_due_v1(${queue}::text)) * 1000)::float8 as due_ms`,
+    );
+    const dueMs = Number(rows[0]?.due_ms ?? Number.NaN);
+    return Number.isFinite(dueMs) ? new Date(dueMs) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Database-private hint. Never forward this payload directly to a client. */
 export type SessionListDatabaseChange = {
   schema: string;

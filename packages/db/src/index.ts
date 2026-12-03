@@ -1732,7 +1732,9 @@ export type {
 export {
   notifyActorDraftChanged,
   QUEUE_DUE_WAKE_TRIGGERS,
+  QUEUE_EARLIEST_DUE_QUEUES,
   QUEUE_WAKE_QUEUES,
+  queueEarliestDue,
   queueWakeTriggersInstalled,
 } from "./session-list-notifications";
 export {

@@ -5,6 +5,8 @@ import {
   createDb,
   encryptEnvironmentValue,
   QUEUE_DUE_WAKE_TRIGGERS,
+  QUEUE_EARLIEST_DUE_QUEUES,
+  queueEarliestDue,
   queueWakeTriggersInstalled,
   sessionListChangesFor,
   type DbClient,
@@ -142,6 +144,7 @@ test("each write that makes work due hints its queue with when it is due", async
     "scheduled_tasks",
     "scheduled_task_event_settings",
     "scheduled_task_blocker_reviews",
+    "opengeni_private.usage_maintenance_due",
   ];
   const listener = postgres(shared.adminUrl, { max: 1 });
   const heard: Array<{ queue: string; in?: number; schema?: string }> = [];
@@ -330,6 +333,30 @@ test("each write that makes work due hints its queue with when it is due", async
           notice_session_id, notice_key)
         values (${scheduledTaskId}, ${accountId}, ${workspaceId}, 'withdraw', ${crypto.randomUUID()}, 'notice-1')`,
     );
+    // Usage maintenance: an allowance's due time hints with its data schema
+    // (read from the row, like the due time, without converting the row);
+    // session receipts, which change every turn, don't.
+    const allowance = await expectHint(
+      "usage_maintenance",
+      () =>
+        sql`insert into opengeni_private.usage_maintenance_due
+          (data_schema, kind, workspace_id, source_id, due_at, account_id)
+        values ('public', 'allowance', ${workspaceId}, 'allowance-1', now() + interval '40 seconds', ${accountId})`,
+      40_000,
+    );
+    expect(allowance.schema).toBe("public");
+    await expectQuiet(
+      () =>
+        sql`insert into opengeni_private.usage_maintenance_due
+          (data_schema, kind, workspace_id, source_id, due_at, account_id)
+        values ('public', 'session_receipt', ${workspaceId}, 'receipt-1', now() + interval '1 minute', ${accountId})`,
+    );
+    await expectQuiet(
+      () =>
+        sql`update opengeni_private.usage_maintenance_due set due_at = now() + interval '2 minutes'
+        where source_id = 'receipt-1'`,
+    );
+
     // Pausing or deleting the task.
     await expectHint(
       "scheduled_task_lifecycle",
@@ -343,7 +370,7 @@ test("each write that makes work due hints its queue with when it is due", async
     for (const table of tables) await sql.unsafe(`alter table ${table} enable trigger all`);
     await listener.end();
   }
-});
+}, 30_000);
 
 test("an idle webhook pump sends each newly due delivery no later than the old 2 s poll", async () => {
   if (!shared || !client) return;
@@ -426,6 +453,87 @@ test("an idle webhook pump sends each newly due delivery no later than the old 2
     expect({ kind, ok: latency < OLD_POLL_MS / 2 }).toEqual({ kind, ok: true });
   }
 }, 120_000);
+
+const earliestDueReader = "opengeni_private.queue_earliest_due_v1(text)";
+
+test("each pump reads when its work next comes due, once the reader is granted", async () => {
+  if (!shared || !client) return;
+  // Withheld for one release: the runtime reads nothing, and the pump's idle cap covers it.
+  for (const queue of QUEUE_EARLIEST_DUE_QUEUES) {
+    expect(await queueEarliestDue(client.db, queue)).toBeNull();
+  }
+  await shared.admin.unsafe(`grant execute on function ${earliestDueReader} to opengeni_app`);
+  const sql = shared.admin;
+  const ids = { org: crypto.randomUUID(), task: crypto.randomUUID(), feed: crypto.randomUUID() };
+  try {
+    for (const queue of QUEUE_EARLIEST_DUE_QUEUES) {
+      // Every branch runs as the runtime (nothing may be due later yet).
+      const due = await queueEarliestDue(client.db, queue);
+      if (due !== null) expect(due.getTime()).toBeGreaterThan(Date.now() - 1_000);
+    }
+    await sql`insert into organization_webhook_deliveries
+      (id, account_id, workspace_id, webhook_id, event_id, event_type, payload, next_attempt_at)
+      values (${ids.org}, ${accountId}, ${workspaceId}, ${organizationWebhookId}, ${crypto.randomUUID()},
+        'turn.completed', ${sql.json({} as never)}, now() + interval '7 days')`;
+    // A session receipt never makes the webhook pump due; an allowance does.
+    await sql`insert into opengeni_private.usage_maintenance_due
+        (data_schema, kind, workspace_id, source_id, due_at, account_id)
+      values (current_schema(), 'session_receipt', ${workspaceId}, 'receipt-due', now() + interval '1 day', ${accountId}),
+        (current_schema(), 'allowance', ${workspaceId}, 'allowance-due', now() + interval '3 days', ${accountId})`;
+    const webhook = await queueEarliestDue(client.db, "workspace_webhook");
+    expect(Math.round((webhook!.getTime() - Date.now()) / 86_400_000)).toBe(3);
+    await sql.unsafe(`alter table scheduled_task_event_settings disable trigger all`);
+    await sql.unsafe(`alter table event_source_feeds disable trigger all`);
+    try {
+      await sql`insert into scheduled_task_event_settings (task_id, account_id, workspace_id, dispatch_due_at)
+        values (${ids.task}, ${accountId}, ${workspaceId}, now() + interval '2 hours')`;
+      await sql`insert into event_source_feeds (source_id, account_id, workspace_id, next_action_at)
+        values (${ids.feed}, ${accountId}, ${workspaceId}, now() + interval '5 hours')`;
+    } finally {
+      await sql.unsafe(`alter table scheduled_task_event_settings enable trigger all`);
+      await sql.unsafe(`alter table event_source_feeds enable trigger all`);
+    }
+    const automation = await queueEarliestDue(client.db, "event_trigger");
+    expect(Math.round((automation!.getTime() - Date.now()) / 3_600_000)).toBe(2);
+    // Earlier tests left subscriptions due sooner: the earliest is no later than this feed.
+    const subscription = await queueEarliestDue(client.db, "event_subscription");
+    expect(subscription!.getTime()).toBeGreaterThan(Date.now());
+    expect(subscription!.getTime()).toBeLessThanOrEqual(Date.now() + 5 * 3_600_000);
+  } finally {
+    await sql`delete from organization_webhook_deliveries where id = ${ids.org}`;
+    await sql`delete from opengeni_private.usage_maintenance_due where source_id in ('receipt-due', 'allowance-due')`;
+    await sql`delete from scheduled_task_event_settings where task_id = ${ids.task}`;
+    await sql`delete from event_source_feeds where source_id = ${ids.feed}`;
+    await sql.unsafe(`revoke execute on function ${earliestDueReader} from opengeni_app`);
+  }
+});
+
+test("a pump that starts after a retry was hinted still sends it when it is due", async () => {
+  if (!shared || !client) return;
+  await shared.admin.unsafe(`grant execute on function ${earliestDueReader} to opengeni_app`);
+  const hooks = receiver();
+  // A retry due in 9 s, hinted while no pump listened (a deploy, a
+  // reconnect). Backing off (4, then 8 s) the pump would next look at 12 s.
+  const id = crypto.randomUUID();
+  await shared.admin`insert into workspace_webhook_deliveries
+    (id, account_id, workspace_id, webhook_id, event_id, event_type, payload, next_attempt_at)
+    values (${id}, ${accountId}, ${workspaceId}, ${webhookId}, ${crypto.randomUUID()},
+      'turn.completed', ${shared.admin.json({} as never)}, now() + interval '9 seconds')`;
+  const [{ due }] = await shared.admin<{ due: Date }[]>`
+    select next_attempt_at as due from workspace_webhook_deliveries where id = ${id}`;
+  const stop = startWorkspaceWebhookDispatchPump({ db: client.db, settings, fetch: hooks.fetch });
+  try {
+    const latency = (await hooks.arrived(id)) - due!.getTime();
+    console.info(
+      "Webhook retry hinted before the pump started, sent after its due time (ms):",
+      latency,
+    );
+    expect(latency).toBeLessThan(OLD_POLL_MS / 2);
+  } finally {
+    await stop();
+    await shared.admin.unsafe(`revoke execute on function ${earliestDueReader} from opengeni_app`);
+  }
+}, 60_000);
 
 test("without its hint triggers the pump keeps the 2 s poll", async () => {
   if (!shared) return;

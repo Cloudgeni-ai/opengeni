@@ -1204,17 +1204,19 @@ export function startAppSyncPump(
 ): () => Promise<void> {
   const intervalMs = Math.max(250, options.intervalMs ?? 5_000);
   return startWakeablePump({
+    name: "app_sync",
     queues: ["app_sync"],
     source: sessionListChangesFor(deps.db),
     intervalMs,
     idleMaxMs: options.idleMaxMs ?? 60_000,
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.app_sync),
+    observability: deps.observability,
     pass: async () => {
       try {
         return (await drainAppSyncRuns(deps)).due >= APP_SYNC_DRAIN_PAGE;
       } catch (error) {
         deps.observability?.warn?.("App data sync pass failed", { error: errorText(error) });
-        return true;
+        return "failed";
       }
     },
   });

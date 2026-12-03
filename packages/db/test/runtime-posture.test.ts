@@ -4281,6 +4281,12 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "scheduled_task_blocker_reviews",
     "account_deletion_requests",
     "slack_interactions",
+    "workspace_webhook_deliveries",
+    "organization_webhook_deliveries",
+    "scheduled_task_event_settings",
+    "mcp_event_subscriptions",
+    "event_source_feeds",
+    "scheduled_task_schedule_outbox",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4290,6 +4296,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "modal_inventory_read_capabilities",
     "inbox_items",
     "organization_tenancy_inventory_capabilities",
+    "usage_maintenance_due",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4393,6 +4400,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
       "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
       "slack_interaction_delivery_open_v1()",
+      "queue_earliest_due_v1(text)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4406,6 +4414,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "slack_interaction_delivery_open_v1()",
+      "queue_earliest_due_v1(text)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

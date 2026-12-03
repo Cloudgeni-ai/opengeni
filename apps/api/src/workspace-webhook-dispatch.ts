@@ -15,6 +15,7 @@ import {
   pruneOrganizationWebhookDeliveries,
   pruneWorkspaceWebhookDeliveries,
   QUEUE_DUE_WAKE_TRIGGERS,
+  queueEarliestDue,
   sessionListChangesFor,
   settleOrganizationWebhookDelivery,
   settleWorkspaceWebhookDelivery,
@@ -35,6 +36,9 @@ const POLL_INTERVAL_MS = 2_000;
  * left by a crashed replica waits for this.
  */
 const IDLE_MAX_MS = 60_000;
+/** The shortest gap between hint-driven passes, plus up to `WAKE_JITTER_MS` at random. */
+export const WAKE_GAP_MS = 500;
+export const WAKE_JITTER_MS = 250;
 const DELIVERY_TIMEOUT_MS = 10_000;
 const PRUNE_EVERY_MS = 10 * 60_000;
 /** Full batches drained back to back in one pass before yielding. */
@@ -214,10 +218,19 @@ export function startWorkspaceWebhookDispatchPump(
   let prunedAt = Date.now();
   let stopped = false;
   const stop = startWakeablePump({
+    name: "workspace_webhook",
     queues: ["workspace_webhook", "usage_maintenance"],
     source: sessionListChangesFor(deps.db),
     intervalMs,
     idleMaxMs: options.idleMaxMs ?? IDLE_MAX_MS,
+    // Every replica hears every delivery's hint and races the same claim:
+    // under steady traffic each claims at most about every 0.5-0.75 s
+    // (still sooner than the old 2 s), while a delivery after a quiet spell
+    // is claimed at once.
+    minWakeGapMs: WAKE_GAP_MS,
+    wakeJitterMs: WAKE_JITTER_MS,
+    earliestDue: () => queueEarliestDue(deps.db, "workspace_webhook"),
+    observability: deps.observability,
     // Many retries coming due claim no more often than the fixed interval did.
     dueGapMs: intervalMs,
     hintsReady: queueWakeTriggersReady(deps.db, [
@@ -244,7 +257,7 @@ export function startWorkspaceWebhookDispatchPump(
         return worked > 0;
       } catch (error) {
         deps.observability?.error("Workspace webhook dispatch failed", { error: errorText(error) });
-        return true;
+        return "failed";
       }
     },
   });

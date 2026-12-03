@@ -21,6 +21,7 @@ import {
   markEventOccurrenceStarted,
   pruneEventIntake,
   QUEUE_DUE_WAKE_TRIGGERS,
+  queueEarliestDue,
   recordEventOccurrenceStartFailure,
   sessionListChangesFor,
   wakeWorkspaceEventSourceFeeds,
@@ -58,7 +59,8 @@ export type EventTriggerDispatchDependencies = {
   bus: EventBus;
   /** Start the run of one occurrence; already-started is success. */
   startRun(occurrence: EventOccurrenceToStart): Promise<void>;
-  observability?: Pick<Observability, "error" | "warn">;
+  observability?: Pick<Observability, "error" | "warn"> &
+    Partial<Pick<Observability, "incrementCounter">>;
 };
 
 export function eventThrottleNoticeKey(taskId: string): string {
@@ -247,6 +249,7 @@ export function startEventTriggerDispatchPump(
   intervalMs = 2_000,
 ): () => Promise<void> {
   return startWakeablePump({
+    name: "event_trigger",
     queues: ["event_trigger"],
     source: sessionListChangesFor(deps.db),
     intervalMs,
@@ -254,6 +257,8 @@ export function startEventTriggerDispatchPump(
     // Many automations coming due claim no more often than the fixed interval did.
     dueGapMs: intervalMs,
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.event_trigger),
+    earliestDue: () => queueEarliestDue(deps.db, "event_trigger"),
+    observability: deps.observability,
     pass: async () => {
       // Off: nothing to claim, and nothing hints.
       if (!eventTriggersEnabled(deps.settings)) return false;
@@ -264,7 +269,7 @@ export function startEventTriggerDispatchPump(
         deps.observability?.error("Automation event dispatch failed", {
           error: errorMessage(error),
         });
-        return true;
+        return "failed";
       }
     },
   });
@@ -340,12 +345,16 @@ export function startWorkspaceFactWakes(deps: EventSourceFeedPumpDeps): {
  * 1714), so an idle pump sleeps until then instead of polling.
  */
 export function startEventSubscriptionPump(
-  deps: McpEventSubscriptionPumpDeps & EventSourceFeedPumpDeps,
+  deps: McpEventSubscriptionPumpDeps &
+    EventSourceFeedPumpDeps & {
+      observability?: Partial<Pick<Observability, "incrementCounter">>;
+    },
   intervalMs = 5_000,
 ): () => Promise<void> {
   const wakes = startWorkspaceFactWakes(deps);
   const pumpDeps = { ...deps, workspaceFactsHeard: wakes.heard };
   const stop = startWakeablePump({
+    name: "event_subscription",
     queues: ["event_subscription"],
     source: sessionListChangesFor(deps.db),
     intervalMs,
@@ -355,6 +364,8 @@ export function startEventSubscriptionPump(
     minWakeGapMs: intervalMs,
     dueGapMs: intervalMs,
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.event_subscription),
+    earliestDue: () => queueEarliestDue(deps.db, "event_subscription"),
+    observability: deps.observability,
     pass: async () => {
       if (!eventTriggersEnabled(deps.settings)) return false;
       try {
@@ -371,7 +382,7 @@ export function startEventSubscriptionPump(
         deps.observability?.error("Event subscription pass failed", {
           error: errorMessage(error),
         });
-        return true;
+        return "failed";
       }
     },
   });

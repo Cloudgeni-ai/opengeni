@@ -16,8 +16,17 @@ export const QUEUE_WAKE_MIN_GAP_MS = 200;
 const RETRY_DUE_SLACK_MS = 250;
 /** The most due times a pump remembers; the earliest are kept. */
 const MAX_RETRY_DUE_TIMES = 1_024;
-/** How long a missing hint trigger keeps a pump on its fixed interval before it looks again. */
+/**
+ * How long a pump trusts its hint triggers' state before it looks again: a
+ * missing trigger keeps the fixed interval until then, and a dropped one
+ * (a rollback) is noticed within it.
+ */
 const HINT_TRIGGER_RECHECK_MS = 10 * 60_000;
+/** Counts idle passes that found work no hint or due time announced: a writer without a hint. */
+export const UNHINTED_WORK_METRIC = "opengeni_queue_pump_unhinted_work_total";
+
+/** What started a pass. Only an `idle` pass that finds work points at a missing hint. */
+type PassReason = "start" | "hint" | "due" | "busy" | "idle" | "deaf";
 
 type Timers = {
   setTimeout: (run: () => void, delayMs: number) => unknown;
@@ -34,6 +43,8 @@ export type WakeablePumpPassContext = {
 };
 
 export type WakeablePumpOptions = {
+  /** The pump's name in metrics (default: its queues). */
+  name?: string;
   /** The queues this pump drains; a hint for any of them wakes it. */
   queues: readonly QueueWakeQueue[];
   /** The database's LISTEN connection. Without one the pump claims every `intervalMs`. */
@@ -51,16 +62,40 @@ export type WakeablePumpOptions = {
    */
   dueGapMs?: number;
   /**
+   * Up to this much more than `minWakeGapMs`, at random, before a hint-driven
+   * pass that follows another closely, so replicas woken by the same hints
+   * don't all claim at once. A hint after a quiet spell still claims at once.
+   */
+  wakeJitterMs?: number;
+  /**
+   * The earliest time work comes due later (a retry, a settle delay), read
+   * when the listener connects or reconnects. Due times arrive only as hints,
+   * so without this a pump that (re)starts misses hints sent before and waits
+   * for its idle cap. Past times are ignored: the pass on connecting claims them.
+   */
+  earliestDue?: () => Promise<number | Date | null | undefined>;
+  /** Counts passes that found work without a hint (`UNHINTED_WORK_METRIC`). */
+  observability?:
+    | {
+        incrementCounter?(input: {
+          name: string;
+          help?: string;
+          labels?: Record<string, string>;
+        }): void;
+      }
+    | undefined;
+  random?: () => number;
+  /**
    * Whether this pump's hints are installed. While false (or failing) the
    * pump claims every `intervalMs`, as if it couldn't hear hints.
    */
   hintsReady?: () => Promise<boolean>;
   /**
-   * One pass. True when it found work or failed (the next pass then comes
-   * after `intervalMs`); false when the queue was empty. Retries it schedules
-   * are reported through `context.retryAt`.
+   * One pass. True when it found work, "failed" when it failed (either way the
+   * next pass comes after `intervalMs`); false when the queue was empty.
+   * Retries it schedules are reported through `context.retryAt`.
    */
-  pass: (context: WakeablePumpPassContext) => Promise<boolean>;
+  pass: (context: WakeablePumpPassContext) => Promise<boolean | "failed">;
   timers?: Timers;
 };
 
@@ -85,6 +120,9 @@ export function startWakeablePump(options: WakeablePumpOptions): () => Promise<v
   const idleMaxMs = Math.max(intervalMs, options.idleMaxMs ?? IDLE_QUEUE_CLAIM_MAX_MS);
   const minWakeGapMs = Math.max(0, options.minWakeGapMs ?? QUEUE_WAKE_MIN_GAP_MS);
   const dueGapMs = Math.max(0, options.dueGapMs ?? minWakeGapMs);
+  const wakeJitterMs = Math.max(0, options.wakeJitterMs ?? 0);
+  const random = options.random ?? Math.random;
+  const pumpName = options.name ?? options.queues.join(",");
   let stopped = false;
   let heard = false;
   let running: Promise<void> | undefined;
@@ -94,6 +132,9 @@ export function startWakeablePump(options: WakeablePumpOptions): () => Promise<v
   let timer: unknown;
   let dueAt = Number.POSITIVE_INFINITY;
   let lastPassEndedAt = Number.NEGATIVE_INFINITY;
+  let wakeGapMs = minWakeGapMs;
+  let timerReason: PassReason = "start";
+  let seeding = 0;
   /** Retry times passes reported, ascending. */
   let retryDue: number[] = [];
 
@@ -110,7 +151,7 @@ export function startWakeablePump(options: WakeablePumpOptions): () => Promise<v
     if (retryDue.length > MAX_RETRY_DUE_TIMES) retryDue.length = MAX_RETRY_DUE_TIMES;
   }
 
-  const schedule = (delayMs: number) => {
+  const schedule = (delayMs: number, reason: PassReason) => {
     if (stopped || running) return;
     // Never longer than the idle cap: a due time far away is met by the
     // regular cadence, and timers can't wait past 2^31 ms.
@@ -120,16 +161,17 @@ export function startWakeablePump(options: WakeablePumpOptions): () => Promise<v
     if (timer !== undefined && dueAt <= at) return;
     if (timer !== undefined) timers.clearTimeout(timer);
     dueAt = at;
-    timer = timers.setTimeout(run, delayMs);
+    timerReason = reason;
+    timer = timers.setTimeout(() => run(timerReason), delayMs);
   };
 
   /** The delay before a hint-driven pass: at once, but not back-to-back. */
-  const wakeDelay = () => Math.max(0, lastPassEndedAt + minWakeGapMs - timers.now());
+  const wakeDelay = () => Math.max(0, lastPassEndedAt + wakeGapMs - timers.now());
   /** The delay before a pass for work due at `at`. */
   const dueDelay = (at: number) =>
     Math.max(lastPassEndedAt + dueGapMs - timers.now(), at + RETRY_DUE_SLACK_MS - timers.now());
 
-  const run = () => {
+  const run = (reason: PassReason) => {
     if (timer !== undefined) timers.clearTimeout(timer);
     timer = undefined;
     dueAt = Number.POSITIVE_INFINITY;
@@ -141,33 +183,44 @@ export function startWakeablePump(options: WakeablePumpOptions): () => Promise<v
     // This pass claims every retry already due.
     const startedAt = timers.now();
     retryDue = retryDue.filter((time) => time > startedAt);
+    let nextReason: PassReason = "busy";
     running = options
       .pass(context)
-      .catch(() => true)
-      .then(async (busy) => {
+      .catch(() => "failed" as const)
+      .then(async (outcome) => {
+        const busy = outcome !== false;
+        if (outcome === true && reason === "idle") {
+          options.observability?.incrementCounter?.({
+            name: UNHINTED_WORK_METRIC,
+            help: "Idle queue pump passes that found work no database hint announced.",
+            labels: { pump: pumpName },
+          });
+        }
         const listening =
           heard && (options.hintsReady ? await options.hintsReady().catch(() => false) : true);
         idleDelayMs = busy || !listening ? intervalMs : Math.min(idleDelayMs * 2, idleMaxMs);
         nextDelayMs = busy || !listening ? intervalMs : idleDelayMs;
+        nextReason = busy ? "busy" : listening ? "idle" : "deaf";
       })
       .finally(() => {
         running = undefined;
         lastPassEndedAt = timers.now();
+        wakeGapMs = minWakeGapMs + (wakeJitterMs > 0 ? random() * wakeJitterMs : 0);
         if (again) {
           again = false;
-          schedule(wakeDelay());
+          schedule(wakeDelay(), "hint");
         } else {
-          schedule(nextDelayMs);
+          schedule(nextDelayMs, nextReason);
         }
         const nextDue = retryDue[0];
-        if (nextDue !== undefined) schedule(dueDelay(nextDue));
+        if (nextDue !== undefined) schedule(dueDelay(nextDue), "due");
       });
   };
 
   const wake = () => {
     idleDelayMs = intervalMs;
     if (running) again = true;
-    else schedule(wakeDelay());
+    else schedule(wakeDelay(), "hint");
   };
 
   /** Work comes due in `inMs`: claim then, without resetting the idle back-off. */
@@ -175,7 +228,23 @@ export function startWakeablePump(options: WakeablePumpOptions): () => Promise<v
     const at = timers.now() + inMs;
     remember(at);
     // A running pass schedules from the remembered times when it ends.
-    if (!running) schedule(dueDelay(at));
+    if (!running) schedule(dueDelay(at), "due");
+  };
+
+  /** Remembers the earliest later due time, which hints sent while not listening announced. */
+  const seed = () => {
+    if (!options.earliestDue) return;
+    const attempt = (seeding += 1);
+    void options
+      .earliestDue()
+      .then((due) => {
+        if (stopped || attempt !== seeding || due === null || due === undefined) return;
+        const at = typeof due === "number" ? due : due.getTime();
+        if (!Number.isFinite(at) || at <= timers.now()) return;
+        remember(at);
+        if (!running) schedule(dueDelay(at), "due");
+      })
+      .catch(() => undefined);
   };
 
   const release = options.source?.subscribeQueueWakes?.((event) => {
@@ -186,15 +255,17 @@ export function startWakeablePump(options: WakeablePumpOptions): () => Promise<v
       return;
     }
     heard = event.type === "connected";
-    // Connected: claim at once, for work queued while hints couldn't be heard.
-    // Disconnected: back to the fixed interval.
-    if (heard) wake();
-    else {
+    // Connected: claim at once, for work queued while hints couldn't be heard,
+    // and remember when later work comes due. Disconnected: back to the fixed interval.
+    if (heard) {
+      wake();
+      seed();
+    } else {
       idleDelayMs = intervalMs;
-      schedule(intervalMs);
+      schedule(intervalMs, "deaf");
     }
   });
-  queueMicrotask(run);
+  queueMicrotask(() => run("start"));
 
   return async () => {
     stopped = true;
@@ -211,9 +282,10 @@ const hintTriggerChecks = new WeakMap<
 >();
 
 /**
- * A pump's `hintsReady`: true once all its hint triggers are installed (then
- * never asked again), false while any is missing or the probe fails, asked
- * again every ten minutes. A binary can start before its migration has run.
+ * A pump's `hintsReady`: true while all its hint triggers are installed,
+ * false while any is missing or the probe fails, asked again every ten
+ * minutes. A binary can start before its migration has run, and a rollback
+ * can drop the triggers under a running one.
  */
 export function queueWakeTriggersReady(
   db: Database,
@@ -228,8 +300,7 @@ export function queueWakeTriggersReady(
   const known = checks;
   return async () => {
     const last = known.get(key);
-    if (last && (last.installed || now() - last.checkedAt < HINT_TRIGGER_RECHECK_MS))
-      return last.installed;
+    if (last && now() - last.checkedAt < HINT_TRIGGER_RECHECK_MS) return last.installed;
     const installed = (await queueWakeTriggersInstalled(db, triggers)) === true;
     known.set(key, { installed, checkedAt: now() });
     return installed;

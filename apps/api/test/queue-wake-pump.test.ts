@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { QueueWakeNotification } from "@opengeni/db";
-import { queueWakeTriggersReady, startWakeablePump } from "../src/queue-wake-pump";
+import {
+  queueWakeTriggersReady,
+  startWakeablePump,
+  UNHINTED_WORK_METRIC,
+} from "../src/queue-wake-pump";
+import { WAKE_GAP_MS, WAKE_JITTER_MS } from "../src/workspace-webhook-dispatch";
 
 /** A manual clock: timers fire only when the test advances time. */
 function manualTimers() {
@@ -368,6 +373,172 @@ describe("wakeable delivery pumps", () => {
     await stop();
   });
 
+  test("under a steady stream of webhook hints each replica claims well under 5 times a second", async () => {
+    /** Passes per second while a hint arrives every 20 ms for 10 s. */
+    const passesPerSecond = async (gap: { minWakeGapMs?: number; wakeJitterMs?: number }) => {
+      const clock = manualTimers();
+      const hints = hintSource();
+      const passAt: number[] = [];
+      let seed = 1;
+      const stop = startWakeablePump({
+        queues: ["workspace_webhook"],
+        source: hints.source,
+        intervalMs: 2_000,
+        idleMaxMs: 60_000,
+        ...gap,
+        // Deterministic jitter.
+        random: () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647,
+        timers: clock.timers,
+        pass: async () => {
+          passAt.push(clock.timers.now());
+          return false;
+        },
+      });
+      hints.emit({ type: "connected" });
+      await clock.advance(120_000);
+      const before = passAt.length;
+      for (let i = 0; i < 500; i += 1) {
+        hints.emit({ type: "wake", queue: "workspace_webhook" });
+        await clock.advance(20);
+      }
+      const during = passAt.slice(before);
+      await stop();
+      // The first delivery after a quiet spell is claimed at once (here an
+      // idle pass had just ended, so after the 200 ms or longer gap).
+      expect(during[0]! - 120_000).toBeLessThanOrEqual(
+        (gap.minWakeGapMs ?? 200) + (gap.wakeJitterMs ?? 0),
+      );
+      return {
+        rate: during.length / 10,
+        longestGap: Math.max(...during.slice(1).map((at, i) => at - during[i]!)),
+      };
+    };
+    const before = await passesPerSecond({});
+    const after = await passesPerSecond({
+      minWakeGapMs: WAKE_GAP_MS,
+      wakeJitterMs: WAKE_JITTER_MS,
+    });
+    console.info("Webhook pump passes/s under a hint every 20 ms:", { before, after });
+    expect(before.rate).toBeGreaterThanOrEqual(4.5);
+    expect(after.rate).toBeLessThanOrEqual(2);
+    // Still sooner than the old fixed 2 s poll.
+    expect(after.longestGap).toBeLessThanOrEqual(WAKE_GAP_MS + WAKE_JITTER_MS + 20);
+  });
+
+  test("on connecting and reconnecting it remembers work that comes due later", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const passAt: number[] = [];
+    let earliest: number | null = 30_000;
+    let reads = 0;
+    const stop = startWakeablePump({
+      queues: ["workspace_webhook"],
+      source: hints.source,
+      intervalMs: 2_000,
+      idleMaxMs: 60_000,
+      dueGapMs: 2_000,
+      earliestDue: async () => {
+        reads += 1;
+        return earliest;
+      },
+      timers: clock.timers,
+      pass: async () => {
+        passAt.push(clock.timers.now());
+        return false;
+      },
+    });
+    // A retry due at 30 s was hinted before this replica listened.
+    hints.emit({ type: "connected" });
+    await clock.advance(40_000);
+    expect(reads).toBe(1);
+    expect(passAt.filter((at) => at >= 29_000 && at <= 31_000)).toEqual([30_250]);
+    // While disconnected, another retry was hinted for 100 s; it is read on reconnecting.
+    await clock.advance(5_000);
+    hints.emit({ type: "disconnected" });
+    await clock.advance(5_000);
+    earliest = 100_000;
+    hints.emit({ type: "connected" });
+    await clock.advance(70_000);
+    expect(reads).toBe(2);
+    expect(passAt).toContain(100_250);
+    // A time already past is claimed by the pass on connecting, not again.
+    earliest = 10_000;
+    const count = passAt.length;
+    hints.emit({ type: "connected" });
+    await clock.advance(1_000);
+    expect(passAt.length).toBe(count + 1);
+    await stop();
+  });
+
+  test("counts idle passes that find work no hint announced", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const counted: Array<Record<string, string> | undefined> = [];
+    let work = false;
+    const stop = startWakeablePump({
+      name: "workspace_webhook",
+      queues: ["workspace_webhook"],
+      source: hints.source,
+      intervalMs: 2_000,
+      idleMaxMs: 60_000,
+      observability: {
+        incrementCounter: ({ name, labels }) => {
+          if (name === UNHINTED_WORK_METRIC) counted.push(labels);
+        },
+      },
+      timers: clock.timers,
+      pass: async () => {
+        const found = work;
+        work = false;
+        return found;
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(120_000);
+    // Hinted work, and work found at once after connecting, aren't counted.
+    work = true;
+    hints.emit({ type: "wake", queue: "workspace_webhook" });
+    await clock.advance(1_000);
+    expect(counted).toEqual([]);
+    // Work that appeared without a hint, found by the idle back-off.
+    await clock.advance(120_000);
+    work = true;
+    await clock.advance(70_000);
+    expect(counted).toEqual([{ pump: "workspace_webhook" }]);
+    await stop();
+  });
+
+  test("a failed pass is retried at the interval and isn't counted as unhinted work", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const counted: string[] = [];
+    const passAt: number[] = [];
+    let fail = false;
+    const stop = startWakeablePump({
+      queues: ["app_sync"],
+      source: hints.source,
+      intervalMs: 5_000,
+      idleMaxMs: 60_000,
+      observability: { incrementCounter: ({ name }) => void counted.push(name) },
+      timers: clock.timers,
+      pass: async () => {
+        passAt.push(clock.timers.now());
+        if (!fail) return false;
+        fail = false;
+        return "failed";
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(200_000);
+    fail = true;
+    const before = passAt.length;
+    await clock.advance(70_000);
+    const after = passAt.slice(before);
+    expect(after[1]! - after[0]!).toBe(5_000);
+    expect(counted).toEqual([]);
+    await stop();
+  });
+
   test("a failing readiness probe keeps the fixed interval", async () => {
     const clock = manualTimers();
     const hints = hintSource();
@@ -407,7 +578,7 @@ describe("hint trigger readiness", () => {
     };
   }
 
-  test("asks again every ten minutes while a trigger is missing, and never once all exist", async () => {
+  test("asks again every ten minutes, whether triggers are missing or installed", async () => {
     let now = 0;
     let count = 1;
     const probe = catalog(() => count);
@@ -420,9 +591,14 @@ describe("hint trigger readiness", () => {
     now += 10 * 60_000;
     expect(await ready()).toBe(true);
     expect(probe.probes()).toBe(2);
-    now += 24 * 60 * 60_000;
+    now += 5 * 60_000;
     expect(await ready()).toBe(true);
     expect(probe.probes()).toBe(2);
+    // A rollback dropped a trigger: noticed at the next look.
+    count = 1;
+    now += 5 * 60_000;
+    expect(await ready()).toBe(false);
+    expect(probe.probes()).toBe(3);
   });
 
   test("a probe that fails counts as missing", async () => {

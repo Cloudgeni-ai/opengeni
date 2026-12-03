@@ -4,6 +4,7 @@ import {
   listExhaustedScheduledTasks,
   listScheduledTaskScheduleReconciliations,
   QUEUE_DUE_WAKE_TRIGGERS,
+  queueEarliestDue,
   retireExhaustedScheduledTask,
   sessionListChangesFor,
   type Database,
@@ -29,7 +30,7 @@ type Dependencies = {
   sync(task: Pick<ScheduledTask, "id" | "workspaceId" | "temporalScheduleId">): Promise<void>;
   /** Enables blocked-schedule review: self-pause and the owner notice it posts. */
   bus?: EventBus;
-  observability?: Pick<Observability, "error">;
+  observability?: Pick<Observability, "error"> & Partial<Pick<Observability, "incrementCounter">>;
 };
 
 /**
@@ -83,12 +84,15 @@ export function startScheduledTaskLifecyclePump(
   intervalMs = 30_000,
 ): () => Promise<void> {
   return startWakeablePump({
+    name: "scheduled_task_lifecycle",
     queues: ["scheduled_task_lifecycle"],
     source: sessionListChangesFor(deps.db),
     intervalMs,
     idleMaxMs: SCHEDULED_TASK_LIFECYCLE_IDLE_MAX_MS,
     minWakeGapMs: SCHEDULED_TASK_LIFECYCLE_WAKE_GAP_MS,
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.scheduled_task_lifecycle),
+    earliestDue: () => queueEarliestDue(deps.db, "scheduled_task_lifecycle"),
+    observability: deps.observability,
     pass: async () => {
       try {
         return await reconcileExhaustedScheduledTasks(deps);
@@ -96,7 +100,7 @@ export function startScheduledTaskLifecyclePump(
         deps.observability?.error("Exhausted schedule inventory failed", {
           error: errorMessage(error),
         });
-        return true;
+        return "failed";
       }
     },
   });

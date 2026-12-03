@@ -28,8 +28,16 @@
 -- transaction are delivered once. A hint is never required: until a pump
 -- finds these triggers it keeps its fixed interval, and expired claims or
 -- leases (a crashed replica) wait for the pump's idle cap. Older binaries
--- ignore queues they don't know. No grants: trigger functions run without
--- EXECUTE checks and pg_notify is public.
+-- ignore queues they don't know. The triggers need no grants: trigger
+-- functions run without EXECUTE checks and pg_notify is public.
+--
+-- queue_earliest_due_v1(queue) reads, from each queue's due index, the
+-- earliest time its work comes due later. A pump reads it when its listener
+-- connects or reconnects, for due times hinted while it wasn't listening (a
+-- deploy, a reconnect). Runtime EXECUTE on it is withheld for one release:
+-- the release before this one doesn't know the definer and would refuse a
+-- runtime grant on it. Until a later migration grants it, a pump that
+-- (re)starts finds it unavailable and meets such work at its idle cap.
 SET LOCAL lock_timeout = '5s';
 
 -- TG_ARGV: queue, then optionally the due column ('' for "due now") and the
@@ -38,15 +46,16 @@ CREATE OR REPLACE FUNCTION opengeni_private.notify_queue_due_v1() RETURNS trigge
     LANGUAGE plpgsql
     AS $$
 DECLARE
-  row_value jsonb;
   due timestamptz;
+  data_schema text;
   wait_ms bigint := 0;
   payload jsonb;
 BEGIN
   BEGIN
+    -- Only the named columns are read: rows such as webhook deliveries carry
+    -- large payloads that converting the whole row would copy on every write.
     IF TG_NARGS > 1 AND TG_ARGV[1] <> '' THEN
-      row_value := to_jsonb(NEW);
-      due := (row_value->>TG_ARGV[1])::timestamptz;
+      EXECUTE format('SELECT ($1).%I::timestamptz', TG_ARGV[1]) INTO due USING NEW;
       IF due IS NULL THEN
         RETURN NULL;
       END IF;
@@ -54,8 +63,8 @@ BEGIN
     END IF;
     payload := jsonb_build_object('queue', TG_ARGV[0]);
     IF TG_NARGS > 2 THEN
-      row_value := coalesce(row_value, to_jsonb(NEW));
-      payload := payload || jsonb_build_object('schema', row_value->>TG_ARGV[2]);
+      EXECUTE format('SELECT ($1).%I::text', TG_ARGV[2]) INTO data_schema USING NEW;
+      payload := payload || jsonb_build_object('schema', data_schema);
     ELSIF TG_TABLE_SCHEMA <> 'opengeni_private' THEN
       payload := payload || jsonb_build_object('schema', TG_TABLE_SCHEMA);
     END IF;
@@ -117,17 +126,20 @@ CREATE TRIGGER organization_webhooks_enabled_wake_v1
 
 -- Usage allowance and per-task limit maintenance (run by the webhook pump):
 -- the due projection the maintenance functions check first, and the
--- membership revisions they compare with it.
+-- membership revisions they compare with it. Session receipts change with
+-- every turn and their maintenance only recovers a crashed one, so they
+-- don't hint; the pump's idle cap covers them.
 CREATE TRIGGER usage_maintenance_due_wake_insert_v1
   AFTER INSERT ON opengeni_private.usage_maintenance_due
   FOR EACH ROW
-  WHEN (NEW.due_at IS NOT NULL)
+  WHEN (NEW.due_at IS NOT NULL AND NEW.kind <> 'session_receipt')
   EXECUTE FUNCTION opengeni_private.notify_queue_due_v1('usage_maintenance', 'due_at', 'data_schema');
 
 CREATE TRIGGER usage_maintenance_due_wake_update_v1
   AFTER UPDATE OF due_at ON opengeni_private.usage_maintenance_due
   FOR EACH ROW
-  WHEN (NEW.due_at IS NOT NULL AND NEW.due_at IS DISTINCT FROM OLD.due_at)
+  WHEN (NEW.due_at IS NOT NULL AND NEW.due_at IS DISTINCT FROM OLD.due_at
+    AND NEW.kind <> 'session_receipt')
   EXECUTE FUNCTION opengeni_private.notify_queue_due_v1('usage_maintenance', 'due_at', 'data_schema');
 
 CREATE TRIGGER usage_allowance_membership_changes_wake_v1
@@ -258,3 +270,49 @@ CREATE TRIGGER scheduled_task_event_settings_completed_wake_v1
   FOR EACH ROW
   WHEN (NEW.completed_at IS NOT NULL AND OLD.completed_at IS NULL)
   EXECUTE FUNCTION opengeni_private.notify_queue_due_v1('scheduled_task_lifecycle');
+
+-- The earliest later due time per pump (the webhook pump also runs usage
+-- maintenance). Each branch is an ordered index scan with LIMIT 1.
+DO $queue_earliest_due$
+BEGIN
+  EXECUTE pg_catalog.format($definition$
+    CREATE OR REPLACE FUNCTION opengeni_private.queue_earliest_due_v1(p_queue text) RETURNS timestamptz
+        LANGUAGE sql STABLE SECURITY DEFINER
+        SET search_path TO 'pg_catalog'
+        AS $body$
+      SELECT CASE p_queue
+        WHEN 'workspace_webhook' THEN LEAST(
+          (SELECT D.next_attempt_at FROM %1$I.workspace_webhook_deliveries D
+            WHERE D.delivered_at IS NULL AND D.failed_at IS NULL AND D.next_attempt_at > pg_catalog.now()
+            ORDER BY D.next_attempt_at LIMIT 1),
+          (SELECT D.next_attempt_at FROM %1$I.organization_webhook_deliveries D
+            WHERE D.delivered_at IS NULL AND D.failed_at IS NULL AND D.next_attempt_at > pg_catalog.now()
+            ORDER BY D.next_attempt_at LIMIT 1),
+          (SELECT M.due_at FROM opengeni_private.usage_maintenance_due M
+            WHERE M.data_schema = %2$L AND M.kind = 'allowance' AND M.due_at > pg_catalog.now()
+            ORDER BY M.due_at LIMIT 1),
+          (SELECT M.due_at FROM opengeni_private.usage_maintenance_due M
+            WHERE M.data_schema = %2$L AND M.kind = 'session_import' AND M.due_at > pg_catalog.now()
+            ORDER BY M.due_at LIMIT 1))
+        WHEN 'event_trigger' THEN
+          (SELECT S.dispatch_due_at FROM %1$I.scheduled_task_event_settings S
+            WHERE S.dispatch_due_at > pg_catalog.now() ORDER BY S.dispatch_due_at LIMIT 1)
+        WHEN 'event_subscription' THEN LEAST(
+          (SELECT E.next_action_at FROM %1$I.mcp_event_subscriptions E
+            WHERE E.next_action_at > pg_catalog.now() ORDER BY E.next_action_at LIMIT 1),
+          (SELECT F.next_action_at FROM %1$I.event_source_feeds F
+            WHERE F.next_action_at > pg_catalog.now() ORDER BY F.next_action_at LIMIT 1))
+        WHEN 'account_deletion' THEN
+          (SELECT R.next_dispatch_check_at FROM %1$I.account_deletion_requests R
+            WHERE R.workflow_finished_at IS NULL AND NOT R.terminal_failure
+              AND R.next_dispatch_check_at > pg_catalog.now()
+            ORDER BY R.next_dispatch_check_at LIMIT 1)
+        WHEN 'scheduled_task_lifecycle' THEN
+          (SELECT O.next_attempt_at FROM %1$I.scheduled_task_schedule_outbox O
+            WHERE O.next_attempt_at > pg_catalog.now() ORDER BY O.next_attempt_at LIMIT 1)
+      END
+    $body$
+  $definition$, pg_catalog.current_schema(), pg_catalog.current_schema());
+END $queue_earliest_due$;
+
+REVOKE ALL ON FUNCTION opengeni_private.queue_earliest_due_v1(text) FROM PUBLIC;

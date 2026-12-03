@@ -6,6 +6,7 @@ import {
   completeOrganizationRetentionDeletion,
   listOrganizationRetentionDeletionObjects,
   QUEUE_DUE_WAKE_TRIGGERS,
+  queueEarliestDue,
   recordOrganizationRetentionObjectDeleted,
   safeDatabaseErrorFacts,
   sessionListChangesFor,
@@ -86,11 +87,14 @@ export function startAccountDeletionDispatch(deps: ApiRouteDeps) {
   let available = false;
   let gaugesAt = Number.NEGATIVE_INFINITY;
   const stop = startWakeablePump({
+    name: "account_deletion",
     queues: ["account_deletion"],
     source: sessionListChangesFor(deps.db),
     intervalMs: ACCOUNT_DELETION_DISPATCH_INTERVAL_MS,
     idleMaxMs: ACCOUNT_DELETION_IDLE_MAX_MS,
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.account_deletion),
+    earliestDue: () => queueEarliestDue(deps.db, "account_deletion"),
+    observability: deps.observability,
     pass: async () => {
       try {
         // Once available it stays so; the routes refuse requests until then.
@@ -119,7 +123,7 @@ export function startAccountDeletionDispatch(deps: ApiRouteDeps) {
         return due.length >= 50;
       } catch {
         deps.observability?.warn("Account deletion dispatch inventory will retry");
-        return true;
+        return "failed";
       }
     },
   });
