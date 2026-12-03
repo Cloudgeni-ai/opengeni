@@ -108,7 +108,6 @@ const sameOrigin = (cookie: string) => ({
 
 const chosen = {
   ...DEFAULT_APPEARANCE_SETTINGS,
-  DEFAULT_APPEARANCE_THEME,
   mode: "dark" as const,
   dark: {
     preset: "slate" as const,
@@ -220,7 +219,7 @@ test("a value saved by another release loads, with unknown choices back to the d
   const rt = runtime();
   const p = await person(rt);
   await shared.admin`insert into user_appearance_preferences(auth_user_id, settings)
-    values(${p.userId}, ${JSON.stringify({ light: { preset: "sand", accent: "#16a34a", background: "lavender" }, uiFont: "comic", future: 1 })}::jsonb)`;
+    values(${p.userId}, ${JSON.stringify({ light: { preset: "sand", accent: "#16a34a", background: "lavender" }, uiFont: "comic", future: 1 })}::text::jsonb)`;
   const body = AppearanceResponse.parse(
     await (await rt.app.request(APPEARANCE_PATH, { headers: { cookie: p.cookie } })).json(),
   );
