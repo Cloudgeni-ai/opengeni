@@ -60,6 +60,10 @@ export interface AutomationTemplate {
   triggers: readonly AutomationTemplateTrigger[];
   /** The storm guard for event runs; omitted or null takes the default. */
   maxRunsPerHour?: number | null | undefined;
+  /** One run per subject (a pull request, an issue, a thread). */
+  runPerSubject?: boolean | undefined;
+  /** Seconds without a new event before a run starts; omitted is the default settle delay. */
+  quietSeconds?: number | null | undefined;
   /** When it runs, for its card: "When a pull request opens". Default: said from its schedule and triggers. */
   when?: string | undefined;
   /**
@@ -372,6 +376,8 @@ export function automationDraftFromTemplate(
   const events: EventTriggersDraft = {
     ...emptyEventTriggersDraft(),
     maxRunsPerHour: template.maxRunsPerHour ?? DEFAULT_EVENT_RUNS_PER_HOUR,
+    ...(template.runPerSubject !== undefined ? { runPerSubject: template.runPerSubject } : {}),
+    ...(template.quietSeconds !== undefined ? { quietSeconds: template.quietSeconds } : {}),
     triggers: template.triggers.map(
       (trigger): EventTriggerDraft => ({
         ...eventTriggerDraftFrom({

@@ -6212,6 +6212,11 @@ describe("runtime event normalization", () => {
     "Use skill_read to read a relevant Skill without a sandbox. Omit paths for SKILL.md, or supply paths to read exactly those files.",
     "Management tools are lazy and available through tool search.",
     "The following entries are descriptors, not the Skill instructions. Read a Skill by its name; an entry shows an id only when several Skills share that name, and then you read it by that id.",
+    `- ${JSON.stringify(
+      ((entry) => ({ name: entry?.name, description: entry?.description }))(
+        composeRuntimeSkills([]).index.find((entry) => entry.name === "code-review"),
+      ),
+    )}`,
     '- {"name":"document-parsing","description":"Extract readable Markdown from local Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, and text-based PDF files using the preinstalled AnyDoc runtime."}',
     `- ${JSON.stringify(
       ((entry) => ({ name: entry?.name, description: entry?.description }))(
@@ -14611,6 +14616,7 @@ describe("runtime Skill activation", () => {
     expect(composition.configuredNames).toEqual([]);
     const index = composition.index;
     expect(index.map((entry) => ({ id: entry.id, name: entry.name }))).toEqual([
+      { id: "native-tool:code-review", name: "code-review" },
       { id: "native-tool:document-parsing", name: "document-parsing" },
       { id: "native-tool:opengeni-client", name: "opengeni-client" },
       { id: "native-tool:opengeni-help", name: "opengeni-help" },

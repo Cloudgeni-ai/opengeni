@@ -430,6 +430,8 @@ export const englishMessages = {
   "automations.issue.eventTypesTooMany": "Pick at most {max} events.",
   "automations.issue.instructions": "Describe what the agent should do on each run.",
   "automations.issue.maxRunsPerHour": "Enter a whole number from 1 to {max}.",
+  "automations.issue.quietSeconds":
+    "Enter a whole number of seconds from 0 to {max}, or leave it empty.",
   "automations.issue.mcpOneEvent":
     "An MCP server trigger listens to one event. Add another trigger for more.",
   "automations.issue.nameTooLong": "Keep the name under {max} characters.",

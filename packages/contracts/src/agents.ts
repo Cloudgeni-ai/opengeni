@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineSchema } from "./define-schema";
 import { SessionAvatar } from "./bots";
 import { AutomationTemplateSchedule, AutomationTemplateTrigger } from "./automation-templates";
+import { MAX_EVENT_QUIET_SECONDS } from "./event-triggers";
 import { ReadyMadeSetup } from "./ready-made-setup";
 import {
   SlackAgentChannelListResponse,
@@ -678,6 +679,13 @@ export const AgentTemplateTrigger = /* @__PURE__ */ defineSchema(() =>
     /** Null: it runs only on its events. */
     schedule: AutomationTemplateSchedule.nullable().default(null),
     triggers: z.array(AutomationTemplateTrigger).default([]),
+    /**
+     * One run per subject (a pull request, an issue, a thread), so a reviewer
+     * reviews each pull request on its own and again after new commits.
+     */
+    runPerSubject: z.boolean().optional(),
+    /** Seconds without a new event before a run starts, so a burst becomes one run. */
+    quietSeconds: z.number().int().min(0).max(MAX_EVENT_QUIET_SECONDS).optional(),
     /**
      * Added in one click from the agent page, with no form: it needs no
      * choices beyond the workspace's GitHub connection.
