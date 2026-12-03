@@ -4237,8 +4237,10 @@ API never asks the release host which release is newest. With
 `OPENGENI_DESKTOP_STABLE_VERSION` set, the routes keep serving that version,
 redirecting to `OPENGENI_AGENT_RELEASES_BASE_URL`, which can be a mirror you
 host. Without a pin there is no release to serve, so every `/desktop` route,
-the installer included, answers 404. The web app's download links are still
-shown in that case. See [Outbound lookups](#outbound-lookups).
+the installer included, answers 404. `/v1/config/client` then reports
+`desktopDownloads: false`, and the web app stops offering the desktop app: the
+account menu has no download entries, and connecting a computer uses the
+command, as for a server. See [Outbound lookups](#outbound-lookups).
 
 ### Enrolling a machine
 

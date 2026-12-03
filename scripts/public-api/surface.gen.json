@@ -16550,6 +16550,7 @@
         "$.defaultReasoningEffort": "ref(ReasoningEffort)!",
         "$.defaultSandboxBackend": "enum!=[\"\\\"blaxel\\\"\",\"\\\"cloudflare\\\"\",\"\\\"compute\\\"\",\"\\\"daytona\\\"\",\"\\\"docker\\\"\",\"\\\"e2b\\\"\",\"\\\"local\\\"\",\"\\\"modal\\\"\",\"\\\"none\\\"\",\"\\\"opensandbox\\\"\",\"\\\"runloop\\\"\",\"\\\"selfhosted\\\"\",\"\\\"vercel\\\"\"]",
         "$.deploymentRevision": "string!",
+        "$.desktopDownloads": "boolean?",
         "$.documentationUrl": "string? null",
         "$.eventTriggers": "ref(SiteSqlSettingsRequest)?",
         "$.fileUploads": "object!",

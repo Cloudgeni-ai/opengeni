@@ -2664,6 +2664,17 @@ describe("GET /v1/config/client", () => {
     expect(off.mcpRegistryDiscovery).toBe(false);
   });
 
+  test("tells clients whether the desktop app can be downloaded", async () => {
+    const lookup = await fetchClientConfig(testSettings());
+    expect(lookup.desktopDownloads).toBe(true);
+    const pinned = await fetchClientConfig(
+      testSettings({ desktopReleaseLookupEnabled: false, desktopStableVersion: "1.2.3" }),
+    );
+    expect(pinned.desktopDownloads).toBe(true);
+    const off = await fetchClientConfig(testSettings({ desktopReleaseLookupEnabled: false }));
+    expect(off.desktopDownloads).toBe(false);
+  });
+
   test("tells clients whether this deployment can export editable artifacts", async () => {
     const deployed = await fetchClientConfig(testSettings({ artifactMaterializerDeployed: true }));
     expect(deployed.artifactExport).toBe(true);

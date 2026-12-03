@@ -6576,6 +6576,12 @@ export type ClientConfig = {
    */
   mcpRegistryDiscovery?: boolean | undefined;
   /**
+   * Whether this deployment serves the desktop app downloads and installer at
+   * /desktop; false when the operator turned the release lookup off without
+   * pinning a version, absent on older servers (available).
+   */
+  desktopDownloads?: boolean | undefined;
+  /**
    * The Chrome extension people add to connect their own Chrome, and its
    * Chrome Web Store page; absent on older servers (Opengeni Browser).
    */
