@@ -1118,10 +1118,14 @@ function recoverySealFixture(
     releaseLookupStatus?: number;
     sourceTreeSha?: string;
     hotfix?: boolean;
+    // GitHub's check-run listing lags its own create: a POSTed check is
+    // missing from the next name-filtered listing.
+    checkListingLag?: boolean;
   } = {},
 ) {
   const requests: RequestRecord[] = [];
   const checks: Array<Record<string, any>> = [];
+  const unlisted = new Set<number>();
   checks.push(...(options.existingRecoveryChecks ?? []));
   const prefix = `/repos/${RELEASE_AUTOMATION_CONTRACT.repository}`;
   const releaseTag = `${RELEASE_AUTOMATION_CONTRACT.releaseHeadTagPrefix}${headSha}`;
@@ -1189,6 +1193,7 @@ function recoverySealFixture(
         app: RELEASE_AUTOMATION_CONTRACT.githubActionsApp,
       };
       checks.push(check);
+      if (options.checkListingLag) unlisted.add(check.id);
       return response(check, 201);
     }
     const checkMatch = url.pathname.match(new RegExp(`^${prefix}/check-runs/(\\d+)$`));
@@ -1322,10 +1327,12 @@ function recoverySealFixture(
       const originalSourceAdmissions =
         options.originalSourceAdmissions ??
         (options.existingSourceAdmission ? [sourceAdmission] : []);
+      const listed = checks.filter((check) => !unlisted.has(check.id));
+      unlisted.clear();
       return response({
         check_runs: checkName
-          ? checks.filter((check) => check.name === checkName)
-          : [...originalSourceAdmissions, ...checks],
+          ? listed.filter((check) => check.name === checkName)
+          : [...originalSourceAdmissions, ...listed],
       });
     }
     if (url.pathname === `${prefix}/git/ref/tags/${releaseTag}`) {
@@ -1466,6 +1473,31 @@ describe("release head retention recovery", () => {
     expect(fixture.checks.filter((check) => check.external_id === legacyExternalId)).toHaveLength(
       2,
     );
+  });
+
+  test("creates each recovery check once when the check-run listing lags its own create", async () => {
+    const fixture = recoverySealFixture({ checkListingLag: true });
+
+    const result = await recoverReleaseHeadEvidence({
+      env: recoverySealEnv(),
+      fetchImpl: fixture.fetchImpl,
+      logger: { log() {} },
+      now: () => new Date("2026-07-27T09:30:00Z"),
+    });
+
+    expect(result.sourceAdmission).toEqual({
+      name: RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
+      appSlug: RELEASE_AUTOMATION_CONTRACT.githubActionsApp.slug,
+      appId: RELEASE_AUTOMATION_CONTRACT.githubActionsApp.id,
+    });
+    for (const name of [
+      RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
+      RELEASE_AUTOMATION_CONTRACT.checks.releaseHeadRetention,
+    ]) {
+      expect(fixture.checks.filter((check) => check.name === name)).toEqual([
+        expect.objectContaining({ status: "completed", conclusion: "success" }),
+      ]);
+    }
   });
 
   test("moves one prior v2 recovery check to the current seal run without duplicating it", async () => {
@@ -3835,20 +3867,22 @@ describe("release approval provenance", () => {
     });
   });
 
-  test("rejects duplicate canonical recovered admissions", async () => {
-    const externalId = recoveredSourceAdmissionExternalId();
+  test("rejects canonical recovered admissions from different recovery runs", async () => {
     const canonical = {
       name: RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
       head_sha: headSha,
       status: "completed",
       conclusion: "success",
-      external_id: externalId,
       app: RELEASE_AUTOMATION_CONTRACT.githubActionsApp,
     };
     const fixture = approvalFixture({
       headChecks: [
-        { ...canonical, id: 201 },
-        { ...canonical, id: 202 },
+        { ...canonical, id: 201, external_id: recoveredSourceAdmissionExternalId() },
+        {
+          ...canonical,
+          id: 202,
+          external_id: recoveredSourceAdmissionExternalId(recoveryRunId + 1),
+        },
       ],
     });
 
@@ -3858,6 +3892,44 @@ describe("release approval provenance", () => {
         fetchImpl: fixture.fetchImpl,
       }),
     ).rejects.toThrow("canonical recovered source-admission check is not unique");
+  });
+
+  test("accepts one recovery run's receipt projected twice by a lagging check-run listing", async () => {
+    const canonical = {
+      name: RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
+      head_sha: headSha,
+      external_id: recoveredSourceAdmissionExternalId(),
+      app: RELEASE_AUTOMATION_CONTRACT.githubActionsApp,
+    };
+    const completed = { ...canonical, id: 202, status: "completed", conclusion: "success" };
+    const started = { ...canonical, id: 201, status: "in_progress", conclusion: null };
+    for (const headChecks of [
+      [started, completed],
+      [completed, started],
+      [completed, { ...completed, id: 203 }],
+    ]) {
+      await expect(
+        verifyApprovedMerge({
+          env: approvalEnv(),
+          fetchImpl: approvalFixture({ headChecks }).fetchImpl,
+          logger: { log() {} },
+        }),
+      ).resolves.toMatchObject({
+        sourceAdmission: { name: RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission },
+      });
+    }
+    for (const headChecks of [
+      [started, { ...started, id: 204 }],
+      [completed, { ...completed, id: 205, conclusion: "failure" }],
+    ]) {
+      await expect(
+        verifyApprovedMerge({
+          env: approvalEnv(),
+          fetchImpl: approvalFixture({ headChecks }).fetchImpl,
+          logger: { log() {} },
+        }),
+      ).rejects.toThrow(/source.admission/i);
+    }
   });
 
   test("rejects direct pushes, ambiguous associations, and reopened or unmerged PRs", async () => {

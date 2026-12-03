@@ -1191,7 +1191,7 @@ export async function recoverReleaseHeadEvidence(options = {}) {
 
   const now = options.now ?? (() => new Date());
   const checkContext = { ...context, releaseHeadRelease };
-  await upsertCheckRun(
+  const recoveryStarted = await upsertCheckRun(
     api,
     checkContext,
     "source-admission-recovery",
@@ -1204,7 +1204,7 @@ export async function recoverReleaseHeadEvidence(options = {}) {
     },
     now,
   );
-  await upsertCheckRun(
+  const recoveryCompleted = await upsertCheckRun(
     api,
     checkContext,
     "source-admission-recovery",
@@ -1217,16 +1217,18 @@ export async function recoverReleaseHeadEvidence(options = {}) {
         `manifest ${historicalAdmission.manifestSha256}.`,
     },
     now,
+    recoveryStarted,
   );
   const sourceAdmissionIdentity = checkIdentity("source-admission-recovery", checkContext);
   const sourceAdmission = assertSuccessfulCheckRun(
-    await findCheckRun(api, checkContext, sourceAdmissionIdentity),
+    recoveryCompleted ?? (await findCheckRun(api, checkContext, sourceAdmissionIdentity)),
     RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
     context.headSha,
     sourceAdmissionIdentity.externalId,
   );
+  let retentionStarted;
   if (!existingRetention) {
-    await upsertCheckRun(
+    retentionStarted = await upsertCheckRun(
       api,
       checkContext,
       "release-head-retention",
@@ -1271,6 +1273,7 @@ export async function recoverReleaseHeadEvidence(options = {}) {
           `the accepted merge source is ${context.sourceSha}.`,
       },
       now,
+      retentionStarted,
     );
   }
   logger.log(
@@ -1552,9 +1555,15 @@ async function findCheckRun(api, context, identity) {
   return migrationMatches.length === 1 ? migrationMatches[0] : undefined;
 }
 
-async function upsertCheckRun(api, context, kind, state, now) {
+// `known` is a check this process already created or updated. GitHub's check-run
+// listing can lag its own create, so re-listing right after a POST can miss it
+// and POST a duplicate with the same idempotency identity.
+async function upsertCheckRun(api, context, kind, state, now, known) {
   const identity = checkIdentity(kind, context);
-  const existing = await findCheckRun(api, context, identity);
+  const existing =
+    Number.isSafeInteger(known?.id) && known.id > 0
+      ? known
+      : await findCheckRun(api, context, identity);
   const detailsUrl =
     `${RELEASE_AUTOMATION_CONTRACT.serverUrl}/${RELEASE_AUTOMATION_CONTRACT.repository}` +
     `/actions/runs/${context.workflowRunId}`;
@@ -1944,14 +1953,26 @@ async function verifyDurableSourceAdmission({
     `pr:${pullNumber}:head:${headSha}:run:`;
   const canonicalPattern = new RegExp(`^${canonicalPrefix}([1-9][0-9]*):attempt:([1-9][0-9]*)$`);
   const canonical = matching.filter((check) => canonicalPattern.test(check?.external_id ?? ""));
-  invariant(canonical.length <= 1, "canonical recovered source-admission check is not unique");
-  if (canonical.length === 1) {
+  // One recovery run (one run/attempt identity) may have projected its receipt
+  // twice when the provider's listing lagged its own create: an in_progress
+  // projection plus the completed one. That run's completed success stands.
+  // Different identities, or any non-success conclusion, stay ambiguous.
+  invariant(
+    new Set(canonical.map((check) => check?.external_id)).size <= 1 &&
+      (canonical.length <= 1 ||
+        canonical.every(
+          (check) => check?.status !== "completed" || check?.conclusion === "success",
+        )),
+    "canonical recovered source-admission check is not unique",
+  );
+  if (canonical.length >= 1) {
+    const settled = canonical.find((check) => check?.status === "completed") ?? canonical[0];
     const canonicalExternalId = assertString(
-      canonical[0]?.external_id,
+      settled?.external_id,
       "canonical recovered source-admission external ID",
     );
     return assertSuccessfulCheckRun(
-      canonical[0],
+      settled,
       RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
       headSha,
       canonicalExternalId,
