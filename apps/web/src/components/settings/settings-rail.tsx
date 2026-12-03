@@ -301,10 +301,17 @@ export function useSettingsRail(input: {
   // The real name: from the access grant, else (for an admin) the organization overview.
   const knownName = useOrganizationName(accountId ?? "", access?.administrator ?? false);
   // The simplified interface lists Security & data only for an administrator
-  // whose organization is offered single sign-on, which lives there.
+  // whose organization is offered single sign-on, which lives there (shown
+  // when people are managed, as on the page itself).
   const ssoOffered = useEntraSsoOffered(
     accountId,
-    simplified && Boolean(access?.administrator && access.visibleSections.has("security")),
+    simplified &&
+      Boolean(
+        access?.administrator &&
+        access.managedHumanSession &&
+        !access.singleUser &&
+        access.visibleSections.has("security"),
+      ),
   );
   const organizationName =
     input.organizationName ??
