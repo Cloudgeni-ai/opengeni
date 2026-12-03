@@ -920,6 +920,12 @@ enforces it, and the shipped Terraform roots install none by default
 IPv4-only Cilium that reopens `169.254.169.254`), and remember `NetworkPolicy`
 allows add up, so a stricter allowlist replaces the default instead of joining
 it. See "Sandbox egress and the cloud metadata endpoints" in `docs/deployment.md`.
+`deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml`, applied the
+same way, lets sandbox Pods accept connections only from the OpenSandbox
+server, ingress gateway and controller (TCP 5758): execd runs unauthenticated,
+so a peer that admits the `opensandbox` namespace, or an `ipBlock`, lets one
+sandbox drive another. A new component that dials sandbox Pods needs its own
+allow. See "Sandbox ingress isolation" in `docs/deployment.md`.
 
 Use official upstream charts/operators or managed services for production platform services. Opengeni's chart should own Opengeni API, web, worker, migrations, and integration resources. Built-in Postgres, Temporal, NATS, and Garage/MinIO templates are disposable conformance fixtures for local, CI, and smoke verification only; do not present them as lightweight production alternatives.
 

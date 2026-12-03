@@ -65,7 +65,7 @@ describe("OpenSandbox sandbox egress policy manifest", () => {
     expect(policy.spec.podSelector).toEqual({});
   });
 
-  test("restricts egress only, so lifecycle and ingress-gateway traffic into sandboxes is untouched", () => {
+  test("restricts egress only; sandbox ingress has a policy of its own", () => {
     const [policy] = policies;
     expect(policy.spec.policyTypes).toEqual(["Egress"]);
     expect(policy.spec.ingress).toBeUndefined();
@@ -203,7 +203,9 @@ describe("OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY", () => {
     // policy, whose allows add to it, is still in the namespace.
     expect(dependency.installCommands).toContain(DELETE_POLICY);
     expect(dependency.installCommands).not.toContain(APPLY_POLICY);
-    expect(dependency.verifyCommands.join("\n")).not.toContain("get networkpolicy");
+    expect(dependency.verifyCommands.join("\n")).not.toContain(
+      `get networkpolicy ${OPENSANDBOX_SANDBOX_EGRESS_POLICY_NAME}`,
+    );
     const notes = [...plan.notes, ...dependency.notes].join("\n");
     expect(notes).toContain("OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled");
     expect(notes).toContain("can reach the cloud instance metadata endpoints");

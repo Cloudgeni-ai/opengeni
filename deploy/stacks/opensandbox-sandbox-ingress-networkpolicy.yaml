@@ -1,0 +1,69 @@
+# Default ingress boundary for OpenSandbox workload Pods: only the OpenSandbox
+# components that serve sandboxes may connect to them. Code in one sandbox
+# cannot reach another sandbox's execd, ttyd, noVNC, browserd or any other
+# port by Pod IP.
+#
+# execd (port 44772) is plain HTTP and the stock stack starts it without an
+# access token, so whoever reaches that port runs commands and reads files in
+# the box, including resolved secret files. Its /proxy/{port} route also
+# forwards to every other port in the Pod.
+#
+# The three peers below are every component that dials a sandbox Pod in the
+# pinned OpenSandbox release (deploy/stacks/opensandbox-source.lock):
+# - the lifecycle server, whose /sandboxes/{id}/proxy/{port} route carries
+#   exec, files and unsigned Channel B to the Pod IP;
+# - the ingress gateway, which carries signed Channel B
+#   (OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS) and every endpoint the server
+#   hands out without its proxy, because the stock values run it in gateway
+#   mode;
+# - the controller, which starts the workload of a sandbox claimed from a
+#   Pool through the task executor on port 5758.
+# Opengeni's API and workers never dial a sandbox Pod directly. The kubelet's
+# probes come from the node, which policy engines allow.
+#
+# It selects every Pod in the sandbox data-plane namespace, so pooled Pods and
+# BatchSandbox Pods are covered alike whatever labels they carry.
+#
+# A NetworkPolicy does nothing unless the cluster runs a policy engine; see
+# "Sandbox ingress isolation" in docs/deployment.md for how to prove it on a
+# live cluster, how to allow another source and how to opt out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opengeni-sandbox-ingress
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/name: opensandbox
+    app.kubernetes.io/component: sandbox-ingress
+    app.kubernetes.io/part-of: opensandbox
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    # Any port: the server and the gateway proxy whichever sandbox port a
+    # route names.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opensandbox-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opensandbox-server
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opensandbox-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opensandbox-ingress-gateway
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opensandbox-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opensandbox
+              control-plane: controller-manager
+      ports:
+        - protocol: TCP
+          port: 5758

@@ -3841,7 +3841,10 @@ contract explicitly selects `sandbox.backend=opensandbox`. The stack wrapper:
   selects/tolerates the dedicated sandbox node pool;
 - applies a `NetworkPolicy` that denies sandbox Pods the cloud instance
   metadata endpoints, which only a cluster with a policy engine enforces (see
-  [Sandbox egress and the cloud metadata endpoints](#sandbox-egress-and-the-cloud-metadata-endpoints)).
+  [Sandbox egress and the cloud metadata endpoints](#sandbox-egress-and-the-cloud-metadata-endpoints));
+- applies a `NetworkPolicy` that lets sandbox Pods accept connections only
+  from the OpenSandbox components, so one sandbox cannot reach another (see
+  [Sandbox ingress isolation](#sandbox-ingress-isolation)).
 
 Required runtime values are:
 
@@ -3958,8 +3961,8 @@ every Pod in that namespace and allows all egress except these addresses:
 Everything else a sandbox uses stays reachable: cluster DNS, in-cluster
 Services, the API routes the sandbox is given (MCP, Codemode, the Git broker),
 object storage downloads, Git hosts and package registries. The policy has no
-ingress part, so the OpenSandbox lifecycle server and ingress gateway reach
-sandbox Pods as before. It excludes single addresses and not the whole
+ingress part; which sources may connect to a sandbox Pod is the job of the
+[sandbox ingress policy](#sandbox-ingress-isolation). It excludes single addresses and not the whole
 link-local range, because node-local DNS caches live there. A Pod that sets
 `dnsPolicy: Default` on AKS resolves through `168.63.129.16` and would lose
 DNS; the shipped templates keep the cluster DNS default.
@@ -4121,6 +4124,102 @@ needs the policy engine's own resource (a Cilium `toFQDNs` rule, for example)
 or an egress proxy or firewall in front of the cluster. After any change, run
 the probe above, and start a session that clones a repository and reads an
 attached file.
+
+#### Sandbox ingress isolation
+
+Each sandbox Pod runs OpenSandbox's execd on port 44772. It speaks plain HTTP,
+runs commands and reads and writes files for whoever calls it, including the
+private files that carry resolved secrets, and its `/proxy/{port}` route
+forwards to every other port in the Pod. execd checks the
+`X-EXECD-ACCESS-TOKEN` header only when it is started with an access token
+(`EXECD_ACCESS_TOKEN` or `--access-token`). The pinned execd image (v1.0.21,
+digest in `deploy/stacks/opensandbox-source.lock`) skips the check when the
+token is empty, the pinned lifecycle server starts execd on Kubernetes without
+one, and Opengeni sets none. Without a network boundary, code in one sandbox
+that learns another sandbox Pod's IP can run commands in it.
+
+Every plan that selects `sandbox.backend=opensandbox` therefore applies
+`deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml` to the
+`opensandbox` namespace before it installs the OpenSandbox chart. It selects
+every Pod in that namespace and accepts connections only from these Pods in
+`opensandbox-system`:
+
+| Source Pods (labels) | Ports | Why it connects |
+| -------------------- | ----- | --------------- |
+| Lifecycle server (`app.kubernetes.io/name: opensandbox-server`) | any | Its `/sandboxes/{id}/proxy/{port}` route carries exec, files and unsigned Channel B (ttyd on 7681, noVNC on 6080, browserd) to the Pod IP. |
+| Ingress gateway (`app.kubernetes.io/name: opensandbox-ingress-gateway`) | any | Signed Channel B (`OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true`). The stock values run the gateway in gateway mode, so every endpoint the server hands out without its proxy goes through it too. |
+| Controller (`app.kubernetes.io/name: opensandbox`, `control-plane: controller-manager`) | TCP 5758 | Starts the workload of a sandbox claimed from a Pool (`OPENGENI_OPENSANDBOX_POOL_REF`) through the task executor. |
+
+These are every component of the pinned release that dials a sandbox Pod.
+Opengeni's API and workers reach sandboxes only through the lifecycle Service
+or the gateway, never by Pod IP, and the kubelet's probes come from the node,
+which policy engines allow. Sandbox Pods can still open connections to each
+other, since the egress policy allows them; the receiving Pod refuses them.
+Like the egress policy it protects nothing unless the cluster enforces
+`NetworkPolicy`: the
+[enforcement table](#sandbox-egress-and-the-cloud-metadata-endpoints) applies
+to both.
+
+Two paths stay open between sandboxes, because they go through the
+OpenSandbox Services, not to a Pod:
+
+- The lifecycle server does not ask for its API key on the
+  `/sandboxes/{id}/proxy/{port}` route, and the egress policy lets sandbox
+  Pods reach the `opensandbox-server` Service.
+- Without signed endpoints the gateway routes by sandbox ID alone. With
+  `OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true` it refuses a request without a
+  valid signature.
+
+Both need the other sandbox's ID, a random UUID that the API key guards in the
+list API. To close them as well, add an ingress policy in `opensandbox-system`
+that admits the Opengeni API and worker Pods, and your TLS terminator for the
+gateway, to the `opensandbox-server` and `opensandbox-ingress-gateway` Pods,
+and nothing from the `opensandbox` namespace. The stack does not ship one,
+because those sources differ per deployment.
+
+Other changes that need a source added:
+
+- Another source that must reach sandbox Pods (a metrics scraper, say) gets a
+  policy of its own next to this one; allows add up. Never give it a peer that
+  matches the `opensandbox` namespace or an `ipBlock` that covers Pod
+  addresses.
+- With the gateway disabled (`gateway.enabled: false`) and
+  `OPENGENI_OPENSANDBOX_USE_SERVER_PROXY=false`, the server hands out Pod
+  addresses and Opengeni's workers dial them; allow the worker Pods then.
+- A different release name or namespace for the OpenSandbox chart changes the
+  labels and namespace this policy matches.
+
+Prove it on the live cluster with a running sandbox Pod and a probe Pod in the
+sandbox namespace:
+
+```bash
+target=$(kubectl -n opensandbox get pods -o jsonpath='{.items[0].status.podIP}')
+kubectl -n opensandbox run ingress-probe --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- \
+  curl -s -m 5 -o /dev/null -w "execd: http %{http_code}\n" "http://$target:44772/"
+```
+
+Enforced looks like `execd: http 000` (the request timed out). Any other
+status, an error status included, means the probe reached execd. Then start a
+session that runs a command, and open the terminal or desktop view if your
+sandboxes use them, to confirm that the lifecycle server and the gateway still
+get through.
+
+`bun run deployment:opensandbox-verify-cluster -- --expect-sandbox-ingress-isolated`
+checks the objects: it reads every `NetworkPolicy` in the namespace and the
+namespace's labels, and fails when no ingress policy selects every Pod or when
+any policy admits Pods of the sandbox namespace or an `ipBlock`. It is strict
+on purpose, because it cannot see which labels or addresses future sandbox
+Pods get, and like the egress check it cannot see whether the cluster enforces
+policies.
+
+This repository's tests cover the manifest, the plan and the verifier. The
+policy has not been run on a cluster yet.
+
+To opt out, plan with `OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY=disabled`.
+The plan then deletes the policy instead of applying it, and says so in its
+notes; apply your own policy in the same change. Any value other than
+`enabled` or `disabled` is refused.
 
 Keep `OPENGENI_MIGRATIONS_DATABASE_URL` and
 `OPENGENI_APP_DATABASE_PASSWORD` out of the runtime Secret. Put them in a
