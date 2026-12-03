@@ -386,6 +386,12 @@ install_from_cache_and_check() {
       return 0
     fi
     [ "${pass}" -eq 1 ] || return 1
+    # The second pass may refresh the package lists (up to 120 s); leave the
+    # rest of the budget to the cache fill and the network instead.
+    if [ -n "${deadline:-}" ] && [ $((deadline - SECONDS)) -le 120 ]; then
+      echo "Still listed after the deb cache install: $(xargs <<<"${remaining}"); too little budget left for another deb cache pass."
+      return 1
+    fi
     echo "Still listed after the deb cache install: $(xargs <<<"${remaining}"); installing them from the deb cache too."
     install_from_deb_cache ${remaining} || return 1
   done
@@ -429,13 +435,19 @@ install_system_packages() {
 # the WebKit libraries) reads as missing. A library that neither the browser
 # nor the host provides still fails.
 browser_libraries_resolve() {
-  local unresolved="" browser_dir own_dirs
+  local unresolved="" browser_dir own_dirs library_path
   for browser_dir in "${BROWSERS_DIR}"/*/; do
     browser_dir="${browser_dir%/}"
     [ -d "${browser_dir}" ] || continue
     own_dirs="$(find "${browser_dir}" -type f -name '*.so*' -printf '%h\n' 2>/dev/null | sort -u | paste -sd: -)"
+    # Never an empty entry: the dynamic linker reads one as the current
+    # directory, which could hide a missing library.
+    library_path="${own_dirs}"
+    if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+      library_path="${library_path:+${library_path}:}${LD_LIBRARY_PATH}"
+    fi
     unresolved+="$(find "${browser_dir}" -type f \( -perm -u+x -o -name '*.so*' \) -print0 2>/dev/null \
-      | LD_LIBRARY_PATH="${own_dirs}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" xargs -0 -r ldd 2>/dev/null \
+      | LD_LIBRARY_PATH="${library_path}" xargs -0 -r ldd 2>/dev/null \
       | grep 'not found')"$'\n'
   done
   unresolved="$(sed '/^$/d' <<<"${unresolved}" | sort -u)"
