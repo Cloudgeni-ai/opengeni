@@ -25,6 +25,8 @@ import {
   ListOrganizationInvitationsPageResponse,
   ListOrganizationAdministrationMembersResponse,
   ListOrganizationMemberNamesResponse,
+  ListOrganizationProductUsersQuery,
+  ListOrganizationProductUsersResponse,
   OrganizationAdministrationOverview,
   OrganizationAdministrationOverviewQuery,
   OrganizationInferenceResidency,
@@ -95,6 +97,7 @@ import {
   listOrganizationAdministrationMembers,
   listOrganizationInvitations,
   listOrganizationMemberNames,
+  listOrganizationProductUsers,
   listSelfOrganizationInvitations,
   listSelfOrganizationMemberships,
   nestedPostgresDetail,
@@ -1403,6 +1406,36 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
             actorSubjectId: subjectId,
           }),
         }),
+      );
+    } catch (error) {
+      return await rethrowMembershipErrorWithPlans(context, deps, error);
+    }
+  });
+
+  // An embedding product's end users, which the member list leaves out: one
+  // page by source and then name, for owners and admins (migration 1714).
+  app.get("/v1/organizations/:organizationId/product-users", async (context) => {
+    const organizationId = parseId(
+      OrganizationId,
+      context.req.param("organizationId"),
+      "organization id",
+    );
+    const { subjectId } = await requireOrganizationAdministrator(context, deps, organizationId);
+    const query = parseRequestQuery(ListOrganizationProductUsersQuery, context.req.query(), {
+      status: 422,
+      message: "invalid product users page",
+    });
+    try {
+      return context.json(
+        ListOrganizationProductUsersResponse.parse(
+          await listOrganizationProductUsers(deps.db, {
+            organizationId,
+            actorSubjectId: subjectId,
+            limit: query.limit,
+            ...(query.q ? { query: query.q } : {}),
+            ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+          }),
+        ),
       );
     } catch (error) {
       return await rethrowMembershipErrorWithPlans(context, deps, error);

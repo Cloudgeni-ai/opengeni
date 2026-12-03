@@ -30,7 +30,8 @@ Console host:
 - Members (invite, roles, remove), Usage and billing (top-ups, plans, budgets,
   Stripe returns), API keys and the organization name work inside Console with
   the app's organization settings pages. End users (`external_user:`) are
-  never listed as members.
+  never listed as members; owners and admins find them on the Product users
+  tab (`GET /v1/organizations/:organizationId/product-users`).
 - the account menu has Sign out, and nothing links into the app.
 
 The API takes the host a link should open on from the request: an allowed

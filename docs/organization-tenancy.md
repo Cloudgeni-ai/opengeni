@@ -846,6 +846,18 @@ workspaces per member with `sharedWorkspaceCount`; its refusal above 1000
 members remains and maps to `422 limit_exceeded`. No designed size refusal is a
 500.
 
+Product users are not members. Since migration 1714 the members list leaves
+out `external_user:` memberships (the end users an embedding product manages
+through the API), and its 1000-member bound counts people only. Owners and
+admins read them with `GET /v1/organizations/:organizationId/product-users`
+(`q`, `cursor`, `limit` up to 100): the same definer with the
+`opengeni.organization_administration_members` setting
+`{ "kind": "product_users", ... }` returns one page ordered by source and then
+name, the name and email the product sent, the product's id, workspace
+previews and a total. Revoked memberships are left out. Suspend, restore and
+remove go through the member `PATCH` with the product user's `id`. The
+membership row and the subject prefix are unchanged, so no backfill is needed.
+
 ### Pre-registration invitations and signup convergence (0314)
 
 Migration `0314_unregistered_organization_invitations.sql` lets an owner or
