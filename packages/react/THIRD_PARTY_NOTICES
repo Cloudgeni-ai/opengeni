@@ -8,10 +8,11 @@ Inline chat visualizations and the visualize Skill's preview/export helpers
 inline these browser libraries, so they load from the deployment rather than a
 public CDN. The bytes are the unmodified minified UMD builds of the exact npm
 versions pinned in packages/react's devDependencies (source-map comments
-removed); scripts/generate-visualization-assets.ts writes them into
-`@opengeni/react`'s `visualization-assets.gen.ts` and into
-`src/bundled_default_skills/visualize/assets/helpers.html` (Floating UI) and
-`src/bundled_default_skills/visualize/assets/lucide.html` (Lucide).
+removed); scripts/generate-visualization-assets.ts writes Floating UI into
+this package's `src/components/artifacts/visualization-assets.gen.ts` and
+Lucide into `src/components/artifacts/visualization-icons.gen.ts`. The same
+bytes are copied into `@opengeni/runtime`'s bundled visualize Skill
+(`assets/helpers.html` and `assets/lucide.html`).
 
 @floating-ui/core 1.7.3
 @floating-ui/dom 1.7.4
