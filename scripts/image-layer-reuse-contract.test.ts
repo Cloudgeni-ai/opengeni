@@ -64,7 +64,9 @@ test("Bun, the speaker models and Lightpanda are byte-reproducible --link layers
     expect(stage(dockerfile, "browserd-build"), path).not.toContain("lightpanda-assets");
     expect(dockerfile, path).not.toContain("COPY --from=browserd-build /out/lightpanda");
     // Every installed Lightpanda file is still checked against its pin.
-    expect(dockerfile, path).toContain("sha256sum -c /usr/local/share/opengeni/browserd-SHA256SUMS");
+    expect(dockerfile, path).toContain(
+      "sha256sum -c /usr/local/share/opengeni/browserd-SHA256SUMS",
+    );
   }
 });
 

@@ -54,9 +54,19 @@ test("the worker closure leaves out only the workflow compiler and LiteParse's f
   // Production loads the prebuilt workflow bundle; the patched SDK requires
   // its bundler (the only user of these packages) only when it is called.
   expect(WORKER_UNLOADED_DEPENDENCIES).toEqual({
-    "@temporalio/worker": ["@swc/core", "swc-loader", "webpack", "source-map-loader", "memfs", "unionfs"],
+    "@temporalio/worker": [
+      "@swc/core",
+      "swc-loader",
+      "webpack",
+      "source-map-loader",
+      "memfs",
+      "unionfs",
+    ],
   });
-  const patch = await readFile(join(repositoryRoot, "patches/@temporalio%2Fworker@1.22.0.patch"), "utf8");
+  const patch = await readFile(
+    join(repositoryRoot, "patches/@temporalio%2Fworker@1.22.0.patch"),
+    "utf8",
+  );
   expect(patch).toContain('-var bundler_1 = require("./workflow/bundler");');
   expect(patch).toContain('-const bundler_1 = require("./workflow/bundler");');
   const index = await readFile(join(repositoryRoot, "apps/worker/src/index.ts"), "utf8");

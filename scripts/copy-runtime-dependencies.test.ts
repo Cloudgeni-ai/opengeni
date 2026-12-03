@@ -295,16 +295,32 @@ test("leaves out dependencies and files the runtime never loads, keeping shared 
       await symlink(relative(dirname(from), target), join(dirname(from), name));
     }
     await mkdir(join(root, "apps/worker/node_modules"), { recursive: true });
-    await symlink(relative(join(root, "apps/worker/node_modules"), host), join(root, "apps/worker/node_modules/host"));
-    await symlink(relative(join(root, "apps/worker/node_modules"), parser), join(root, "apps/worker/node_modules/parser"));
+    await symlink(
+      relative(join(root, "apps/worker/node_modules"), host),
+      join(root, "apps/worker/node_modules/host"),
+    );
+    await symlink(
+      relative(join(root, "apps/worker/node_modules"), parser),
+      join(root, "apps/worker/node_modules/parser"),
+    );
 
     const output = join(fixture, "runtime");
-    const packages = await copyRuntimeDependencies(root, output, "apps/worker", ["host", "parser"], {
-      libc: "glibc",
-      unloadedDependencies: { host: ["compiler"] },
-      unloadedFiles: { parser: (path) => !path.includes("/") && /\.(?:node|so)$/u.test(path) },
-    });
-    expect(packages.map((path) => path.split("/").at(-1)).sort()).toEqual(["host", "parser", "shared"]);
+    const packages = await copyRuntimeDependencies(
+      root,
+      output,
+      "apps/worker",
+      ["host", "parser"],
+      {
+        libc: "glibc",
+        unloadedDependencies: { host: ["compiler"] },
+        unloadedFiles: { parser: (path) => !path.includes("/") && /\.(?:node|so)$/u.test(path) },
+      },
+    );
+    expect(packages.map((path) => path.split("/").at(-1)).sort()).toEqual([
+      "host",
+      "parser",
+      "shared",
+    ]);
     expect(existsSync(join(output, relative(root, compiler)))).toBe(false);
     expect(existsSync(join(output, relative(root, compilerOnly)))).toBe(false);
     const outParser = join(output, relative(root, parser));

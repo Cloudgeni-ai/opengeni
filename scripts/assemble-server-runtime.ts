@@ -41,7 +41,14 @@ export const WORKER_RUNTIME_EXTERNALS = [
  * the bundler only when it is called, so these are never required there.
  */
 export const WORKER_UNLOADED_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
-  "@temporalio/worker": ["@swc/core", "swc-loader", "webpack", "source-map-loader", "memfs", "unionfs"],
+  "@temporalio/worker": [
+    "@swc/core",
+    "swc-loader",
+    "webpack",
+    "source-map-loader",
+    "memfs",
+    "unionfs",
+  ],
 };
 
 /**
