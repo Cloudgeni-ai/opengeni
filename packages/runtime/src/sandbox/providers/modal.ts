@@ -1246,8 +1246,11 @@ function isModalNotFoundError(error: unknown): boolean {
 async function modalCheckpointProviderBindingForClient(
   settings: Settings,
   modal: ModalClientLike,
+  callOptions?: { timeoutMs: number; retries: number },
 ): Promise<ModalCheckpointProviderBinding> {
-  const identity = await modal.cpClient.workspaceNameLookup({});
+  const identity = callOptions
+    ? await modal.cpClient.workspaceNameLookup({}, callOptions)
+    : await modal.cpClient.workspaceNameLookup({});
   const workspaceName = identity.workspaceName || identity.username;
   if (!workspaceName) {
     throw new Error("Modal credential resolved no workspace identity");
@@ -1334,9 +1337,17 @@ export async function resolveModalCheckpointProviderBinding(
   settings: Settings,
   createClient: (settings: Settings) => Promise<ModalClientLike> = createModalClient,
 ): Promise<{ key: string; binding: ModalCheckpointProviderBinding }> {
+  return await resolveModalProviderBindingWithClient(settings, createClient);
+}
+
+async function resolveModalProviderBindingWithClient(
+  settings: Settings,
+  createClient: (settings: Settings) => Promise<ModalClientLike>,
+  callOptions?: { timeoutMs: number; retries: number },
+): Promise<{ key: string; binding: ModalCheckpointProviderBinding }> {
   const modal = await createClient(settings);
   try {
-    const binding = await modalCheckpointProviderBindingForClient(settings, modal);
+    const binding = await modalCheckpointProviderBindingForClient(settings, modal, callOptions);
     return canonicalModalCheckpointProviderBinding(binding)!;
   } finally {
     modal.close();
@@ -1351,6 +1362,26 @@ const failedModalTurnBindings = new Map<string, { at: number; error: unknown }>(
 /** How long a turn's failed Modal identity lookup is remembered, so an
  * unreachable Modal API costs one lookup, not one per turn. */
 export const MODAL_TURN_BINDING_FAILURE_CACHE_MS = 30_000;
+
+/** A turn's lookup is one attempt with this deadline (like the compute turn
+ * lookup): the result is shared by every later turn in the process, so a
+ * stalled call must fail fast instead of holding them all. */
+export const MODAL_TURN_BINDING_TIMEOUT_MS = 3_000;
+
+async function withModalTurnDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Modal identity lookup timed out after ${timeoutMs} ms`)),
+      timeoutMs,
+    );
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function modalTurnBindingCacheKey(settings: Settings): string {
   return createHash("sha256")
@@ -1370,21 +1401,26 @@ function modalTurnBindingCacheKey(settings: Settings): string {
  * image needs it before the session's settings load, so it is resolved once
  * per process and credential (a credential cannot move to another Modal
  * workspace) instead of opening a new client and calling Modal on every turn.
- * A failure is remembered briefly; the turn then boots the plain image and
- * runs setup. Snapshot deletion, adoption and lease probes keep asking through
- * `resolveModalCheckpointProviderBinding`.
+ * The lookup is a single attempt bounded by `MODAL_TURN_BINDING_TIMEOUT_MS`.
+ * A failure or timeout is remembered briefly; the turn then boots the plain
+ * image and runs setup. Snapshot deletion, adoption and lease probes keep
+ * asking through `resolveModalCheckpointProviderBinding`.
  */
 export async function resolveModalTurnProviderBinding(
   settings: Settings,
   createClient: (settings: Settings) => Promise<ModalClientLike> = createModalClient,
   now: () => number = Date.now,
+  timeoutMs: number = MODAL_TURN_BINDING_TIMEOUT_MS,
 ): Promise<{ key: string; binding: ModalCheckpointProviderBinding }> {
   const cacheKey = modalTurnBindingCacheKey(settings);
   const cached = modalTurnBindings.get(cacheKey);
   if (cached) return await cached;
   const failed = failedModalTurnBindings.get(cacheKey);
   if (failed && now() - failed.at < MODAL_TURN_BINDING_FAILURE_CACHE_MS) throw failed.error;
-  const pending = resolveModalCheckpointProviderBinding(settings, createClient);
+  const pending = withModalTurnDeadline(
+    resolveModalProviderBindingWithClient(settings, createClient, { timeoutMs, retries: 0 }),
+    timeoutMs,
+  ).then(({ key, binding }) => Object.freeze({ key, binding: Object.freeze({ ...binding }) }));
   modalTurnBindings.set(cacheKey, pending);
   try {
     const resolved = await pending;

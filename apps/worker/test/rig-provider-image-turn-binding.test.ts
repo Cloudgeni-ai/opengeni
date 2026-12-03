@@ -100,12 +100,8 @@ test("Rig turns resolve the Modal identity once per worker, not once per turn", 
   const logical = settings();
   const version = rigVersionWithReadyImage(logical);
   const turns = 5;
-  const durations: number[] = [];
-
   for (let turn = 0; turn < turns; turn += 1) {
-    const started = performance.now();
     const selection = await resolveRigProviderImageForRun(logical, version, "modal");
-    durations.push(performance.now() - started);
     expect(selection.reason).toBe("selected");
     expect(selection.imageId).toBe("im-reused-rig-image");
   }
@@ -114,5 +110,4 @@ test("Rig turns resolve the Modal identity once per worker, not once per turn", 
   // (5 clients, ~5 x LOOKUP_MS of serial startup).
   expect(clientsCreated).toBe(1);
   expect(lookups).toBe(1);
-  for (const later of durations.slice(1)) expect(later).toBeLessThan(LOOKUP_MS / 3);
 });

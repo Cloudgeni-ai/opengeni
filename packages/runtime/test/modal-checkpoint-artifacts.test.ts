@@ -3,14 +3,12 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   deleteModalCheckpointSnapshot,
   inspectModalSandboxLifecycle,
+  MODAL_TURN_BINDING_FAILURE_CACHE_MS,
+  __resetModalTurnProviderBindingsForTest,
   modalSessionMatchesCheckpointProviderBinding,
   resolveModalCheckpointProviderBinding,
   resolveModalCheckpointProviderBindingForLiveSandbox,
   resolveModalCheckpointProviderBindingForSession,
-} from "../src/sandbox/providers/modal";
-import {
-  MODAL_TURN_BINDING_FAILURE_CACHE_MS,
-  __resetModalTurnProviderBindingsForTest,
   resolveModalTurnProviderBinding,
 } from "../src/sandbox/providers/modal";
 
@@ -367,6 +365,55 @@ describe("Modal turn provider binding", () => {
       resolveModalTurnProviderBinding(settings, healthy.factory, now),
     ).resolves.toMatchObject({ binding: { workspaceName: "workspace-a" } });
     expect(healthy.created()).toBe(1);
+  });
+
+  test("a stalled lookup times out as one bounded attempt and is remembered as a failure", async () => {
+    const callOptions: unknown[] = [];
+    let created = 0;
+    let closed = 0;
+    const factory = async () => {
+      created += 1;
+      return {
+        cpClient: {
+          workspaceNameLookup: (_request: unknown, options?: unknown) => {
+            callOptions.push(options);
+            return new Promise<never>(() => {});
+          },
+        },
+        profile: { serverUrl: "https://api.modal.test" },
+        environmentName: (environment?: string) => environment || "",
+        close: () => {
+          closed += 1;
+        },
+      } as never;
+    };
+    const settings = testSettings({ modalTokenId: "token-id", modalTokenSecret: "token-secret" });
+    const clock = 1_000_000;
+    const now = () => clock;
+
+    await expect(
+      Promise.all([
+        resolveModalTurnProviderBinding(settings, factory, now, 20),
+        resolveModalTurnProviderBinding(settings, factory, now, 20),
+      ]),
+    ).rejects.toThrow("timed out after 20 ms");
+    await expect(resolveModalTurnProviderBinding(settings, factory, now, 20)).rejects.toThrow(
+      "timed out after 20 ms",
+    );
+
+    expect(created).toBe(1);
+    expect(callOptions).toEqual([{ timeoutMs: 20, retries: 0 }]);
+    expect(closed).toBe(0);
+  });
+
+  test("shares a frozen result", async () => {
+    const settings = testSettings({ modalTokenId: "token-id", modalTokenSecret: "token-secret" });
+    const resolved = await resolveModalTurnProviderBinding(
+      settings,
+      countingFactory(fakeModalClient()).factory,
+    );
+    expect(Object.isFrozen(resolved)).toBe(true);
+    expect(Object.isFrozen(resolved.binding)).toBe(true);
   });
 
   test("leaves the checkpoint binding uncached for destructive callers", async () => {
