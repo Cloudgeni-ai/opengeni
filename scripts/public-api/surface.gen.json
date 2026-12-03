@@ -27667,6 +27667,8 @@
       "shape": {
         "$": "object",
         "$.connectionId": "string?",
+        "$.requestedScopes": "array?",
+        "$.requestedScopes[]": "string",
         "$.returnPath": "string?"
       }
     },

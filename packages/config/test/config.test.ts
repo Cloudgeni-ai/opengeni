@@ -8,6 +8,7 @@ import {
 } from "@opengeni/contracts";
 import {
   DEFAULT_MODAL_IMAGE_REF,
+  personalGitHubOAuthScopes,
   DEFAULT_SANDBOX_PLAN_LIMITS,
   modalSandboxResourceBounds,
   paidSandboxPlanLimit,
@@ -1023,6 +1024,29 @@ describe("personal GitHub OAuth settings", () => {
     expect(() =>
       withEnv({ OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID: "personal-client" }, () => getSettings()),
     ).toThrow(/must be configured together/);
+  });
+
+  test("asks Your GitHub for repo and workflow by default, and allows only those", () => {
+    const defaults = withEnv(enabled, () => getSettings());
+    expect(defaults.githubPersonalOauthScopes).toBe("repo workflow");
+    expect(personalGitHubOAuthScopes(defaults)).toEqual(["repo", "workflow"]);
+    expect(
+      personalGitHubOAuthScopes(
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "repo" }, () => getSettings()),
+      ),
+    ).toEqual(["repo"]);
+    expect(
+      personalGitHubOAuthScopes(
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "workflow,repo" }, () =>
+          getSettings(),
+        ),
+      ),
+    ).toEqual(["repo", "workflow"]);
+    for (const scopes of ["workflow", "repo admin:org", "public_repo"]) {
+      expect(() =>
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: scopes }, () => getSettings()),
+      ).toThrow(/OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES/);
+    }
   });
 
   test("supports local mode and requires integrations, signing, encryption, and a distinct client", () => {

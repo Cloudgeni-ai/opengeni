@@ -28,6 +28,8 @@ const PROVIDERS_ACCEPTING_REQUESTED_SCOPES = new Set([
   "gmail",
   "google-drive",
   "google-calendar",
+  // Your GitHub: only its opt-in scopes (`workflow`); see personal-github.ts.
+  "github-personal",
 ]);
 /**
  * Whether a reconnect of this Connect provider may carry `requestedScopes`.

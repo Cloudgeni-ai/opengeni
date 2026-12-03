@@ -1,4 +1,8 @@
-import { personalGitHubSetupPath } from "@opengeni/contracts/personal-github";
+import {
+  personalGitHubHasWorkflowScope,
+  personalGitHubSetupPath,
+  personalGitHubWorkflowAccessPath,
+} from "@opengeni/contracts/personal-github";
 import type { AccessGrant, Permission } from "@opengeni/contracts";
 import { hasPermission } from "@opengeni/core";
 
@@ -26,6 +30,13 @@ export type PersonalGitHubIdentityStatus = {
   connectUrl: string | null;
   /** Opens the console on the repository chooser for a connected identity. */
   manageUrl: string | null;
+  /**
+   * Connected only: whether pushes as the person may change GitHub Actions
+   * workflow files (`.github/workflows`), which needs GitHub's `workflow` scope.
+   */
+  workflowAccess?: boolean;
+  /** Connected without workflow access: where the person allows it with one reconnect. */
+  workflowAccessUrl?: string | null;
   note?: string;
 };
 
@@ -185,6 +196,7 @@ export async function personalGitHubIdentityStatus(input: {
       ? { enabled: true, access: choice.allRepositoriesAccess }
       : { enabled: false, access: null }
     : null;
+  const workflowAccess = personalGitHubHasWorkflowScope(connection.metadata);
   return {
     enabled: true,
     connected: true,
@@ -194,6 +206,11 @@ export async function personalGitHubIdentityStatus(input: {
     allRepositories,
     connectUrl: null,
     manageUrl: canConnect ? link : null,
+    workflowAccess,
+    workflowAccessUrl:
+      !workflowAccess && canConnect
+        ? `${input.baseUrl.replace(/\/+$/u, "")}${personalGitHubWorkflowAccessPath(input.workspaceId)}`
+        : null,
     ...(repositoryCount === 0 && !allRepositories?.enabled
       ? { note: "No repositories are allowed yet; the person chooses them with manageUrl." }
       : {}),

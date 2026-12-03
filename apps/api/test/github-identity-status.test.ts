@@ -100,8 +100,32 @@ describe("personal GitHub identity status for the agent", () => {
       allRepositories: { enabled: false, access: null },
       connectUrl: null,
       manageUrl: LINK,
+      workflowAccess: false,
+      workflowAccessUrl: `${LINK}&githubAccess=workflow`,
     });
     expect(loadRepositoryChoice).toHaveBeenCalledWith("person-a", connection("active"));
+  });
+
+  test("connected reports whether pushes may change workflows, with the link to allow it", async () => {
+    const granted = await read({
+      loadConnection: async () =>
+        connection("active", { githubLogin: "octocat", oauthScopes: ["repo", "workflow"] }),
+    });
+    expect(granted).toMatchObject({ workflowAccess: true, workflowAccessUrl: null });
+    const repoOnly = await read({
+      loadConnection: async () =>
+        connection("active", { githubLogin: "octocat", oauthScopes: ["repo"] }),
+    });
+    expect(repoOnly).toMatchObject({
+      workflowAccess: false,
+      workflowAccessUrl: `${LINK}&githubAccess=workflow`,
+    });
+    // Only someone who may connect accounts gets the link.
+    const readOnly = await read({
+      person: reader,
+      loadConnection: async () => connection("active"),
+    });
+    expect(readOnly).toMatchObject({ workflowAccess: false, workflowAccessUrl: null });
   });
 
   test("connected reports All my repositories and its access", async () => {

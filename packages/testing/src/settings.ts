@@ -549,6 +549,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     githubPersonalAllRepositoriesEnabled: false,
     githubPersonalOauthClientId: undefined,
     githubPersonalOauthClientSecret: undefined,
+    githubPersonalOauthScopes: "repo workflow",
     githubAppSlug: undefined,
     githubWebhookSecret: undefined,
     githubAppPrivateKey: undefined,

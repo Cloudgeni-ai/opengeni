@@ -48,6 +48,7 @@ import {
   PERSONAL_GITHUB_PROVIDER_DOMAIN,
   PERSONAL_GITHUB_TOKEN_URL,
   PersonalGitHubConnectionMetadata,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import { createHash } from "node:crypto";
 import {
@@ -1935,12 +1936,7 @@ export async function refreshOAuthConnectionCredential(
     personalGitHub && refreshTokenExpiresIn && refreshTokenExpiresIn > 0
       ? new Date(Date.now() + refreshTokenExpiresIn * 1000).toISOString()
       : null;
-  if (
-    personalGitHub &&
-    scopeText &&
-    (returnedScopes.length !== PERSONAL_GITHUB_REQUESTED_SCOPES.length ||
-      returnedScopes.some((scope) => !PERSONAL_GITHUB_REQUESTED_SCOPES.includes(scope as "repo")))
-  ) {
+  if (personalGitHub && scopeText && !personalGitHubTokenScopesAccepted(returnedScopes)) {
     throw new ConnectionRefreshHttpError(401, "scope_changed");
   }
   const nextCredential = {

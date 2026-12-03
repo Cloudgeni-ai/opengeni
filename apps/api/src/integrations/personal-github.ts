@@ -3,7 +3,11 @@ import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { ExternalActorContinuation } from "@opengeni/contracts/external-identities";
 import { requireConnectOwnerAuthority } from "@opengeni/core";
-import { personalGitHubOAuthCallbackUrl, type Settings } from "@opengeni/config";
+import {
+  personalGitHubOAuthCallbackUrl,
+  personalGitHubOAuthScopes,
+  type Settings,
+} from "@opengeni/config";
 import {
   PERSONAL_GITHUB_AUTHORIZATION_URL,
   PERSONAL_GITHUB_CREDENTIAL_ROLE,
@@ -15,7 +19,11 @@ import {
   PersonalGitHubConnectionMetadata,
   type PersonalGitHubDisconnectRequest,
   PersonalGitHubOAuthStartResponse,
+  type PersonalGitHubOptionalScope,
   isPersonalGitHubConnection,
+  normalizePersonalGitHubScopes,
+  personalGitHubOptionalScopesFrom,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import {
   externalActorContinuationForAuthorization,
@@ -73,6 +81,8 @@ type PersonalGitHubOAuthState = {
   oauthClientMarker: string;
   connectionId?: string;
   connectionVersion?: number;
+  /** Opt-in scopes this connect asked for besides `repo`. */
+  requestedScopes?: PersonalGitHubOptionalScope[];
   nonce: string;
   iat: number;
 };
@@ -123,6 +133,8 @@ export function requirePersonalGitHubOAuthSettings(settings: Settings): {
   callbackUrl: string;
   oauthEnvironment: string;
   oauthClientMarker: string;
+  /** What every connect asks for: the deployment's scopes (default `repo workflow`). */
+  scopes: string[];
 } {
   if (!settings.githubPersonalOauthEnabled) {
     throw new HTTPException(404, {
@@ -141,6 +153,8 @@ export function requirePersonalGitHubOAuthSettings(settings: Settings): {
     callbackUrl,
     oauthEnvironment: settings.environment,
     oauthClientMarker: personalGitHubClientMarker(clientId),
+    // Startup refuses a setting outside the allowlist; `repo` is the floor.
+    scopes: personalGitHubOAuthScopes(settings) ?? [...PERSONAL_GITHUB_REQUESTED_SCOPES],
   };
 }
 
@@ -239,10 +253,18 @@ export async function startPersonalGitHubOAuth(
     connectionId?: string;
     returnPath?: string;
     connectAttemptId?: string;
+    /** Opt-in scopes to ask for besides `repo` (today `workflow`). */
+    requestedScopes?: readonly string[];
   },
 ) {
   const oauth = requirePersonalGitHubOAuthSettings(deps.settings);
   const { grant } = input.access;
+  const optionalScopes = personalGitHubOptionalScopesFrom(input.requestedScopes);
+  if (!optionalScopes) {
+    throw new HTTPException(422, {
+      message: "Your GitHub can only add the workflow scope when connecting",
+    });
+  }
   await withOrganizationIntegrationAcquisition(deps.db, grant, ["github-personal"], async () => {});
   const existing = input.connectionId
     ? await getConnectionMetadata(deps.db, input.workspaceId, input.connectionId, grant.subjectId)
@@ -283,11 +305,15 @@ export async function startPersonalGitHubOAuth(
     oauthEnvironment: oauth.oauthEnvironment,
     oauthClientMarker: oauth.oauthClientMarker,
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
+    ...(optionalScopes.length > 0 ? { requestedScopes: optionalScopes } : {}),
   });
   const authorizationUrl = new URL(PERSONAL_GITHUB_AUTHORIZATION_URL);
   authorizationUrl.searchParams.set("client_id", oauth.clientId);
   authorizationUrl.searchParams.set("redirect_uri", oauth.callbackUrl);
-  authorizationUrl.searchParams.set("scope", PERSONAL_GITHUB_REQUESTED_SCOPES.join(" "));
+  authorizationUrl.searchParams.set(
+    "scope",
+    normalizePersonalGitHubScopes([...oauth.scopes, ...optionalScopes]).join(" "),
+  );
   authorizationUrl.searchParams.set("state", state);
   authorizationUrl.searchParams.set(
     "code_challenge",
@@ -402,7 +428,7 @@ export async function completePersonalGitHubOAuthCallback(
       input.code,
       verifier,
     );
-    assertExactPersonalGitHubScopes(token.scopes);
+    assertPersonalGitHubScopes(token.scopes, state.requestedScopes ?? []);
     const identity = await fetchPersonalGitHubIdentity(fetchImpl, token.accessToken);
     await requirePersonalGitHubCallbackGrant(deps, state);
 
@@ -456,6 +482,7 @@ export async function completePersonalGitHubOAuthCallback(
       lastVerifiedAt: now,
       disconnectedAt: null,
       refreshTokenExpiresAt: token.refreshTokenExpiresAt?.toISOString() ?? null,
+      oauthScopes: token.scopes,
     });
     const credentialEncrypted = encryptEnvironmentValue(
       key,
@@ -488,7 +515,11 @@ export async function completePersonalGitHubOAuthCallback(
         kind: "oauth2",
         status: "active",
         credentialEncrypted,
-        grantedScopes: token.scopes,
+        // The authority column stays exactly `repo`: the selection lifecycle
+        // SQL functions and releases before `workflow` existed require it, so
+        // a connection with more scopes keeps working everywhere during a
+        // rolling deploy. Every scope GitHub granted is in metadata.oauthScopes.
+        grantedScopes: [...PERSONAL_GITHUB_REQUESTED_SCOPES],
         expiresAt: token.expiresAt,
         metadata,
         createdBySubjectId: state.subjectId,
@@ -604,9 +635,15 @@ function readPersonalGitHubOAuthState(
   const iat = numberValue(payload.iat);
   const connectionId = optionalString(payload.connectionId);
   const connectionVersion = numberValue(payload.connectionVersion);
+  const requestedScopes = Array.isArray(payload.requestedScopes)
+    ? personalGitHubOptionalScopesFrom(
+        payload.requestedScopes.filter((scope): scope is string => typeof scope === "string"),
+      )
+    : [];
   const issuedAtMs = iat === null ? null : iat * 1000;
   const nowMs = Date.now();
   if (
+    !requestedScopes ||
     iat === null ||
     !Number.isInteger(iat) ||
     issuedAtMs === null ||
@@ -644,6 +681,7 @@ function readPersonalGitHubOAuthState(
     oauthEnvironment: requiredString(payload.oauthEnvironment),
     oauthClientMarker: requiredString(payload.oauthClientMarker),
     ...(connectionId ? { connectionId, connectionVersion: connectionVersion! } : {}),
+    ...(requestedScopes.length > 0 ? { requestedScopes } : {}),
     nonce: requiredString(payload.nonce),
     iat,
   };
@@ -751,7 +789,7 @@ async function fetchPersonalGitHubIdentity(
     throw new PersonalGitHubCallbackError("identity_failed");
   }
   const headerScopes = response.headers.get("x-oauth-scopes");
-  if (headerScopes) assertExactPersonalGitHubScopes(parseGitHubScopes(headerScopes));
+  if (headerScopes) assertPersonalGitHubScopes(parseGitHubScopes(headerScopes), []);
   const payload = await readResponseJsonBounded<Record<string, unknown>>(
     response,
     GITHUB_RESPONSE_MAX_BYTES,
@@ -767,23 +805,25 @@ async function fetchPersonalGitHubIdentity(
   return { id: String(id), login };
 }
 
-function assertExactPersonalGitHubScopes(scopes: string[]): void {
-  const exact = [...new Set(scopes)].sort();
-  if (exact.length !== 1 || exact[0] !== "repo") {
+/**
+ * `repo` plus only opt-in scopes, and every opt-in this connect asked for.
+ * GitHub keeps scopes a person granted earlier, so a plain reconnect after an
+ * opt-in returns them too; that is accepted.
+ */
+function assertPersonalGitHubScopes(
+  scopes: string[],
+  required: readonly PersonalGitHubOptionalScope[],
+): void {
+  if (
+    !personalGitHubTokenScopesAccepted(scopes) ||
+    required.some((scope) => !scopes.includes(scope))
+  ) {
     throw new PersonalGitHubCallbackError("scope_not_granted");
   }
 }
 
 function parseGitHubScopes(raw: string | null): string[] {
-  if (!raw) return [];
-  return [
-    ...new Set(
-      raw
-        .split(/[\s,]+/u)
-        .map((scope) => scope.trim())
-        .filter(Boolean),
-    ),
-  ].sort();
+  return raw ? normalizePersonalGitHubScopes([raw]) : [];
 }
 
 function personalGitHubReturnPath(workspaceId: string, raw?: string): string {
