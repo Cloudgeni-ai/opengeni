@@ -4735,6 +4735,21 @@ It supports:
 - Existing Temporal endpoint when `temporal.mode = "external"`.
 - Managed Azure Blob storage when `object_storage.mode = "managed"` and `object_storage.api = "azure-blob"`.
 - Existing Azure Blob or S3-compatible object storage through runtime secrets.
+- Optional private networking (`private_networking`, off by default): a created
+  or existing virtual network, AKS nodes in it, a private AKS API server, and
+  private endpoints with private DNS zones for managed PostgreSQL, the storage
+  account, Key Vault, and the registry.
+
+With `private_networking` on, each service keeps its public endpoint until its
+`public_network_access_enabled` is set to `false`. PostgreSQL uses a private
+endpoint, not a delegated subnet, so an existing managed server moves to
+private access in place. An existing AKS cluster cannot move to another
+network or to a private API server without being replaced; add the private
+endpoints only (`aks.nodes_in_virtual_network = false`) or migrate to a new
+cluster. Closing the storage public endpoint means browsers need a private
+route to the signed Blob URLs. The mode is tested against a mocked provider and
+has not been applied to a real subscription from this repository. See
+"Private networking" in `deploy/terraform/azure/README.md`.
 
 Set `object_storage.cors_allowed_origins` to `["*"]` so browser SDK hosts can
 upload files to signed Blob URLs without per-application registration.
