@@ -323,7 +323,7 @@ install_from_deb_cache() {
   local status=0
   sudo apt-get install -y --no-install-recommends --no-download \
     -o Dir::Cache::archives="${DEB_DIR}" "$@" || status=$?
-  if [ "${status}" -ne 0 ]; then
+  if [ "${status}" -ne 0 ] && [ "${deb_cache_refresh:-true}" = "true" ]; then
     timeout --kill-after="${KILL_AFTER_SECONDS}s" 120s sudo apt-get update || true
     status=0
     sudo apt-get install -y --no-install-recommends --no-download \
@@ -376,7 +376,7 @@ install_from_network() {
 # offline, before anything falls back to the network: a single slow archive
 # mirror otherwise spends the whole budget on a few upgrades.
 install_from_cache_and_check() {
-  local remaining pass
+  local remaining pass deb_cache_refresh=true
   install_from_deb_cache "$@" || return 1
   for pass in 1 2; do
     remaining="$(missing_packages ${deps_browsers})" || return 1
@@ -386,13 +386,11 @@ install_from_cache_and_check() {
       return 0
     fi
     [ "${pass}" -eq 1 ] || return 1
-    # The second pass may refresh the package lists (up to 120 s); leave the
-    # rest of the budget to the cache fill and the network instead.
-    if [ -n "${deadline:-}" ] && [ $((deadline - SECONDS)) -le 120 ]; then
-      echo "Still listed after the deb cache install: $(xargs <<<"${remaining}"); too little budget left for another deb cache pass."
-      return 1
-    fi
     echo "Still listed after the deb cache install: $(xargs <<<"${remaining}"); installing them from the deb cache too."
+    # The lists are already fresh (that is what made these upgradable), so
+    # this pass never refreshes them: if the cache holds other versions, it
+    # fails at once and the cache fill takes over, inside the budget.
+    deb_cache_refresh=false
     install_from_deb_cache ${remaining} || return 1
   done
 }

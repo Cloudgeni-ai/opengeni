@@ -534,6 +534,24 @@ describe("workflow timeout contract", () => {
     expect(stuck.calls).toContain("apt check libb libc");
     expect(stuck.calls.some((call) => call.includes("bun install-deps chromium"))).toBe(false);
 
+    // The second offline pass finds other versions in the cache: it fails at
+    // once, without another list refresh, and the cache fill takes over.
+    const stale = await runPlaywrightInstall({
+      dryRun: ["libb", "libc", "libb libc", "-"],
+      debs: ["libb", "libc"],
+      apt: [0, 100, 0, 0, 0, 0],
+      install: [0],
+    });
+    expect(stale.exitCode).toBe(0);
+    expect(stale.calls.slice(2, 7)).toEqual([
+      "apt no-download libb",
+      "bun install-deps --dry-run chromium",
+      "apt no-download libc",
+      "bun install-deps --dry-run chromium chromium-headless-shell firefox webkit",
+      "apt check libb libc",
+    ]);
+    expect(stale.calls.some((call) => call.includes("bun install-deps chromium"))).toBe(false);
+
     // Cold cache: downloads every browser's debs once, then installs offline.
     const cold = await runPlaywrightInstall({
       dryRun: ["libb", "libb libc", "-"],
