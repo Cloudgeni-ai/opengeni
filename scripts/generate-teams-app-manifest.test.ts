@@ -325,6 +325,12 @@ describe("Teams app package", () => {
     expect(buildTeamsAppManifest(split).description.full).toContain(
       "Sign up for Opengeni: https://app.example.test/?mode=signup\n",
     );
+    // A local web URL only matters when it makes the default sign-up link.
+    const local = { ...split, webBaseUrl: "http://127.0.0.1:3000" };
+    expect(() => buildTeamsAppManifest(local)).toThrow("webBaseUrl");
+    expect(
+      buildTeamsAppManifest({ ...local, signupUrl: "https://example.com/join" }).description.full,
+    ).toContain("Sign up for Opengeni: https://example.com/join\n");
     expect(
       teamsManifestOptionsFromEnv({
         ...env,

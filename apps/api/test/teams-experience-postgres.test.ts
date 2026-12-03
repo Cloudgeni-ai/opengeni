@@ -442,9 +442,9 @@ test("a personal Microsoft account is told a work or school account is needed, o
   await f.handle(f.message("hello", person, chat));
   await f.handle(f.message("help", person, chat));
   await f.handle(f.message("unlink", person, chat));
-  // Installing gets the welcome card with the notice and no Connect button.
+  // Installing gets the welcome card with the notice and only Help (no setup).
   expect(cardText(f.calls[0]!.activity)).toContain(TEAMS_WORK_ACCOUNT_TEXT);
-  expect(actionTitles(f.calls[0]!.activity)).toEqual(["Get started", "Help"]);
+  expect(actionTitles(f.calls[0]!.activity)).toEqual(["Help"]);
   expect(f.calls.slice(1).map((call) => call.activity.text)).toEqual([
     TEAMS_WORK_ACCOUNT_TEXT,
     expect.stringContaining(TEAMS_WORK_ACCOUNT_TEXT),

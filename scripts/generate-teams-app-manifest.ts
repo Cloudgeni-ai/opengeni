@@ -122,10 +122,10 @@ export function buildTeamsAppManifest(options: TeamsManifestOptions) {
   if (mpnId !== null && !/^\d{1,10}$/.test(mpnId))
     throw new Error("mpnId must be a numeric Microsoft partner ID");
   const docsUrl = httpsUrl(options.docsUrl ?? DEFAULT_DOCS_URL, "docsUrl").href;
-  const webOrigin = options.webBaseUrl
-    ? httpsUrl(options.webBaseUrl, "webBaseUrl").origin
-    : publicUrl.origin;
-  const signupUrl = linkUrl(options.signupUrl ?? `${webOrigin}/?mode=signup`, "signupUrl").href;
+  // The web app's origin is read only when it makes the default sign-up link.
+  const webOrigin = () =>
+    options.webBaseUrl ? httpsUrl(options.webBaseUrl, "webBaseUrl").origin : publicUrl.origin;
+  const signupUrl = linkUrl(options.signupUrl ?? `${webOrigin()}/?mode=signup`, "signupUrl").href;
   const supportEmail =
     options.supportEmail === undefined ? DEFAULT_SUPPORT_EMAIL : options.supportEmail;
   if (supportEmail !== null && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail))
