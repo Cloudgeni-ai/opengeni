@@ -4841,9 +4841,9 @@ export async function verifyDelegatedAccessToken(
 
 /**
  * The claims of a delegated access token whose signature, prefix and shape
- * verify, whatever its expiry. It names who sent a refused token (request
- * telemetry) and is never authority: only `verifyDelegatedAccessToken` admits
- * a token.
+ * verify (after dropping tool and permission names this build doesn't know),
+ * whatever its expiry. It names who sent a refused token (request telemetry)
+ * and is never authority: only `verifyDelegatedAccessToken` admits a token.
  */
 export async function signedDelegatedAccessTokenClaims(
   secret: string,
@@ -4956,6 +4956,9 @@ function withoutUnknownSignedVocabulary(decoded: unknown): unknown {
 // nothing: it only lets the endpoint refuse.
 export const OPENGENI_CALLING_WORKSPACE_HEADER = "x-opengeni-calling-workspace" as const;
 const callingWorkspaceProofPrefix = "ogcw_";
+// Strict on purpose: the worker mints this proof and older API pods verify it
+// during a rollout, so a new claim must ship in two releases (verifiers that
+// accept it first, minters that send it next) or old pods refuse the call.
 const CallingWorkspaceProofPayload = z
   .object({
     accountId: z.string().min(1),

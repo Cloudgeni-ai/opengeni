@@ -87,6 +87,34 @@ describe("delegated access token across a rolling deploy", () => {
     expect(await verifyDelegatedAccessToken(SECRET, token, NOW)).toBeNull();
   });
 
+  test("an older worker's token naming a tool this release removed still verifies", async () => {
+    const token = await signAsNewerRelease(
+      attemptPayload({ firstPartyMcpTools: ["retired_tool", "session_get"] }),
+    );
+    expect((await verifyDelegatedAccessToken(SECRET, token, NOW))?.firstPartyMcpTools).toEqual([
+      "session_get",
+    ]);
+  });
+
+  test("a developer-setup token keeps its ceiling when an unknown permission is dropped", async () => {
+    const token = await signAsNewerRelease(
+      {
+        accountId: "00000000-0000-4000-8000-000000000001",
+        workspaceId: "00000000-0000-4000-8000-000000000002",
+        subjectId: "user:setup",
+        permissions: ["workspace:read", "future:permission"],
+        principalKind: "human_session",
+        credentialRestriction: "developer_setup",
+        exp: NOW + 600,
+      },
+      "ogd3_",
+    );
+    expect(await verifyDelegatedAccessToken(SECRET, token, NOW)).toMatchObject({
+      permissions: ["workspace:read"],
+      credentialRestriction: "developer_setup",
+    });
+  });
+
   test("tolerance never bypasses the signature, expiry, or other strict claims", async () => {
     const token = await signAsNewerRelease(attemptPayload());
     const [body, signature] = token.slice("ogd_".length).split(".");

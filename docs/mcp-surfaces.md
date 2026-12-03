@@ -38,7 +38,7 @@ may verify a first-party delegated token signed by a newer worker. After the
 signature check the verifier drops only the tool names and permissions its own
 build doesn't know (they grant or list nothing there) instead of refusing the
 whole token with `401 credential_invalid`. A signed tool list stays a list, even
-if it ends up empty, a token left with no known permission is still refused, and
+if it ends up empty. A token left with no known permission is still refused, and
 every other claim is checked strictly. Minting, session create and the shared
 schema still reject unknown names.
 
