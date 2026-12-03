@@ -1,5 +1,28 @@
 # @opengeni/runtime
 
+## 6.45.1
+
+### Patch Changes
+
+- a4005ea: Turns in Rig sessions with a ready Modal image start faster. Choosing that image needs the Modal workspace behind the configured credential, which every such turn looked up again with a new Modal client before its session settings could load. Each worker and API process now looks it up once per credential and environment, within 3 seconds, and remembers a failed or timed-out lookup for 30 seconds (turns then use the plain image and setup, as before), as the compute backend already does. Snapshot deletion, adoption and lease checks still ask Modal every time.
+- Updated dependencies [56810e5]
+- Updated dependencies [33058b9]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/config@6.45.1
+  - @opengeni/capabilities@6.45.1
+  - @opengeni/codemode@6.45.1
+  - @opengeni/codex@6.45.1
+  - @opengeni/decisions@6.45.1
+  - @opengeni/interaction@6.45.1
+  - @opengeni/observability@6.45.1
+  - @opengeni/sdk@6.45.1
+  - @opengeni/tool-gateway@6.45.1
+  - @opengeni/vaults@6.45.1
+  - @opengeni/jev@6.45.1
+  - @opengeni/agent-proto@6.45.1
+  - @opengeni/network@6.45.1
+  - @opengeni/xai-subscription@6.45.1
+
 ## 6.45.0
 
 ### Patch Changes

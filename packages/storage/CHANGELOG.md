@@ -1,5 +1,14 @@
 # @opengeni/storage
 
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+- Updated dependencies [33058b9]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/config@6.45.1
+
 ## 6.45.0
 
 ### Patch Changes
