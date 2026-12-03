@@ -315,11 +315,14 @@ Rollout: while API pods older than this behavior still serve callbacks, a
 callback that lands on one refuses a `repo workflow` grant with
 `scope_not_granted`; the existing connection is unchanged and a retry works.
 A link with `githubAccess=workflow` opened in an older web build shows the
-ordinary GitHub sheet. Rolling back past this behavior leaves existing
-connections working (older code reads only `granted_scopes`), but people who
-granted `workflow` then can't reconnect, and older code refreshing an expiring
-token that carries `workflow` moves the connection to `needs_reauth`, until
-they revoke the app on GitHub.
+ordinary GitHub sheet, and an older web build shows a `browser_mismatch`
+refusal as a generic "connection changed" error. A sign-in started in the
+desktop app that returns to a signed-out browser resumes through
+`/connect-continue` once the new web build is live. Rolling back past this
+behavior: connections keep working (older code reads only `granted_scopes`)
+until a token that carries `workflow` is refreshed, which older code moves to
+`needs_reauth`; people who granted `workflow` also can't reconnect until they
+revoke the app on GitHub.
 
 The lifecycle routes are:
 

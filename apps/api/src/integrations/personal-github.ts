@@ -275,8 +275,8 @@ export async function startPersonalGitHubOAuth(
     connectionId?: string;
     returnPath?: string;
     connectAttemptId?: string;
-    /** How the callback proves it is the starter's browser; absent proves nothing. */
-    browserBinding?: OAuthStateBrowserBinding;
+    /** How the callback proves it is the starter's browser. */
+    browserBinding: OAuthStateBrowserBinding;
   },
 ) {
   const oauth = requirePersonalGitHubOAuthSettings(deps.settings);
@@ -895,7 +895,9 @@ async function failPersonalGitHubConnectAttempt(
   operation: { attemptId: string; operationId: string; inputDigest: string },
   error: unknown,
 ): Promise<void> {
-  const reason = personalGitHubFailureReason(error);
+  // Only known refusals are named; anything else (a database or network
+  // fault) gets a neutral code.
+  const reason = error instanceof PersonalGitHubCallbackError ? error.reason : "callback_failed";
   await finishConnectOperation(deps.db, state, {
     ...operation,
     authorize: (tx, _attempt, origin) =>

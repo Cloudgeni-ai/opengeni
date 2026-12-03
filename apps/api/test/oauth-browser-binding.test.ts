@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION } from "@opengeni/capabilities";
-import { OPENGENI_DESKTOP_APP_HEADER, type AccessContext } from "@opengeni/contracts";
+import {
+  OPENGENI_DESKTOP_APP_HEADER,
+  oauthSignInToFinishTarget,
+  type AccessContext,
+} from "@opengeni/contracts";
 import {
   PERSONAL_GITHUB_TOKEN_URL,
   PERSONAL_GITHUB_USER_URL,
@@ -409,6 +413,54 @@ describe("integration OAuth is bound to the browser that started it", () => {
       `${OAUTH_BROWSER_BINDING_SECURE_COOKIE}=${binding}`,
     );
     expect(finished.searchParams.get("integration_oauth")).toBe("success");
+  });
+
+  test("Your GitHub from the desktop app: a signed-out browser signs in, then finishes as the starter", async () => {
+    if (!shared) return;
+    const human = await provisionManagedHuman();
+    const github = (async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === PERSONAL_GITHUB_TOKEN_URL)
+        return Response.json({ access_token: "gho_desktop", token_type: "bearer", scope: "repo" });
+      if (url === PERSONAL_GITHUB_USER_URL)
+        return Response.json(
+          { id: 4343, login: "desktop-owner" },
+          { headers: { "x-oauth-scopes": "repo" } },
+        );
+      return new Response("not found", { status: 404 });
+    }) as typeof globalThis.fetch;
+    const app = buildApp(undefined, github);
+    const response = await app.request(
+      `${PUBLIC_BASE_URL}/v1/workspaces/${human.personalWorkspaceId}/connections/github/oauth/start`,
+      {
+        method: "POST",
+        headers: {
+          cookie: human.cookie,
+          "content-type": "application/json",
+          [OPENGENI_DESKTOP_APP_HEADER]: "macos",
+        },
+        body: "{}",
+      },
+    );
+    const body = (await response.json()) as { authorizationUrl?: string };
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    const state = new URL(body.authorizationUrl!).searchParams.get("state")!;
+    const signIn = new URL(
+      (
+        await app.request(
+          `${PUBLIC_BASE_URL}/v1/integrations/github-personal/oauth/callback?${new URLSearchParams({ code: "fixture-code", state })}`,
+        )
+      ).headers.get("location")!,
+    );
+    expect(signIn.pathname).toBe("/connect-continue");
+    // The console page resumes this exact callback once the browser signs in.
+    const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
+    expect(resume).not.toBeNull();
+    const resumed = await app.request(resume!, { headers: { cookie: human.cookie } });
+    expect(
+      new URL(resumed.headers.get("location")!).searchParams.get("github_personal_oauth"),
+    ).toBe("success");
+    expect(await connectionCount(human)).toBe(1);
   });
 
   test("a desktop-app start finishes only where the same person is signed in", async () => {
