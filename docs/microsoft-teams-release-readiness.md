@@ -468,7 +468,8 @@ setup, the Opengeni account in the connected organization and the
 account link, and list the main limitations (text messages only; approvals and
 private information requests open Opengeni in a web browser). The full
 description ends with one link per line: sign up, get started, help and
-contact (the support address and the guide's support section). The guide is
+commands, and contact support (the support address, or the guide's support
+section when the address is left out). The guide is
 also the manifest's `publisherDocsUrl`. Copy `description.short` and
 `description.full` verbatim from the submitted `manifest.json` into Partner
 Center, and update both whenever you regenerate the package (the copy depends

@@ -248,7 +248,7 @@ describe("Teams app package", () => {
       expect(full).toContain("Limitations:");
       expect(full).toContain('"help"');
       // A way to sign up, and the one-time admin setup, are in the description.
-      expect(full).toContain("\nSign up: https://pilot.example.com/?mode=signup\n");
+      expect(full).toContain("\nSign up for Opengeni: https://pilot.example.com/?mode=signup\n");
       expect(full).toContain("an administrator must first connect");
       expect(full).toContain("Opengeni account in that organization");
       expect(full).not.toContain("workspace");
@@ -258,9 +258,13 @@ describe("Teams app package", () => {
       "every participant must have linked an Opengeni account in that organization",
     );
     expect(buildTeamsAppManifest(options).description.full).not.toContain("group chat");
+    expect(buildTeamsAppManifest(options).description.full).toContain(
+      "works in one-on-one chats and reads text messages only",
+    );
     const channelsOnly = buildTeamsAppManifest({ ...options, channels: true }).description.full;
     expect(channelsOnly).toContain("mention Opengeni in a channel where it is enabled");
     expect(channelsOnly).not.toContain("group chat");
+    expect(channelsOnly).not.toContain("works in one-on-one chats");
   });
 
   test("links sign-up, get started, help and contact, and the guide for admins", () => {
@@ -269,10 +273,10 @@ describe("Teams app package", () => {
     expect(manifest.publisherDocsUrl).toBe(guide);
     expect(manifest.description.full.split("\n\n")[1]).toBe(
       [
-        "Sign up: https://pilot.example.com/?mode=signup",
-        `Get started: ${guide}#connect-your-organization`,
-        `Help: ${guide}`,
-        `Contact: support@opengeni.ai or ${guide}#support`,
+        "Sign up for Opengeni: https://pilot.example.com/?mode=signup",
+        `Get started (connect your organization and link your account): ${guide}#connect-your-organization`,
+        `Help and commands: ${guide}`,
+        "Contact support: support@opengeni.ai",
       ].join("\n"),
     );
     const own = buildTeamsAppManifest({
@@ -284,10 +288,10 @@ describe("Teams app package", () => {
     expect(own.publisherDocsUrl).toBe("https://example.com/teams");
     expect(own.description.full).toEndWith(
       [
-        "Sign up: https://example.com/join?from=teams",
-        "Get started: https://example.com/teams#connect-your-organization",
-        "Help: https://example.com/teams",
-        "Contact: https://example.com/teams#support",
+        "Sign up for Opengeni: https://example.com/join?from=teams",
+        "Get started (connect your organization and link your account): https://example.com/teams#connect-your-organization",
+        "Help and commands: https://example.com/teams",
+        "Contact support: https://example.com/teams#support",
       ].join("\n"),
     );
     for (const bad of [
