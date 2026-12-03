@@ -229,8 +229,12 @@ test("every published server image trusts the current Debian store, not its base
 test("published server images ship exactly one Bun, the distrusted one", async () => {
   const dockerfile = await readFile(join(repository, "docker/opengeni.Dockerfile"), "utf8");
   expect(dockerfile).toContain(
+    "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS bun-layer\n" +
+      "COPY --from=bun-distrusted /out/bun /out/usr/local/bin/bun\n",
+  );
+  expect(dockerfile).toContain(
     "FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base\n" +
-      "COPY --from=bun-distrusted /out/bun /usr/local/bin/bun\n",
+      "COPY --link --from=bun-layer /out/ /\n",
   );
   // The runtime's Debian release is the builders' (checked in source-base).
   expect(dockerfile).toStartWith("ARG BUN_VERSION=");
