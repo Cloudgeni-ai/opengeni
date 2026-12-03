@@ -1773,6 +1773,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           ? {
               deferNonEagerUntilToolDemand: true,
               deferredPreparationStart: "provider-dispatch" as const,
+              // Eager tool lists overlap the post-tool work; buildTurnAgent
+              // joins them before the Agent is built.
+              eagerToolListing: "host-joins" as const,
             }
           : {}),
         onPreparationPhase: (measurement) => {

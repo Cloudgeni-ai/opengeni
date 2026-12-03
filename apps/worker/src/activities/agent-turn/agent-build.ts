@@ -50,6 +50,7 @@ import { createVideoGenerationToolAdapter } from "../video-generation-availabili
 import { rigProviderImageContentSourceImage } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
 import { recordTurnStartupPhase } from "../../observability-metrics";
+import { waitForTurnOperation } from "./sandbox-provision";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
@@ -879,6 +880,28 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     )
       ? await personalGitHubLoginForTurn(db, turn.personalConnectionDelegations)
       : undefined;
+  // The eager MCP tool lists ran alongside the reads and writes above. Join
+  // them here, before the Agent exists, so the first request carries exactly
+  // the same tools and a required server's failure still fails the turn
+  // before any model call.
+  if (preparedTools.eagerToolsListed) {
+    const toolListJoinStartedAt = performance.now();
+    let toolListJoinOutcome: "completed" | "failed" = "completed";
+    try {
+      await waitForTurnOperation(preparedTools.eagerToolsListed, cancellationSignal, undefined);
+    } catch (error) {
+      toolListJoinOutcome = "failed";
+      throw error;
+    } finally {
+      recordTurnStartupPhase(observability, {
+        phase: "tool_list_join",
+        provider: turnExecutionPolicy.providerId,
+        backend: activeSandboxBackend ?? groupBoxBackend,
+        outcome: toolListJoinOutcome,
+        durationSeconds: (performance.now() - toolListJoinStartedAt) / 1_000,
+      });
+    }
+  }
   const agent = (() => {
     const agentConstructionStartedAt = performance.now();
     let agentConstructionOutcome: "completed" | "failed" = "completed";

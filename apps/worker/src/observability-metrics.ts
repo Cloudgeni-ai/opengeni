@@ -2794,6 +2794,8 @@ export type TurnStartupPhase =
   | "tool_server_construction"
   | "tool_required_connect"
   | "tool_optional_connect"
+  | "tool_eager_tool_list"
+  | "tool_list_join"
   | "tool_attempt_catalog_build"
   | "tool_attempt_catalog_persist"
   | "tool_workspace_gateway_catalog_build"
