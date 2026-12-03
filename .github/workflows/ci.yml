@@ -1927,6 +1927,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -1989,6 +1990,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Build API image
@@ -2039,6 +2041,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2066,6 +2069,18 @@ jobs:
           build-args: |
             OPENGENI_SERVER_VERSION=sha-${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+  speaker-models:
+    name: Publish speaker models artifact
+    needs: [plan, worker-image]
+    # Main pushes publish canary worker images; publish the models they may fetch.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.worker-image.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write # push the speaker models OCI artifact by digest; this job only
+    uses: ./.github/workflows/publish-speaker-models.yml
+    with:
+      source_sha: ${{ github.sha }}
+
   web-image:
     name: Build web workload image
     needs: [automation-admission, plan]
@@ -2087,6 +2102,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2146,6 +2162,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2198,6 +2215,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2250,6 +2268,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2309,6 +2328,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2405,6 +2425,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR

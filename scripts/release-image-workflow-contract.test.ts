@@ -1243,7 +1243,8 @@ describe("release image workflow contract", () => {
     expect(parsed.jobs.images?.if).toBe(
       "${{ always() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}",
     );
-    expect(images.match(/packages: write/g)).toHaveLength(8);
+    // Seven image jobs, the batch API image and the speaker models publish job.
+    expect(images.match(/packages: write/g)).toHaveLength(9);
     for (const jobName of leafNames) {
       const login = parsed.jobs[jobName]?.steps?.find((step) => step.name === "Log in to GHCR");
       expect(login?.with).toEqual({

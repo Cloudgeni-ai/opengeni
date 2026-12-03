@@ -5452,6 +5452,8 @@ describe("workflow contracts", () => {
           "full-green",
           // Batch-only by design; asserted with the release-image gate below.
           "batch-api-image",
+          // Main-push publication only; asserted in speaker-models-workflow-contract.test.ts.
+          "speaker-models",
         ].includes(name)
       )
         continue;
