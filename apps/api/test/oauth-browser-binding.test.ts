@@ -456,6 +456,13 @@ describe("integration OAuth is bound to the browser that started it", () => {
     // The console page resumes this exact callback once the browser signs in.
     const resume = oauthSignInToFinishTarget(signIn.search, PUBLIC_BASE_URL);
     expect(resume).not.toBeNull();
+    // Signed in as someone else, it is refused and nothing is stored.
+    const someoneElse = await provisionManagedHuman();
+    const refused = await app.request(resume!, { headers: { cookie: someoneElse.cookie } });
+    expect(new URL(refused.headers.get("location")!).searchParams.get("reason")).toBe(
+      "browser_mismatch",
+    );
+    expect(await connectionCount(human)).toBe(0);
     const resumed = await app.request(resume!, { headers: { cookie: human.cookie } });
     expect(
       new URL(resumed.headers.get("location")!).searchParams.get("github_personal_oauth"),
