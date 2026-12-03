@@ -2463,6 +2463,12 @@ live `main` stay mergeable). Drop `Current-base source admission` from the
 Merging a changesets Version PR only commits package versions and changelogs; it
 does not publish packages or release images. It produces the versioned source
 required by the manually dispatched `.github/workflows/release-candidate.yml`.
+Dispatch it from the retained controller tag (`--ref opengeni-release-head-<controller_sha>`,
+created by `retain-release-controller.yml`) and only after the promotion into
+`production` has merged. Admission refuses a `lane=release` source that is not
+yet in `production` ancestry or still has a pending `.changeset/*.md` within
+seconds, using the same rules the candidate job re-checks before it builds, and
+its messages name the next step.
 Once trusted CI admits the exact Version PR head and its generating `main` base,
 later commits on `main` do not invalidate that run. The immutable head, its
 single parent, deterministic version tree, automation identity, and retained
