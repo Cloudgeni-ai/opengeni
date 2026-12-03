@@ -7,9 +7,7 @@ import {
   ensureSessionReasoningConfiguration,
   ensureSessionAgentInstructions,
   ensureSessionRepositorySkills,
-  ensureSessionSkillCatalog,
-  ensureSessionWorkspaceGovernance,
-  ensureSessionWorkspaceFilesystem,
+  ensureSessionTurnContextSnapshots,
   type SessionAgentPrompt,
   SUBSCRIPTION_CORE_XAI,
   turnWorkspaceSettingsAccess,
@@ -719,31 +717,6 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     turnId: turn.id,
     trigger,
   });
-  const modelVisibleSkillCatalogText = await ensureSessionSkillCatalog(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    expectedExecutionGeneration: turn.executionGeneration,
-    expectedAttemptId: input.attemptId,
-    catalog: formatSkillCatalog(deps.skillCatalog),
-    // A configured agent with no Skill gets no empty index (it would only say
-    // there are none); an earlier non-empty index is still replaced.
-    omitWhenEmpty: session.agent != null && deps.skillCatalog.length === 0,
-  });
-  // Governance changes between turns and with who starts a turn. It reaches
-  // the model as a durable history item before the first turn that sees a new
-  // value, never in the system prompt, so a change does not rewrite text that
-  // earlier requests sent (which invalidated the whole cached history).
-  await ensureSessionWorkspaceGovernance(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    expectedExecutionGeneration: turn.executionGeneration,
-    expectedAttemptId: input.attemptId,
-    governance: workspaceGovernance ?? null,
-  });
   // Where this turn's workspace is. The layout below and the agent's manifest
   // are both built from it, so the model reads the workspace the box applies.
   const workspacePlacement = {
@@ -752,23 +725,34 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       ? { sandboxWorkspaceRoot: sandboxState.machinePrimarySession.workspaceRoot }
       : {}),
   };
-  // The active workspace's layout names its machine's root. It reaches the
-  // model the same way, so moving the session to another machine adds an item
-  // before the next turn instead of rewriting the system prompt (which
-  // invalidated the whole cached history). A move within a turn is reported by
-  // its own tool result; the turn keeps its snapshot.
-  await ensureSessionWorkspaceFilesystem(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    expectedExecutionGeneration: turn.executionGeneration,
-    expectedAttemptId: input.attemptId,
-    layout: workspaceFilesystemLayout(eventing.modelRunSettings, runtimeResources, {
-      ...workspacePlacement,
-      ...(session.agent ? { renderer: session.agent.renderer } : {}),
-    }),
-  });
+  // The Skill index, governance and the active workspace's layout reach the
+  // model as durable history items before the first turn that sees a new
+  // value, never in the system prompt, so a change (governance changes with
+  // who starts a turn; the layout names the machine's root, so moving the
+  // session adds an item) does not rewrite text that earlier requests sent,
+  // which invalidated the whole cached history. A move within a turn is
+  // reported by its own tool result; the turn keeps its snapshot. All three
+  // are frozen under one attempt fence, in one transaction.
+  const { skillCatalog: modelVisibleSkillCatalogText } = await ensureSessionTurnContextSnapshots(
+    db,
+    {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: turn.id,
+      expectedExecutionGeneration: turn.executionGeneration,
+      expectedAttemptId: input.attemptId,
+      catalog: formatSkillCatalog(deps.skillCatalog),
+      // A configured agent with no Skill gets no empty index (it would only
+      // say there are none); an earlier non-empty index is still replaced.
+      omitEmptyCatalog: session.agent != null && deps.skillCatalog.length === 0,
+      governance: workspaceGovernance ?? null,
+      layout: workspaceFilesystemLayout(eventing.modelRunSettings, runtimeResources, {
+        ...workspacePlacement,
+        ...(session.agent ? { renderer: session.agent.renderer } : {}),
+      }),
+    },
+  );
   // An agent edit made since this chat's system prompt was built reaches the
   // model the same way, so the cached prompt stays intact until compaction
   // folds it in. A deleted agent continues as a plain chat.

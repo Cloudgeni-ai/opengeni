@@ -583,9 +583,12 @@ export function configuredNativePushSenders(
   return senders;
 }
 
-export async function drainNativePushDeliveries(
-  deps: NativePushDispatchDeps,
-): Promise<{ claimed: number; delivered: number; retryAt?: number }> {
+export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): Promise<{
+  claimed: number;
+  delivered: number;
+  /** When each push this batch left to retry comes due, ascending. */
+  retryAts: number[];
+}> {
   const senders = deps.senders ?? configuredNativePushSenders(deps.settings);
   const claimId = randomUUID();
   const claimed = withNativePushLinkUrls(
@@ -600,7 +603,7 @@ export async function drainNativePushDeliveries(
     deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
   );
   let delivered = 0;
-  let retryAt: number | undefined;
+  const retryAts = new Set<number>();
   await Promise.all(
     claimed.map(async (delivery) => {
       const sender = senders[delivery.platform];
@@ -633,12 +636,13 @@ export async function drainNativePushDeliveries(
         retrySeconds,
       });
       if (outcome === "retry") {
-        const at = Date.now() + retrySeconds * 1000;
-        retryAt = retryAt === undefined ? at : Math.min(retryAt, at);
+        // Each failed push reports its own due time: with only the earliest,
+        // a later one waited for the pump's idle cap instead.
+        retryAts.add(Date.now() + retrySeconds * 1000);
       }
     }),
   );
-  return { claimed: claimed.length, delivered, ...(retryAt === undefined ? {} : { retryAt }) };
+  return { claimed: claimed.length, delivered, retryAts: [...retryAts].sort((a, b) => a - b) };
 }
 
 /**
@@ -654,8 +658,8 @@ export function startNativePushDispatchPump(deps: NativePushDispatchDeps): () =>
     intervalMs: POLL_INTERVAL_MS,
     pass: async (context) => {
       try {
-        const { claimed, retryAt } = await drainNativePushDeliveries({ ...deps, senders });
-        if (retryAt !== undefined) context.retryAt(retryAt);
+        const { claimed, retryAts } = await drainNativePushDeliveries({ ...deps, senders });
+        for (const at of retryAts) context.retryAt(at);
         if (claimed > 0) deps.observability?.info("Native push batch", { claimed });
         if (Date.now() - prunedAt >= PRUNE_EVERY_MS) {
           prunedAt = Date.now();

@@ -397,13 +397,22 @@ export async function managedActorFetch(
     }
     // Native fetch can expose an empty stream even when HTTP forbids a body.
     // Wrapping it would construct an invalid Response for 204/205/304 statuses.
+    // Read that stream to its end rather than cancelling it: Chromium reports
+    // a no-content response whose body was cancelled, or never read, as
+    // net::ERR_ABORTED even though the server answered it.
     if (
       requestMethod(input, init) === "HEAD" ||
       response.status === 204 ||
       response.status === 205 ||
       response.status === 304
     ) {
-      void response.body?.cancel().catch(() => undefined);
+      await response.arrayBuffer().catch(() => undefined);
+      if (responseIsStale()) {
+        throw new DOMException(
+          "Ignored a response from the previous browser account",
+          "AbortError",
+        );
+      }
       finishRequest(response.status);
       return new Response(null, {
         status: response.status,

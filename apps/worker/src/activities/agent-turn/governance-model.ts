@@ -279,6 +279,57 @@ export async function prepareGovernanceAndModel(
   workspaceRefs.rigId = session.rigId ?? "";
   workspaceRefs.rigVersionId = session.rigVersionId ?? "";
   if (!workspace) throw new Error(`Workspace not found: ${input.workspaceId}`);
+  const baseRunSettingsFor = (providerImageSettings: typeof capabilitySettings) => ({
+    // A Rig uses the deployment platform base. A matching verified
+    // provider-native ID is applied only to fresh creation without
+    // changing the logical lease image.
+    ...providerImageSettings,
+    openaiModel: turnExecutionPolicy.productModelId,
+    openaiReasoningEffort: turnExecutionPolicy.reasoningEffort,
+    sandboxBackend: turn.sandboxBackend,
+  });
+  // These reads depend on nothing below, so they start together and are
+  // joined where they were awaited one after another: a failure surfaces at
+  // the same point and in the same order, without one round trip per read.
+  const contextSelectionRead = startedEarly(
+    resolveCompanyBrainContextSelection(db, governanceClaims),
+  );
+  // A Rig is always a setup/check layer over the deployment platform sandbox,
+  // or over the workspace's allowlisted selection of one.
+  const logicalSandboxSettings = settingsWithWorkspaceSandboxImage(
+    capabilitySettings,
+    workspace.settings,
+    turn.sandboxBackend,
+  );
+  const providerImageSelectionRead = startedEarly(
+    resolveRigProviderImageForRun(logicalSandboxSettings, rigVersion, turn.sandboxBackend),
+  );
+  const runSettingsRead = startedEarly(
+    providerImageSelectionRead.then((selection) =>
+      measureTurnStartupPhase(
+        observability,
+        {
+          phase: "session_mcp_settings",
+          provider: turnExecutionPolicy.providerId,
+          backend: turn.sandboxBackend,
+        },
+        () =>
+          settingsWithSessionMcpServersForRun(
+            db,
+            input.workspaceId,
+            input.sessionId,
+            input.attemptId,
+            baseRunSettingsFor(selection.settings),
+          ),
+      ),
+    ),
+  );
+  const searchRecordsRead = startedEarly(
+    loadTurnSearchRecords(db, input.workspaceId, input.sessionId),
+  );
+  const systemUpdatesRead = startedEarly(
+    listSessionSystemUpdatesForTurn(db, input.workspaceId, input.sessionId, turn.id),
+  );
   const agentHumanInputEnabled = resolveWorkspaceAgentHumanInputEnabled(workspace.settings);
   // The session's decision was frozen when it was created, so only a
   // deliberate switch-off (deployment or workspace Off), or undoing one,
@@ -288,7 +339,7 @@ export async function prepareGovernanceAndModel(
     workspace.settings,
     codeSearchDeploymentPolicy(capabilitySettings),
   );
-  const contextSelection = await resolveCompanyBrainContextSelection(db, governanceClaims);
+  const contextSelection = await contextSelectionRead;
   const workspaceAgentInstructions = contextSelection.legacyWorkspaceInstructions;
   const workspaceAgentIdentity = resolveWorkspaceDefaultAgentIdentity(
     workspace.settings,
@@ -341,19 +392,7 @@ export async function prepareGovernanceAndModel(
   } catch {
     // Contribution telemetry must never change model execution semantics.
   }
-  // A Rig is always a setup/check layer over the deployment platform sandbox,
-  // or over the workspace's allowlisted selection of one.
-  const logicalSandboxSettings = settingsWithWorkspaceSandboxImage(
-    capabilitySettings,
-    workspace.settings,
-    turn.sandboxBackend,
-  );
-  const providerImageSelection = await resolveRigProviderImageForRun(
-    logicalSandboxSettings,
-    rigVersion,
-    turn.sandboxBackend,
-  );
-  const providerImageSettings = providerImageSelection.settings;
+  const providerImageSelection = await providerImageSelectionRead;
   requestStaleRigProviderImageRefresh({
     selection: providerImageSelection,
     turnUsesDeploymentBase:
@@ -368,31 +407,7 @@ export async function prepareGovernanceAndModel(
     providerImageSelection.reason === "selected"
       ? (providerImageSelection.imageId ?? undefined)
       : undefined;
-  const baseRunSettings = {
-    // A Rig uses the deployment platform base. A matching verified
-    // provider-native ID is applied only to fresh creation without
-    // changing the logical lease image.
-    ...providerImageSettings,
-    openaiModel: turnExecutionPolicy.productModelId,
-    openaiReasoningEffort: turnExecutionPolicy.reasoningEffort,
-    sandboxBackend: turn.sandboxBackend,
-  };
-  const runSettings = await measureTurnStartupPhase(
-    observability,
-    {
-      phase: "session_mcp_settings",
-      provider: turnExecutionPolicy.providerId,
-      backend: turn.sandboxBackend,
-    },
-    () =>
-      settingsWithSessionMcpServersForRun(
-        db,
-        input.workspaceId,
-        input.sessionId,
-        input.attemptId,
-        baseRunSettings,
-      ),
-  );
+  const runSettings = await runSettingsRead;
 
   // Multi-provider per-turn routing → the provider gating (compaction mode,
   // hosted web search, encrypted reasoning, context window) the agent and
@@ -477,7 +492,7 @@ export async function prepareGovernanceAndModel(
   };
   // Compaction reads the same form as the turn's own requests, so its request
   // shares their cached prefix and the summarizer sees what the model saw.
-  const searchRecords = await loadTurnSearchRecords(db, input.workspaceId, input.sessionId);
+  const searchRecords = await searchRecordsRead;
   const compactionModelHistoryProjector = async (items: Array<Record<string, unknown>>) =>
     await modelHistoryProjector(
       projectTurnHistoryForProvider(
@@ -540,12 +555,7 @@ export async function prepareGovernanceAndModel(
   // its durable File is present at the exact sandbox path carried by the
   // receipt. Resolve and verify the claimed update before sandbox policy is
   // chosen so this turn cannot remain lazy and expose an absent path.
-  for (const update of await listSessionSystemUpdatesForTurn(
-    db,
-    input.workspaceId,
-    input.sessionId,
-    turn.id,
-  )) {
+  for (const update of await systemUpdatesRead) {
     const payload = update.payload as MediaGenerationResult;
     if (payload.type !== "media_generation_result" || payload.status !== "ready") continue;
     const retained = await getGeneratedVideoArtifact(
@@ -614,4 +624,14 @@ export async function prepareGovernanceAndModel(
  */
 export function agentCanLearn(agent: ClaimTurnOk["session"]["agent"]): boolean {
   return !agent || agent.capabilities.knowledge || agent.capabilities.skills === "manage";
+}
+
+/**
+ * A read started before the step that awaits it. Its failure is observed
+ * there; until then it must not surface as an unhandled rejection (an
+ * earlier step may throw first and never await it).
+ */
+function startedEarly<T>(read: Promise<T>): Promise<T> {
+  read.catch(() => undefined);
+  return read;
 }
