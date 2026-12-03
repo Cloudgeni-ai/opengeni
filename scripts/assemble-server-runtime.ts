@@ -32,6 +32,28 @@ export const WORKER_RUNTIME_EXTERNALS = [
   "@temporalio/workflow",
 ];
 
+/**
+ * Worker dependencies that production never loads. @temporalio/worker needs
+ * webpack, SWC and their loaders only to compile workflow source
+ * (bundleWorkflowCode, or Worker.create with workflowsPath). The published
+ * worker runs the prebuilt workflow-bundle.js beside its entry
+ * (resolveOpenGeniWorkflowDefinition), and our @temporalio/worker patch loads
+ * the bundler only when it is called, so these are never required there.
+ */
+export const WORKER_UNLOADED_DEPENDENCIES: Readonly<Record<string, readonly string[]>> = {
+  "@temporalio/worker": ["@swc/core", "swc-loader", "webpack", "source-map-loader", "memfs", "unionfs"],
+};
+
+/**
+ * LiteParse ships an x64 glibc native build (and its PDFium) in its main
+ * package as a fallback, alongside the per-platform package its loader tries
+ * first. Keep the platform package's copy, the one it resolves; the fallback is
+ * never reached there, and on arm64 it is the wrong architecture anyway.
+ */
+export const WORKER_UNLOADED_FILES: Readonly<Record<string, (path: string) => boolean>> = {
+  "@llamaindex/liteparse": (path) => !path.includes("/") && /\.(?:node|so(?:\.\d+)*)$/u.test(path),
+};
+
 const databaseCommands = [
   "migrate",
   "provision-roles",
@@ -131,6 +153,9 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
     destination,
     `apps/${role}`,
     role === "api" ? API_RUNTIME_EXTERNALS : WORKER_RUNTIME_EXTERNALS,
+    role === "worker"
+      ? { unloadedDependencies: WORKER_UNLOADED_DEPENDENCIES, unloadedFiles: WORKER_UNLOADED_FILES }
+      : {},
   );
   if (role === "api") {
     // The byte-verified native bootstrap uses bare package imports at runtime.
