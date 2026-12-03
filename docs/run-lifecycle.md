@@ -659,6 +659,14 @@ peer events inert. Failed preparation leaves the old healthy peer active;
 recovery uses bounded backoff and terminal conflicts permanently stop its retry
 loop. Stop, reload without owner proof, and concurrent timer/network failure
 all abort pending negotiation and release peers, timers, media, and playback.
+A due proactive rotation waits for a quiet moment instead of cutting the voice
+off: the voice is not speaking, no reply audio is playing (transport-buffered
+playback, or received WebRTC audio energy), every update sent to the connection
+is confirmed delivered, and neither side has said anything for three seconds. It rotates anyway five
+minutes after it fell due (twenty minutes into the connection by default),
+which stays well inside the shortest documented provider session lifetime
+(Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
+peer is never deferred.
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its
@@ -759,11 +767,21 @@ that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
 Opengeni. Pinned V3 exposes no provider receipt for either append event, so
-provider sends remain at-least-once: a live
-bridge suppresses repeat sends only within that generation after a full local
-send, while a browser crash or connection rotation replays the same durable row
-and may repeat an ambiguous provider append. Stale connection identities cannot
-advance even the client-delivery ACK. No child session, fork, handoff framework,
+the bridge records provider delivery (`providerAckedAt`) itself: a row fully
+handed to an open event channel counts as delivered once that connection
+stayed healthy (channel open, nothing buffered, transport reporting connected)
+for five seconds after the send. The record rides the next ledger sync with the
+receipt ACK, and a planned rotation flushes it before the replacement is
+claimed. Connection claims and later syncs select only rows without that
+record, so a replacement provider conversation is never sent what an earlier
+connection of the mode delivered; its startup context (session history and the
+recent voice transcript) already carries that. A row sent into a connection
+that fails within the confirmation window, a partially sent row, or a delivery
+the browser could not record before the connection ended stays unrecorded and
+reaches the next connection once, so delivery remains at-least-once across
+connection loss. A live bridge also suppresses repeat sends within its own
+generation. Stale connection identities cannot advance either ACK. No child
+session, fork, handoff framework,
 or after-commit admission loop exists.
 
 Every accepted turn also carries one immutable `TurnInitiator`. Human/API
