@@ -8,6 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
 import {
   createDb,
   ensureExternalIdentity,
@@ -19,6 +20,7 @@ import {
   updateOrganizationMember,
   type DbClient,
 } from "../src";
+import { rawRows, setSubjectRlsContext, withRlsContext } from "../src/database";
 import { nestedPostgresSqlState } from "../src/persistence-errors";
 
 setDefaultTimeout(240_000);
@@ -211,9 +213,31 @@ describe("product users are not organization members", () => {
   });
 
   test("a request applies to one call; the next member list is people again", async () => {
-    await listOrganizationProductUsers(client.db, actor());
-    const members = await listOrganizationAdministrationMembers(client.db, actor());
-    expect(members).toHaveLength(2);
+    // Both calls in one scope: the function itself clears the request.
+    const results = await withRlsContext(
+      client.db,
+      { accountId: organizationId, workspaceId: null },
+      async (db) => {
+        await setSubjectRlsContext(db, owner.subjectId);
+        await db.execute(
+          sql`select set_config('opengeni.organization_administration_members', ${JSON.stringify({ kind: "product_users" })}, true)`,
+        );
+        const call = async () =>
+          (
+            await rawRows<{ result: unknown }>(
+              db,
+              sql`select list_organization_administration_members(${organizationId}::uuid, ${owner.subjectId}) as result`,
+            )
+          )[0]!.result;
+        const first = await call();
+        const second = await call();
+        return [first, second];
+      },
+    );
+    expect(Array.isArray(results[0])).toBe(false);
+    expect(results[0]).toMatchObject({ total: 4 });
+    expect(Array.isArray(results[1])).toBe(true);
+    expect(results[1]).toHaveLength(2);
   });
 
   test("only active owners and admins can list product users", async () => {
@@ -247,32 +271,85 @@ describe("product users are not organization members", () => {
     ).toBe("22023");
   });
 
-  test("an administrator suspends a product user from the list; removed ones leave it", async () => {
-    const target = productUsers[2]!;
-    const [before] = (
-      await listOrganizationProductUsers(client.db, { ...actor(), query: target.externalId })
-    ).productUsers;
+  test("suspending a product user ends their access; restoring lets the product in again", async () => {
+    const ada = productUsers[0]!;
+    const find = async () =>
+      (await listOrganizationProductUsers(client.db, { ...actor(), query: ada.externalId }))
+        .productUsers[0]!;
+    const transition = async (kind: "suspend" | "reactivate") =>
+      updateOrganizationMember(client.db, {
+        ...actor(),
+        operationId: crypto.randomUUID(),
+        membershipId: ada.membershipId,
+        transition: {
+          kind,
+          expectedAuthorizationRevision: (await find()).authorizationRevision,
+          operationId: crypto.randomUUID(),
+        },
+      });
+    const provision = () =>
+      ensureExternalIdentity(client.db, {
+        accountId: organizationId,
+        source: "kontali",
+        externalId: ada.externalId,
+      });
+    expect((await find()).sharedWorkspaceCount).toBe(1);
+
+    await transition("suspend");
+    const suspended = await find();
+    expect(suspended.status).toBe("suspended");
+    // Their shared workspace access is removed, and the product can't act as them.
+    expect(suspended.sharedWorkspaceCount).toBe(0);
+    expect(await sqlState(provision())).toBe("42501");
+
+    await transition("reactivate");
+    const restored = await find();
+    expect(restored.status).toBe("active");
+    // Restoring doesn't bring the grant back; the product can give it again.
+    expect(restored.sharedWorkspaceCount).toBe(0);
+    expect((await provision()).subjectId).toBe(ada.subjectId);
+  });
+
+  test("a product user without a label is named by their identity; removal is final", async () => {
+    // The label write is best effort; the identity always has the product's id.
+    const identity = await ensureExternalIdentity(client.db, {
+      accountId: organizationId,
+      source: "kontali",
+      externalId: "unlabeled-777",
+    });
+    const page = await listOrganizationProductUsers(client.db, {
+      ...actor(),
+      query: "unlabeled-777",
+    });
+    expect(page.productUsers.map((each) => [each.source, each.externalId])).toEqual([
+      ["kontali", "unlabeled-777"],
+    ]);
+    const listed = page.productUsers[0]!;
+    expect((await listOrganizationProductUsers(client.db, actor())).total).toBe(5);
+
     await updateOrganizationMember(client.db, {
       ...actor(),
       operationId: crypto.randomUUID(),
-      membershipId: target.membershipId,
+      membershipId: listed.id,
       transition: {
-        kind: "suspend",
-        expectedAuthorizationRevision: before!.authorizationRevision,
+        kind: "offboard",
+        expectedAuthorizationRevision: listed.authorizationRevision,
         operationId: crypto.randomUUID(),
       },
     });
-    const [suspended] = (
-      await listOrganizationProductUsers(client.db, { ...actor(), query: target.externalId })
-    ).productUsers;
-    expect(suspended!.status).toBe("suspended");
-
-    await shared.admin`
-      update organization_memberships set status = 'revoked', revoked_at = now()
-      where id = ${target.membershipId}::uuid`;
     const after = await listOrganizationProductUsers(client.db, actor());
-    expect(after.total).toBe(3);
-    expect(after.productUsers.some((each) => each.id === target.membershipId)).toBe(false);
+    expect(after.total).toBe(4);
+    expect(after.productUsers.some((each) => each.subjectId === identity.subjectId)).toBe(false);
+    // The product can never use this user again.
+    expect(
+      await sqlState(
+        ensureExternalIdentity(client.db, {
+          accountId: organizationId,
+          source: "kontali",
+          externalId: "unlabeled-777",
+        }),
+      ),
+    ).toBe("42501");
   });
 
   test("the 1000-member bound counts people, not product users", async () => {
@@ -289,7 +366,7 @@ describe("product users are not organization members", () => {
     const members = await listOrganizationAdministrationMembers(client.db, actor());
     expect(members).toHaveLength(2);
     const page = await listOrganizationProductUsers(client.db, actor());
-    expect(page.total).toBe(1003);
+    expect(page.total).toBe(1004);
     expect(page.productUsers).toHaveLength(50);
     expect(page.nextCursor).not.toBeNull();
   });

@@ -1,4 +1,4 @@
-import { PauseIcon, PlayIcon, UserMinusIcon, WalletIcon } from "lucide-react";
+import { PauseIcon, PlayIcon, UserMinusIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -14,7 +14,6 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Toolbar, ToolbarSearch, ToolbarSummary } from "@opengeni/react/ui/toolbar";
 
 import { useOrganizationDirectory } from "./organization-directory";
-import { useOrganizationRoutes, type OrganizationNavigation } from "./organization-nav";
 import { joinNames } from "./organization-people-model";
 import { PersonAvatar, WorkspaceChips } from "./people-parts";
 
@@ -59,8 +58,11 @@ const INITIAL: ProductUsersState = {
   error: null,
 };
 
-/** How many product users the organization has, or null while unknown or unavailable. */
-export function useProductUserCount(): number | null {
+/**
+ * How many product users the organization has, or null while unknown or
+ * unavailable, and a setter the list uses to keep it current.
+ */
+export function useProductUserCount(): [number | null, (count: number) => void] {
   const directory = useOrganizationDirectory();
   const { readProductUsers, canAdminister } = directory;
   const [count, setCount] = useState<number | null>(null);
@@ -80,14 +82,18 @@ export function useProductUserCount(): number | null {
       live = false;
     };
   }, [canAdminister, readProductUsers]);
-  return count;
+  return [count, setCount];
+}
+
+/** The product's namespace, unless it is the unnamed default. */
+function sourceLabel(source: string | null): string {
+  return source && source !== "default" ? source : "";
 }
 
 type Confirm = { kind: "suspend" | "remove"; user: OrganizationProductUser };
 
-export function ProductUsersList({ nav }: { nav: OrganizationNavigation }) {
+export function ProductUsersList({ onTotal }: { onTotal?: (total: number) => void }) {
   const directory = useOrganizationDirectory();
-  const routes = useOrganizationRoutes();
   const { readProductUsers } = directory;
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
@@ -112,6 +118,7 @@ export function ProductUsersList({ nav }: { nav: OrganizationNavigation }) {
           limit: PAGE_SIZE,
         });
         if (id !== request.current) return;
+        if (!search) onTotal?.(page.total);
         setState((current) => ({
           users: cursor ? [...current.users, ...page.productUsers] : page.productUsers,
           nextCursor: page.nextCursor,
@@ -124,21 +131,36 @@ export function ProductUsersList({ nav }: { nav: OrganizationNavigation }) {
         setState((current) => ({ ...current, loading: false, error }));
       }
     },
-    [readProductUsers, search],
+    [onTotal, readProductUsers, search],
   );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const transition = async (user: OrganizationProductUser, action: "reactivate") => {
+  // A changed row is updated in place, so the pages already shown stay.
+  const changed = useCallback(
+    (user: OrganizationProductUser, removed: boolean) => {
+      setState((current) => {
+        const users = removed
+          ? current.users.filter((each) => each.id !== user.id)
+          : current.users.map((each) => (each.id === user.id ? user : each));
+        const total = removed ? Math.max(0, current.total - 1) : current.total;
+        if (removed && !search) onTotal?.(total);
+        return { ...current, users, total };
+      });
+    },
+    [onTotal, search],
+  );
+
+  const restore = async (user: OrganizationProductUser) => {
     try {
-      await directory.transitionProductUser(user, action);
+      changed(await directory.transitionProductUser(user, "reactivate"), false);
       toast.success(`Restored ${productUserName(user)}`);
     } catch (error) {
       toast.error(userErrorText(error));
+      await load();
     }
-    await load();
   };
 
   const firstLoad = state.loading && state.users.length === 0 && !state.error;
@@ -188,7 +210,6 @@ export function ProductUsersList({ nav }: { nav: OrganizationNavigation }) {
         <RowList columns={COLUMNS} label="Product users" nameLabel="Product user" flush>
           {state.users.map((user) => {
             const name = productUserName(user);
-            const first = user.sharedWorkspaceAccess[0]?.workspaceId;
             return (
               <ListRow
                 key={user.id}
@@ -203,7 +224,9 @@ export function ProductUsersList({ nav }: { nav: OrganizationNavigation }) {
                   ) : undefined
                 }
                 cells={{
-                  source: <span className="truncate text-fg-muted">{user.source ?? "—"}</span>,
+                  source: (
+                    <span className="truncate text-fg-muted">{sourceLabel(user.source)}</span>
+                  ),
                   workspaces: (
                     <WorkspaceChips
                       name={name}
@@ -212,21 +235,11 @@ export function ProductUsersList({ nav }: { nav: OrganizationNavigation }) {
                     />
                   ),
                 }}
-                {...(first ? { onOpen: () => nav.openWorkspace(first) } : {})}
                 menuLabel={`Actions for ${name}`}
                 menu={
                   <>
-                    {routes && first ? (
-                      <>
-                        <DropdownMenuItem onSelect={() => routes.openBudget(first)}>
-                          <WalletIcon />
-                          Usage
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                      </>
-                    ) : null}
                     {user.status === "suspended" ? (
-                      <DropdownMenuItem onSelect={() => void transition(user, "reactivate")}>
+                      <DropdownMenuItem onSelect={() => void restore(user)}>
                         <PlayIcon />
                         Restore access
                       </DropdownMenuItem>
@@ -266,11 +279,7 @@ export function ProductUsersList({ nav }: { nav: OrganizationNavigation }) {
           Managed by your products through the API. They don't use seats.
         </p>
       ) : null}
-      <ProductUserConfirm
-        confirm={confirm}
-        onClose={() => setConfirm(null)}
-        onDone={() => void load()}
-      />
+      <ProductUserConfirm confirm={confirm} onClose={() => setConfirm(null)} onDone={changed} />
     </div>
   );
 }
@@ -282,7 +291,7 @@ function ProductUserConfirm({
 }: {
   confirm: Confirm | null;
   onClose: () => void;
-  onDone: () => void;
+  onDone: (user: OrganizationProductUser, removed: boolean) => void;
 }) {
   const directory = useOrganizationDirectory();
   if (!confirm) return null;
@@ -303,16 +312,15 @@ function ProductUserConfirm({
         consequences={[
           "Your product can't start sessions for them until you restore their access.",
           names.length > 0
-            ? `Their access to ${joinNames(names)} is removed. Restoring doesn't bring it back.`
-            : "They have no workspaces right now.",
+            ? `Their access to ${joinNames(names)} is removed. After you restore them, your product can give it back.`
+            : "They have no shared workspaces right now.",
           "Their unfinished work is stopped.",
         ]}
         confirmLabel="Suspend"
         pendingLabel="Suspending…"
         onConfirm={async () => {
-          await directory.transitionProductUser(user, "suspend");
+          onDone(await directory.transitionProductUser(user, "suspend"), false);
           toast.success(`Suspended ${name}`);
-          onDone();
         }}
       />
     );
@@ -329,15 +337,14 @@ function ProductUserConfirm({
         names.length > 0
           ? `They lose access to ${joinNames(names)} right away.`
           : "They lose access right away.",
-        "Their unfinished work is stopped. Their data is kept for as long as your retention policy says.",
-        "This can't be undone.",
+        "Their unfinished work is stopped.",
+        "Your product can't use this user again.",
       ]}
       confirmLabel="Remove"
       pendingLabel="Removing…"
       onConfirm={async () => {
-        await directory.transitionProductUser(user, "offboard");
+        onDone(await directory.transitionProductUser(user, "offboard"), true);
         toast.success(`Removed ${name}`);
-        onDone();
       }}
     />
   );

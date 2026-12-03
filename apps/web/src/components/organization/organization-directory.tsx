@@ -186,8 +186,11 @@ export interface OrganizationDirectory {
     cursor?: string;
     limit?: number;
   }) => Promise<OrganizationProductUsers>;
-  /** Suspends, restores or removes a product user (the same member transition). */
-  transitionProductUser: (user: OrganizationProductUser, action: MemberAction) => Promise<void>;
+  /** Suspends, restores or removes a product user (the same member transition); returns them after. */
+  transitionProductUser: (
+    user: OrganizationProductUser,
+    action: MemberAction,
+  ) => Promise<OrganizationProductUser>;
   invite: (input: {
     emails: string[];
     role: OrganizationMembershipRole;
@@ -1064,8 +1067,9 @@ export function OrganizationDirectoryProvider({
 
   const transitionProductUser = useCallback(
     async (user: OrganizationProductUser, action: MemberAction) => {
+      let updated: { status: string; authorizationRevision: number };
       try {
-        await client.updateOrganizationMember(identity.organizationId, user.id, {
+        updated = await client.updateOrganizationMember(identity.organizationId, user.id, {
           kind: action,
           expectedAuthorizationRevision: user.authorizationRevision,
           operationId: crypto.randomUUID(),
@@ -1076,6 +1080,15 @@ export function OrganizationDirectoryProvider({
       }
       // Suspending and removing also end workspace access.
       if (ownsIdentity()) await workspacesChanged();
+      const ended = action !== "reactivate";
+      const status: OrganizationProductUser["status"] =
+        updated.status === "suspended" ? "suspended" : "active";
+      return {
+        ...user,
+        status,
+        authorizationRevision: updated.authorizationRevision,
+        ...(ended ? { sharedWorkspaceAccess: [], sharedWorkspaceCount: 0 } : {}),
+      };
     },
     [client, identity.organizationId, ownsIdentity, workspacesChanged],
   );

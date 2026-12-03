@@ -537,9 +537,11 @@ function peopleListKey(organizationId: string): string {
 function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: PeopleActions }) {
   const directory = useOrganizationDirectory();
   const list = useListSearch(peopleListKey(directory.identity.organizationId), PEOPLE_LIST_PARAMS);
-  const productUsers = useProductUserCount();
+  const [productUsers, setProductUsers] = useProductUserCount();
   const tab = list.values.tab === "product-users" ? "product-users" : "members";
-  if (tab === "members" && !productUsers) return <PeopleList nav={nav} actions={actions} />;
+  if (tab === "members" && !productUsers) {
+    return <PeopleList nav={nav} actions={actions} list={list} />;
+  }
   return (
     <LineTabs
       value={tab}
@@ -553,9 +555,9 @@ function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: Pe
         </LineTabsTrigger>
       </LineTabsList>
       {tab === "members" ? (
-        <PeopleList nav={nav} actions={actions} />
+        <PeopleList nav={nav} actions={actions} list={list} />
       ) : (
-        <ProductUsersList nav={nav} />
+        <ProductUsersList onTotal={setProductUsers} />
       )}
     </LineTabs>
   );
@@ -572,14 +574,24 @@ const CONSOLE_COLUMNS: RowListColumn[] = [
   { id: "workspaces", label: "Workspaces", width: 224, hideLabel: true },
 ];
 
-function PeopleList({ nav, actions }: { nav: OrganizationNavigation; actions: PeopleActions }) {
+type PeopleListSearch = ReturnType<typeof useListSearch<(typeof PEOPLE_LIST_PARAMS)[number]>>;
+
+function PeopleList({
+  nav,
+  actions,
+  list,
+}: {
+  nav: OrganizationNavigation;
+  actions: PeopleActions;
+  /** The list's search, filter and tab, kept in the address. */
+  list: PeopleListSearch;
+}) {
   const directory = useOrganizationDirectory();
   const consoleRoles = useContext(ConsoleRolesContext);
   const inConsole = consoleRoles?.mode === "console";
   const columns = inConsole ? CONSOLE_COLUMNS : COLUMNS;
   const appConsoleRole = (member: OrganizationMember) =>
     consoleRoles?.mode === "app" ? memberConsoleRole(consoleRoles.roles, member) : undefined;
-  const list = useListSearch(peopleListKey(directory.identity.organizationId), PEOPLE_LIST_PARAMS);
   const query = list.values.q;
   const setQuery = (q: string) => list.set({ q });
   const filter: PeopleFilter =

@@ -27,12 +27,14 @@
 --               id or its source
 --     and gets {productUsers, next, total}: one page of the organization's
 --     product users that are not removed, ordered by source and then name,
---     each with the product's own id and source (organization_end_user_labels,
---     1377), the display name and email the product sent
---     (organization_end_user_profiles, 1510) and the first 50 shared
---     workspaces they can use. `total` counts every product user the query
---     matches. The function reads and clears the setting before any other
---     work, so a request applies to exactly one call. Unknown fields or
+--     each with the product's own id and source (external_identities, read
+--     under its provisioning marker as 1172 does, else the best-effort
+--     organization_end_user_labels of 1377), the display name and email the
+--     product sent (organization_end_user_profiles, 1510) and the first 50
+--     shared workspaces they can use. `total` counts every product user the
+--     query matches. The function reads and clears the setting before any
+--     other work, so a request applies to the next call in the same scope;
+--     the application sets it and calls in one transaction. Unknown fields or
 --     invalid values raise 22023.
 --
 -- No data changes: the subject kind is fixed when a membership is created, so
@@ -63,6 +65,7 @@ DECLARE
   page_rows jsonb;
   page_next jsonb;
   result jsonb;
+  previous_marker text := pg_catalog.current_setting('opengeni.organization_tenancy_lifecycle', true);
 BEGIN
   -- A product-users request applies to this one call only.
   PERFORM pg_catalog.set_config('opengeni.organization_administration_members', '', true);
@@ -130,15 +133,22 @@ BEGIN
       name_query := nullif(pg_catalog.lower(pg_catalog.btrim(request->>'query')), '');
     END IF;
 
-    WITH product_user AS (
+    -- The product's own id and source live in external_identities, which only
+    -- its provisioning marker reads (as 1172 does); the marker is put back
+    -- below, and a failure rolls it back with the statement.
+    PERFORM pg_catalog.set_config(
+      'opengeni.organization_tenancy_lifecycle', 'external_identity_provisioning', true
+    );
+    WITH identified AS (
       SELECT membership.id, membership.subject_id, membership.status,
         membership.authorization_revision, membership.created_at, membership.updated_at,
-        label.source, label.external_id, profile.display_name, profile.email,
-        coalesce(label.source, '') AS source_key,
-        pg_catalog.lower(coalesce(
-          profile.display_name, profile.email, label.external_id, membership.subject_id
-        )) AS sort_key
+        coalesce(identity.source, label.source) AS source,
+        coalesce(identity.external_id, label.external_id) AS external_id,
+        profile.display_name, profile.email
       FROM organization_memberships membership
+      LEFT JOIN external_identities identity
+        ON identity.account_id = membership.account_id
+        AND identity.subject_id = membership.subject_id
       LEFT JOIN organization_end_user_labels label
         ON label.account_id = membership.account_id AND label.subject_id = membership.subject_id
       LEFT JOIN organization_end_user_profiles profile
@@ -147,6 +157,14 @@ BEGIN
       WHERE membership.account_id = p_account_id
         AND membership.subject_id LIKE 'external_user:%'
         AND membership.status <> 'revoked'
+    ), product_user AS (
+      SELECT identified.*,
+        coalesce(identified.source, '') AS source_key,
+        pg_catalog.lower(coalesce(
+          identified.display_name, identified.email, identified.external_id,
+          identified.subject_id
+        )) AS sort_key
+      FROM identified
     ), matching AS (
       SELECT * FROM product_user
       WHERE name_query IS NULL
@@ -223,6 +241,9 @@ BEGIN
       (SELECT pg_catalog.count(*)::integer FROM matching)
     INTO page_rows, page_next, matched
     FROM page;
+    PERFORM pg_catalog.set_config(
+      'opengeni.organization_tenancy_lifecycle', coalesce(previous_marker, ''), true
+    );
     RETURN pg_catalog.jsonb_build_object(
       'productUsers', page_rows,
       'next', page_next,
