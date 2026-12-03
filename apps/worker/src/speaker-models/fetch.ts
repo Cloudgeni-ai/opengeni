@@ -21,6 +21,13 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 export class SpeakerModelsChecksumError extends Error {
   override readonly name = "SpeakerModelsChecksumError";
+  constructor(
+    message: string,
+    /** `file`: downloaded bytes were wrong; `manifest`: caught before any download. */
+    readonly stage: "manifest" | "file" = "manifest",
+  ) {
+    super(message);
+  }
 }
 
 export type FetchSpeakerModelsOptions = {
@@ -211,6 +218,7 @@ class RegistryClient {
           await reader.cancel().catch(() => undefined);
           throw new SpeakerModelsChecksumError(
             `speaker models file ${file.name} is larger than its pinned ${file.size} bytes`,
+            "file",
           );
         }
         hash.update(value);
@@ -224,6 +232,7 @@ class RegistryClient {
     if (written !== file.size || actual !== file.sha256) {
       throw new SpeakerModelsChecksumError(
         `speaker models file ${file.name} hashes to sha256:${actual} (${written} bytes), expected sha256:${file.sha256} (${file.size} bytes)`,
+        "file",
       );
     }
     await chmod(path, 0o444);

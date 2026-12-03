@@ -464,6 +464,35 @@ describe("provisioning the speaker models", () => {
     expect(delays).toEqual([1_000, 2_000, 3_600_000, 3_600_000, 3_600_000]);
   });
 
+  test("a manifest that disagrees with the pins keeps the normal backoff", async () => {
+    const settings = {
+      recordingSpeakersBinaryPath: await binary(),
+      // A mirror serving some other manifest: nothing large is downloaded.
+      recordingSpeakerModelsArtifact: `registry.test/org/models@sha256:${"0".repeat(64)}`,
+      recordingSpeakerModelsCacheDir: join(directory, "cache"),
+    };
+    const registry = fakeRegistry();
+    const delays: number[] = [];
+    const provisioner = startSpeakerModelsProvisioner({
+      role: "control",
+      settings,
+      observability: observability(),
+      fetch: registry.fetch,
+      files: FILES,
+      random: () => 1,
+      initialBackoffMs: 1_000,
+      maxBackoffMs: 8_000,
+      mismatchBackoffMs: 3_600_000,
+      sleep: async (ms) => {
+        delays.push(ms);
+        if (delays.length === 5) void provisioner.close();
+      },
+    })!;
+    await provisioner.done;
+    expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, 8_000]);
+    expect(registry.seen.some((hit) => hit.url.includes("/blobs/"))).toBe(false);
+  });
+
   test("an invalid reference is reported once and never fetched", async () => {
     const settings = {
       recordingSpeakersBinaryPath: await binary(),
@@ -485,12 +514,13 @@ describe("provisioning the speaker models", () => {
     ).toBeNull();
     expect(registry.seen).toEqual([]);
     expect(metrics.events.filter((event) => event.kind === "warn")).toHaveLength(1);
-    expect(() =>
+    // Config stays lenient: a typo never stops other services from booting.
+    expect(
       getSettings({
         OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT:
           "ghcr.io/cloudgeni-ai/opengeni-speaker-models:latest",
-      }),
-    ).toThrow();
+      }).recordingSpeakerModelsArtifact,
+    ).toBe("ghcr.io/cloudgeni-ai/opengeni-speaker-models:latest");
   });
 });
 

@@ -1283,7 +1283,9 @@ const SettingsSchema = z.object({
    * The pinned speaker models as an OCI artifact, by digest. A control
    * worker whose models directory lacks them fetches this in the background,
    * checks every file against its pinned sha256 and uses the copy once
-   * complete; the image's baked copy is preferred. `none` turns fetching off.
+   * complete; the image's baked copy is preferred. `none` turns fetching off;
+   * the worker skips, and warns once about, a value that is not a digest
+   * reference (kept lenient so a typo never stops other services booting).
    * Defaults to the artifact the release workflows publish; equal to
    * SPEAKER_MODELS_ARTIFACT_REFERENCE in apps/worker/src/speaker-models/artifact.ts.
    */
@@ -1291,13 +1293,6 @@ const SettingsSchema = z.object({
     .string()
     .trim()
     .max(512)
-    .refine(
-      (value) =>
-        value === "none" || /^[a-z0-9.:-]+\/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$/.test(value),
-      {
-        message: "must be none or <registry>/<repository>@sha256:<64 lowercase hex>",
-      },
-    )
     .default(DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT),
   /** Where fetched copies are kept; defaults to `<tmpdir>/opengeni-speaker-models`. */
   recordingSpeakerModelsCacheDir: z.string().trim().min(1).max(1024).optional(),

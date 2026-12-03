@@ -73,15 +73,30 @@ jobs:
       - name: Check whether the digest is already published
         id: existing
         shell: bash
+        env:
+          REPOSITORY: ${{ steps.pin.outputs.repository }}
+          DIGEST: ${{ steps.pin.outputs.digest }}
+          REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Anonymously, as a worker pulls: the steady state needs no login at all.
+          # Anonymously first, as a worker pulls: once the package is public,
+          # nothing here needs a credential.
           if bun scripts/publish-speaker-models.ts check-anonymous; then
             echo "published=true" >> "$GITHUB_OUTPUT"
             echo "The pinned digest is already published; nothing to upload."
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          # A private package is invisible anonymously: look with the job token,
+          # then log out again before anything is downloaded.
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          published=false
+          if found="$(oras manifest fetch --descriptor "${REPOSITORY}@${DIGEST}" 2>/dev/null)" &&
+            [ "$(jq -r '.digest' <<<"$found")" = "$DIGEST" ]; then
+            published=true
+            echo "${REPOSITORY}@${DIGEST} is already published (not yet anonymously readable)."
+          fi
+          oras logout ghcr.io
+          echo "published=${published}" >> "$GITHUB_OUTPUT"
 
       # Download and verify before the push credential exists on the runner.
       - name: Stage and verify the pinned files
@@ -106,12 +121,6 @@ jobs:
           TAG: ${{ steps.pin.outputs.tag }}
         run: |
           set -euo pipefail
-          # A private package is invisible anonymously; skip what is already there.
-          if found="$(oras manifest fetch --descriptor "${REPOSITORY}@${DIGEST}" 2>/dev/null)" &&
-            [ "$(jq -r '.digest' <<<"$found")" = "$DIGEST" ]; then
-            echo "${REPOSITORY}@${DIGEST} is already published; nothing to upload."
-            exit 0
-          fi
           for file in *; do
             [ "$file" = manifest.json ] && continue
             oras blob push "${REPOSITORY}@sha256:$(sha256sum "$file" | cut -d' ' -f1)" "$file"

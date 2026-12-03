@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "b8b0c70b22794d4ff2172b985aab0490e14a159192d0daa4ee63638d6dc39843"
+      "sha256": "95a126a319eb15c348b1614cc7a01dbcdd5a26145b69881c3dabb8905f9d06b1"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -110,7 +110,7 @@
     },
     {
       "path": ".github/workflows/publish-canary.yml",
-      "sha256": "ad61ade1b1367bbd185cda5f64fa45efd7ee9f9ed8575df6288db9747b430f2d"
+      "sha256": "de62a1452b0fecd5ee5e3a87ffa9307d075335f767eb0db7d9eed457e8a5da77"
     },
     {
       "path": ".github/workflows/publish-cli.yml",
@@ -126,11 +126,11 @@
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
-      "sha256": "fbf73e14d1a2550f8316cf1969cd95be21937df32e5a9e8eebb01c4c273c4f70"
+      "sha256": "9ac219fd68b8a014c10d34fb76f6df3f51d544cf9e4d6c30447f47c4a7b83e10"
     },
     {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "03a4e1fb48a1a5452e83d412a26cde4e1f9e2df02bd335f06568529333a003cb"
+      "sha256": "a089b9050896c416116ef6c40daa443b01794b4864f0fb0a9e1883d4c08a31f0"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "ebc0e0d058b27f3139d2af18def50c1ebfec3d30ddab7b6be81938ce0d3c9491"
+      "sha256": "dc330047c40c7c79f3d459027818d91882fb3869d8c0e8017f3b7f14cde10055"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -1839,7 +1839,7 @@
       "workflow": ".github/workflows/publish-speaker-models.yml",
       "job": "publish",
       "step": "Check whether the digest is already published",
-      "sha256": "472bd59db8813b2b485113d2ebdfacf19d3533797da791f88f3b06f014a23cd5"
+      "sha256": "3e99383c7292dd2adce216386166777d6d4290099807db6e13c72ab89bbdd0bc"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",
@@ -1863,7 +1863,7 @@
       "workflow": ".github/workflows/publish-speaker-models.yml",
       "job": "publish",
       "step": "Push blobs and manifest by digest",
-      "sha256": "8760ddaa954f195c90bbcbf955f570332b93ecfa93706781dd9ff0bf8fe750a0"
+      "sha256": "35776a63f4be931a22c2072e79fe23fdb6eb794102f17105c003dcbcc1dccac0"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",

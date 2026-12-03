@@ -110,7 +110,7 @@ export type SpeakerModelsProvisionerOptions = {
 };
 
 const CLOSE_GRACE_MS = 2_000;
-/** Consecutive checksum mismatches before retries slow to `mismatchBackoffMs`. */
+/** Consecutive downloads with wrong bytes before retries slow to `mismatchBackoffMs`. */
 const MISMATCHES_BEFORE_SLOWDOWN = 3;
 
 export type SpeakerModelsProvisioner = {
@@ -218,7 +218,11 @@ export function startSpeakerModelsProvisioner(
         const outcome =
           error instanceof SpeakerModelsChecksumError ? "checksum_mismatch" : "failure";
         observability.incrementCounter({ ...SPEAKER_MODELS_FETCHES_METRIC, labels: { outcome } });
-        mismatches = outcome === "checksum_mismatch" ? mismatches + 1 : 0;
+        // Only wrong downloaded bytes cost a full download each time.
+        mismatches =
+          error instanceof SpeakerModelsChecksumError && error.stage === "file"
+            ? mismatches + 1
+            : 0;
         // Wrong bytes again and again will not fix themselves soon: stop
         // re-downloading hundreds of megabytes every few minutes.
         const delayMs =

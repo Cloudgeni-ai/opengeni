@@ -73,7 +73,10 @@ describe("speaker models publish workflow", () => {
     const tokenSteps = steps.filter((candidate) =>
       JSON.stringify(candidate).includes("github.token"),
     );
-    expect(tokenSteps.map((candidate) => candidate.name)).toEqual(["Log in to GHCR"]);
+    expect(tokenSteps.map((candidate) => candidate.name)).toEqual([
+      "Check whether the digest is already published",
+      "Log in to GHCR",
+    ]);
   });
 
   test("installs a checksum-pinned oras", () => {
@@ -106,10 +109,12 @@ describe("speaker models publish workflow", () => {
     }
     const push = step("Push blobs and manifest by digest");
     expect(push.env?.DIGEST).toBe("${{ steps.pin.outputs.digest }}");
-    // Logged in, a private package's existing digest is skipped too.
-    expect(
-      push.run!.indexOf('oras manifest fetch --descriptor "${REPOSITORY}@${DIGEST}"'),
-    ).toBeLessThan(push.run!.indexOf("oras blob push"));
+    // A private package's existing digest is found with the token, which is
+    // logged out again before staging downloads anything.
+    expect(existing.run).toContain('oras manifest fetch --descriptor "${REPOSITORY}@${DIGEST}"');
+    expect(existing.run!.indexOf("oras logout ghcr.io")).toBeGreaterThan(
+      existing.run!.indexOf("oras manifest fetch"),
+    );
     expect(push.run).toContain('oras blob push "${REPOSITORY}@sha256:');
     // The pushed manifest must resolve to the pinned digest, or the job fails.
     expect(push.run).toContain('[ "$pushed" = "$DIGEST" ]');
