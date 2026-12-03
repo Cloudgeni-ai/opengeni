@@ -3429,6 +3429,32 @@ describe("release approval provenance", () => {
       `not running from the retained controller ref; this run is refs/heads/main at ${controllerSha}. ` +
         `Dispatch release workflows with --ref ${tag}`,
     );
+  });
+
+  // A hotfix source is a production commit that main need not contain.
+  test("a hotfix dispatch hint asks only for retained main code as the controller", async () => {
+    const attempt = verifyApprovedMerge({
+      env: approvalEnv({ GITHUB_REF: "refs/heads/main", RELEASE_LANE: "hotfix" }),
+      fetchImpl: approvalFixture().fetchImpl,
+    });
+    await expect(attempt).rejects.toThrow(
+      "controller_sha set to that same commit: a main commit retained by " +
+        "retain-release-controller.yml (run retain-release-controller.yml on main first",
+    );
+    await expect(
+      verifyApprovedMerge({
+        env: approvalEnv({ GITHUB_REF: "refs/heads/main" }),
+        fetchImpl: approvalFixture().fetchImpl,
+      }),
+    ).rejects.toThrow(
+      "a main commit that already contains source_sha, retained by " +
+        "retain-release-controller.yml",
+    );
+  });
+
+  test("a dispatch from main also says which ref for another main tip", async () => {
+    const fixture = approvalFixture();
+    const tag = `${RELEASE_AUTOMATION_CONTRACT.releaseHeadTagPrefix}${controllerSha}`;
     await expect(
       verifyApprovedMerge({
         env: approvalEnv({ GITHUB_REF: "refs/heads/main", GITHUB_SHA: currentMainSha }),
@@ -3792,9 +3818,11 @@ describe("release approval provenance", () => {
           logger: { log() {} },
         }),
       ).rejects.toThrow(
-        "release source tree differs from the exact reviewed moving-main composition: merge " +
+        "release source tree differs from the exact reviewed moving-main composition: source " +
           `${mergeSha} changed nothing on its first parent ${movingMainParentSha}, because that ` +
-          "branch already contained this reviewed patch",
+          "branch already contained this reviewed patch (for example from an earlier PR or a " +
+          "promotion with the same change), so it has nothing new to release. Release the change " +
+          "through the source that first carried it",
       );
     },
   );
@@ -5622,20 +5650,21 @@ describe("candidate source readiness at admission", () => {
 
   // Runs 44640791300 and 45207119273: a Version merge that also brought in
   // changesets merged to main after the Version base.
-  test("refuses pending changesets and names the Version PR head of a merge", async () => {
+  test("refuses pending changesets without guessing a Version head from parents", async () => {
     const changesets = [
       { path: "brave-fox.md", mode: "100644", type: "blob", sha: "4".repeat(40) },
       { path: "calm-owl.md", mode: "100755", type: "blob", sha: "5".repeat(40) },
     ];
-    await expect(readiness(readinessFixture({ changesets }))).rejects.toThrow(
+    const refusal = readiness(readinessFixture({ changesets }));
+    await expect(refusal).rejects.toThrow(
       `release source ${sourceSha} still has 2 pending changeset(s) ` +
         "(.changeset/brave-fox.md, .changeset/calm-owl.md), and the candidate build refuses it. " +
-        `If it is a Version PR merge that also brought in changesets merged to main after its ` +
-        `Version base, dispatch source_sha=${versionHead} (its Version PR head) instead`,
+        "Merge a fresh Version PR and release that Version source",
     );
+    await expect(refusal).rejects.not.toThrow(versionHead);
     await expect(
       readiness(readinessFixture({ changesets, parents: [movingMainParentSha] })),
-    ).rejects.toThrow("Merge the generated Version PR first");
+    ).rejects.toThrow("Merge a fresh Version PR");
   });
 
   test("counts changeset files the candidate build counts, and no others", async () => {
@@ -5707,6 +5736,45 @@ describe("candidate source readiness at admission", () => {
       }),
     );
   });
+
+  // Admission knows the admitted PR, so it can name the exact head to release.
+  test("lane=release admission names the admitted PR's exact head for pending changesets", async () => {
+    const admission = (mergeMethod: "merge" | "moving-main-squash") => {
+      const approved = approvalFixture({ mergeMethod });
+      const sourceTree = mergeMethod === "merge" ? headTreeSha : movingMainSourceTreeSha;
+      const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname === `${prefix}/git/ref/heads/production`)
+          return response({
+            ref: "refs/heads/production",
+            object: { type: "commit", sha: sourceSha },
+          });
+        // Only the readiness check lists the source root without recursion.
+        if (url.pathname === `${prefix}/git/trees/${sourceTree}` && !url.searchParams.size)
+          return response({
+            sha: sourceTree,
+            truncated: false,
+            tree: [{ path: ".changeset", mode: "040000", type: "tree", sha: changesetTreeSha }],
+          });
+        if (url.pathname === `${prefix}/git/trees/${changesetTreeSha}`)
+          return response({
+            sha: changesetTreeSha,
+            truncated: false,
+            tree: [{ path: "late.md", mode: "100644", type: "blob", sha: "4".repeat(40) }],
+          });
+        return approved.fetchImpl(input, init);
+      };
+      return admitReleaseCandidateSource({ env: approvalEnv(), fetchImpl, logger: { log() {} } });
+    };
+    await expect(admission("merge")).rejects.toThrow(
+      `If PR #${pullNumber} is a Version PR whose merge also brought in changesets merged to ` +
+        `main after its Version base, dispatch source_sha=${headSha} (its exact head, the ` +
+        "Version-head lane) instead; otherwise merge a fresh Version PR",
+    );
+    await expect(admission("moving-main-squash")).rejects.toThrow(
+      "(.changeset/late.md), and the candidate build refuses it. Merge a fresh Version PR",
+    );
+  });
 });
 
 describe("workflow contracts", () => {
@@ -5730,6 +5798,15 @@ describe("workflow contracts", () => {
     expect(releaseAutomationText).toContain(
       'if (command === "verify-approved-merge") {\n' +
         "    const { provenance: result } = await admitReleaseCandidateSource({ env });",
+    );
+    // Admission mirrors these two candidate-job git rules through the API.
+    const candidateText = readFileSync(
+      join(root, ".github/workflows/release-candidate.yml"),
+      "utf8",
+    );
+    expect(candidateText).toContain('git merge-base --is-ancestor "$SOURCE_SHA" origin/production');
+    expect(candidateText).toContain(
+      "find .changeset -maxdepth 1 -type f -name '*.md' ! -name README.md",
     );
   });
 
