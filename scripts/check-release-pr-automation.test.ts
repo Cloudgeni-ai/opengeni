@@ -5832,6 +5832,7 @@ describe("workflow contracts", () => {
       "batch-receipt": { result: "skipped" },
       "artifact-runtime": { result: "success" },
       "release-image-validation": { result: "success" },
+      "api-agent-bake": { result: "success" },
     };
     for (const [name, job] of Object.entries(ci.jobs) as [string, { if: string }][]) {
       if (
@@ -5846,6 +5847,9 @@ describe("workflow contracts", () => {
           "batch-api-image",
           // Main-push publication only; asserted in speaker-models-workflow-contract.test.ts.
           "speaker-models",
+          // Exact-main-push-only by design; asserted with the release-image
+          // gate below.
+          "api-agent-bake",
         ].includes(name)
       )
         continue;
@@ -5931,7 +5935,14 @@ describe("workflow contracts", () => {
       "plan",
       "artifact-runtime",
       "release-image-validation",
+      "api-agent-bake",
     ]);
+    // The canary agent compiles before approval, beside the lanes it does not
+    // wait for, and never depends on an image.
+    const bake = ci.jobs["api-agent-bake"];
+    expect(bake.needs).toEqual(["automation-admission", "plan"]);
+    expect(bake.environment).toBeUndefined();
+    expect(dependsOnImage("api-agent-bake")).toBe(false);
     // Only the API image has a protected environment, and the protected
     // public-release lane is exactly the main push.
     expect(api.environment).toBe(
@@ -5981,17 +5992,27 @@ describe("workflow contracts", () => {
       result: "success",
       outputs: { bake_images: "true", mode: "full" },
     };
-    const needsWith = (event: string, gateResult: string) => ({
+    const needsWith = (event: string, gateResult: string, bakeResult = "success") => ({
       plan,
       "automation-admission": { result: event === "workflow_dispatch" ? "success" : "skipped" },
       "artifact-runtime": { result: "success" },
       "release-image-validation": { result: gateResult },
+      "api-agent-bake": { result: bakeResult },
     });
     const mainPush = { event_name: "push", ref: "refs/heads/main" };
     expect(evaluate(api.if, mainPush, needsWith("push", "success"))).toBe(true);
     for (const gateResult of ["failure", "cancelled", "skipped"]) {
       expect(evaluate(api.if, mainPush, needsWith("push", gateResult)), gateResult).toBe(false);
     }
+    // A main push never requests approval without both unsigned bakes.
+    for (const bakeResult of ["failure", "cancelled", "skipped"]) {
+      expect(evaluate(api.if, mainPush, needsWith("push", "success", bakeResult)), bakeResult).toBe(
+        false,
+      );
+    }
+    const bakeNeeds = { plan, "automation-admission": { result: "skipped" } };
+    expect(evaluate(bake.if, mainPush, bakeNeeds)).toBe(true);
+    expect(evaluate(bake.if, mainPush, bakeNeeds, true)).toBe(false);
     expect(evaluate(api.if, mainPush, needsWith("push", "success"), true)).toBe(false);
     // Credential-free builds keep building after validation settles, so their
     // run still reports image build health exactly as before.
@@ -6001,9 +6022,19 @@ describe("workflow contracts", () => {
       { event_name: "schedule", ref: "refs/heads/main" },
       { event_name: "workflow_dispatch", ref: "refs/heads/main" },
     ]) {
+      // They never bake or sign an agent.
+      expect(
+        evaluate(bake.if, github, {
+          plan,
+          "automation-admission": {
+            result: github.event_name === "workflow_dispatch" ? "success" : "skipped",
+          },
+        }),
+        `${github.event_name}/${github.ref}/bake`,
+      ).toBe(false);
       for (const gateResult of ["success", "failure", "skipped"]) {
         expect(
-          evaluate(api.if, github, needsWith(github.event_name, gateResult)),
+          evaluate(api.if, github, needsWith(github.event_name, gateResult, "skipped")),
           `${github.event_name}/${github.ref}/${gateResult}`,
         ).toBe(true);
       }
@@ -6016,6 +6047,9 @@ describe("workflow contracts", () => {
     const batchPush = { event_name: "push", ref: "refs/heads/batch/0123456789ab" };
     expect(
       evaluate(gate.if, batchPush, { plan, "automation-admission": { result: "skipped" } }),
+    ).toBe(false);
+    expect(
+      evaluate(bake.if, batchPush, { plan, "automation-admission": { result: "skipped" } }),
     ).toBe(false);
     expect(evaluate(api.if, batchPush, needsWith("push", "skipped"))).toBe(false);
     expect(api.environment).not.toContain("batch/");
