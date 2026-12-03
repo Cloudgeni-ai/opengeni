@@ -18,6 +18,7 @@ import {
   getHumanInputResumeForEvent,
   getInteractionInterventionResumeForEvent,
   installOrReadTurnExecutionPolicyForAttempt,
+  loadModelProviderExecutionInputs,
   requestSessionTurnRecovery,
   requireSession,
   type ApiIntegrationRuntime,
@@ -31,6 +32,7 @@ import { SLOW_TURN_SETTLEMENT_MS } from "./phase-timer";
 import { deliverChildRequiresActionToParent } from "../parent-wake";
 import {
   assertTurnExecutionPolicyMatchesConfigV1,
+  environmentsEncryptionKeyBytes,
   settingsForAcceptedSubscriptionTurn,
   resolveTurnExecutionPolicyV1,
   type Settings,
@@ -192,6 +194,26 @@ export function codexCredentialLeaseHolderId(
 }
 
 export type ClaimTurnOutcome = { exit: RunAgentTurnResult } | { ok: ClaimTurnOk };
+
+type VerifiedTurnExecutionPolicy = ReturnType<typeof assertTurnExecutionPolicyMatchesConfigV1>;
+
+/** How a turn is paid for. Billing state and run admission read these same facts. */
+function turnFunding(verified: VerifiedTurnExecutionPolicy) {
+  const identity = turnExecutionPolicyBillingIdentity(verified.policy);
+  const chargesOpenGeniCredits = verified.model.cost === "credits";
+  const own = turnExecutionPolicyOwnFunding(verified.policy, {
+    chargesOpenGeniCredits,
+    providerKind: verified.provider.kind,
+  });
+  return {
+    identity,
+    externallyBilled: identity.externallyBilled,
+    chargesOpenGeniCredits,
+    countsTowardTokenCap: identity.countsTowardTokenCap,
+    isByokTurn: own.isByokTurn,
+    isOwnSubscriptionTurn: own.isOwnSubscriptionTurn,
+  };
+}
 
 export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOutcome> {
   const {
@@ -406,6 +428,17 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         codexApps: codexAppsDesignationRead,
       }),
   );
+  // The provider catalog's database inputs depend on no capability setting,
+  // so they load alongside the capability settings. The overlay below still
+  // applies to the capability settings, and reads its inputs again when the
+  // settings it derives would read different ones.
+  const providerInputsRead = loadModelProviderExecutionInputs(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    claudeSubscriptionEnabled: deploymentCatalogSettings.claudeSubscriptionEnabled,
+    loadOrganizationCredentials: environmentsEncryptionKeyBytes(deploymentCatalogSettings) !== null,
+  });
+  void providerInputsRead.catch(() => undefined);
   const providerRead = capabilitiesRead.then((mcpSettings) => {
     // The claim already fails with the session error; skip the credentials.
     if (sessionReadFailed) return null;
@@ -425,6 +458,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           productModelId:
             claimedPolicy.kind === "valid" ? claimedPolicy.policy.productModelId : turn.model,
           codexSubscriptionActive: mcpSettings.codexSubscriptionEnabled,
+          preparedInputs: providerInputsRead,
         }),
     );
   });
@@ -440,6 +474,64 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
           policyForAbsent: claimedPolicy.policy,
         })
       : Promise.resolve(null);
+  const acceptedPolicyExpectation = {
+    modelId: turn.model,
+    reasoningEffort: turn.reasoningEffort,
+    latencyMode: turn.latencyMode,
+  };
+  const acceptedTurnSettings = (base: Settings, policy: TurnExecutionPolicyV1): Settings => ({
+    ...settingsForAcceptedSubscriptionTurn(base, policy, acceptedPolicyExpectation),
+    // The durable same-turn recovery lane owns provider retries. Hidden SDK
+    // retries multiply that budget and keep the UI looking active during
+    // backoff. Apply before configuring/resolving clients so main, compaction
+    // and title requests all share this policy; standalone runtime consumers
+    // keep theirs.
+    openaiMaxRetries: 0,
+  });
+  const checkRunAllowed = (runSettings: Settings, verified: VerifiedTurnExecutionPolicy) => {
+    const funding = turnFunding(verified);
+    return ensureRunAllowed(
+      runSettings,
+      db,
+      input.accountId,
+      input.workspaceId,
+      funding.externallyBilled,
+      entitlements,
+      funding.chargesOpenGeniCredits,
+      funding.countsTowardTokenCap,
+      turn.initiatingHumanSubjectId,
+      verified.policy.productModelId,
+      input.sessionId,
+      turn.billingOrigin,
+      funding.isByokTurn,
+      funding.isOwnSubscriptionTurn,
+    );
+  };
+  // Run admission (task usage limit, funding, allowance, static limits) needs
+  // the accepted policy and the provider settings, not the session. With the
+  // policy frozen at acceptance it starts once both are read, alongside the
+  // session and trigger reads. Its outcome is used at its usual place below
+  // only when that place resolves these very settings and policy objects;
+  // otherwise (a legacy policy install, a serving revision, a failure while
+  // deriving them) the check runs there as before. It only reads (and first
+  // saves usage receipts this process still holds, as every admission does),
+  // so a turn that stops earlier simply discards it.
+  const earlyRunAdmission =
+    claimedPolicy.kind === "valid"
+      ? Promise.all([providerRead, policyRead]).then(([providerSettings, policy]) => {
+          if (!providerSettings || !policy?.accepted) return null;
+          const accepted = acceptedTurnSettings(providerSettings, policy.policy);
+          const verified = assertTurnExecutionPolicyMatchesConfigV1(
+            accepted,
+            policy.policy,
+            acceptedPolicyExpectation,
+          );
+          const allowed = checkRunAllowed(accepted, verified);
+          void allowed.catch(() => undefined);
+          return { providerSettings, policy, settings: accepted, verified, allowed };
+        })
+      : Promise.resolve(null);
+  void earlyRunAdmission.catch(() => undefined);
   const triggerRead = getSessionEvent(db, input.workspaceId, turn.triggerEventId);
   const resumeReads = triggerRead.then(async (event) => {
     if (!event) return null;
@@ -520,6 +612,17 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   if (!installedPolicy.accepted) {
     throw new TurnAttemptFencedError(`turn execution policy was fenced: ${installedPolicy.reason}`);
   }
+  // The early admission applies only to the exact inputs this claim joined.
+  const earlyAdmission =
+    preparedPolicy !== null && installedPolicy === preparedPolicy
+      ? await earlyRunAdmission.then(
+          (early) =>
+            early?.policy === installedPolicy && early.providerSettings === capabilitySettings
+              ? early
+              : null,
+          () => null,
+        )
+      : null;
   // A Codex remote_v2 chat may switch to any other model. This turn runs with
   // portable compaction. Codex's opaque checkpoint is unreadable elsewhere, so
   // when one is active the forced pre-turn compaction requested here rebuilds
@@ -547,29 +650,16 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       ...(converted ? { compactRequested: converted.compactRequested } : {}),
     };
   }
-  capabilitySettings = settingsForAcceptedSubscriptionTurn(
-    capabilitySettings,
-    installedPolicy.policy,
-    {
-      modelId: turn.model,
-      reasoningEffort: turn.reasoningEffort,
-      latencyMode: turn.latencyMode,
-    },
-  );
-  // The durable same-turn recovery lane owns provider retries. Hidden SDK
-  // retries multiply that budget and keep the UI looking active during backoff.
-  // Apply before configuring/resolving clients so main, compaction and title
-  // requests all share this policy; standalone runtime consumers keep theirs.
-  capabilitySettings = { ...capabilitySettings, openaiMaxRetries: 0 };
-  const verifiedAcceptedPolicy = assertTurnExecutionPolicyMatchesConfigV1(
-    capabilitySettings,
-    installedPolicy.policy,
-    {
-      modelId: turn.model,
-      reasoningEffort: turn.reasoningEffort,
-      latencyMode: turn.latencyMode,
-    },
-  );
+  // The same pure derivation the early admission made from the same objects.
+  capabilitySettings =
+    earlyAdmission?.settings ?? acceptedTurnSettings(capabilitySettings, installedPolicy.policy);
+  const verifiedAcceptedPolicy =
+    earlyAdmission?.verified ??
+    assertTurnExecutionPolicyMatchesConfigV1(
+      capabilitySettings,
+      installedPolicy.policy,
+      acceptedPolicyExpectation,
+    );
   const servingAttempt = await claimServingAttempt({
     db,
     settings: capabilitySettings,
@@ -612,19 +702,16 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     modelLabel: verifiedAcceptedPolicy.model.label,
     providerLabel: verifiedAcceptedPolicy.model.providerLabel,
   };
-  const billingIdentity = turnExecutionPolicyBillingIdentity(turnExecutionPolicy);
-  billingState.isExternallyBilledTurn = billingIdentity.externallyBilled;
-  billingState.chargesOpenGeniCredits = verifiedExecutionPolicy.model.cost === "credits";
-  billingState.countsTowardTokenCap = billingIdentity.countsTowardTokenCap;
+  const funding = turnFunding(verifiedExecutionPolicy);
+  const billingIdentity = funding.identity;
+  billingState.isExternallyBilledTurn = funding.externallyBilled;
+  billingState.chargesOpenGeniCredits = funding.chargesOpenGeniCredits;
+  billingState.countsTowardTokenCap = funding.countsTowardTokenCap;
   billingState.billingOrigin = turn.billingOrigin;
   // The person's own API key pays the platform fee; their own subscription
   // pays none and needs a paid plan instead.
-  const ownFunding = turnExecutionPolicyOwnFunding(turnExecutionPolicy, {
-    chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
-    providerKind: verifiedExecutionPolicy.provider.kind,
-  });
-  billingState.isByokTurn = ownFunding.isByokTurn;
-  billingState.isOwnSubscriptionTurn = ownFunding.isOwnSubscriptionTurn;
+  billingState.isByokTurn = funding.isByokTurn;
+  billingState.isOwnSubscriptionTurn = funding.isOwnSubscriptionTurn;
   billingState.isCodexTurn = billingIdentity.codexSubscription;
   billingState.isXaiTurn = billingIdentity.xaiSubscription;
   billingState.isClaudeTurn =
@@ -666,22 +753,11 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   let sessionUsageCustodyWait = false;
   try {
     await waitForTurnOperation(
-      ensureRunAllowed(
-        capabilitySettings,
-        db,
-        input.accountId,
-        input.workspaceId,
-        billingState.isExternallyBilledTurn,
-        entitlements,
-        billingState.chargesOpenGeniCredits,
-        billingState.countsTowardTokenCap,
-        turn.initiatingHumanSubjectId,
-        turnExecutionPolicy.productModelId,
-        input.sessionId,
-        turn.billingOrigin,
-        billingState.isByokTurn,
-        billingState.isOwnSubscriptionTurn,
-      ),
+      earlyAdmission &&
+        earlyAdmission.settings === capabilitySettings &&
+        earlyAdmission.verified === verifiedExecutionPolicy
+        ? earlyAdmission.allowed
+        : checkRunAllowed(capabilitySettings, verifiedExecutionPolicy),
       cancellationSignal,
       undefined,
     );

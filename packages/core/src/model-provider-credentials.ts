@@ -519,6 +519,13 @@ export async function settingsWithModelProviderCredentials(
     settings: Settings;
     productModelId: string | null | undefined;
     codexSubscriptionActive: boolean;
+    /**
+     * This attempt's provider inputs, read by the caller alongside its other
+     * reads. Used only when read for the same subscription and credential
+     * settings this overlay derives; otherwise (or when that read failed)
+     * they are read here.
+     */
+    preparedInputs?: Promise<ModelProviderExecutionInputs>;
   },
 ): Promise<Settings> {
   const { accountId, workspaceId, productModelId } = input;
@@ -531,12 +538,22 @@ export async function settingsWithModelProviderCredentials(
   const xaiSettings = codexSettings.supergrokSubscriptionEnabled
     ? withXaiSubscriptionProvider(codexSettings)
     : codexSettings;
-  const prepared = await loadModelProviderExecutionInputs(db, {
-    accountId,
-    workspaceId,
+  const inputs = {
     claudeSubscriptionEnabled: xaiSettings.claudeSubscriptionEnabled,
     loadOrganizationCredentials: environmentsEncryptionKeyBytes(xaiSettings) !== null,
-  });
+  };
+  const early = input.preparedInputs
+    ? await input.preparedInputs.then(
+        (read) =>
+          read.claudeSubscriptionEnabled === inputs.claudeSubscriptionEnabled &&
+          read.loadOrganizationCredentials === inputs.loadOrganizationCredentials
+            ? read
+            : null,
+        () => null,
+      )
+    : null;
+  const prepared =
+    early ?? (await loadModelProviderExecutionInputs(db, { accountId, workspaceId, ...inputs }));
   // EU-only inference (`settingsWithInferenceResidency`, read in the same
   // transaction as the rest): set before any overlay that resolves a route.
   const residencySettings = withInferenceResidencyRequirement(xaiSettings, prepared.euOnly);

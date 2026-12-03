@@ -73,6 +73,13 @@ function productionReads() {
       settingsWithModelProviderCredentials = async (_db, { settings }) => settings,
       getHumanInputResumeForEvent = async () => null,
       getInteractionInterventionResumeForEvent = async () => null,
+      loadModelProviderExecutionInputs = async () => ({}),
+      environmentsEncryptionKeyBytes = () => null,
+      settingsForAcceptedSubscriptionTurn = (settings) => settings,
+      assertTurnExecutionPolicyMatchesConfigV1 = (_settings, policy) => ({ policy }),
+      turnFunding = () => ({}),
+      ensureRunAllowed = async () => undefined,
+      entitlements,
     } = ports;
     ${code}
     await afterReads();
