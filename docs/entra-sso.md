@@ -5,9 +5,16 @@ Operator setup: [Sign in with Microsoft](deployment.md#sign-in-with-microsoft).
 
 ## Microsoft sign-in
 
-Better Auth's built-in `microsoft` provider, through one multi-tenant Entra app
-(any tenant and personal accounts, `tenant=common`), in
-`apps/api/src/auth/microsoft-sign-in.ts`:
+Better Auth's built-in `microsoft` provider, through one Entra app, in
+`apps/api/src/auth/microsoft-sign-in.ts`. By default the app is multi-tenant
+(any tenant and personal accounts, `tenant=common`).
+`OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` narrows it to `organizations` or
+to one tenant ID: the provider then uses that tenant's authorize and token
+endpoints, `getUserInfo` refuses a token from any other tenant
+(`microsoftTenantAllowed`), the session-set sign-in start expects that
+endpoint, and connecting SSO asks that tenant for admin consent and refuses
+any other. See
+[Restrict sign-in to one Microsoft tenant](deployment.md#restrict-sign-in-to-one-microsoft-tenant).
 
 - The app authenticates with a certificate (RS256 client assertion with an
   `x5t#S256` header); a client secret is accepted as a fallback.
@@ -35,10 +42,19 @@ tenant context exists, so the access layer scopes every read and write.
 - `entra_sso_users`: people who signed in through an organization's SSO, with
   their next daily check and pause.
 
-SSO is an Enterprise offering: an organization can connect only once an
-operator puts it on the operator-only `enterprise` plan
-(`entraSsoOfferedToOrganization`). A connected organization keeps seeing the
-page so it can turn SSO off or disconnect.
+Who may connect is a deployment setting, `OPENGENI_ENTRA_SSO_AVAILABILITY`
+(`entraSsoOffered` in the routes). The default, `enterprise_plan`, keeps SSO
+an Enterprise offering: an organization can connect only once an operator
+puts it on the operator-only `enterprise` plan
+(`entraSsoOfferedToOrganization`). `all_organizations` offers it to every
+organization of the deployment without a plan row, which is how the operator
+of a self-hosted deployment turns it on
+([deployment.md](deployment.md#offer-entra-id-single-sign-on-on-your-own-deployment)).
+It is a setting rather than a plan assignment because a plan row is plan
+state: it puts the organization under the catalog's seat and credit rules and
+shows a plan in billing ([subscription-plans.md](subscription-plans.md)),
+which a deployment without billing has no use for. A connected organization
+keeps seeing the page so it can turn SSO off or disconnect.
 
 Connecting (`apps/api/src/routes/entra-sso.ts`) is admin consent followed by an
 authorization-code sign-in (PKCE, nonce) in exactly that tenant. The signer
@@ -95,7 +111,8 @@ never pauses someone who signed in meanwhile.
 
 Kept isolated so they can change without touching the rest:
 
-- Enterprise-only: `entraSsoOfferedToOrganization`.
+- Enterprise-only by default: `entraSsoOfferedToOrganization`, behind
+  `OPENGENI_ENTRA_SSO_AVAILABILITY` (`entraSsoOffered`).
 - Conditional Access at the daily check counts as confirmed (`classify` in
   `entra-sso-recheck.ts`).
 - Require SSO scope is the whole email domain (`findEntraSsoPolicyForEmail`).

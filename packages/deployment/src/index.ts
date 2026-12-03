@@ -3112,6 +3112,10 @@ const MANAGED_AUTH_MICROSOFT_ENV = [
   "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY",
   "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
   "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET",
+  // Not secrets: which Microsoft accounts may sign in, and which organizations
+  // may connect Entra ID single sign-on.
+  "OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID",
+  "OPENGENI_ENTRA_SSO_AVAILABILITY",
 ] as const;
 
 function valueEnv(key: string, value: string | undefined): RuntimeEnvEntry {

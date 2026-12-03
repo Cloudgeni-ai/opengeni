@@ -107,6 +107,22 @@ The plan lists the resources, dependencies, required secrets, and the deploy, ve
 
 Outside local development, `configured` mode needs either `OPENGENI_DELEGATION_SECRET` (delegated tokens) or `OPENGENI_AUTH_REQUIRED=true` with `OPENGENI_ACCESS_KEY` (a shared key sent as `x-opengeni-access-key`). The shared key is a simple perimeter, not per-tenant access control. See the [security boundary](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#security-boundary).
 
+## Microsoft sign-in and Entra ID single sign-on
+
+In `managed` mode, people can sign in with Microsoft once you register an app in Microsoft Entra and give Opengeni its credentials. Follow [Sign in with Microsoft](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#sign-in-with-microsoft) for the app registration and the `OPENGENI_MANAGED_AUTH_MICROSOFT_*` settings. Two more settings matter when you run Opengeni for your own company. Neither is a secret; with Helm, set both under `config`.
+
+**Accept only your own tenant.** By default any Microsoft work, school or personal account can reach the sign-in. Set `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` to your Entra tenant ID (the directory ID, a GUID) to accept only accounts of that tenant, or to `organizations` to accept any work or school account but no personal ones. With a tenant ID, Opengeni uses that tenant's Microsoft endpoints and refuses tokens from any other tenant. If you registered the app as **Accounts in this organizational directory only**, you must set the tenant ID.
+
+**Let your organization connect single sign-on.** Entra ID single sign-on is where an organization connects its tenant, picks the email domains it covers, has people join automatically, and can require Microsoft sign-in. By default it is offered only to organizations on the operator-assigned Enterprise plan. On your own deployment, set `OPENGENI_ENTRA_SSO_AVAILABILITY=all_organizations`: every organization's owners and admins then see **Single sign-on** under **Organization settings > Security & data**. It changes nothing about billing or seats, and needs no database access.
+
+```yaml
+config:
+  OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "<your-entra-tenant-id>"
+  OPENGENI_ENTRA_SSO_AVAILABILITY: all_organizations
+```
+
+The tenant setting covers Microsoft sign-in only. To stop people at your email domains from using a password or another provider, connect your tenant and turn on **Require SSO**; see [Microsoft sign-in and Entra ID single sign-on](/guides/microsoft-entra-sso). People who are already signed in stay signed in until their session ends.
+
 ## Credit coupons
 
 With Stripe billing enabled, customers redeem promotion codes in the console. You create and manage the codes in your own Stripe account. Scoped offers redeem their fixed credit amount through a $0 checkout; customers buy additional credits separately. Plan checkout also takes a code, but only one whose Stripe coupon is restricted to that plan's product; see [subscription promotion codes](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/subscription-plans.md#promotion-codes). Set `OPENGENI_WEB_BASE_URL` if the console and API use different origins.

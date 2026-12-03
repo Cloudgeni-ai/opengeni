@@ -2647,6 +2647,26 @@ const SettingsSchema = z.object({
   managedAuthMicrosoftPrivateKey: z.string().optional(),
   managedAuthMicrosoftCertificateThumbprint: z.string().optional(),
   managedAuthMicrosoftClientSecret: z.string().optional(),
+  /**
+   * Which Microsoft accounts may sign in: `common` (any work, school or
+   * personal account), `organizations` (any work or school account), or one
+   * Entra tenant ID. A single-tenant app registration needs its tenant ID.
+   */
+  managedAuthMicrosoftTenantId: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(
+      /^(?:common|organizations|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/u,
+      "must be common, organizations, or a Microsoft Entra tenant ID (a GUID)",
+    )
+    .default("common"),
+  /**
+   * Which organizations may connect Entra ID single sign-on: those on the
+   * operator-assigned `enterprise` plan (the default), or every organization
+   * of this deployment.
+   */
+  entraSsoAvailability: z.enum(["enterprise_plan", "all_organizations"]).default("enterprise_plan"),
   // Rolling browser login-slot compatibility. Repository/deployment default is
   // deliberately legacy; changing to broker is an operator-authorized rollout.
   allowedUserEmails: z
@@ -7202,6 +7222,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
     ),
     managedAuthMicrosoftClientSecret: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET"),
+    managedAuthMicrosoftTenantId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID"),
+    entraSsoAvailability: optional("OPENGENI_ENTRA_SSO_AVAILABILITY"),
     allowedUserEmails:
       source.OPENGENI_ALLOWED_USER_EMAILS === undefined
         ? undefined
@@ -14494,6 +14516,11 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   ) {
     throw new Error(
       "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY with OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT, or OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET (not both)",
+    );
+  }
+  if (!microsoftConfigured && settings.managedAuthMicrosoftTenantId !== "common") {
+    throw new Error(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID needs Microsoft sign-in: set OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID and its credential",
     );
   }
   const managedSocialAuthConfigured = Boolean(

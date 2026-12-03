@@ -5,8 +5,9 @@ import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from "jose"
 
 /**
  * Microsoft sign-in (Better Auth's built-in `microsoft` provider) through one
- * multi-tenant Entra app, plus the token helpers Entra ID single sign-on uses
- * (docs/entra-sso.md).
+ * Entra app, plus the token helpers Entra ID single sign-on uses
+ * (docs/entra-sso.md). The app is multi-tenant unless the deployment restricts
+ * sign-in with `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID`.
  *
  * People are identified by Entra tenant and object ID (`tid:oid`), never by
  * email. An email is verified only when Entra says its domain is verified for
@@ -29,6 +30,30 @@ type MicrosoftCredentialSettings = Pick<
   | "managedAuthMicrosoftCertificateThumbprint"
   | "managedAuthMicrosoftClientSecret"
 >;
+
+/** The credentials plus which Microsoft accounts may sign in. */
+export type MicrosoftSignInSettings = MicrosoftCredentialSettings &
+  Pick<Settings, "managedAuthMicrosoftTenantId">;
+
+/**
+ * Whether a token's tenant (`tid`) is one the deployment's sign-in setting
+ * accepts: `common` any account, `organizations` any work or school account,
+ * otherwise exactly that tenant.
+ */
+export function microsoftTenantAllowed(signInTenant: string, tid: string): boolean {
+  if (signInTenant === "common") return true;
+  if (signInTenant === "organizations") return tid !== MICROSOFT_CONSUMER_TENANT_ID;
+  return tid === signInTenant.toLowerCase();
+}
+
+/**
+ * The tenant segment of the admin-consent endpoint. Consent is for a work or
+ * school tenant, so `common` becomes `organizations`; a restricted deployment
+ * asks its own tenant.
+ */
+export function microsoftAdminConsentTenant(signInTenant: string): string {
+  return signInTenant === "common" ? "organizations" : signInTenant;
+}
 
 export type MicrosoftCredentials = {
   clientId: string;
@@ -195,13 +220,15 @@ export type MicrosoftIdClaims = JWTPayload & {
 /**
  * Verifies a Microsoft ID token: signature from Microsoft's published keys,
  * RS256, audience, expiry, and an issuer naming the token's own tenant. With
- * `tenantId`, the token must come from exactly that tenant.
+ * `tenantId`, the token must come from exactly that tenant; with
+ * `signInTenant`, from a tenant the deployment's sign-in setting accepts.
  */
 export async function verifyMicrosoftIdToken(
   idToken: string,
   options: {
     clientId: string;
     tenantId?: string;
+    signInTenant?: string;
     nonce?: string;
     keys?: Parameters<typeof jwtVerify>[1];
   },
@@ -211,6 +238,9 @@ export async function verifyMicrosoftIdToken(
   if (!TENANT_ID.test(tid)) throw new Error("microsoft_id_token_tenant_missing");
   if (options.tenantId && tid !== options.tenantId.toLowerCase()) {
     throw new Error("microsoft_id_token_tenant_mismatch");
+  }
+  if (options.signInTenant && !microsoftTenantAllowed(options.signInTenant, tid)) {
+    throw new Error("microsoft_id_token_tenant_not_allowed");
   }
   const { payload } = await jwtVerify(idToken, options.keys ?? microsoftKeys, {
     issuer: `${MICROSOFT_AUTHORITY}/${tid}/v2.0`,
@@ -256,16 +286,19 @@ export type MicrosoftProviderDeps = {
 
 /** Better Auth `microsoft` provider options, or null when not configured. */
 export function managedMicrosoftProviderOptions(
-  settings: MicrosoftCredentialSettings,
+  settings: MicrosoftSignInSettings,
   signup: { disableSignUp?: boolean; disableImplicitSignUp?: boolean } = {},
   deps: MicrosoftProviderDeps = {},
 ) {
   const credentials = microsoftCredentials(settings);
   if (!credentials) return null;
+  const signInTenant = settings.managedAuthMicrosoftTenantId;
   return {
     ...signup,
     clientId: credentials.clientId,
-    tenantId: "common",
+    // Microsoft enforces the tenant at its authorize and token endpoints;
+    // `getUserInfo` below checks the signed token's tenant as well.
+    tenantId: signInTenant,
     prompt: "select_account" as const,
     disableProfilePhoto: true,
     ...(credentials.auth.kind === "certificate"
@@ -282,6 +315,7 @@ export function managedMicrosoftProviderOptions(
       try {
         claims = await verifyMicrosoftIdToken(token.idToken, {
           clientId: credentials.clientId,
+          signInTenant,
           ...(deps.keys ? { keys: deps.keys } : {}),
         });
       } catch {

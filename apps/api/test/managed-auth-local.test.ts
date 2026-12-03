@@ -173,6 +173,27 @@ describe("managed auth OAuth transaction state", () => {
         expectedCallbackUrl: "https://app.opengeni.test/v1/auth/callback/github",
       }),
     ).toBe(github);
+
+    // Microsoft's endpoint carries the deployment's sign-in tenant.
+    const tenant = "017dcee4-abab-4d45-9546-a26f65d15431";
+    const microsoft = (segment: string) =>
+      `https://login.microsoftonline.com/${segment}/oauth2/v2.0/authorize?client_id=microsoft-client&redirect_uri=` +
+      encodeURIComponent("https://app.opengeni.test/v1/auth/callback/microsoft") +
+      "&state=opaque&scope=openid";
+    const validated = (segment: string, microsoftTenant?: string) =>
+      validatedManagedAuthSocialAuthorizationUrl({
+        provider: "microsoft",
+        rawUrl: microsoft(segment),
+        expectedClientId: "microsoft-client",
+        expectedCallbackUrl: "https://app.opengeni.test/v1/auth/callback/microsoft",
+        ...(microsoftTenant ? { microsoftTenant } : {}),
+      });
+    expect(validated("common")).toBe(microsoft("common"));
+    expect(validated("common", "common")).toBe(microsoft("common"));
+    expect(validated(tenant, tenant)).toBe(microsoft(tenant));
+    expect(() => validated("common", tenant)).toThrow();
+    expect(() => validated(tenant)).toThrow();
+    expect(() => validated("organizations", tenant)).toThrow();
   });
 
   test("accepts only the exact provider and isolated popup return", async () => {

@@ -10,6 +10,11 @@ enrolls all organizations in Free, including embedded organizations; only actual
 verified-signup eligibility-receipt holders receive monthly Free credit. Enterprise is
 operator-assigned only.
 
+Entra ID single sign-on is offered to organizations on the `enterprise` plan
+by default. A deployment can offer it to every organization instead with
+`OPENGENI_ENTRA_SSO_AVAILABILITY=all_organizations`, which reads and writes no
+plan row; see [entra-sso.md](entra-sso.md).
+
 Free is a trial: eligible accounts receive $10 monthly app credit. Pro remains
 the $20/month entry plan. Pro, Max and Enterprise include connected AI
 subscriptions with no inference or platform fee, subject to the provider's
