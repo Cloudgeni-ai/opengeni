@@ -91,8 +91,11 @@ Release images and the Helm chart carry signed build provenance (GitHub artifact
 ```bash
 gh attestation verify \
   oci://ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> \
-  --owner Cloudgeni-ai
+  --repo Cloudgeni-ai/opengeni \
+  --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/release-candidate.yml
 ```
+
+Only versions published with a release BOM are attested; canary images and charts are not.
 
 The same check works on a copy in your own registry, such as Azure Container Registry, as long as the copy kept the digest (`az acr import`, `oras cp`, or `crane copy`). To verify with cosign, from the mirror alone, or without access to GitHub, follow [Verifying release images and the chart](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#verifying-release-images-and-the-chart).
 

@@ -3097,7 +3097,12 @@ SLSA build provenance signed keylessly through Sigstore with the release
 workflow's short-lived GitHub OIDC identity. No long-lived signing key exists.
 Each attestation is bound to an exact digest and is stored both in GitHub's
 attestation store and as an OCI referrer next to the artifact in the registry.
-Releases built before attestation was added carry none.
+
+Only versions published by `release.yml` or `release-embedded.yml` (those with
+a `release-bom.json`) are attested. Canary charts and `canary-sha-*` images
+are not. Releases built before attestation was added carry none, and a hotfix
+can still reuse an image built by such an earlier candidate: verify every
+digest in the BOM, and treat one without an attestation as unverified.
 
 | Artifact | Digest source | Signing workflow |
 | --- | --- | --- |
@@ -3109,7 +3114,7 @@ Images are attested by the candidate run that built them, before its receipt
 exists; release publication promotes those same digests and attests only the
 chart, whose OCI manifest is created by the final release job. A hotfix that
 reuses an image by digest keeps the attestation of the earlier candidate run
-that built it. Every signing workflow runs from an
+that built it, if that run attested it. Every signing workflow runs from an
 `opengeni-release-head-<40-hex controller SHA>` tag, so the certificate identity
 is `https://github.com/Cloudgeni-ai/opengeni/<workflow path>@refs/tags/opengeni-release-head-<sha>`
 and the issuer is `https://token.actions.githubusercontent.com`. Attestations
@@ -3123,21 +3128,22 @@ Verify with the GitHub CLI (fetches the attestation from GitHub; needs
 ```bash
 gh attestation verify \
   oci://ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> \
-  --owner Cloudgeni-ai \
+  --repo Cloudgeni-ai/opengeni \
   --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/release-candidate.yml
 
 gh attestation verify \
   oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni@sha256:<chart.manifestDigest> \
-  --owner Cloudgeni-ai \
+  --repo Cloudgeni-ai/opengeni \
   --cert-identity-regex '^https://github\.com/Cloudgeni-ai/opengeni/\.github/workflows/release(-embedded)?\.yml@refs/tags/opengeni-release-head-[0-9a-f]{40}$'
 ```
 
-Or with cosign 2.4 or later, which reads the attestation from the registry's
-OCI referrers:
+Or with cosign, which reads the attestation from the registry's OCI referrers.
+Use cosign 2.6 or later. On 2.6.x add `--new-bundle-format` after
+`verify-attestation`; cosign 3.1 and later detect the bundle format
+themselves and do not need it:
 
 ```bash
 cosign verify-attestation \
-  --new-bundle-format \
   --type https://slsa.dev/provenance/v1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/Cloudgeni-ai/opengeni/\.github/workflows/release-candidate\.yml@refs/tags/opengeni-release-head-[0-9a-f]{40}$' \
@@ -3145,8 +3151,15 @@ cosign verify-attestation \
 ```
 
 For the chart, use the chart reference and the `release(-embedded)?\.yml`
-identity shown above. The verified predicate also records the source
-repository and commit; compare it with the BOM's source SHA.
+identity shown above. Always pin the signer workflow or identity: `--owner`
+alone accepts an attestation from any workflow in the organization, including
+ones that attest other images.
+
+The commit recorded in the provenance is the controller commit the release
+workflow ran from (the `<sha>` in the certificate's
+`opengeni-release-head-<sha>` ref), not the source commit that was built. To
+tie an image to its source, use the BOM's source SHA and the image's
+`org.opencontainers.image.revision` label.
 
 After mirroring into a private registry, such as Azure Container Registry,
 verify the mirrored reference by the same digest. Copy with a tool that keeps
@@ -3154,7 +3167,7 @@ the manifest digest (`az acr import`, `oras cp`, `crane copy`, or
 `regctl image copy`); `docker pull`/`docker push` of a multi-platform image
 pushes a different manifest and the attestation no longer matches.
 
-- `gh attestation verify oci://<registry>.azurecr.io/opengeni-api@sha256:<digest> --owner Cloudgeni-ai ...`
+- `gh attestation verify oci://<registry>.azurecr.io/opengeni-api@sha256:<digest> --repo Cloudgeni-ai/opengeni --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/release-candidate.yml`
   reads the digest from the mirror and the attestation from GitHub, so the
   mirror needs no attestation copy.
 - To verify from the mirror alone, copy the referrers too (for example
