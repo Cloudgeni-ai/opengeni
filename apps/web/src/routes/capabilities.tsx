@@ -555,7 +555,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     removesDefinition: boolean;
   } | null>(null);
 
-  // Public MCP registry search (only offered when the catalog has no matches).
+  // Public MCP registry search (only offered when the catalog has no matches,
+  // and never on a deployment whose operator turned the registry lookup off).
+  const registrySearchOffered = context.clientConfig.mcpRegistryDiscovery !== false;
   const [registryBusy, setRegistryBusy] = useState(false);
   const [registryResults, setRegistryResults] = useState<CapabilityCatalogItem[]>([]);
   const [registrySearched, setRegistrySearched] = useState<string | null>(null);
@@ -2444,7 +2446,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                       />
                     ) : null}
 
-                    {hasQuery ? (
+                    {hasQuery && registrySearchOffered ? (
                       <div className="mt-4">
                         <p className="mb-3 text-xs leading-5 text-fg-muted">
                           Still can’t find it?{" "}

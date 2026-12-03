@@ -23,6 +23,7 @@ import {
   MCP_OAUTH_PASSTHROUGH_ENV,
   API_REQUEST_SOURCE_PASSTHROUGH_ENV,
   SLACK_WORKSPACE_ROUTING_PASSTHROUGH_ENV,
+  OUTBOUND_LOOKUP_PASSTHROUGH_ENV,
   SecretDeliveryMode,
   stackPlanFor,
 } from "../src/index";
@@ -1775,6 +1776,30 @@ describe("deployment contract", () => {
     const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
     expect(absent.runtimeEnv).not.toContain("OPENGENI_WORKSPACE_CONTROL_LOCK_TIMEOUT_MS=");
     expect(absent.missingEnvVars).not.toContain("OPENGENI_WORKSPACE_CONTROL_LOCK_TIMEOUT_MS");
+  });
+
+  test("renders the outbound lookup switches only when configured", () => {
+    expect(OUTBOUND_LOOKUP_PASSTHROUGH_ENV).toEqual([
+      "OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED",
+      "OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED",
+    ]);
+    const outputs = {
+      temporal_host: { value: "host:7233" },
+      object_storage_bucket: { value: "opengeni-files" },
+      object_storage_azure_connection_string: { value: "x", sensitive: true },
+      helm_set_values: { value: {} },
+    };
+    const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED: "false",
+      OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "false",
+    });
+    expect(configured.runtimeEnv).toContain("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false");
+    expect(configured.runtimeEnv).toContain("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false");
+    const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
+    for (const key of OUTBOUND_LOOKUP_PASSTHROUGH_ENV) {
+      expect(absent.runtimeEnv).not.toContain(`${key}=`);
+      expect(absent.missingEnvVars).not.toContain(key);
+    }
   });
 
   test("renders the child lifecycle notices rollout flag only when configured", () => {

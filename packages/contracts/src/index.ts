@@ -24609,6 +24609,10 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     // file (it runs the artifact materializer). Absent on older servers:
     // clients then treat it as unknown.
     artifactExport: primitives.optionalBoolean,
+    // Whether this deployment lets people search the public MCP registry from
+    // Capabilities. False when the operator turned it off; absent on older
+    // servers: clients then treat it as available.
+    mcpRegistryDiscovery: primitives.optionalBoolean,
     // The Chrome extension people add to connect their own Chrome, and its
     // Chrome Web Store page. Absent on older servers: Opengeni Browser.
     browserExtension: z

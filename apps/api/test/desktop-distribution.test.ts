@@ -156,6 +156,30 @@ describe("desktop version resolver", () => {
     expect(github.calls).toHaveLength(0);
   });
 
+  test("with the lookup off and no pin, GitHub is never asked and the answer is 404", async () => {
+    const github = fakeGitHub([["desktop-v0.1.31"]], [["desktop-v0.1.31"]]);
+    const resolve = createDesktopVersionResolver({
+      lookupEnabled: false,
+      releasesBase: RELEASES,
+      fetchImpl: github.fetchImpl,
+    });
+    await expect(resolve()).rejects.toMatchObject({ status: 404 });
+    await expect(resolve()).rejects.toMatchObject({ status: 404 });
+    expect(github.calls).toHaveLength(0);
+  });
+
+  test("with the lookup off, a pin is still served without asking GitHub", async () => {
+    const github = fakeGitHub([["desktop-v0.1.31"]]);
+    const resolve = createDesktopVersionResolver({
+      pinnedVersion: "0.1.5",
+      lookupEnabled: false,
+      releasesBase: RELEASES,
+      fetchImpl: github.fetchImpl,
+    });
+    expect(await resolve()).toBe("0.1.5");
+    expect(github.calls).toHaveLength(0);
+  });
+
   test("looks the newest release up once and reuses it while fresh", async () => {
     let clock = 0;
     const github = fakeGitHub([["desktop-v0.1.11", "desktop-v0.1.12"], ["desktop-v0.1.13"]]);
@@ -300,6 +324,59 @@ describe("desktop download routes", () => {
     expect(res.headers.get("location")).toBe(
       `${RELEASES}/download/desktop-v0.1.7/Opengeni-0.1.7-linux-amd64.deb`,
     );
+  });
+
+  test("with the lookup off and no pin, every desktop route is a 404 and nothing is fetched", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input instanceof Request ? input.url : input));
+      return new Response("unexpected", { status: 500 });
+    }) as unknown as typeof fetch;
+    try {
+      const app = routes(testSettings({ desktopReleaseLookupEnabled: false }));
+      for (const path of [
+        "/desktop/latest",
+        "/desktop/latest/Opengeni-mac.dmg",
+        "/desktop/latest/SHA256SUMS",
+        "/desktop/install.sh",
+      ]) {
+        const res = await app.request(path);
+        expect(res.status).toBe(404);
+        expect(await res.text()).toContain("turned off on this deployment");
+      }
+      expect(requests).toEqual([]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("with the lookup off, a pinned release still downloads and nothing is fetched", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input instanceof Request ? input.url : input));
+      return new Response("unexpected", { status: 500 });
+    }) as unknown as typeof fetch;
+    try {
+      const app = routes(
+        testSettings({
+          desktopReleaseLookupEnabled: false,
+          desktopStableVersion: "0.1.7",
+          agentReleasesBaseUrl: "https://downloads.example.com/releases",
+        }),
+      );
+      const res = await app.request("/desktop/latest/Opengeni-mac.dmg");
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe(
+        "https://downloads.example.com/releases/download/desktop-v0.1.7/Opengeni-0.1.7-mac.dmg",
+      );
+      expect((await app.request("/desktop/latest")).status).toBe(302);
+      expect((await app.request("/desktop/install.sh")).status).toBe(200);
+      expect(requests).toEqual([]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test("serves the installer pointed at this server", async () => {
