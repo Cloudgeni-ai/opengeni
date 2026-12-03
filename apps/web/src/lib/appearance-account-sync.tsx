@@ -147,8 +147,11 @@ export function AppearanceAccountSync({
       const body = JSON.stringify(next);
       try {
         await client.updateAppearance({ settings: next });
-      } catch {
-        // Still differs from the baseline, so the next read saves it.
+      } catch (error) {
+        // A server that refuses the look (an older release mid-deploy) stops
+        // syncing for this session; otherwise it still differs from the
+        // baseline, so the next read saves it.
+        if (!cancelled && errorStatus(error) === 400) phase.current = "off";
         return;
       }
       if (!cancelled) writeBaseline(accountId, body);

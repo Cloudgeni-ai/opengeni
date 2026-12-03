@@ -332,6 +332,14 @@ const INK_TOKENS = [
   "primary-border",
   "switch-thumb",
 ] as const;
+const ACCENT_INKS: ReadonlySet<string> = new Set([
+  "accent",
+  "accent-strong",
+  "accent-deep",
+  "primary",
+  "primary-border",
+  "switch-thumb",
+]);
 
 const clampUnit = (value: number) => Math.min(1, Math.max(0, value));
 
@@ -378,6 +386,10 @@ function applyBackgroundAndForeground(
   const canvasL = toOklch(tokens.canvas!).l;
   tokens.fg = fg;
   for (const name of INK_TOKENS) {
+    // With the default foreground, the accent family keeps its own values
+    // (the contrast passes below still move it when they must), so a
+    // background alone doesn't override another palette's accent.
+    if (theme.foreground === "default" && ACCENT_INKS.has(name)) continue;
     const share = shares[name]!;
     const stock = toOklch(tokens[name]!);
     tokens[name] = oklchToHex({
@@ -660,12 +672,19 @@ export function appearanceStylesheet(settings: AppearanceSettings): string {
     }
   }
   const type = appearanceTypeTokens(settings);
-  if (Object.keys(type).length) rules.push(`html:root { ${declarations(type)} }`);
+  const fonts: Tokens = {};
+  const sizes: Tokens = {};
+  for (const [name, value] of Object.entries(type)) {
+    (name in PX_TYPE_TOKENS ? sizes : fonts)[name] = value;
+  }
+  if (Object.keys(fonts).length) rules.push(`html:root { ${declarations(fonts)} }`);
   if (uiFontFamily(settings.uiFont)) {
     rules.push(`html:root, html:root body { font-feature-settings: normal; }`);
   }
   if (settings.textSize !== "default") {
-    rules.push(`html:root { font-size: ${100 * TEXT_SCALE[settings.textSize]}%; }`);
+    const size = `html:root { ${declarations(sizes)} font-size: ${100 * TEXT_SCALE[settings.textSize]}%; }`;
+    // Touch screens keep 16px inputs, so phones don't zoom in on every tap.
+    rules.push(settings.textSize === "small" ? `@media (pointer: fine) { ${size} }` : size);
   }
   return rules.join("\n");
 }

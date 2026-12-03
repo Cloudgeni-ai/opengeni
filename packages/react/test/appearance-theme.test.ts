@@ -164,6 +164,30 @@ describe("appearance tokens", () => {
     expect(failures.slice(0, 5)).toEqual([]);
   });
 
+  test("an own background alone leaves the accent family as it was", () => {
+    const accentFamily = /^--og-color-(accent|primary|switch-thumb)/u;
+    for (const [background, mode] of [
+      ["#fff8f0", "light"],
+      ["#f0f4ff", "light"],
+      ["#1a1b26", "dark"],
+      ["#0f1a14", "dark"],
+    ] as const) {
+      const changed = Object.keys(
+        appearanceColorTokens({ ...DEFAULT_APPEARANCE_THEME, background }, mode),
+      );
+      expect(changed.filter((name) => accentFamily.test(name))).toEqual([]);
+    }
+  });
+
+  test("small text applies only with a fine pointer; touch screens keep 16px inputs", () => {
+    const small = appearanceStylesheet({ ...DEFAULT_APPEARANCE_SETTINGS, textSize: "small" });
+    expect(small).toStartWith("@media (pointer: fine) { html:root {");
+    expect(small).toContain("font-size: 93.75%");
+    const large = appearanceStylesheet({ ...DEFAULT_APPEARANCE_SETTINGS, textSize: "large" });
+    expect(large).not.toContain("@media");
+    expect(large).toContain("--og-font-size-composer: 18px;");
+  });
+
   test("a background stays dark in dark mode and light in light mode", () => {
     expect(readableBackground("#16213e", "dark")).toBe("#16213e");
     expect(contrastRatio(readableBackground("#ffffff", "dark"), "#ffffff")).toBeGreaterThan(4.5);
