@@ -538,7 +538,7 @@ export function AppearanceSection({ synced = false }: { synced?: boolean | undef
           <button
             type="button"
             aria-expanded={advanced}
-            aria-controls={advancedId}
+            aria-controls={advanced ? advancedId : undefined}
             onClick={() => setAdvanced((open) => !open)}
             className="inline-flex items-center gap-1 rounded-md text-sm text-fg-muted outline-none hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55"
           >
