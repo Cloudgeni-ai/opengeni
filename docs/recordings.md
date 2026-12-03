@@ -839,6 +839,21 @@ checksum. Elsewhere, set `OPENGENI_RECORDING_SPEAKERS_BINARY_PATH` and
 `OPENGENI_RECORDING_SPEAKER_MODELS_DIR`; without them only the model's own
 diarization is available.
 
+The release workflows also publish the same pinned files as one OCI artifact,
+`ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<manifest digest>`
+(`OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT`, defaulting to the pinned
+digest; the files are listed in `apps/worker/src/speaker-models/artifact.ts`).
+A control worker whose models directory lacks them fetches that digest in the
+background at startup, rejects any file whose sha256 or size differs from its
+pin, and moves the complete copy into
+`OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR` in one rename. Until then, and
+while a failed fetch retries with growing, jittered delays, recordings run
+without our speaker models; the worker logs each failure and counts it in
+`opengeni_recording_speaker_models_fetches_total`, and
+`opengeni_recording_speaker_models_available` says whether the models are
+baked, fetched or missing. A baked copy always wins, and turn workers never
+fetch.
+
 It runs alongside transcription and only replaces the speakers on the words.
 If it fails, the transcript keeps the model's speakers and the worker logs a
 warning. The transcript version records `diarization: "ours"` when it was

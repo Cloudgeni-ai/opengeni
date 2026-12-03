@@ -18,6 +18,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RECORDING_TIMELINE_FILTER } from "./recording-audio";
+import { speakerModelsDirFor } from "../speaker-models/provision";
 import {
   ALIGNER_BYTES,
   alignerThreads,
@@ -89,14 +90,20 @@ type RawDiarization = {
   speakers: Array<{ speaker: number; speechMs: number; embedding: number[] }>;
 };
 
-/** The configured speaker models, or null when this worker has none. */
+/**
+ * The configured speaker models, or null when this worker has none. The
+ * image's baked directory wins; a fetched copy fills in when it is absent.
+ */
 export function recordingSpeakersConfig(settings: {
   recordingSpeakersBinaryPath?: string | undefined;
   recordingSpeakerModelsDir?: string | undefined;
   voiceInputFfmpegPath: string;
 }): RecordingSpeakersConfig | null {
   const binaryPath = settings.recordingSpeakersBinaryPath;
-  const modelsDir = settings.recordingSpeakerModelsDir;
+  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, [
+    "segmentation.onnx",
+    "embedding.onnx",
+  ]);
   if (!binaryPath || !modelsDir) return null;
   if (
     !existsSync(binaryPath) ||
@@ -119,7 +126,10 @@ export function recordingAlignerConfig(settings: {
   voiceInputFfmpegPath: string;
 }): RecordingSpeakersConfig | null {
   const binaryPath = settings.recordingSpeakersBinaryPath;
-  const modelsDir = settings.recordingSpeakerModelsDir;
+  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, [
+    "alignment.onnx",
+    "alignment-tokens.txt",
+  ]);
   if (!settings.recordingWordAlignment || !binaryPath || !modelsDir) return null;
   if (
     !existsSync(binaryPath) ||

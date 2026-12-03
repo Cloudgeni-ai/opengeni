@@ -1,0 +1,436 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { getSettings } from "@opengeni/config";
+import { recordingSpeakersConfig } from "../src/activities/recording-speakers";
+import {
+  parseOciDigestReference,
+  sha256Hex,
+  SPEAKER_MODEL_FILES,
+  SPEAKER_MODELS_ARTIFACT_REFERENCE,
+  SPEAKER_MODELS_MANIFEST_DIGEST,
+  speakerModelsManifestBytes,
+  type SpeakerModelFile,
+} from "../src/speaker-models/artifact";
+import {
+  type FetchLike,
+  fetchSpeakerModels,
+  SpeakerModelsChecksumError,
+} from "../src/speaker-models/fetch";
+import {
+  setFetchedSpeakerModelsDir,
+  speakerModelsBackoffMs,
+  speakerModelsDirFor,
+  speakerModelsPlan,
+  startSpeakerModelsProvisioner,
+} from "../src/speaker-models/provision";
+
+const root = resolve(import.meta.dir, "../../..");
+
+function modelFile(name: string, content: string): SpeakerModelFile & { content: string } {
+  return {
+    name,
+    content,
+    sha256: sha256Hex(content),
+    size: Buffer.byteLength(content),
+    source: { kind: "file", url: `https://example.test/${name}`, sha256: sha256Hex(content) },
+  };
+}
+
+const FILES = [
+  modelFile("segmentation.onnx", "segmentation model bytes"),
+  modelFile("embedding.onnx", "embedding model bytes"),
+  modelFile("alignment.onnx", "alignment model bytes"),
+];
+const MANIFEST = speakerModelsManifestBytes(FILES);
+const REFERENCE = `registry.test/org/models@sha256:${sha256Hex(MANIFEST)}`;
+
+type Seen = { url: string; authorization: string | null };
+
+/** A registry with ghcr's shape: anonymous bearer tokens and blobs redirected to another origin. */
+function fakeRegistry(options: { blobs?: Record<string, string>; failures?: number } = {}) {
+  const seen: Seen[] = [];
+  let failures = options.failures ?? 0;
+  const blobs = new Map(
+    FILES.map((file) => [`sha256:${file.sha256}`, options.blobs?.[file.name] ?? file.content]),
+  );
+  const fetchImpl: FetchLike = async (input, init) => {
+    const url = new URL(input);
+    const authorization = new Headers(init?.headers).get("authorization");
+    seen.push({ url: input, authorization });
+    if (failures > 0) {
+      failures -= 1;
+      return new Response("unavailable", { status: 503 });
+    }
+    if (url.host === "auth.test") {
+      expect(url.searchParams.get("scope")).toBe("repository:org/models:pull");
+      return Response.json({ token: "anonymous-token" });
+    }
+    if (url.host === "blobs.test") {
+      return new Response(blobs.get(url.pathname.slice(1)) ?? "", { status: 200 });
+    }
+    if (authorization !== "Bearer anonymous-token") {
+      return new Response("", {
+        status: 401,
+        headers: {
+          "www-authenticate":
+            'Bearer realm="https://auth.test/token",service="registry.test",scope="repository:org/models:pull"',
+        },
+      });
+    }
+    const manifest = /^\/v2\/org\/models\/manifests\/(sha256:[0-9a-f]{64})$/.exec(url.pathname);
+    if (manifest) return new Response(MANIFEST, { status: 200 });
+    const blob = /^\/v2\/org\/models\/blobs\/(sha256:[0-9a-f]{64})$/.exec(url.pathname);
+    if (blob) {
+      return new Response(null, {
+        status: 307,
+        headers: { location: `https://blobs.test/${blob[1]}` },
+      });
+    }
+    return new Response("", { status: 404 });
+  };
+  return { fetch: fetchImpl, seen };
+}
+
+function observability() {
+  const events: Array<{
+    kind: string;
+    message?: string;
+    name?: string;
+    labels?: unknown;
+    value?: number;
+  }> = [];
+  return {
+    events,
+    info: (message: string) => void events.push({ kind: "info", message }),
+    warn: (message: string) => void events.push({ kind: "warn", message }),
+    incrementCounter: (input: { name: string; labels?: unknown; amount?: number }) =>
+      void events.push({
+        kind: "counter",
+        name: input.name,
+        labels: input.labels,
+        value: input.amount ?? 1,
+      }),
+    setGauge: (input: { name: string; labels?: unknown; value: number }) =>
+      void events.push({
+        kind: "gauge",
+        name: input.name,
+        labels: input.labels,
+        value: input.value,
+      }),
+  };
+}
+
+let directory = "";
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), "speaker-models-test-"));
+});
+afterEach(async () => {
+  setFetchedSpeakerModelsDir(null);
+  await rm(directory, { recursive: true, force: true });
+});
+
+describe("the pinned speaker models artifact", () => {
+  test("pins the digest of its reproducible manifest", () => {
+    expect(`sha256:${sha256Hex(speakerModelsManifestBytes())}`).toBe(
+      SPEAKER_MODELS_MANIFEST_DIGEST,
+    );
+    expect(speakerModelsManifestBytes()).toBe(speakerModelsManifestBytes());
+    expect(SPEAKER_MODELS_ARTIFACT_REFERENCE).toBe(
+      `ghcr.io/cloudgeni-ai/opengeni-speaker-models@${SPEAKER_MODELS_MANIFEST_DIGEST}`,
+    );
+    expect(parseOciDigestReference(SPEAKER_MODELS_ARTIFACT_REFERENCE)).toEqual({
+      registry: "ghcr.io",
+      repository: "cloudgeni-ai/opengeni-speaker-models",
+      digest: SPEAKER_MODELS_MANIFEST_DIGEST,
+    });
+    expect(() =>
+      parseOciDigestReference("ghcr.io/cloudgeni-ai/opengeni-speaker-models:latest"),
+    ).toThrow();
+  });
+
+  test("pins the same bytes the worker image bakes", () => {
+    const dockerfile = readFileSync(join(root, "docker/opengeni.Dockerfile"), "utf8");
+    for (const file of SPEAKER_MODEL_FILES) {
+      expect(dockerfile).toContain(`--checksum=sha256:${file.source.sha256}`);
+      expect(dockerfile).toContain(`/out/models/${file.name}`);
+    }
+    expect(new Set(SPEAKER_MODEL_FILES.map((file) => file.name)).size).toBe(
+      SPEAKER_MODEL_FILES.length,
+    );
+  });
+
+  test("is the configured default, and self-host examples carry it", () => {
+    expect(getSettings({}).recordingSpeakerModelsArtifact).toBe(SPEAKER_MODELS_ARTIFACT_REFERENCE);
+    expect(
+      getSettings({ OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: "none" })
+        .recordingSpeakerModelsArtifact,
+    ).toBe("none");
+    const values = readFileSync(join(root, "deploy/helm/opengeni/values.yaml"), "utf8");
+    expect(values).toContain(
+      `OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ${SPEAKER_MODELS_ARTIFACT_REFERENCE}\n`,
+    );
+    const env = readFileSync(join(root, ".env.example"), "utf8");
+    expect(env).toContain(
+      `# OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT=${SPEAKER_MODELS_ARTIFACT_REFERENCE}\n`,
+    );
+  });
+});
+
+describe("fetching the speaker models", () => {
+  test("downloads every file by digest, verified, and moves the copy into place at once", async () => {
+    const registry = fakeRegistry();
+    const cacheRoot = join(directory, "cache");
+    const dir = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot,
+      files: FILES,
+      fetch: registry.fetch,
+    });
+    expect(dir).toBe(join(cacheRoot, REFERENCE.split("@sha256:")[1]!));
+    for (const file of FILES) {
+      expect(readFileSync(join(dir, file.name), "utf8")).toBe(file.content);
+      expect(statSync(join(dir, file.name)).mode & 0o777).toBe(0o444);
+    }
+    expect(readdirSync(cacheRoot)).toEqual([REFERENCE.split("@sha256:")[1]!]);
+    // The token never leaves the registry's origin.
+    const blobHits = registry.seen.filter((hit) => hit.url.startsWith("https://blobs.test/"));
+    expect(blobHits).toHaveLength(FILES.length);
+    expect(blobHits.every((hit) => hit.authorization === null)).toBe(true);
+    expect(registry.seen.some((hit) => hit.authorization === "Bearer anonymous-token")).toBe(true);
+
+    // A complete copy is reused without the network.
+    const offline: FetchLike = async () => {
+      throw new Error("offline");
+    };
+    expect(
+      await fetchSpeakerModels({ reference: REFERENCE, cacheRoot, files: FILES, fetch: offline }),
+    ).toBe(dir);
+  });
+
+  test("rejects a file whose bytes differ from its pinned sha256 and keeps nothing", async () => {
+    const registry = fakeRegistry({ blobs: { "embedding.onnx": "embedding model BYTES" } });
+    const cacheRoot = join(directory, "cache");
+    const error = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot,
+      files: FILES,
+      fetch: registry.fetch,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SpeakerModelsChecksumError);
+    expect(String(error)).toContain("embedding.onnx");
+    expect(readdirSync(cacheRoot)).toEqual([]);
+  });
+
+  test("rejects a larger file before writing past its pinned size", async () => {
+    const registry = fakeRegistry({
+      blobs: { "alignment.onnx": "alignment model bytes and then some" },
+    });
+    const error = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot: join(directory, "cache"),
+      files: FILES,
+      fetch: registry.fetch,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SpeakerModelsChecksumError);
+  });
+
+  test("rejects a manifest that is not the referenced digest", async () => {
+    const registry = fakeRegistry();
+    const wrong = `registry.test/org/models@sha256:${"0".repeat(64)}`;
+    const error = await fetchSpeakerModels({
+      reference: wrong,
+      cacheRoot: join(directory, "cache"),
+      files: FILES,
+      fetch: registry.fetch,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SpeakerModelsChecksumError);
+  });
+
+  test("rejects a manifest whose layers differ from the pinned files", async () => {
+    const registry = fakeRegistry();
+    const pinned = FILES.map((file) =>
+      file.name === "segmentation.onnx" ? { ...file, sha256: "f".repeat(64) } : file,
+    );
+    const error = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot: join(directory, "cache"),
+      files: pinned,
+      fetch: registry.fetch,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SpeakerModelsChecksumError);
+    expect(registry.seen.some((hit) => hit.url.includes("/blobs/"))).toBe(false);
+  });
+});
+
+describe("provisioning the speaker models", () => {
+  async function binary(): Promise<string> {
+    const path = join(directory, "opengeni-speakers");
+    await writeFile(path, "#!/bin/sh\n");
+    await chmod(path, 0o755);
+    return path;
+  }
+
+  async function bakedDir(): Promise<string> {
+    const dir = join(directory, "baked");
+    await mkdir(dir);
+    for (const file of SPEAKER_MODEL_FILES) await writeFile(join(dir, file.name), "");
+    return dir;
+  }
+
+  test("prefers a baked copy and does not fetch", async () => {
+    const baked = await bakedDir();
+    const settings = {
+      recordingSpeakersBinaryPath: await binary(),
+      recordingSpeakerModelsDir: baked,
+      recordingSpeakerModelsArtifact: REFERENCE,
+      recordingSpeakerModelsCacheDir: join(directory, "cache"),
+    };
+    expect(speakerModelsPlan("control", settings)).toEqual({ fetch: false, reason: "baked" });
+    const registry = fakeRegistry();
+    const metrics = observability();
+    expect(
+      startSpeakerModelsProvisioner({
+        role: "control",
+        settings,
+        observability: metrics,
+        fetch: registry.fetch,
+      }),
+    ).toBeNull();
+    expect(registry.seen).toEqual([]);
+    expect(metrics.events).toContainEqual(
+      expect.objectContaining({ kind: "gauge", labels: { source: "baked" }, value: 1 }),
+    );
+    // Even with a fetched copy present, the baked directory wins.
+    setFetchedSpeakerModelsDir(join(directory, "cache"));
+    expect(speakerModelsDirFor(baked, ["segmentation.onnx", "embedding.onnx"])).toBe(baked);
+  });
+
+  test("turn workers never fetch, even without a baked copy", async () => {
+    const settings = {
+      recordingSpeakersBinaryPath: await binary(),
+      recordingSpeakerModelsDir: join(directory, "missing"),
+      recordingSpeakerModelsArtifact: REFERENCE,
+      recordingSpeakerModelsCacheDir: join(directory, "cache"),
+    };
+    expect(speakerModelsPlan("turn", settings)).toEqual({ fetch: false, reason: "turn_role" });
+    const registry = fakeRegistry();
+    expect(
+      startSpeakerModelsProvisioner({
+        role: "turn",
+        settings,
+        observability: observability(),
+        fetch: registry.fetch,
+      }),
+    ).toBeNull();
+    expect(registry.seen).toEqual([]);
+    expect(existsSync(join(directory, "cache"))).toBe(false);
+  });
+
+  test("does not fetch when turned off or without the executable", async () => {
+    const base = {
+      recordingSpeakerModelsDir: join(directory, "missing"),
+      recordingSpeakerModelsArtifact: REFERENCE,
+    };
+    expect(
+      speakerModelsPlan("control", {
+        ...base,
+        recordingSpeakersBinaryPath: join(directory, "nope"),
+      }),
+    ).toEqual({
+      fetch: false,
+      reason: "no_binary",
+    });
+    expect(
+      speakerModelsPlan("control", {
+        ...base,
+        recordingSpeakersBinaryPath: await binary(),
+        recordingSpeakerModelsArtifact: "none",
+      }),
+    ).toEqual({ fetch: false, reason: "disabled" });
+  });
+
+  test("retries failures with growing jittered backoff, never throws, then serves the fetched copy", async () => {
+    const binaryPath = await binary();
+    const settings = {
+      recordingSpeakersBinaryPath: binaryPath,
+      recordingSpeakerModelsDir: join(directory, "missing"),
+      recordingSpeakerModelsArtifact: REFERENCE,
+      recordingSpeakerModelsCacheDir: join(directory, "cache"),
+    };
+    // Two registry outages, then one corrupt download, then success.
+    let corrupt = true;
+    const flaky = fakeRegistry({ failures: 2 });
+    const corrupted = fakeRegistry({ blobs: { "segmentation.onnx": "tampered bytes!!!!!!!!!!" } });
+    const fetchImpl: FetchLike = async (input, init) => {
+      const response = await flaky.fetch(input, init);
+      if (corrupt && response.status !== 503 && input.startsWith("https://blobs.test/")) {
+        corrupt = false;
+        return corrupted.fetch(input, init);
+      }
+      return response;
+    };
+    const delays: number[] = [];
+    const metrics = observability();
+    // Before the fetch completes, recordings run without our speaker models.
+    expect(recordingSpeakersConfig({ ...settings, voiceInputFfmpegPath: "ffmpeg" })).toBeNull();
+    const provisioner = startSpeakerModelsProvisioner({
+      role: "control",
+      settings,
+      observability: metrics,
+      fetch: fetchImpl,
+      files: FILES,
+      sleep: async (ms) => void delays.push(ms),
+      random: () => 0.5,
+      initialBackoffMs: 1_000,
+      maxBackoffMs: 3_000,
+    });
+    expect(provisioner).not.toBeNull();
+    await provisioner!.done;
+    expect(delays).toEqual([750, 1_500, 2_250]);
+    const outcomes = metrics.events
+      .filter((event) => event.kind === "counter" && event.value === 1)
+      .map((event) => (event.labels as { outcome: string }).outcome);
+    expect(outcomes).toEqual(["failure", "failure", "checksum_mismatch", "success"]);
+    expect(metrics.events.filter((event) => event.kind === "warn")).toHaveLength(3);
+    expect(metrics.events).toContainEqual(
+      expect.objectContaining({ kind: "gauge", labels: { source: "fetched" }, value: 1 }),
+    );
+
+    const fetched = join(directory, "cache", REFERENCE.split("@sha256:")[1]!);
+    expect(recordingSpeakersConfig({ ...settings, voiceInputFfmpegPath: "ffmpeg" })).toEqual({
+      binaryPath,
+      modelsDir: fetched,
+      ffmpegPath: "ffmpeg",
+    });
+  });
+
+  test("backoff doubles up to its cap, jittered within the upper half", () => {
+    expect(speakerModelsBackoffMs(0, () => 0, 5_000, 600_000)).toBe(2_500);
+    expect(speakerModelsBackoffMs(0, () => 1, 5_000, 600_000)).toBe(5_000);
+    expect(speakerModelsBackoffMs(3, () => 0, 5_000, 600_000)).toBe(20_000);
+    expect(speakerModelsBackoffMs(40, () => 1, 5_000, 600_000)).toBe(600_000);
+  });
+
+  test("close stops a retrying provisioner without throwing", async () => {
+    const settings = {
+      recordingSpeakersBinaryPath: await binary(),
+      recordingSpeakerModelsArtifact: REFERENCE,
+      recordingSpeakerModelsCacheDir: join(directory, "cache"),
+    };
+    const down: FetchLike = async () => new Response("", { status: 503 });
+    const provisioner = startSpeakerModelsProvisioner({
+      role: "control",
+      settings,
+      observability: observability(),
+      fetch: down,
+      files: FILES,
+      initialBackoffMs: 60_000,
+    })!;
+    await Bun.sleep(20);
+    provisioner.close();
+    await provisioner.done;
+  });
+});

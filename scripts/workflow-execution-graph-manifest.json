@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "795cd31fa1c166aa1623e8b9d1edfe2cd1349bdfd03d573a4ae7ee02d8813555"
+      "sha256": "66d087aed4879edd9a9c8c7f21f74a9903cdb7f995f153c17630d827dd341cf6"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -110,7 +110,7 @@
     },
     {
       "path": ".github/workflows/publish-canary.yml",
-      "sha256": "087cb13feba7bd66312488b80bc0bd49970d3838541fd415b8f1f1d5bc0398c6"
+      "sha256": "23588912498b4bd5240ac2668102042df5f7e7eac43c27060d3ced8f74efe095"
     },
     {
       "path": ".github/workflows/publish-cli.yml",
@@ -125,8 +125,12 @@
       "sha256": "205e790f15dd4c87ddddc85277b7b81051b2d9d9506c9aac2ab5a953e8cca86a"
     },
     {
+      "path": ".github/workflows/publish-speaker-models.yml",
+      "sha256": "7111f6331bee9610bd207f72231cd1eb2d871e150706270d16f8566baa05fe45"
+    },
+    {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "bdbd818e8d4e58cfa55a713da2267c7bb583fc7b3127e9d404edbdfbdbeb67ec"
+      "sha256": "950af5b7576b8c9929558e2a2879e20947b907ecf96b24bab68523d4cc83a087"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -146,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "a988a7fa7cc73f83d14680542c924e2786a4ca7c35e37763d11c2242b4a0a8a6"
+      "sha256": "506f73b49033fd7ae898cb22fe5aadccae0142877c000bf3f5af5050ee931095"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -1824,6 +1828,60 @@
       "job": "publish",
       "step": "Verify registry dependency exports from packed and published packages",
       "sha256": "7986bbc8ce65680397fe7eaa11add0cbf0778bf62bf0e45fef71547b85d7dc18"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Check a worker can pull it without credentials",
+      "sha256": "64228de770ad4631c5baaa932bac6721edb0925999dd0fcaa280c169c4f329ec"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Check whether the digest is already published",
+      "sha256": "ca65c140a01e5796b814c5a23ed38cb9b3d9b2615ced41a6f9063bd949d551aa"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Install pinned oras",
+      "sha256": "ee4b7af0331f456e32b967588e0dd09d7e7d95b6c009cd0c1d3f34b9a4fcb02e"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Log in to GHCR",
+      "sha256": "29dafbc39ffe1ef914482ee32ef01f492168910e618842389305345e0e8c2b96"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Log out of GHCR",
+      "sha256": "b896b28117425ee5c1b977e52e2d27424dda6faa1182aa8531361c2c08bee93e"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Push blobs and manifest by digest",
+      "sha256": "35776a63f4be931a22c2072e79fe23fdb6eb794102f17105c003dcbcc1dccac0"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Resolve the pinned reference",
+      "sha256": "9e9cd3e5a520c81399fa5cf11ff490b81da58fa9b4ffd67386533ac87c25af33"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Stage and verify the pinned files",
+      "sha256": "f01262f32882a394c70d069118049d580f44b86325fa3921d59f87f760c5453b"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Verify exact source",
+      "sha256": "c10a2628ba2f3d0f8847b401ee1cd255c4ec71fc23677100cf8dbd7b78cb66ca"
     },
     {
       "workflow": ".github/workflows/publish-stable.yml",

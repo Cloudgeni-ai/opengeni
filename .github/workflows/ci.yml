@@ -2066,6 +2066,18 @@ jobs:
           build-args: |
             OPENGENI_SERVER_VERSION=sha-${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+  speaker-models:
+    name: Publish speaker models artifact
+    needs: worker-image
+    # Main pushes publish canary worker images; publish the models they may fetch.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.worker-image.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write # push the speaker models OCI artifact by digest; this job only
+    uses: ./.github/workflows/publish-speaker-models.yml
+    with:
+      source_sha: ${{ github.sha }}
+
   web-image:
     name: Build web workload image
     needs: [automation-admission, plan]
