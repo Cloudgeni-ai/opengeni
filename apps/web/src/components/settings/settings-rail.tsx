@@ -70,6 +70,7 @@ import {
 import { canManageWorkspaceSettings } from "@opengeni/react/app/lib/permissions";
 import { currentPageReturnTo, returnToSearch } from "@opengeni/react/app/lib/return-to";
 import { useOrganizationName } from "@/lib/use-organization-name";
+import { useEntraSsoOffered } from "@/lib/use-entra-sso-offered";
 import type {
   WorkspaceManagementLocation,
   WorkspaceSettingsSection,
@@ -299,6 +300,12 @@ export function useSettingsRail(input: {
     : null;
   // The real name: from the access grant, else (for an admin) the organization overview.
   const knownName = useOrganizationName(accountId ?? "", access?.administrator ?? false);
+  // The simplified interface lists Security & data only for an administrator
+  // whose organization is offered single sign-on, which lives there.
+  const ssoOffered = useEntraSsoOffered(
+    accountId,
+    simplified && Boolean(access?.administrator && access.visibleSections.has("security")),
+  );
   const organizationName =
     input.organizationName ??
     managedWorkspace?.organizationName ??
@@ -391,7 +398,8 @@ export function useSettingsRail(input: {
     ) : null;
   const organizationTab = (section: OrganizationAdminSection, label: string) => {
     const link =
-      access?.visibleSections.has(section) && interfaceListsOrganizationSection(simplified, section)
+      access?.visibleSections.has(section) &&
+      interfaceListsOrganizationSection(simplified, section, { singleSignOn: ssoOffered })
         ? organizationLink(section, label)
         : null;
     const item = ORGANIZATION_SETTINGS_ITEMS.find((each) => each.id === section);

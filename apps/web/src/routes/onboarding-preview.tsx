@@ -19,6 +19,7 @@ import { OrganizationSwitcherLine } from "@/components/rail/switcher-block";
 import { SetupAccountRoute } from "@/routes/setup-account";
 import { SignInMethodsPreview } from "@/dev/sign-in-methods-preview";
 import { EntraSsoPreview } from "@/dev/entra-sso-preview";
+import { SimplifiedSettingsPreview } from "@/dev/simplified-settings-preview";
 import { OrganizationCreditBalance } from "@/components/organization-credit-balance";
 import { CouponRedeem } from "@opengeni/react/app/components/credits/coupon-redeem";
 import type { BillingCheckoutStatus } from "@opengeni/sdk";
@@ -601,6 +602,7 @@ function OnboardingPreviewView() {
     return <SignInMethodsPreview />;
   const view = new URLSearchParams(window.location.search).get("view");
   if (view === "entra-sso") return <EntraSsoPreview />;
+  if (view === "simple-settings") return <SimplifiedSettingsPreview />;
   if (view === "additional-organization") {
     return <AdditionalOrganizationPreview />;
   }
