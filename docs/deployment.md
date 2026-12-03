@@ -2341,6 +2341,15 @@ from `GET /v1/image-proxy/ticket` and appends it to proxy URLs; tickets are
 signed with a key derived from the Better Auth secret (or the delegation or
 integration state secret), and without one the ticket route answers 404.
 
+Stock chat visualizations make no third-party browser request: their
+stylesheet and helper libraries (Floating UI and Lucide, at versions pinned in
+the repository) are inlined into the document the frame host renders, so a
+deployment whose users' browsers cannot reach public CDNs still shows tooltips
+and icons. HTML an agent writes may itself load a library from a public CDN
+(the bundled visualize Skill suggests version-pinned ones and asks the agent to
+keep visualizations working without them where practical); where browsers
+cannot reach that host, only that resource fails.
+
 The API compresses JSON responses and leaves SSE and other streaming transports
 uncompressed.
 
