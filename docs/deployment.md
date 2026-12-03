@@ -1608,6 +1608,10 @@ sign-in (`common`). `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` narrows it:
 | `organizations` | Any work or school account; no personal accounts |
 | An Entra tenant ID (a GUID) | Only accounts of that tenant, including guests it invited |
 
+A guest signs in at your tenant, so Opengeni identifies them by your tenant
+and their object ID there, not by their home tenant as under `common`. A guest
+who had linked Microsoft before the restriction links it again.
+
 With a tenant ID, Opengeni sends the browser to that tenant's Microsoft
 endpoints, redeems the code there, and refuses any ID token whose tenant
 (`tid`) is a different one, so the restriction does not depend on the app
@@ -1623,15 +1627,20 @@ What the setting does not do:
   GitHub and Apple stay as configured: leave the providers you don't want
   unconfigured, and use **Require SSO** to hold your email domains to
   Microsoft sign-in.
-- It applies to new sign-ins. Sessions that already exist keep running until
-  they end, and Microsoft identities from other tenants stay stored on their
-  accounts but can no longer be used to sign in.
+- It applies to new sign-ins. Sessions that already exist are not ended, and
+  an active session keeps extending itself, so when you add the restriction to
+  a deployment that already has users from other tenants, end those
+  sessions. Microsoft
+  identities from other tenants stay stored on their accounts but can no
+  longer be used to sign in. The personal-account tenant
+  (`9188040d-6c67-4c5b-b112-36a304b66dad`) is refused at startup.
 - With a tenant ID, organizations can connect only that tenant for Entra ID
   single sign-on. A tenant connected earlier that no longer matches stays
   connected until an admin disconnects it; nobody can sign in through it.
 
-It is not a secret: with Helm, set it under `config`. Set the same value on
-every API replica.
+It is not a secret: with Helm, set it under `config`. The chart also accepts
+it in the runtime Secret with the other Microsoft settings; set it in one
+place only, and the same value on every API replica.
 
 ##### Offer Entra ID single sign-on on your own deployment
 

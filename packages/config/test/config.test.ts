@@ -945,6 +945,10 @@ describe("managed auth social providers", () => {
       /MANAGED_AUTH_MICROSOFT_TENANT_ID needs Microsoft sign-in/,
     );
     expect(tenant("common", {})).toBe("common");
+    // The personal-account tenant would admit personal accounts only.
+    expect(() => tenant("9188040D-6C67-4C5B-B112-36A304B66DAD")).toThrow(
+      /personal Microsoft accounts/,
+    );
   });
   test("Entra SSO is offered by plan unless the deployment offers it to every organization", () => {
     const availability = (value: string | undefined) =>

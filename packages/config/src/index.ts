@@ -2660,6 +2660,12 @@ const SettingsSchema = z.object({
       /^(?:common|organizations|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/u,
       "must be common, organizations, or a Microsoft Entra tenant ID (a GUID)",
     )
+    // Microsoft's fixed tenant for personal accounts: as the only allowed tenant
+    // it admits personal accounts alone, and Entra SSO could never connect.
+    .refine((value) => value !== "9188040d-6c67-4c5b-b112-36a304b66dad", {
+      message:
+        "is the tenant of personal Microsoft accounts, not an organization's Entra tenant; use your directory (tenant) ID",
+    })
     .default("common"),
   /**
    * Which organizations may connect Entra ID single sign-on: those on the

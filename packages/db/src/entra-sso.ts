@@ -103,8 +103,10 @@ export async function getEntraSsoConnection(
 }
 
 /**
- * Entra SSO is an Enterprise offering: an operator puts the organization on
- * the operator-only `enterprise` plan, and only then can its admins connect.
+ * Whether the organization is on the operator-only `enterprise` plan. With
+ * `OPENGENI_ENTRA_SSO_AVAILABILITY=enterprise_plan` (the default) that decides
+ * whether its admins can connect Entra SSO; `all_organizations` skips this
+ * check. `entraSsoOffered` in `apps/api/src/routes/entra-sso.ts` combines both.
  */
 export async function entraSsoOfferedToOrganization(
   db: Database,
