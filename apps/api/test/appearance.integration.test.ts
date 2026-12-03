@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { AppearanceResponse, DEFAULT_APPEARANCE_SETTINGS } from "@opengeni/contracts/appearance";
+import {
+  AppearanceResponse,
+  DEFAULT_APPEARANCE_SETTINGS,
+  DEFAULT_APPEARANCE_THEME,
+} from "@opengeni/contracts/appearance";
 import {
   createApiKey,
   createDb,
@@ -104,10 +108,15 @@ const sameOrigin = (cookie: string) => ({
 
 const chosen = {
   ...DEFAULT_APPEARANCE_SETTINGS,
+  DEFAULT_APPEARANCE_THEME,
   mode: "dark" as const,
-  palette: "slate" as const,
-  accent: "#3b82f6",
-  uiFont: "geist" as const,
+  dark: {
+    preset: "slate" as const,
+    accent: "#3b82f6" as const,
+    background: "#16213e" as const,
+    foreground: "default" as const,
+  },
+  uiFont: "local:Comic Sans MS" as const,
   textSize: "large" as const,
 };
 
@@ -187,9 +196,12 @@ test("only valid choices are saved, only by the signed-in person, only from the 
   expect((await rt.app.request(APPEARANCE_PATH, { headers: api })).status).toBe(403);
   expect((await put(api, { settings: chosen })).status).toBe(403);
   for (const settings of [
-    { ...chosen, accent: "red; background: url(x)" },
-    { ...chosen, accent: "#FFF" },
-    { ...chosen, palette: "neon" },
+    { ...chosen, dark: { ...chosen.dark, accent: "red; background: url(x)" } },
+    { ...chosen, dark: { ...chosen.dark, background: "#FFF" } },
+    { ...chosen, dark: { ...chosen.dark, preset: "neon" } },
+    { ...chosen, dark: { ...chosen.dark, extra: true } },
+    { ...chosen, uiFont: 'local:x"; } body { display: none' },
+    { ...chosen, uiFont: "comic" },
     { ...chosen, extra: true },
   ]) {
     expect((await put(sameOrigin(p.cookie), { settings })).status).toBe(400);
@@ -208,13 +220,12 @@ test("a value saved by another release loads, with unknown choices back to the d
   const rt = runtime();
   const p = await person(rt);
   await shared.admin`insert into user_appearance_preferences(auth_user_id, settings)
-    values(${p.userId}, ${JSON.stringify({ palette: "sand", accent: "#16a34a", uiFont: "comic", future: 1 })}::jsonb)`;
+    values(${p.userId}, ${JSON.stringify({ light: { preset: "sand", accent: "#16a34a", background: "lavender" }, uiFont: "comic", future: 1 })}::jsonb)`;
   const body = AppearanceResponse.parse(
     await (await rt.app.request(APPEARANCE_PATH, { headers: { cookie: p.cookie } })).json(),
   );
   expect(body.settings).toEqual({
     ...DEFAULT_APPEARANCE_SETTINGS,
-    palette: "sand",
-    accent: "#16a34a",
+    light: { ...DEFAULT_APPEARANCE_THEME, preset: "sand", accent: "#16a34a" },
   });
 });

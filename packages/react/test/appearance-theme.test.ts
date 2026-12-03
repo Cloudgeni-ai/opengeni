@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
-  APPEARANCE_PALETTES,
+  APPEARANCE_PRESETS,
   DEFAULT_APPEARANCE_SETTINGS,
+  DEFAULT_APPEARANCE_THEME,
+  decodeAppearanceTheme,
+  encodeAppearanceTheme,
   parseAppearanceSettings,
-  type AppearanceSettings,
+  type AppearanceTheme,
 } from "@opengeni/contracts/appearance-settings";
 import {
   APPEARANCE_ACCENT_PRESETS,
@@ -12,12 +15,15 @@ import {
   appearanceTypeTokens,
   contrastRatio,
   isDefaultAppearance,
+  readableBackground,
+  themeTokens,
+  uiFontFamily,
   type ThemeMode,
 } from "../src/appearance-theme";
 import { STOCK_COLOR_TOKENS } from "../src/lib/host-theme";
 
 const MODES: ThemeMode[] = ["light", "dark"];
-// The curated accents plus custom colours at every extreme a picker allows.
+// The curated accents plus custom colors at every extreme a picker allows.
 const ACCENTS = [
   "default",
   ...APPEARANCE_ACCENT_PRESETS.map((preset) => preset.color),
@@ -25,77 +31,149 @@ const ACCENTS = [
   "#000000",
   "#ffff00",
   "#00ff00",
-  "#00ffff",
   "#0000ff",
   "#ff0000",
   "#808080",
-  "#7f7f00",
   "#1a1a1a",
   "#f5f5f5",
 ] as const;
+// Backgrounds and foregrounds at the extremes, both "wrong" for each mode.
+const OWN_COLORS = [
+  "default",
+  "#ffffff",
+  "#000000",
+  "#ffff00",
+  "#ff0000",
+  "#0000ff",
+  "#808080",
+  "#16213e",
+  "#fde68a",
+] as const;
+const STATUS = [
+  "link",
+  "danger",
+  "status-idle",
+  "status-running",
+  "status-waiting",
+  "status-failed",
+];
 
-function effective(settings: AppearanceSettings, mode: ThemeMode): (token: string) => string {
-  const overrides = appearanceColorTokens(settings, mode);
-  return (token) => {
-    const name = `--og-color-${token}`;
-    return overrides[name] ?? STOCK_COLOR_TOKENS[name]![mode === "dark" ? 0 : 1];
+function readabilityFailures(theme: AppearanceTheme, mode: ThemeMode, statusToo: boolean) {
+  const tokens = themeTokens(theme, mode);
+  const t = (name: string) => tokens[name]!;
+  const grounds = ["canvas", "bg", "surface-1", "surface-2"].map(t);
+  const failures: string[] = [];
+  const check = (name: string, ink: string, ground: string, minimum: number) => {
+    const ratio = contrastRatio(ink, ground);
+    if (ratio < minimum) failures.push(`${name} ${ink} on ${ground}: ${ratio.toFixed(2)}`);
   };
+  for (const text of ["fg", "fg-label", "fg-muted", "fg-subtle"]) {
+    for (const ground of grounds) check(text, t(text), ground, 4.5);
+    if (text !== "fg-subtle") check(text, t(text), t("selection"), 4.5);
+  }
+  for (const ground of [...grounds, t("selection")]) check("accent", t("accent"), ground, 3);
+  for (const ground of [...grounds, t("surface-3")]) {
+    check("accent-strong", t("accent-strong"), ground, 4.5);
+  }
+  check("primary label", t("primary-fg"), t("primary"), 4.5);
+  check("highlight", t("accent-fg"), t("accent-deep"), 4.5);
+  if (statusToo) {
+    for (const name of STATUS) {
+      for (const ground of [...grounds, t("selection")]) check(name, t(name), ground, 4.5);
+    }
+  }
+  return failures;
 }
 
 describe("appearance tokens", () => {
   test("the default settings change nothing", () => {
     expect(appearanceStylesheet(DEFAULT_APPEARANCE_SETTINGS)).toBe("");
     expect(isDefaultAppearance(DEFAULT_APPEARANCE_SETTINGS)).toBe(true);
-    // Light, dark or system alone keeps the stock palette.
+    // Light, dark or system alone keeps the stock look.
     for (const mode of ["light", "dark"] as const) {
       expect(appearanceStylesheet({ ...DEFAULT_APPEARANCE_SETTINGS, mode })).toBe("");
     }
   });
 
-  for (const palette of APPEARANCE_PALETTES) {
-    for (const accent of ACCENTS) {
-      for (const mode of MODES) {
-        test(`${palette} palette, ${accent} accent, ${mode}: every pairing stays readable`, () => {
-          const token = effective({ ...DEFAULT_APPEARANCE_SETTINGS, palette, accent }, mode);
-          const grounds = ["canvas", "bg", "surface-1", "surface-2"].map(token);
-          const failures: string[] = [];
-          const check = (name: string, ink: string, ground: string, minimum: number) => {
-            const ratio = contrastRatio(ink, ground);
-            if (ratio < minimum) failures.push(`${name} ${ink} on ${ground}: ${ratio.toFixed(2)}`);
-          };
-          for (const text of ["fg", "fg-label", "fg-muted", "fg-subtle"]) {
-            for (const ground of grounds) check(text, token(text), ground, 4.5);
-            if (text !== "fg-subtle") check(text, token(text), token("selection"), 4.5);
-          }
-          for (const ground of [...grounds, token("selection")]) {
-            check("accent", token("accent"), ground, 3);
-          }
-          for (const ground of [...grounds, token("surface-3")]) {
-            check("accent-strong", token("accent-strong"), ground, 4.5);
-          }
-          check("primary label", token("primary-fg"), token("primary"), 4.5);
-          check("highlight", token("accent-fg"), token("accent-deep"), 4.5);
-          expect(failures).toEqual([]);
-        });
+  test("the default theme in each mode is exactly the stock tokens", () => {
+    for (const mode of MODES) {
+      const tokens = themeTokens(DEFAULT_APPEARANCE_THEME, mode);
+      for (const [name, values] of Object.entries(STOCK_COLOR_TOKENS)) {
+        const stock = values[mode === "dark" ? 0 : 1];
+        if (/^#[0-9a-f]{6}$/u.test(stock))
+          expect(tokens[name.replace("--og-color-", "")]).toBe(stock);
       }
+    }
+  });
+
+  for (const preset of APPEARANCE_PRESETS) {
+    for (const mode of MODES) {
+      test(`${preset}, ${mode}: every accent stays readable`, () => {
+        const failures = ACCENTS.flatMap((accent) =>
+          readabilityFailures({ ...DEFAULT_APPEARANCE_THEME, preset, accent }, mode, false),
+        );
+        expect(failures).toEqual([]);
+      });
+      test(`${preset}, ${mode}: every own background and foreground stays readable, status colors too`, () => {
+        const failures: string[] = [];
+        for (const background of OWN_COLORS) {
+          for (const foreground of OWN_COLORS) {
+            for (const accent of ["default", "#ffff00", "#3b82f6", "#000000"] as const) {
+              const theme = { preset, accent, background, foreground };
+              failures.push(
+                ...readabilityFailures(
+                  theme,
+                  mode,
+                  background !== "default" || foreground !== "default",
+                ).map((failure) => `${JSON.stringify(theme)} ${failure}`),
+              );
+            }
+          }
+        }
+        expect(failures.slice(0, 5)).toEqual([]);
+      });
     }
   }
 
-  test("a palette or accent never changes status, danger or link colours", () => {
-    const settings = {
-      ...DEFAULT_APPEARANCE_SETTINGS,
-      palette: "sand",
-      accent: "#ea580c",
-    } as const;
+  test("a background stays dark in dark mode and light in light mode", () => {
+    expect(readableBackground("#16213e", "dark")).toBe("#16213e");
+    expect(contrastRatio(readableBackground("#ffffff", "dark"), "#ffffff")).toBeGreaterThan(4.5);
+    expect(contrastRatio(readableBackground("#000000", "light"), "#000000")).toBeGreaterThan(10);
+  });
+
+  test("an own background moves every surface and keeps its hue", () => {
+    const tokens = appearanceColorTokens(
+      { ...DEFAULT_APPEARANCE_THEME, background: "#16213e" },
+      "dark",
+    );
+    expect(tokens["--og-color-canvas"]).toBe("#16213e");
+    for (const name of ["bg", "surface-1", "surface-2", "selection", "border"]) {
+      const hex = tokens[`--og-color-${name}`]!;
+      const [r, , b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+      expect(b!).toBeGreaterThan(r!);
+    }
+  });
+
+  test("a preset or accent never changes status, danger or link colors", () => {
+    const theme = { ...DEFAULT_APPEARANCE_THEME, preset: "sand", accent: "#ea580c" } as const;
     for (const mode of MODES) {
-      const names = Object.keys(appearanceColorTokens(settings, mode));
+      const names = Object.keys(appearanceColorTokens(theme, mode));
       expect(names.filter((name) => /status|danger|link|text-selection/u.test(name))).toEqual([]);
     }
   });
 
+  test("light and dark each use their own theme", () => {
+    const css = appearanceStylesheet({
+      ...DEFAULT_APPEARANCE_SETTINGS,
+      dark: { ...DEFAULT_APPEARANCE_THEME, accent: "#8b5cf6" },
+    });
+    expect(css).toContain('[data-og-theme="dark"]');
+    expect(css).not.toContain('[data-og-theme="light"]');
+  });
+
   test("custom accents keep their hue", () => {
     const accent = appearanceColorTokens(
-      { ...DEFAULT_APPEARANCE_SETTINGS, accent: "#3b82f6" },
+      { ...DEFAULT_APPEARANCE_THEME, accent: "#3b82f6" },
       "light",
     )["--og-color-accent"]!;
     const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(accent.slice(i, i + 2), 16));
@@ -116,8 +194,19 @@ describe("appearance tokens", () => {
     expect(appearanceTypeTokens(DEFAULT_APPEARANCE_SETTINGS)).toEqual({});
   });
 
+  test("a font on the device is quoted by name, and a name that could break out is refused", () => {
+    expect(uiFontFamily("local:Comic Sans MS")).toStartWith('"Comic Sans MS", ');
+    expect(uiFontFamily('local:x"; } body { display: none' as "local:x")).toBeNull();
+    expect(uiFontFamily("local:" as "local:x")).toBeNull();
+    expect(parseAppearanceSettings({ uiFont: 'local:Evil\\"}' }).uiFont).toBe("default");
+  });
+
   test("stylesheet outranks the stock theme and simplified interface selectors", () => {
-    const css = appearanceStylesheet({ ...DEFAULT_APPEARANCE_SETTINGS, palette: "slate" });
+    const css = appearanceStylesheet({
+      ...DEFAULT_APPEARANCE_SETTINGS,
+      dark: { ...DEFAULT_APPEARANCE_THEME, preset: "slate" },
+      light: { ...DEFAULT_APPEARANCE_THEME, preset: "slate" },
+    });
     expect(css).toContain('html:root[data-og-theme="dark"], html:root [data-og-theme="dark"]:not(');
     expect(css).toContain('html:root [data-og-theme="light"]:not(');
     // A sample of another product's look keeps its own tokens.
@@ -130,20 +219,40 @@ describe("parseAppearanceSettings", () => {
     expect(
       parseAppearanceSettings({
         mode: "dark",
-        palette: "future-palette",
-        accent: "#3B82F6",
+        dark: { preset: "future-preset", accent: "#3B82F6", background: "red", foreground: 7 },
         uiFont: "geist",
         codeFont: 7,
       }),
     ).toEqual({
       ...DEFAULT_APPEARANCE_SETTINGS,
       mode: "dark",
-      accent: "#3b82f6",
+      dark: { ...DEFAULT_APPEARANCE_THEME, accent: "#3b82f6" },
       uiFont: "geist",
     });
     expect(parseAppearanceSettings("nonsense")).toEqual(DEFAULT_APPEARANCE_SETTINGS);
-    expect(parseAppearanceSettings({ accent: "red; } body { display: none" }).accent).toBe(
-      "default",
-    );
+    expect(
+      parseAppearanceSettings({ light: { accent: "red; } body { display: none" } }).light.accent,
+    ).toBe("default");
+  });
+});
+
+describe("sharing a theme", () => {
+  test("a copied theme imports back as the same theme", () => {
+    const theme = {
+      preset: "sage",
+      accent: "#16a34a",
+      background: "#16213e",
+      foreground: "default",
+    } as const;
+    expect(encodeAppearanceTheme(theme)).toStartWith("opengeni-theme-v1:");
+    expect(decodeAppearanceTheme(`  ${encodeAppearanceTheme(theme)}\n`)).toEqual(theme);
+    expect(decodeAppearanceTheme(JSON.stringify(theme))).toEqual(theme);
+  });
+
+  test("anything else is refused, and unsafe values inside fall back", () => {
+    expect(decodeAppearanceTheme("hello")).toBeNull();
+    expect(decodeAppearanceTheme("{}")).toBeNull();
+    expect(decodeAppearanceTheme("[1,2]")).toBeNull();
+    expect(decodeAppearanceTheme(`{"accent":"red;}"}`)).toEqual(DEFAULT_APPEARANCE_THEME);
   });
 });

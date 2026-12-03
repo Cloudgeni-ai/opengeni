@@ -1079,7 +1079,7 @@ export const SECTIONS: readonly SectionMeta[] = [
     group: "Pages",
     title: "Appearance",
     purpose:
-      "A person's own look: light or dark, palette, accent, fonts and text size, applied to the whole app at once.",
+      "A person's own look: light, dark or system, a theme for each (preset, accent, background, foreground), fonts and text size, applied to the whole app at once.",
     usedOn: "Settings > Preferences > Appearance",
     load: () => import("./page-appearance"),
   },

@@ -120,7 +120,7 @@ export default function AppearancePageSection() {
     <KitSection sectionKey="page-appearance">
       {showPart("settings") ? (
         <KitBlock title="Settings > Preferences">
-          <div className="h-[760px] overflow-hidden rounded-md border border-border">
+          <div className="h-[900px] overflow-hidden rounded-md border border-border">
             <SettingsShell
               label="Settings"
               back={{ link: <Link to="/dev/ui-kit" />, label: "Back to sessions" }}

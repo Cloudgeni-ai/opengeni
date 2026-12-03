@@ -13963,7 +13963,7 @@
         "$.status": "ref(AppWebhookStatus)?"
       }
     },
-    "AppearanceAccent": {
+    "AppearanceColor": {
       "io": [
         "input"
       ],
@@ -13990,12 +13990,26 @@
       ],
       "shape": {
         "$": "object",
-        "$.accent": "ref(AppearanceAccent)!",
         "$.codeFont": "enum!=[\"\\\"default\\\"\",\"\\\"fira-code\\\"\",\"\\\"geist-mono\\\"\",\"\\\"system\\\"\"]",
+        "$.dark": "ref(AppearanceTheme)!",
+        "$.light": "ref(AppearanceTheme)!",
         "$.mode": "enum!=[\"\\\"dark\\\"\",\"\\\"light\\\"\",\"\\\"system\\\"\"]",
-        "$.palette": "enum!=[\"\\\"contrast\\\"\",\"\\\"default\\\"\",\"\\\"sage\\\"\",\"\\\"sand\\\"\",\"\\\"slate\\\"\"]",
         "$.textSize": "enum!=[\"\\\"default\\\"\",\"\\\"large\\\"\",\"\\\"small\\\"\"]",
-        "$.uiFont": "enum!=[\"\\\"atkinson\\\"\",\"\\\"default\\\"\",\"\\\"geist\\\"\",\"\\\"system\\\"\"]"
+        "$.uiFont": "union!=[\"0\",\"1\"]",
+        "$.uiFont|0": "enum=[\"\\\"atkinson\\\"\",\"\\\"default\\\"\",\"\\\"geist\\\"\",\"\\\"system\\\"\"]",
+        "$.uiFont|1": "string"
+      }
+    },
+    "AppearanceTheme": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.accent": "ref(AppearanceColor)!",
+        "$.background": "ref(AppearanceColor)!",
+        "$.foreground": "ref(AppearanceColor)!",
+        "$.preset": "enum!=[\"\\\"contrast\\\"\",\"\\\"default\\\"\",\"\\\"sage\\\"\",\"\\\"sand\\\"\",\"\\\"slate\\\"\"]"
       }
     },
     "AppendArchivedSessionEventsRequest": {
@@ -43951,17 +43965,21 @@
     "@opengeni/react/appearance-theme": {
       "APPEARANCE_ACCENT_PRESETS": "value",
       "APPEARANCE_CODE_FONT_FAMILIES": "value",
-      "APPEARANCE_PALETTE_SPECS": "value",
+      "APPEARANCE_PRESET_SPECS": "value",
       "APPEARANCE_UI_FONT_FAMILIES": "value",
       "appearanceColorTokens": "value",
       "appearanceStylesheet": "value",
       "appearanceTypeTokens": "value",
       "contrastRatio": "value",
+      "isCustomTheme": "value",
       "isDefaultAppearance": "value",
+      "isDefaultTheme": "value",
       "KEEP_STOCK_APPEARANCE_ATTRIBUTE": "value",
-      "paletteSwatch": "value",
-      "resolvedAccent": "value",
-      "ThemeMode": "type"
+      "readableBackground": "value",
+      "themeColors": "value",
+      "ThemeMode": "type",
+      "themeTokens": "value",
+      "uiFontFamily": "value"
     },
     "@opengeni/react/approval-review-model": {
       "APP_ACTION_TOOL_NAME": "value",
@@ -46099,6 +46117,15 @@
       "Collapsible": "value",
       "CollapsibleContent": "value",
       "CollapsibleTrigger": "value"
+    },
+    "@opengeni/react/ui/color-picker": {
+      "ColorDot": "value",
+      "ColorField": "value",
+      "ColorFieldProps": "type",
+      "ColorPicker": "value",
+      "ColorPickerContent": "value",
+      "ColorPickerProps": "type",
+      "normalizeHex": "value"
     },
     "@opengeni/react/ui/composer-menu": {
       "COMPOSER_MENU_PANEL_CLASS": "value",

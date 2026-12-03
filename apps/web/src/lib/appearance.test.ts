@@ -56,7 +56,7 @@ describe("appearance before first paint", () => {
     });
     expect(root.dataset.ogTheme).toBe("light");
   });
-  test("the person's saved palette, accent and fonts apply before first paint", () => {
+  test("the person's saved theme and fonts apply before first paint", () => {
     const root = { dataset: {} as Record<string, string>, classList: { toggle: () => {} } };
     const appended: { id: string; textContent: string }[] = [];
     const css = 'html:root[data-og-theme="dark"]{--og-accent:#3b82f6}';

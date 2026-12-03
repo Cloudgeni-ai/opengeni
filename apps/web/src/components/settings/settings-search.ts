@@ -321,6 +321,8 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
         "system",
         "colors",
         "accent",
+        "background",
+        "foreground",
         "font",
         "text size",
       ],

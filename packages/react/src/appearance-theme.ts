@@ -7,12 +7,22 @@
 // are moved in OKLCH lightness (keeping their hue) until every text token
 // keeps WCAG AA 4.5:1 on the surfaces it sits on, accent marks keep 3:1, and
 // the primary button keeps 4.5:1 for its label.
+//
+// Light and dark each have their own theme: a preset, optionally with the
+// person's own accent, background and foreground. A custom background moves
+// every surface with it (keeping the preset's steps between them) within a
+// lightness range that stays light or dark; a custom foreground moves every
+// ink with it. Status, error and link colors keep their hue and only move in
+// lightness when a custom background or foreground would make them hard to
+// read.
 import {
-  DEFAULT_APPEARANCE_SETTINGS,
+  APPEARANCE_LOCAL_FONT_PATTERN,
+  DEFAULT_APPEARANCE_THEME,
   type AppearanceCodeFont,
-  type AppearancePalette,
+  type AppearancePreset,
   type AppearanceSettings,
   type AppearanceTextSize,
+  type AppearanceTheme,
   type AppearanceUiFont,
 } from "@opengeni/contracts/appearance-settings";
 import { STOCK_COLOR_TOKENS } from "./lib/stock-color-tokens";
@@ -138,12 +148,20 @@ function ensureContrast(
 
 const MODE_INDEX: Record<ThemeMode, 0 | 1> = { dark: 0, light: 1 };
 
+/** A stock value as hex: `#rrggbb` as is, `oklch(L C H)` converted; null for anything else. */
+function stockHex(value: string): string | null {
+  if (/^#[0-9a-f]{6}$/u.test(value)) return value;
+  const match = /^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/u.exec(value);
+  return match
+    ? oklchToHex({ l: Number(match[1]), c: Number(match[2]), h: Number(match[3]) })
+    : null;
+}
+
 function stockTokens(mode: ThemeMode): Tokens {
   const tokens: Tokens = {};
   for (const [name, values] of Object.entries(STOCK_COLOR_TOKENS)) {
-    if (/^#[0-9a-f]{6}$/u.test(values[MODE_INDEX[mode]])) {
-      tokens[name.replace("--og-color-", "")] = values[MODE_INDEX[mode]];
-    }
+    const hex = stockHex(values[MODE_INDEX[mode]]);
+    if (hex) tokens[name.replace("--og-color-", "")] = hex;
   }
   return tokens;
 }
@@ -151,15 +169,26 @@ function stockTokens(mode: ThemeMode): Tokens {
 /** Grounds that text sits on (DESIGN.md: canvas, the rail, Surface 1 and 2). */
 const TEXT_GROUNDS = ["canvas", "bg", "surface-1", "surface-2"] as const;
 const TEXT_TOKENS = ["fg", "fg-label", "fg-muted", "fg-subtle"] as const;
+/** Colored text that keeps its meaning (state, errors, links) whatever the theme. */
+const STATUS_TOKENS = [
+  "link",
+  "danger",
+  "status-queued",
+  "status-running",
+  "status-idle",
+  "status-waiting",
+  "status-failed",
+  "status-cancelled",
+] as const;
 
-/* Palettes ------------------------------------------------------------------- */
+/* Presets -------------------------------------------------------------------- */
 
-type PaletteSpec =
+type PresetSpec =
   | { kind: "stock" }
   | { kind: "tint"; hue: number; chroma: Record<ThemeMode, number> }
   | { kind: "explicit"; tokens: Record<ThemeMode, Tokens> };
 
-export const APPEARANCE_PALETTE_SPECS: Record<AppearancePalette, PaletteSpec> = {
+export const APPEARANCE_PRESET_SPECS: Record<AppearancePreset, PresetSpec> = {
   default: { kind: "stock" },
   // Pure black and white with brighter body text and stronger hairlines.
   contrast: {
@@ -240,9 +269,9 @@ const TINT_WEIGHT: Record<string, number> = {
   "switch-thumb": 0.6,
 };
 
-function paletteTokens(palette: AppearancePalette, mode: ThemeMode): Tokens {
+function presetTokens(preset: AppearancePreset, mode: ThemeMode): Tokens {
   const tokens = stockTokens(mode);
-  const spec = APPEARANCE_PALETTE_SPECS[palette];
+  const spec = APPEARANCE_PRESET_SPECS[preset];
   if (spec.kind === "explicit") Object.assign(tokens, spec.tokens[mode]);
   if (spec.kind === "tint") {
     for (const [name, weight] of Object.entries(TINT_WEIGHT)) {
@@ -253,6 +282,152 @@ function paletteTokens(palette: AppearancePalette, mode: ThemeMode): Tokens {
     }
   }
   return tokens;
+}
+
+/* Custom background and foreground ------------------------------------------- */
+
+/**
+ * The lightness a custom background may have in each theme, so a dark theme
+ * stays dark and a light one light, and the status colors (which keep their
+ * hue) still have room to reach 4.5:1 on it.
+ */
+const BACKGROUND_LIGHTNESS: Record<ThemeMode, readonly [number, number]> = {
+  dark: [0, 0.36],
+  light: [0.86, 1],
+};
+/** Surfaces and lines may step a little beyond the background's range, no further. */
+const SURFACE_LIGHTNESS: Record<ThemeMode, readonly [number, number]> = {
+  dark: [0, 0.44],
+  light: [0.8, 1],
+};
+
+/** The background as shown: the chosen color moved into its theme's lightness range. */
+export function readableBackground(color: string, mode: ThemeMode): string {
+  const [min, max] = BACKGROUND_LIGHTNESS[mode];
+  const oklch = toOklch(color);
+  if (oklch.l >= min && oklch.l <= max) return color;
+  return oklchToHex({ ...oklch, l: Math.min(max, Math.max(min, oklch.l)) });
+}
+
+/** Surfaces and lines that move with the background. */
+const SURFACE_TOKENS = [
+  "bg",
+  "surface-1",
+  "surface-2",
+  "surface-3",
+  "selection",
+  "border",
+  "border-strong",
+  "switch-track",
+] as const;
+/** Inks that move with the foreground, at their share of the way from the canvas to it. */
+const INK_TOKENS = [
+  "fg-label",
+  "fg-muted",
+  "fg-subtle",
+  "accent",
+  "accent-strong",
+  "accent-deep",
+  "primary",
+  "primary-border",
+  "switch-thumb",
+] as const;
+
+const clampUnit = (value: number) => Math.min(1, Math.max(0, value));
+
+function applyBackgroundAndForeground(
+  tokens: Tokens,
+  theme: AppearanceTheme,
+  mode: ThemeMode,
+): void {
+  const before = toOklch(tokens.canvas!);
+  const oldFg = toOklch(tokens.fg!);
+  const span = oldFg.l - before.l;
+  const shares = Object.fromEntries(
+    INK_TOKENS.map((name) => [name, span ? (toOklch(tokens[name]!).l - before.l) / span : 1]),
+  );
+
+  if (theme.background !== "default") {
+    const canvas = readableBackground(theme.background, mode);
+    const target = toOklch(canvas);
+    const [min, max] = SURFACE_LIGHTNESS[mode];
+    for (const name of SURFACE_TOKENS) {
+      const stock = toOklch(tokens[name]!);
+      // Lines keep their full step from the canvas; surfaces stay in range.
+      const line = name.startsWith("border") || name === "switch-track";
+      const l = clampUnit(stock.l + target.l - before.l);
+      tokens[name] = oklchToHex({
+        l: line ? l : Math.min(max, Math.max(min, l)),
+        c: target.c * (TINT_WEIGHT[name] ?? 1),
+        h: target.h,
+      });
+    }
+    tokens.canvas = canvas;
+  }
+
+  const grounds = [...TEXT_GROUNDS.map((ground) => tokens[ground]!), tokens.selection!];
+  const away = mode === "dark" ? "lighter" : "darker";
+  // Body text keeps 7:1 so the quieter inks between it and the canvas have room.
+  const fg = ensureContrast(
+    theme.foreground === "default" ? tokens.fg! : theme.foreground,
+    grounds,
+    7,
+    away,
+  );
+  const ink = toOklch(fg);
+  const canvasL = toOklch(tokens.canvas!).l;
+  tokens.fg = fg;
+  for (const name of INK_TOKENS) {
+    const share = shares[name]!;
+    const stock = toOklch(tokens[name]!);
+    tokens[name] = oklchToHex({
+      l: clampUnit(canvasL + share * (ink.l - canvasL)),
+      // A custom foreground tints the inks; otherwise they keep their own color.
+      c: theme.foreground === "default" ? stock.c : ink.c * Math.min(1, Math.max(0, share)),
+      h: theme.foreground === "default" ? stock.h : ink.h,
+    });
+  }
+}
+
+/** Labels on solid fills (the primary button, find highlights) keep 4.5:1. */
+function fixFillLabels(tokens: Tokens): void {
+  const primaryFg = contrastRatio(WHITE, tokens.primary!) >= 3 ? WHITE : INK;
+  tokens["primary-fg"] = primaryFg;
+  tokens.primary = ensureContrast(
+    tokens.primary!,
+    [primaryFg],
+    4.5,
+    primaryFg === WHITE ? "darker" : "lighter",
+  );
+  tokens["primary-border"] = tokens.primary;
+  const accentFg =
+    contrastRatio(WHITE, tokens["accent-deep"]!) >= contrastRatio(INK, tokens["accent-deep"]!)
+      ? WHITE
+      : INK;
+  tokens["accent-fg"] = accentFg;
+  tokens["accent-deep"] = ensureContrast(
+    tokens["accent-deep"]!,
+    [accentFg],
+    4.5,
+    accentFg === WHITE ? "darker" : "lighter",
+  );
+}
+
+/** Status, error and link text keep their hue and 4.5:1 on every ground. */
+function enforceStatusContrast(tokens: Tokens, mode: ThemeMode): void {
+  const away = mode === "dark" ? "lighter" : "darker";
+  const grounds = [...TEXT_GROUNDS.map((ground) => tokens[ground]!), tokens.selection!];
+  for (const name of STATUS_TOKENS) {
+    if (tokens[name]) tokens[name] = ensureContrast(tokens[name], grounds, 4.5, away);
+  }
+  // The preset's own accent, as marks (3:1) and as text on every surface (4.5:1).
+  tokens.accent = ensureContrast(tokens.accent!, grounds, 3, away);
+  tokens["accent-strong"] = ensureContrast(
+    tokens["accent-strong"]!,
+    [...grounds, tokens["surface-3"]!],
+    4.5,
+    away,
+  );
 }
 
 /** Keeps every text token AA-readable on every ground it sits on. */
@@ -319,11 +494,30 @@ function applyAccent(tokens: Tokens, accent: string, mode: ThemeMode): void {
 const STOCK_SANS_TAIL = `"Noto Sans JP Variable", "Noto Sans Arabic Variable", ui-sans-serif, system-ui, sans-serif`;
 const STOCK_MONO_TAIL = `ui-monospace, SFMono-Regular, "Noto Sans JP Variable", "Noto Sans Arabic Variable", Menlo, monospace`;
 
-export const APPEARANCE_UI_FONT_FAMILIES: Record<Exclude<AppearanceUiFont, "default">, string> = {
+export const APPEARANCE_UI_FONT_FAMILIES: Record<
+  Exclude<AppearanceUiFont, "default" | `local:${string}`>,
+  string
+> = {
   geist: `"Geist Variable", ${STOCK_SANS_TAIL}`,
   atkinson: `"Atkinson Hyperlegible Next Variable", ${STOCK_SANS_TAIL}`,
   system: `system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans JP Variable", "Noto Sans Arabic Variable", sans-serif`,
 };
+
+/**
+ * The CSS font stack for an interface font, or null for the default. A font
+ * installed on the device comes first, by name, before the default stack;
+ * the name is checked again here so a stored value can never break out of
+ * its quotes.
+ */
+export function uiFontFamily(font: AppearanceUiFont): string | null {
+  if (font === "default") return null;
+  if (font.startsWith("local:")) {
+    return APPEARANCE_LOCAL_FONT_PATTERN.test(font)
+      ? `"${font.slice("local:".length)}", ${STOCK_SANS_TAIL}`
+      : null;
+  }
+  return APPEARANCE_UI_FONT_FAMILIES[font as keyof typeof APPEARANCE_UI_FONT_FAMILIES] ?? null;
+}
 
 export const APPEARANCE_CODE_FONT_FAMILIES: Record<
   Exclude<AppearanceCodeFont, "default">,
@@ -356,16 +550,41 @@ const PX_TYPE_TOKENS: Record<string, number> = {
 
 /* Output ---------------------------------------------------------------------- */
 
-/**
- * The colour tokens this person's settings change in one theme, as
- * `--og-color-*` declarations. Empty for the default palette and accent.
- */
-export function appearanceColorTokens(settings: AppearanceSettings, mode: ThemeMode): Tokens {
-  if (settings.palette === "default" && settings.accent === "default") return {};
-  const stock = stockTokens(mode);
-  const tokens = paletteTokens(settings.palette, mode);
+export function isDefaultTheme(theme: AppearanceTheme): boolean {
+  return (Object.keys(DEFAULT_APPEARANCE_THEME) as (keyof AppearanceTheme)[]).every(
+    (key) => theme[key] === DEFAULT_APPEARANCE_THEME[key],
+  );
+}
+
+/** Whether the theme carries the person's own colors on top of its preset. */
+export function isCustomTheme(theme: AppearanceTheme): boolean {
+  return (
+    theme.accent !== "default" || theme.background !== "default" || theme.foreground !== "default"
+  );
+}
+
+/** Every color token of a theme in one mode, after readability adjustment. */
+export function themeTokens(theme: AppearanceTheme, mode: ThemeMode): Tokens {
+  const tokens = presetTokens(theme.preset, mode);
+  const ownColors = theme.background !== "default" || theme.foreground !== "default";
+  if (ownColors) applyBackgroundAndForeground(tokens, theme, mode);
   enforceTextContrast(tokens, mode);
-  if (settings.accent !== "default") applyAccent(tokens, settings.accent, mode);
+  if (ownColors) {
+    enforceStatusContrast(tokens, mode);
+    if (theme.accent === "default") fixFillLabels(tokens);
+  }
+  if (theme.accent !== "default") applyAccent(tokens, theme.accent, mode);
+  return tokens;
+}
+
+/**
+ * The color tokens a theme changes in one mode, as `--og-color-*`
+ * declarations. Empty for the default theme.
+ */
+export function appearanceColorTokens(theme: AppearanceTheme, mode: ThemeMode): Tokens {
+  if (isDefaultTheme(theme)) return {};
+  const stock = stockTokens(mode);
+  const tokens = themeTokens(theme, mode);
   const changed: Tokens = {};
   for (const [name, value] of Object.entries(tokens)) {
     if (stock[name] !== value) changed[`--og-color-${name}`] = value;
@@ -376,17 +595,17 @@ export function appearanceColorTokens(settings: AppearanceSettings, mode: ThemeM
 /** Font and size declarations for the document root. Empty for the defaults. */
 export function appearanceTypeTokens(settings: AppearanceSettings): Tokens {
   const tokens: Tokens = {};
-  if (settings.uiFont !== "default") {
-    const family = APPEARANCE_UI_FONT_FAMILIES[settings.uiFont];
+  const family = uiFontFamily(settings.uiFont);
+  if (family) {
     tokens["--og-font-sans"] = family;
     tokens["--font-sans"] = family;
     // Inter's alternate glyphs (cv11, ss01, ss03) mean other things elsewhere.
     tokens["--og-font-features"] = "normal";
   }
   if (settings.codeFont !== "default") {
-    const family = APPEARANCE_CODE_FONT_FAMILIES[settings.codeFont];
-    tokens["--og-font-mono"] = family;
-    tokens["--font-mono"] = family;
+    const mono = APPEARANCE_CODE_FONT_FAMILIES[settings.codeFont];
+    tokens["--og-font-mono"] = mono;
+    tokens["--font-mono"] = mono;
   }
   const scale = TEXT_SCALE[settings.textSize];
   if (scale !== 1) {
@@ -417,8 +636,8 @@ const KEEP_STOCK = ':not([data-og-appearance="none"], [data-og-appearance="none"
  */
 export function appearanceStylesheet(settings: AppearanceSettings): string {
   const rules: string[] = [];
-  const dark = appearanceColorTokens(settings, "dark");
-  const light = appearanceColorTokens(settings, "light");
+  const dark = appearanceColorTokens(settings.dark, "dark");
+  const light = appearanceColorTokens(settings.light, "light");
   if (Object.keys(dark).length) {
     rules.push(
       `html:root[data-og-theme="dark"], html:root [data-og-theme="dark"]${KEEP_STOCK} { ${declarations(dark)} }`,
@@ -431,7 +650,7 @@ export function appearanceStylesheet(settings: AppearanceSettings): string {
   }
   const type = appearanceTypeTokens(settings);
   if (Object.keys(type).length) rules.push(`html:root { ${declarations(type)} }`);
-  if (settings.uiFont !== "default") {
+  if (uiFontFamily(settings.uiFont)) {
     rules.push(`html:root, html:root body { font-feature-settings: normal; }`);
   }
   if (settings.textSize !== "default") {
@@ -440,23 +659,30 @@ export function appearanceStylesheet(settings: AppearanceSettings): string {
   return rules.join("\n");
 }
 
-/** Whether these settings differ from the default look (Reset is offered). */
+/** Whether these settings are the default look, mode included (Reset keeps the mode). */
 export function isDefaultAppearance(settings: AppearanceSettings): boolean {
-  return (Object.keys(DEFAULT_APPEARANCE_SETTINGS) as (keyof AppearanceSettings)[]).every(
-    (key) => settings[key] === DEFAULT_APPEARANCE_SETTINGS[key],
+  return (
+    settings.mode === "system" &&
+    isDefaultTheme(settings.light) &&
+    isDefaultTheme(settings.dark) &&
+    settings.uiFont === "default" &&
+    settings.codeFont === "default" &&
+    settings.textSize === "default"
   );
 }
 
-/** The colour a palette swatch shows: its canvas and rail in one theme. */
-export function paletteSwatch(palette: AppearancePalette, mode: ThemeMode) {
-  const tokens = paletteTokens(palette, mode);
-  return { canvas: tokens.canvas!, bg: tokens.bg!, fg: tokens.fg!, border: tokens.border! };
-}
-
-/** The accent as shown in a theme, after readability adjustment. */
-export function resolvedAccent(settings: AppearanceSettings, mode: ThemeMode): string {
-  const tokens = paletteTokens(settings.palette, mode);
-  enforceTextContrast(tokens, mode);
-  if (settings.accent !== "default") applyAccent(tokens, settings.accent, mode);
-  return tokens.accent!;
+/** The colors a theme shows in one mode: for previews, swatches and the color chips. */
+export function themeColors(theme: AppearanceTheme, mode: ThemeMode) {
+  const tokens = themeTokens(theme, mode);
+  return {
+    canvas: tokens.canvas!,
+    bg: tokens.bg!,
+    surface: tokens["surface-2"]!,
+    border: tokens.border!,
+    fg: tokens.fg!,
+    muted: tokens["fg-muted"]!,
+    accent: tokens.accent!,
+    accentText: tokens["accent-strong"]!,
+    primary: tokens.primary!,
+  };
 }

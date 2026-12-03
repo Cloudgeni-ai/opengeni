@@ -5,6 +5,9 @@ import { createRoot } from "react-dom/client";
 import type { AppearanceResponse } from "@opengeni/contracts/appearance";
 import {
   DEFAULT_APPEARANCE_SETTINGS,
+  DEFAULT_APPEARANCE_THEME,
+  type AppearanceColor,
+  type AppearancePreset,
   type AppearanceSettings,
 } from "@opengeni/contracts/appearance-settings";
 
@@ -35,85 +38,117 @@ async function render(node: ReactNode) {
   await act(async () => root.render(<AppearanceProvider>{node}</AppearanceProvider>));
 }
 
-function radio(group: string, name: string): HTMLElement {
-  const radiogroup = [...host.querySelectorAll('[role="radiogroup"]')].find(
-    (element) =>
-      element.getAttribute("aria-label") === group ||
-      document.getElementById(element.getAttribute("aria-labelledby") ?? "")?.textContent === group,
-  );
-  const found = [...(radiogroup?.querySelectorAll('[role="radio"]') ?? [])].find(
-    (element) =>
-      element.getAttribute("aria-label") === name || element.textContent?.trim() === name,
-  );
-  if (!found) throw new Error(`No ${group} choice ${name}`);
-  return found as HTMLElement;
-}
-
 const styleText = () => document.getElementById(APPEARANCE_STYLE_ELEMENT_ID)?.textContent ?? "";
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Opens a menu by its name and picks an option by its label. */
+async function choose(menu: string, option: string) {
+  const trigger = host.querySelector<HTMLElement>(`[aria-label="${menu}"]`);
+  if (!trigger) throw new Error(`No ${menu} menu`);
+  await act(async () => trigger.click());
+  const found = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((element) =>
+    element.textContent?.replace(/^Aa/u, "").trim().startsWith(option),
+  );
+  if (!found) throw new Error(`No ${menu} option ${option}`);
+  await act(async () => found.click());
+}
+
+/**
+ * Types into a field in a popover. Happy DOM doesn't deliver input events
+ * from portalled content to React, so this calls the field's change handler
+ * as React would.
+ */
+async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const props = Object.entries(field).find(([key]) => key.startsWith("__reactProps"))![1] as {
+    onChange: (event: { currentTarget: { value: string } }) => void;
+  };
+  await act(async () => props.onChange({ currentTarget: { value } }));
+}
+
+const menuValue = (menu: string) =>
+  host.querySelector(`[aria-label="${menu}"]`)?.textContent?.trim() ?? "";
+const local = () => JSON.parse(localStorage.getItem("opengeni.appearanceSettings")!);
 
 describe("Settings → Preferences → Appearance", () => {
   test("today's look adds nothing; a choice applies to the whole page at once and Reset brings it back", async () => {
     await render(<AppearanceSection />);
     expect(styleText()).toBe("");
-    expect(host.textContent).not.toContain("Reset");
+    expect(host.textContent).not.toContain("Reset to default");
+    expect(menuValue("Theme")).toContain("Opengeni");
 
-    await act(async () => radio("Colors", "Slate").click());
-    await act(async () => radio("Accent", "Blue").click());
+    await choose("Theme", "Slate");
+    await choose("Accent", "Blue");
     const css = styleText();
     expect(css).toContain("--og-");
     expect(localStorage.getItem(APPEARANCE_STYLE_KEY)).toBe(css);
-    expect(JSON.parse(localStorage.getItem("opengeni.appearanceSettings")!)).toMatchObject({
-      palette: "slate",
-      accent: "#3b82f6",
-    });
+    // The theme on screen changes; the other mode keeps its own.
+    // The test page shows the light theme; the dark one keeps its own.
+    expect(local().light).toMatchObject({ preset: "slate", accent: "#3b82f6" });
+    expect(local().dark).toMatchObject({ preset: "default", accent: "default" });
+    // A color of their own makes it a custom variant of the preset.
+    expect(menuValue("Theme")).toContain("Custom");
 
-    const reset = [...host.querySelectorAll("button")].find((b) => b.textContent === "Reset")!;
+    const reset = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent === "Reset to default",
+    )!;
     await act(async () => reset.click());
     expect(styleText()).toBe("");
     expect(localStorage.getItem(APPEARANCE_STYLE_KEY)).toBeNull();
   });
 
-  test("the font choices have names a screen reader announces", async () => {
+  test("picking a preset starts from its own colors", async () => {
     await render(<AppearanceSection />);
-    const customize = [...host.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Customize"),
-    )!;
-    await act(async () => customize.click());
-    const labels = [...host.querySelectorAll('[aria-haspopup="listbox"]')].map((element) =>
-      element.getAttribute("aria-label"),
-    );
-    expect(labels).toEqual(["Interface font", "Code font"]);
+    await choose("Accent", "Violet");
+    await choose("Theme", "Sage");
+    expect(local().light).toEqual({
+      preset: "sage",
+      accent: "default",
+      background: "default",
+      foreground: "default",
+    });
   });
 
-  test("a custom accent is one of the accent choices, and arrow keys passing over it don't open the picker", async () => {
+  test("a background typed in the picker applies, and an unreadable one says how it is shown", async () => {
     await render(<AppearanceSection />);
-    const custom = radio("Accent", "Custom color");
-    const picker = host.querySelector<HTMLInputElement>('input[type="color"]')!;
-    let opened = 0;
-    picker.showPicker = () => {
-      opened += 1;
-    };
-    // A keyboard-moved focus clicks with detail 0.
-    await act(async () =>
-      custom.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })),
+    const chip = host.querySelector<HTMLElement>('[aria-label^="Background"]')!;
+    expect(chip.textContent).toBe("#ffffff");
+    await act(async () => chip.click());
+    const hex = document.querySelector<HTMLInputElement>('input[aria-label="Background hex"]')!;
+    await type(hex, "#000000");
+    expect(local().light.background).toBe("#000000");
+    expect(menuValue("Theme")).toContain("Custom");
+    expect(host.textContent).toMatch(/Shown as #[0-9a-f]{6} so text stays readable\./u);
+  });
+
+  test("the code font and text size are under Advanced", async () => {
+    await render(<AppearanceSection />);
+    expect(host.querySelector('[aria-label="Code font"]')).toBeNull();
+    const advanced = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent === "Advanced",
+    )!;
+    expect(advanced.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => advanced.click());
+    expect(advanced.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[aria-label="Code font"]')).not.toBeNull();
+    expect(host.textContent).toContain("Text size");
+  });
+
+  test("a theme copied from one person imports for another", async () => {
+    await render(<AppearanceSection />);
+    const importButton = host.querySelector<HTMLElement>('[aria-label="Import theme"]')!;
+    await act(async () => importButton.click());
+    const field = document.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Theme to import"]',
+    )!;
+    await type(field, "not a theme");
+    await act(async () => field.form!.requestSubmit());
+    expect(document.body.textContent).toContain("That isn't a theme.");
+    await type(
+      field,
+      'opengeni-theme-v1:{"preset":"sand","accent":"#ea580c","background":"default","foreground":"default"}',
     );
-    expect(opened).toBe(0);
-    await act(async () =>
-      custom.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })),
-    );
-    expect(opened).toBe(1);
-    // The browser's picker reports each colour as it moves (React onChange).
-    const props = Object.entries(picker).find(([key]) => key.startsWith("__reactProps"))![1] as {
-      onChange: (event: { currentTarget: { value: string } }) => void;
-    };
-    await act(async () => {
-      props.onChange({ currentTarget: { value: "#1F2937" } });
-      props.onChange({ currentTarget: { value: "#123456" } });
-      await wait(50);
-    });
-    expect(radio("Accent", "Custom color").getAttribute("aria-checked")).toBe("true");
-    expect(JSON.parse(localStorage.getItem("opengeni.appearanceSettings")!).accent).toBe("#123456");
+    await act(async () => field.form!.requestSubmit());
+    expect(local().light).toMatchObject({ preset: "sand", accent: "#ea580c" });
   });
 });
 
@@ -176,17 +211,22 @@ async function refocus() {
   }
 }
 
-const sage: AppearanceSettings = {
-  ...DEFAULT_APPEARANCE_SETTINGS,
-  palette: "sage",
-  accent: "#16a34a",
+const themed = (
+  preset: AppearancePreset,
+  accent: AppearanceColor = "default",
+): AppearanceSettings => {
+  const theme = { ...DEFAULT_APPEARANCE_THEME, preset, accent };
+  return { ...DEFAULT_APPEARANCE_SETTINGS, light: theme, dark: theme };
 };
+const sage = themed("sage", "#16a34a");
+const preset = () => local().light.preset;
 
 describe("the same look on every device", () => {
   test("the account's look replaces this browser's when the app opens", async () => {
     const account = fakeAccount(sage);
     await renderSynced(account.client);
-    expect(radio("Colors", "Sage").getAttribute("aria-checked")).toBe("true");
+    expect(preset()).toBe("sage");
+    expect(menuValue("Theme")).toContain("Custom");
     expect(styleText()).toContain("--og-");
     expect(account.saves).toEqual([]);
   });
@@ -194,16 +234,15 @@ describe("the same look on every device", () => {
   test("a change here is saved to the account once, shortly after it is made", async () => {
     const account = fakeAccount(null);
     await renderSynced(account.client);
-    await act(async () => radio("Colors", "Sand").click());
-    await act(async () => radio("Accent", "Orange").click());
+    await choose("Theme", "Sand");
+    await choose("Accent", "Orange");
     expect(account.saves).toEqual([]);
     await act(async () => wait(800));
     expect(account.saves).toEqual([
       {
         ...DEFAULT_APPEARANCE_SETTINGS,
         mode: account.saves[0]!.mode,
-        palette: "sand",
-        accent: "#ea580c",
+        light: { ...DEFAULT_APPEARANCE_THEME, preset: "sand", accent: "#ea580c" },
       },
     ]);
   });
@@ -226,34 +265,34 @@ describe("the same look on every device", () => {
     const second = fakeAccount(null);
     await renderSynced(second.client, "user-b");
     await act(async () => wait(800));
-    expect(radio("Colors", "Default").getAttribute("aria-checked")).toBe("true");
+    expect(menuValue("Theme")).toContain("Opengeni");
     expect(styleText()).toBe("");
     expect(second.saves).toEqual([]);
   });
 
   test("a change survives a failed read and is saved when the account answers again", async () => {
-    const account = fakeAccount({ ...DEFAULT_APPEARANCE_SETTINGS, palette: "slate" });
+    const account = fakeAccount(themed("slate"));
     account.failures.get = 1;
     await renderSynced(account.client);
-    await act(async () => radio("Colors", "Sage").click());
+    await choose("Theme", "Sage");
     await act(async () => wait(800));
     await refocus();
     await act(async () => wait(800));
-    expect(radio("Colors", "Sage").getAttribute("aria-checked")).toBe("true");
-    expect(account.stored?.palette).toBe("sage");
+    expect(preset()).toBe("sage");
+    expect(account.stored?.light.preset).toBe("sage");
   });
 
   test("a failed save is retried instead of being replaced by the account's older look", async () => {
-    const account = fakeAccount({ ...DEFAULT_APPEARANCE_SETTINGS, palette: "slate" });
+    const account = fakeAccount(themed("slate"));
     await renderSynced(account.client);
     account.failures.put = 1;
-    await act(async () => radio("Colors", "Sage").click());
+    await choose("Theme", "Sage");
     await act(async () => wait(800));
-    expect(account.stored?.palette).toBe("slate");
+    expect(account.stored?.light.preset).toBe("slate");
     await refocus();
     await act(async () => wait(50));
-    expect(radio("Colors", "Sage").getAttribute("aria-checked")).toBe("true");
-    expect(account.stored?.palette).toBe("sage");
+    expect(preset()).toBe("sage");
+    expect(account.stored?.light.preset).toBe("sage");
   });
 
   test("without an account to sync to, choices stay in this browser and keep working", async () => {
@@ -266,7 +305,7 @@ describe("the same look on every device", () => {
       },
     };
     await renderSynced(failing);
-    await act(async () => radio("Accent", "Violet").click());
+    await choose("Accent", "Violet");
     await act(async () => wait(800));
     expect(styleText()).toContain("--og-");
   });
