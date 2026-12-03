@@ -674,10 +674,8 @@ export function useGitHubIntegration({
           action: offerWorkflowAccess
             ? {
                 label: "Allow workflow changes",
-                onClick: () =>
-                  void context.reconnectPersonalGitHub(workspaceId, {
-                    requestedScopes: ["workflow"],
-                  }),
+                // The deployment's scopes include workflow, or no link offered this.
+                onClick: () => void context.reconnectPersonalGitHub(workspaceId),
                 primary: true,
                 busy: context.personalGitHubBusy,
                 connectProviderId: "github-personal",

@@ -1958,7 +1958,6 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     workspaceId: string,
     reconnect: boolean,
     connectionId?: string,
-    requestedScopes?: string[],
   ): Promise<void> {
     const reconnectAccountId = connectionId ?? personalGitHubStatus?.connection?.id;
     try {
@@ -1967,12 +1966,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         ownership: "personal",
         returnUrl: hostPage.href(),
         idempotencyKey: crypto.randomUUID(),
-        ...(reconnect && reconnectAccountId
-          ? {
-              reconnectAccountId,
-              ...(requestedScopes?.length ? { requestedScopes: [...requestedScopes] } : {}),
-            }
-          : {}),
+        ...(reconnect && reconnectAccountId ? { reconnectAccountId } : {}),
       });
       if (attempt.nextAction.type !== "authorize")
         throw new Error("GitHub did not return an authorization link");
@@ -2901,9 +2895,8 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const contextConnectPersonalGitHub = useLatestCallback((workspaceId: string) =>
     beginPersonalGitHubOAuth(workspaceId, false),
   );
-  const contextReconnectPersonalGitHub = useLatestCallback(
-    (workspaceId: string, options?: { requestedScopes?: string[] }) =>
-      beginPersonalGitHubOAuth(workspaceId, true, undefined, options?.requestedScopes),
+  const contextReconnectPersonalGitHub = useLatestCallback((workspaceId: string) =>
+    beginPersonalGitHubOAuth(workspaceId, true),
   );
   const contextDisconnectPersonalGitHub = useLatestCallback(disconnectPersonalGitHub);
   const contextSavePersonalGitHubRepositories = useLatestCallback(savePersonalGitHubRepositories);

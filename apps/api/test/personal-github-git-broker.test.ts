@@ -453,6 +453,13 @@ describe("personal GitHub Git broker", () => {
         claims.originWorkspaceId,
       ),
     ).toBeNull();
+    // A deployment asking only for repo doesn't offer workflow.
+    expect(
+      personalGitHubWorkflowScopeHint(
+        testSettings({ webBaseUrl: "https://console.example/", githubPersonalOauthScopes: "repo" }),
+        claims.originWorkspaceId,
+      ),
+    ).toBeNull();
     const pkt = (payload: Buffer) =>
       Buffer.concat([
         Buffer.from((payload.length + 4).toString(16).padStart(4, "0"), "latin1"),

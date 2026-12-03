@@ -231,11 +231,7 @@ export type AppContextValue = {
     options?: Pick<GitHubRefreshOptions, "userInitiated">,
   ) => Promise<void>;
   connectPersonalGitHub: (workspaceId: string) => Promise<void>;
-  /** `requestedScopes` adds Your GitHub opt-in scopes (`workflow`) to the reconnect. */
-  reconnectPersonalGitHub: (
-    workspaceId: string,
-    options?: { requestedScopes?: string[] },
-  ) => Promise<void>;
+  reconnectPersonalGitHub: (workspaceId: string) => Promise<void>;
   disconnectPersonalGitHub: (workspaceId: string) => Promise<boolean>;
   /** `allRepositoriesAccess` turns All my repositories on or off (null); omitted keeps it. */
   savePersonalGitHubRepositories: (

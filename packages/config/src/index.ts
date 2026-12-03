@@ -3017,6 +3017,18 @@ export function personalGitHubOAuthScopes(
   return personalGitHubTokenScopesAccepted(scopes) ? scopes : null;
 }
 
+/**
+ * Whether this deployment asks for, and so offers, `workflow`: the setting is
+ * the ceiling for the reconnect link and push hint.
+ */
+export function personalGitHubOffersWorkflowScope(
+  settings: Pick<Settings, "githubPersonalOauthScopes">,
+): boolean {
+  return personalGitHubOAuthScopes(settings)?.includes("workflow") ?? false;
+}
+
+let warnedPersonalGitHubOAuthScopes = false;
+
 /** Declarative voice-input transcription provider ids. */
 export type VoiceInputProviderId =
   | "openai"
@@ -14687,9 +14699,11 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
         "OPENGENI_PUBLIC_BASE_URL must be a credential-free origin without a path, query, or fragment when personal GitHub OAuth is enabled",
       );
     }
-    if (!personalGitHubOAuthScopes(settings)) {
-      throw new Error(
-        "OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES must include repo and may add only workflow",
+    // Lenient: an invalid value falls back to `repo` alone at use.
+    if (!personalGitHubOAuthScopes(settings) && !warnedPersonalGitHubOAuthScopes) {
+      warnedPersonalGitHubOAuthScopes = true;
+      console.warn(
+        "OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES must include repo and may add only workflow; Your GitHub asks for repo alone",
       );
     }
     if (

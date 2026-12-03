@@ -9,6 +9,7 @@ import {
 import {
   DEFAULT_MODAL_IMAGE_REF,
   personalGitHubOAuthScopes,
+  personalGitHubOffersWorkflowScope,
   DEFAULT_SANDBOX_PLAN_LIMITS,
   modalSandboxResourceBounds,
   paidSandboxPlanLimit,
@@ -1042,10 +1043,14 @@ describe("personal GitHub OAuth settings", () => {
         ),
       ),
     ).toEqual(["repo", "workflow"]);
+    expect(personalGitHubOffersWorkflowScope(defaults)).toBe(true);
+    // An invalid value doesn't stop the deployment; it asks for repo alone.
     for (const scopes of ["workflow", "repo admin:org", "public_repo"]) {
-      expect(() =>
-        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: scopes }, () => getSettings()),
-      ).toThrow(/OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES/);
+      const settings = withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: scopes }, () =>
+        getSettings(),
+      );
+      expect(personalGitHubOAuthScopes(settings)).toBeNull();
+      expect(personalGitHubOffersWorkflowScope(settings)).toBe(false);
     }
   });
 

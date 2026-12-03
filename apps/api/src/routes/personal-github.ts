@@ -89,7 +89,6 @@ export function registerPersonalGitHubRoutes(app: Hono, deps: ApiRouteDeps): voi
         workspaceId,
         ...(payload.connectionId ? { connectionId: payload.connectionId } : {}),
         ...(payload.returnPath ? { returnPath: payload.returnPath } : {}),
-        ...(payload.requestedScopes ? { requestedScopes: payload.requestedScopes } : {}),
         browserBinding: personalGitHubBrowserBinding(c, deps.settings, access),
       }),
     );
@@ -110,7 +109,6 @@ export function registerPersonalGitHubRoutes(app: Hono, deps: ApiRouteDeps): voi
         workspaceId,
         connectionId: c.req.param("connectionId"),
         ...(payload.returnPath ? { returnPath: payload.returnPath } : {}),
-        ...(payload.requestedScopes ? { requestedScopes: payload.requestedScopes } : {}),
         browserBinding: personalGitHubBrowserBinding(c, deps.settings, access),
       }),
     );

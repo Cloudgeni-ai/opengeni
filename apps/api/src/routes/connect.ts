@@ -2176,7 +2176,6 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                   workspaceId,
                   connectAttemptId: id,
                   ...(input.reconnectAccountId ? { connectionId: input.reconnectAccountId } : {}),
-                  ...(input.requestedScopes ? { requestedScopes: input.requestedScopes } : {}),
                   browserBinding: personalGitHubBrowserBinding(c, deps.settings, authorization),
                 },
               )
@@ -2296,7 +2295,6 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
               ...(organizationApprovalUrl ? { organizationApprovalUrl } : {}),
             },
             expiresAt: started.expiresAt,
-            ...(input.requestedScopes ? { requestedScopes: [...input.requestedScopes] } : {}),
           },
         });
       })(),

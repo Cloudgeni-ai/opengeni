@@ -48,6 +48,7 @@ import {
   PERSONAL_GITHUB_PROVIDER_DOMAIN,
   PERSONAL_GITHUB_TOKEN_URL,
   PersonalGitHubConnectionMetadata,
+  normalizePersonalGitHubScopes,
   personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import { createHash } from "node:crypto";
@@ -1970,11 +1971,14 @@ export async function refreshOAuthConnectionCredential(
       : scopeText
         ? { grantedScopes: returnedScopes }
         : {}),
-    ...(refreshTokenExpiresAt
+    // Your GitHub records what the refreshed token may do, so the identity
+    // status and the console never drift from the real grant.
+    ...(personalGitHub && (refreshTokenExpiresAt || scopeText)
       ? {
           metadata: PersonalGitHubConnectionMetadata.parse({
             ...personalGitHubMetadata.data,
-            refreshTokenExpiresAt,
+            ...(refreshTokenExpiresAt ? { refreshTokenExpiresAt } : {}),
+            ...(scopeText ? { oauthScopes: normalizePersonalGitHubScopes(returnedScopes) } : {}),
           }),
         }
       : {}),

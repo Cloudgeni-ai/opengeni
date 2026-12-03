@@ -154,6 +154,8 @@ describe("personal GitHub token refresh against GitHub's response contract", () 
       scope: "repo,workflow",
     });
     expect(refreshed.grantedScopes).toEqual(["repo"]);
+    // The recorded scopes follow the refreshed token.
+    expect(refreshed.metadata).toMatchObject({ oauthScopes: ["repo", "workflow"] });
   });
 
   test("a refreshed token broader than repo and workflow is refused", async () => {

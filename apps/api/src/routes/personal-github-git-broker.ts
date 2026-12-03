@@ -15,7 +15,11 @@ import {
   type McpPersonalConnectionDelegation,
 } from "@opengeni/contracts";
 import { personalGitHubRepositoryAuthority, type ApiRouteDeps } from "@opengeni/core";
-import { canonicalPublicOrigin, type Settings } from "@opengeni/config";
+import {
+  canonicalPublicOrigin,
+  personalGitHubOffersWorkflowScope,
+  type Settings,
+} from "@opengeni/config";
 import {
   buildConnectionTokenResolver,
   getConnectionMetadata,
@@ -116,12 +120,13 @@ const GITHUB_WORKFLOW_SCOPE_REFUSAL = /without `?workflow`? scope/iu;
 /**
  * What Git shows the agent when GitHub refused a workflow file change: the
  * person allows workflow changes with one reconnect, from this link. Null
- * when the deployment has no console origin to link to.
+ * when the deployment doesn't ask for `workflow` or has no console origin.
  */
 export function personalGitHubWorkflowScopeHint(
   settings: Settings,
   workspaceId: string,
 ): string | null {
+  if (!personalGitHubOffersWorkflowScope(settings)) return null;
   const base = personalGitHubConsoleBaseUrl({
     webBaseUrl: settings.webBaseUrl,
     publicOrigin: canonicalPublicOrigin(settings.publicBaseUrl),

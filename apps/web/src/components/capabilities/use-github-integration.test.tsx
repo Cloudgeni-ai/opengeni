@@ -1394,7 +1394,7 @@ describe("GitHub connects two ways", () => {
       action?.onClick();
       expect(
         (mutableContext.current.reconnectPersonalGitHub as ReturnType<typeof mock>).mock.calls,
-      ).toEqual([[WORKSPACE_ID, { requestedScopes: ["workflow"] }]]);
+      ).toEqual([[WORKSPACE_ID]]);
     } finally {
       await rendered.unmount();
     }

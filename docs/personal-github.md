@@ -233,9 +233,8 @@ and to the browser or signed-in person that started it, as every other
 integration OAuth (`oauth-browser-binding.ts`): a consent link finished in
 another browser stores nothing (`browser_mismatch`) and leaves the state
 usable by the starter.
-The callback consumes the nonce before provider exchange, requires exactly the
-`repo` scope plus nothing but the allowlisted `workflow` scope (and `workflow`
-when the start asked for it), verifies the immutable numeric GitHub user ID
+The callback consumes the nonce before provider exchange, requires the `repo`
+scope plus nothing but the allowlisted `workflow` scope, verifies the immutable numeric GitHub user ID
 through `GET /user`, rechecks live Opengeni authority, and persists one
 encrypted subject-owned `Connection`. A reconnect is CAS-fenced to the same
 Connection and GitHub user. A different GitHub account never overwrites the
@@ -282,44 +281,45 @@ idempotent, and advances the existing connection authority generation.
 ## Workflow scope
 
 GitHub refuses a push that changes `.github/workflows/*` unless the token has
-the `workflow` scope. Every connect asks for the scopes in
-`OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES`, `repo workflow` by default. The
-setting accepts only `repo` and `workflow` and must include `repo`; startup
-refuses anything else, so changing the default is a configuration rollout.
+the `workflow` scope. Every connect and reconnect asks for the scopes in
+`OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES`, `repo workflow` by default, so
+changing the default is a configuration rollout. The setting accepts only
+`repo` and `workflow` and must include `repo`; any other value logs a warning
+and asks for `repo` alone. `workflow` lets the agent push workflow files, which
+run in GitHub Actions with the repository's secrets.
 
 - The authority column `connections.granted_scopes` stays exactly `["repo"]`
   for every connection. The lifecycle SQL functions and earlier releases
   require that value, so a connection with `workflow` keeps working on every
-  pod during a rolling deploy and after a rollback. The scopes GitHub granted
-  are in `metadata.oauthScopes` (sorted) and in the encrypted credential.
-  Connections made before it was recorded have no `oauthScopes` and are
-  treated as `repo` only.
+  pod during a rolling deploy. The scopes GitHub granted are in
+  `metadata.oauthScopes` (sorted, updated on every callback and refresh) and
+  in the encrypted credential. Connections made before it was recorded have
+  no `oauthScopes` and are treated as `repo` only.
 - Existing `repo`-only connections keep working; nothing is revoked or
   forced. When a push as the person through the broker or the gateway is
   refused for a missing `workflow` scope, Git shows two `remote: Opengeni:`
-  lines saying to reconnect Your GitHub with workflow access, with a console
-  link to the connection's own workspace
-  (`?…&github=personal&githubAccess=workflow`). That link opens the
-  person's GitHub sheet with one "Allow workflow changes" action, a reconnect
-  that sends `requestedScopes: ["workflow"]`; the callback then requires
-  `workflow`, and a declined or partial grant leaves the existing connection
-  unchanged. `github_identity_status` reports `workflowAccess` and, for a
+  lines saying to reconnect, with a console link to the connection's own
+  workspace (`?…&github=personal&githubAccess=workflow`). The link opens the
+  person's GitHub sheet with one "Allow workflow changes" action, an ordinary
+  reconnect. A declined consent leaves the existing connection unchanged.
+  `github_connect_link`'s `personal` field reports `workflowAccess` and, for a
   person who may reconnect, `workflowAccessUrl`.
-- `requestedScopes` on the start and reconnect routes and on the
-  `github-personal` connect attempt accepts only `workflow` (`repo` is always
-  asked for and is ignored); anything else answers 422.
+- The setting is also the ceiling of what Opengeni offers: when it is `repo`,
+  there is no push hint and no `workflowAccessUrl`.
 - GitHub OAuth Apps return the union of every scope the person granted the
-  app, so after one grant even a `repo`-only request returns `repo,workflow`.
-  A person removes `workflow` only by revoking the OAuth App on GitHub and
-  connecting again.
+  app, so after one grant even a `repo`-only request returns `repo,workflow`;
+  the callback and refresh accept and record it. A person removes `workflow`
+  only by revoking the OAuth App on GitHub and connecting again.
 
 Rollout: while API pods older than this behavior still serve callbacks, a
 callback that lands on one refuses a `repo workflow` grant with
 `scope_not_granted`; the existing connection is unchanged and a retry works.
-Older code refreshing an expiring token that now carries `workflow` moves the
-connection to `needs_reauth`. Rolling back past this behavior makes reconnects
-fail for people who granted `workflow` (GitHub's union), until they revoke the
-app on GitHub.
+A link with `githubAccess=workflow` opened in an older web build shows the
+ordinary GitHub sheet. Rolling back past this behavior leaves existing
+connections working (older code reads only `granted_scopes`), but people who
+granted `workflow` then can't reconnect, and older code refreshing an expiring
+token that carries `workflow` moves the connection to `needs_reauth`, until
+they revoke the app on GitHub.
 
 The lifecycle routes are:
 

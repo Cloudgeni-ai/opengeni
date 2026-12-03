@@ -8,7 +8,6 @@ import {
   personalGitHubAllRepositoriesEffectiveAccess,
   personalGitHubConnectionNeedsReconnect,
   personalGitHubHasWorkflowScope,
-  personalGitHubOptionalScopesFrom,
   personalGitHubTokenScopesAccepted,
   PersonalGitHubConnectionMetadata,
   ReplacePersonalGitHubRepositorySelectionsRequest,
@@ -24,15 +23,6 @@ describe("Your GitHub scopes", () => {
     expect(personalGitHubTokenScopesAccepted([])).toBe(false);
     expect(personalGitHubTokenScopesAccepted(["repo", "admin:org"])).toBe(false);
     expect(personalGitHubTokenScopesAccepted(["public_repo"])).toBe(false);
-  });
-
-  test("a connect may ask only for the opt-in scopes; repo is always asked for", () => {
-    expect(personalGitHubOptionalScopesFrom(undefined)).toEqual([]);
-    expect(personalGitHubOptionalScopesFrom(["repo"])).toEqual([]);
-    expect(personalGitHubOptionalScopesFrom(["workflow", "repo", "workflow"])).toEqual([
-      "workflow",
-    ]);
-    expect(personalGitHubOptionalScopesFrom(["admin:org"])).toBeNull();
   });
 
   test("workflow access is read from the recorded scopes; older connections have none", () => {

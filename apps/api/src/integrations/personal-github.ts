@@ -29,10 +29,8 @@ import {
   PersonalGitHubConnectionMetadata,
   type PersonalGitHubDisconnectRequest,
   PersonalGitHubOAuthStartResponse,
-  type PersonalGitHubOptionalScope,
   isPersonalGitHubConnection,
   normalizePersonalGitHubScopes,
-  personalGitHubOptionalScopesFrom,
   personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import {
@@ -91,8 +89,6 @@ type PersonalGitHubOAuthState = {
   oauthClientMarker: string;
   connectionId?: string;
   connectionVersion?: number;
-  /** Opt-in scopes this connect asked for besides `repo`. */
-  requestedScopes?: PersonalGitHubOptionalScope[];
   nonce: string;
   iat: number;
 } & Partial<OAuthStateBrowserBinding>;
@@ -279,20 +275,12 @@ export async function startPersonalGitHubOAuth(
     connectionId?: string;
     returnPath?: string;
     connectAttemptId?: string;
-    /** Opt-in scopes to ask for besides `repo` (today `workflow`). */
-    requestedScopes?: readonly string[];
     /** How the callback proves it is the starter's browser; absent proves nothing. */
     browserBinding?: OAuthStateBrowserBinding;
   },
 ) {
   const oauth = requirePersonalGitHubOAuthSettings(deps.settings);
   const { grant } = input.access;
-  const optionalScopes = personalGitHubOptionalScopesFrom(input.requestedScopes);
-  if (!optionalScopes) {
-    throw new HTTPException(422, {
-      message: "Your GitHub can only add the workflow scope when connecting",
-    });
-  }
   await withOrganizationIntegrationAcquisition(deps.db, grant, ["github-personal"], async () => {});
   const existing = input.connectionId
     ? await getConnectionMetadata(deps.db, input.workspaceId, input.connectionId, grant.subjectId)
@@ -333,16 +321,12 @@ export async function startPersonalGitHubOAuth(
     oauthEnvironment: oauth.oauthEnvironment,
     oauthClientMarker: oauth.oauthClientMarker,
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
-    ...(optionalScopes.length > 0 ? { requestedScopes: optionalScopes } : {}),
     ...input.browserBinding,
   });
   const authorizationUrl = new URL(PERSONAL_GITHUB_AUTHORIZATION_URL);
   authorizationUrl.searchParams.set("client_id", oauth.clientId);
   authorizationUrl.searchParams.set("redirect_uri", oauth.callbackUrl);
-  authorizationUrl.searchParams.set(
-    "scope",
-    normalizePersonalGitHubScopes([...oauth.scopes, ...optionalScopes]).join(" "),
-  );
+  authorizationUrl.searchParams.set("scope", oauth.scopes.join(" "));
   authorizationUrl.searchParams.set("state", state);
   authorizationUrl.searchParams.set(
     "code_challenge",
@@ -371,6 +355,7 @@ export async function completePersonalGitHubOAuthCallback(
   let state: PersonalGitHubOAuthState | null = null;
   let exactReturnUrl: string | undefined;
   let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
+  let claimed = false;
   try {
     state = readPersonalGitHubOAuthState(input.state, deps.settings);
     // Before any attempt is claimed or nonce consumed: a consent finished in
@@ -408,6 +393,7 @@ export async function completePersonalGitHubOAuthCallback(
         Boolean(input.code && !input.error),
       );
       if (claim.status === "replayed") return { redirectTo: exactReturnUrl, exactReturn: true };
+      claimed = true;
     }
     await requirePersonalGitHubCallbackGrant(deps, state);
     const consumed = await consumeIntegrationOAuthStateNonce(deps.db, {
@@ -468,7 +454,7 @@ export async function completePersonalGitHubOAuthCallback(
       input.code,
       verifier,
     );
-    assertPersonalGitHubScopes(token.scopes, state.requestedScopes ?? []);
+    assertPersonalGitHubScopes(token.scopes);
     const identity = await fetchPersonalGitHubIdentity(fetchImpl, token.accessToken);
     await requirePersonalGitHubCallbackGrant(deps, state);
 
@@ -629,7 +615,12 @@ export async function completePersonalGitHubOAuthCallback(
       }),
     };
   } catch (error) {
-    if (exactReturnUrl) return { redirectTo: exactReturnUrl, exactReturn: true };
+    if (exactReturnUrl) {
+      // The attempt the page polls ends as failed instead of staying claimed.
+      if (state && operation && claimed)
+        await failPersonalGitHubConnectAttempt(deps, state, operation, error);
+      return { redirectTo: exactReturnUrl, exactReturn: true };
+    }
     // A provider refusal can arrive without state; report the refusal.
     const failure = state
       ? null
@@ -675,15 +666,9 @@ function readPersonalGitHubOAuthState(
   const iat = numberValue(payload.iat);
   const connectionId = optionalString(payload.connectionId);
   const connectionVersion = numberValue(payload.connectionVersion);
-  const requestedScopes = Array.isArray(payload.requestedScopes)
-    ? personalGitHubOptionalScopesFrom(
-        payload.requestedScopes.filter((scope): scope is string => typeof scope === "string"),
-      )
-    : [];
   const issuedAtMs = iat === null ? null : iat * 1000;
   const nowMs = Date.now();
   if (
-    !requestedScopes ||
     iat === null ||
     !Number.isInteger(iat) ||
     issuedAtMs === null ||
@@ -721,7 +706,6 @@ function readPersonalGitHubOAuthState(
     oauthEnvironment: requiredString(payload.oauthEnvironment),
     oauthClientMarker: requiredString(payload.oauthClientMarker),
     ...(connectionId ? { connectionId, connectionVersion: connectionVersion! } : {}),
-    ...(requestedScopes.length > 0 ? { requestedScopes } : {}),
     ...oauthStateBrowserBinding(payload),
     nonce: requiredString(payload.nonce),
     iat,
@@ -830,7 +814,7 @@ async function fetchPersonalGitHubIdentity(
     throw new PersonalGitHubCallbackError("identity_failed");
   }
   const headerScopes = response.headers.get("x-oauth-scopes");
-  if (headerScopes) assertPersonalGitHubScopes(parseGitHubScopes(headerScopes), []);
+  if (headerScopes) assertPersonalGitHubScopes(parseGitHubScopes(headerScopes));
   const payload = await readResponseJsonBounded<Record<string, unknown>>(
     response,
     GITHUB_RESPONSE_MAX_BYTES,
@@ -847,18 +831,11 @@ async function fetchPersonalGitHubIdentity(
 }
 
 /**
- * `repo` plus only opt-in scopes, and every opt-in this connect asked for.
- * GitHub keeps scopes a person granted earlier, so a plain reconnect after an
- * opt-in returns them too; that is accepted.
+ * `repo`, plus only `workflow`. GitHub returns every scope the person ever
+ * granted the app, so `workflow` is accepted whatever this connect asked for.
  */
-function assertPersonalGitHubScopes(
-  scopes: string[],
-  required: readonly PersonalGitHubOptionalScope[],
-): void {
-  if (
-    !personalGitHubTokenScopesAccepted(scopes) ||
-    required.some((scope) => !scopes.includes(scope))
-  ) {
+function assertPersonalGitHubScopes(scopes: string[]): void {
+  if (!personalGitHubTokenScopesAccepted(scopes)) {
     throw new PersonalGitHubCallbackError("scope_not_granted");
   }
 }
@@ -909,6 +886,35 @@ function personalGitHubFailureReason(error: unknown): PersonalGitHubFailureReaso
   if (error instanceof PersonalGitHubCallbackError) return error.reason;
   if (error instanceof HTTPException && error.status === 404) return "disabled";
   return "connection_conflict";
+}
+
+/** Best effort: a claimed connect attempt that failed ends as failed. */
+async function failPersonalGitHubConnectAttempt(
+  deps: ApiRouteDeps,
+  state: PersonalGitHubOAuthState,
+  operation: { attemptId: string; operationId: string; inputDigest: string },
+  error: unknown,
+): Promise<void> {
+  const reason = personalGitHubFailureReason(error);
+  await finishConnectOperation(deps.db, state, {
+    ...operation,
+    authorize: (tx, _attempt, origin) =>
+      requireConnectOwnerAuthority(tx, state, "connections:write", origin),
+    commit: async (_tx, current) => ({
+      ...current,
+      revision: current.revision + 1,
+      state: "failed",
+      nextAction: { type: "none" },
+      error: {
+        code: reason,
+        message:
+          reason === "scope_not_granted"
+            ? "GitHub didn't grant all the access Opengeni asked for. Start again and approve it."
+            : "Connecting GitHub didn't finish. Start again.",
+        retryable: true,
+      },
+    }),
+  }).catch(() => undefined);
 }
 
 async function consumeBoundedJson(response: Response, label: string): Promise<void> {

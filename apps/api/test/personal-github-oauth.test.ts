@@ -254,9 +254,16 @@ async function start(
   return { response, authorizationUrl: body.authorizationUrl ?? "", body };
 }
 
-async function callback(fixture: ReturnType<typeof githubFixture>, state: string) {
+async function callback(
+  fixture: ReturnType<typeof githubFixture>,
+  state: string,
+  options: { error?: string } = {},
+) {
+  const outcome = options.error
+    ? `error=${encodeURIComponent(options.error)}`
+    : "code=fixture-code";
   return await testApp(fixture).request(
-    `/v1/integrations/github-personal/oauth/callback?code=fixture-code&state=${encodeURIComponent(state)}`,
+    `/v1/integrations/github-personal/oauth/callback?${outcome}&state=${encodeURIComponent(state)}`,
   );
 }
 
@@ -892,13 +899,12 @@ describe("personal GitHub OAuth", () => {
     );
   }, 60_000);
 
-  test("a repo-only connection gets workflow access with one reconnect, and keeps its grant if GitHub declines", async () => {
+  test("a repo-only connection gets workflow access with one plain reconnect, and keeps its grant if the person declines", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
     const fixture = githubFixture();
-    const repoOnly = { githubPersonalOauthScopes: "repo" };
     const first = await start(fixture, workspace, undefined, "human_session", {
-      settings: repoOnly,
+      settings: { githubPersonalOauthScopes: "repo" },
     });
     await callback(fixture, new URL(first.authorizationUrl).searchParams.get("state")!);
     const [connection] = await listConnectionsMetadata(
@@ -908,40 +914,27 @@ describe("personal GitHub OAuth", () => {
     );
     expect(connection!.metadata.oauthScopes).toEqual(["repo"]);
 
-    // Only the allowlisted opt-in scopes may be asked for.
-    const unknown = await start(fixture, workspace, connection!.id, "human_session", {
-      settings: repoOnly,
-      body: { requestedScopes: ["admin:org"] },
-    });
-    expect(unknown.response.status).toBe(422);
-
-    const stepUp = await start(fixture, workspace, connection!.id, "human_session", {
-      settings: repoOnly,
-      body: { requestedScopes: ["workflow"] },
-    });
-    expect(stepUp.response.status).toBe(200);
-    expect(new URL(stepUp.authorizationUrl).searchParams.get("scope")).toBe("repo workflow");
-    // GitHub returned less than the reconnect asked for: the attempt fails and
-    // the existing connection is untouched.
+    // The person declines on GitHub: the existing connection is untouched.
+    const declinedStart = await start(fixture, workspace, connection!.id);
+    expect(new URL(declinedStart.authorizationUrl).searchParams.get("scope")).toBe("repo workflow");
     const declined = await callback(
       fixture,
-      new URL(stepUp.authorizationUrl).searchParams.get("state")!,
+      new URL(declinedStart.authorizationUrl).searchParams.get("state")!,
+      { error: "access_denied" },
     );
-    expect(new URL(declined.headers.get("location")!).searchParams.get("reason")).toBe(
-      "scope_not_granted",
-    );
+    expect(
+      new URL(declined.headers.get("location")!).searchParams.get("github_personal_oauth"),
+    ).toBe("error");
     const [unchanged] = await listConnectionsMetadata(
       client.db,
       workspace.workspaceId,
       workspace.subjectId,
     );
     expect(unchanged!.version).toBe(connection!.version);
+    expect(unchanged!.metadata.oauthScopes).toEqual(["repo"]);
 
-    fixture.setScopes("repo workflow");
-    const again = await start(fixture, workspace, connection!.id, "human_session", {
-      settings: repoOnly,
-      body: { requestedScopes: ["workflow"] },
-    });
+    fixture.setScopes("repo,workflow");
+    const again = await start(fixture, workspace, connection!.id);
     await callback(fixture, new URL(again.authorizationUrl).searchParams.get("state")!);
     const [upgraded] = await listConnectionsMetadata(
       client.db,
@@ -955,13 +948,38 @@ describe("personal GitHub OAuth", () => {
     expect(upgraded!.metadata.credentialBindingId).toBe(connection!.metadata.credentialBindingId);
   }, 60_000);
 
-  test("the web reconnect asks for workflow through a connect attempt", async () => {
+  test("GitHub returns every scope ever granted: a repo-only deployment accepts and records workflow", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
     const fixture = githubFixture();
     const repoOnly = { githubPersonalOauthScopes: "repo" };
-    const first = await start(fixture, workspace, undefined, "human_session", {
+    fixture.setScopes("repo,workflow");
+    const started = await start(fixture, workspace, undefined, "human_session", {
       settings: repoOnly,
+    });
+    expect(new URL(started.authorizationUrl).searchParams.get("scope")).toBe("repo");
+    const connected = await callback(
+      fixture,
+      new URL(started.authorizationUrl).searchParams.get("state")!,
+    );
+    expect(
+      new URL(connected.headers.get("location")!).searchParams.get("github_personal_oauth"),
+    ).toBe("success");
+    const [connection] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(connection!.grantedScopes).toEqual(["repo"]);
+    expect(connection!.metadata.oauthScopes).toEqual(["repo", "workflow"]);
+  }, 60_000);
+
+  test("the web reconnect runs through a connect attempt that ends complete, or failed with the reason", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = githubFixture();
+    const first = await start(fixture, workspace, undefined, "human_session", {
+      settings: { githubPersonalOauthScopes: "repo" },
     });
     await callback(fixture, new URL(first.authorizationUrl).searchParams.get("state")!);
     const [connection] = await listConnectionsMetadata(
@@ -975,23 +993,54 @@ describe("personal GitHub OAuth", () => {
       "x-opengeni-access-key": EDGE_ACCESS_KEY,
       [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
     };
-    const server = testApp(fixture, repoOnly);
-    const begin = await server.request(`/v1/workspaces/${workspace.workspaceId}/connect/attempts`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        providerId: "github-personal",
-        ownership: "personal",
-        returnUrl: "http://127.0.0.1:3000/workspaces/x/plugins",
-        idempotencyKey: randomUUID(),
-        reconnectAccountId: connection!.id,
-        requestedScopes: ["workflow"],
-      }),
+    const server = testApp(fixture);
+    const returnUrl = `http://127.0.0.1:3000/workspaces/${workspace.workspaceId}/plugins`;
+    const attemptFor = async () => {
+      const begin = await server.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId: "github-personal",
+            ownership: "personal",
+            returnUrl,
+            idempotencyKey: randomUUID(),
+            reconnectAccountId: connection!.id,
+          }),
+        },
+      );
+      expect(begin.status).toBe(200);
+      const attempt = (await begin.json()) as { id: string; nextAction: { url: string } };
+      expect(new URL(attempt.nextAction.url).searchParams.get("scope")).toBe("repo workflow");
+      const finished = await callback(
+        fixture,
+        new URL(attempt.nextAction.url).searchParams.get("state")!,
+      );
+      expect(finished.headers.get("location")).toBe(returnUrl);
+      const read = await server.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts/${attempt.id}`,
+        { headers },
+      );
+      return (await read.json()) as { state: string; error?: { code: string } };
+    };
+
+    // GitHub grants less than Opengeni accepts: the attempt fails with the reason.
+    fixture.setScopes("read:user");
+    expect(await attemptFor()).toMatchObject({
+      state: "failed",
+      error: { code: "scope_not_granted" },
     });
-    expect(begin.status).toBe(200);
-    const attempt = await begin.json();
-    expect(attempt.requestedScopes).toEqual(["workflow"]);
-    expect(new URL(attempt.nextAction.url).searchParams.get("scope")).toBe("repo workflow");
+
+    fixture.setScopes("repo,workflow");
+    expect((await attemptFor()).state).toBe("complete");
+    const [upgraded] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(upgraded!.id).toBe(connection!.id);
+    expect(upgraded!.metadata.oauthScopes).toEqual(["repo", "workflow"]);
   }, 60_000);
 
   test("disconnect is generation-fenced and idempotent", async () => {

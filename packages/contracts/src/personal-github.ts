@@ -16,12 +16,10 @@ export const PERSONAL_GITHUB_REQUESTED_SCOPES = ["repo"] as const;
 /**
  * Scopes allowed besides `repo`: `workflow` lets pushes as the person change
  * `.github/workflows/*`. Connects ask for it when the deployment's scopes
- * include it (the default) or the start requests it. GitHub keeps a granted
- * scope for the OAuth App, so later tokens carry it too until the person
- * revokes the app on GitHub.
+ * include it (the default). GitHub keeps a granted scope for the OAuth App,
+ * so later tokens carry it too until the person revokes the app on GitHub.
  */
 export const PERSONAL_GITHUB_OPTIONAL_SCOPES = ["workflow"] as const;
-export type PersonalGitHubOptionalScope = (typeof PERSONAL_GITHUB_OPTIONAL_SCOPES)[number];
 
 /** GitHub's scope list as one sorted set (GitHub separates with commas or spaces). */
 export function normalizePersonalGitHubScopes(scopes: readonly string[]): string[] {
@@ -30,7 +28,7 @@ export function normalizePersonalGitHubScopes(scopes: readonly string[]): string
 
 /**
  * Whether a Your GitHub token's scopes are acceptable: `repo`, plus only
- * scopes a person can opt in to. Anything broader is refused.
+ * `workflow`. Anything broader is refused.
  */
 export function personalGitHubTokenScopesAccepted(scopes: readonly string[]): boolean {
   const normalized = normalizePersonalGitHubScopes(scopes);
@@ -42,22 +40,6 @@ export function personalGitHubTokenScopesAccepted(scopes: readonly string[]): bo
     PERSONAL_GITHUB_REQUESTED_SCOPES.every((scope) => normalized.includes(scope)) &&
     normalized.every((scope) => allowed.has(scope))
   );
-}
-
-/**
- * The opt-in scopes a connect asks for, from a caller's list: `repo` is always
- * asked for, so it is dropped; null when the list names anything else.
- */
-export function personalGitHubOptionalScopesFrom(
-  requested: readonly string[] | undefined,
-): PersonalGitHubOptionalScope[] | null {
-  const extra: PersonalGitHubOptionalScope[] = [];
-  for (const scope of normalizePersonalGitHubScopes(requested ?? [])) {
-    if ((PERSONAL_GITHUB_REQUESTED_SCOPES as readonly string[]).includes(scope)) continue;
-    if (!(PERSONAL_GITHUB_OPTIONAL_SCOPES as readonly string[]).includes(scope)) return null;
-    extra.push(scope as PersonalGitHubOptionalScope);
-  }
-  return extra;
 }
 
 /** Whether the connection's token may change GitHub Actions workflow files. */
@@ -421,12 +403,6 @@ export const PersonalGitHubOAuthStartRequest = /* @__PURE__ */ defineSchema(() =
       connectionId: primitives.optionalUuid,
       /** Same-workspace UI path restored after the callback. */
       returnPath: z.string().min(1).max(2048).optional(),
-      /**
-       * Opt-in scopes to ask for besides `repo` (`PERSONAL_GITHUB_OPTIONAL_SCOPES`,
-       * today `workflow`), required in the grant. Omitted asks for the
-       * deployment's scopes without requiring the extra ones.
-       */
-      requestedScopes: z.array(z.string().min(1).max(100)).min(1).max(16).optional(),
     })
     .strict(),
 );
