@@ -24,7 +24,9 @@ test("server images set the per-release version only after their heavy, stable l
       "ARG OPENGENI_SERVER_VERSION\nENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION\n",
     );
     expect(version, name).toBeGreaterThan(0);
-    expect(body.indexOf("OPENGENI_SERVER_VERSION"), name).toBe(version + "ARG ".length);
+    // The first instruction that sets it, and nothing earlier reads it.
+    expect(body.indexOf("ARG OPENGENI_SERVER_VERSION"), name).toBe(version);
+    expect(body.indexOf("$OPENGENI_SERVER_VERSION"), name).toBeGreaterThan(version);
     expect(body.lastIndexOf("apt-get install"), name).toBeLessThan(version);
   }
   const worker = stage(dockerfile, "worker");
