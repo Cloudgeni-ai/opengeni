@@ -214,9 +214,11 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
           backgroundImage: "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)",
         }}
         onPointerDown={drag((x) => ({ ...hsv, h: Math.min(359.9, x * 360) }))}
-        onKeyDown={keys((dx) =>
-          dx ? { ...hsv, h: Math.min(359.9, Math.max(0, hsv.h + dx * 360)) } : null,
-        )}
+        // Right and Up raise the hue, as on any slider.
+        onKeyDown={keys((dx, dy) => {
+          const delta = dx || -dy;
+          return delta ? { ...hsv, h: Math.min(359.9, Math.max(0, hsv.h + delta * 360)) } : null;
+        })}
       >
         <span
           aria-hidden="true"

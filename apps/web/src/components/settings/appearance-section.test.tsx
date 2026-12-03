@@ -280,9 +280,6 @@ describe("the same look on every device", () => {
     expect(styleText()).toContain("--og-");
     await act(async () => root.unmount());
     host.remove();
-    // Even marked unsaved, the look belongs to the first account.
-    localStorage.setItem("opengeni.appearanceUnsaved", "1");
-
     const second = fakeAccount(null);
     await renderSynced(second.client, "user-b");
     await act(async () => wait(800));
@@ -339,6 +336,37 @@ describe("the same look on every device", () => {
     await renderSynced(account.client);
     await act(async () => wait(50));
     expect(preset()).toBe("sage");
+    expect(account.stored?.light.preset).toBe("sage");
+  });
+
+  test("a change undone before it was saved leaves nothing to push over a newer look", async () => {
+    const account = fakeAccount(themed("slate"));
+    await renderSynced(account.client);
+    await choose("Theme", "Sage");
+    await choose("Theme", "Slate");
+    await act(async () => wait(800));
+    account.stored = themed("sand");
+    await refocus();
+    await act(async () => wait(800));
+    expect(account.saves).toEqual([]);
+    expect(preset()).toBe("sand");
+
+    // And after a reload.
+    await act(async () => root.unmount());
+    host.remove();
+    account.stored = themed("sage");
+    await renderSynced(account.client);
+    await act(async () => wait(800));
+    expect(account.saves).toEqual([]);
+    expect(preset()).toBe("sage");
+  });
+
+  test("after a failed read, the next change is saved without waiting for a refocus", async () => {
+    const account = fakeAccount(themed("slate"));
+    account.failures.get = 1;
+    await renderSynced(account.client);
+    await choose("Theme", "Sage");
+    await act(async () => wait(800));
     expect(account.stored?.light.preset).toBe("sage");
   });
 

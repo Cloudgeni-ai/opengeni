@@ -665,7 +665,7 @@ export function appearanceStylesheet(settings: AppearanceSettings): string {
     rules.push(`html:root, html:root body { font-feature-settings: normal; }`);
   }
   if (settings.textSize !== "default") {
-    rules.push(`html:root { font-size: ${16 * TEXT_SCALE[settings.textSize]}px; }`);
+    rules.push(`html:root { font-size: ${100 * TEXT_SCALE[settings.textSize]}%; }`);
   }
   return rules.join("\n");
 }

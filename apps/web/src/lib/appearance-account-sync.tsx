@@ -1,12 +1,16 @@
 // Keeps a signed-in person's appearance the same on every device: their
 // account holds it, this browser keeps a copy for the first paint.
 //
-// - The account wins when the app opens or comes back into view, unless this
-//   browser has a change the account hasn't confirmed yet; then that change
-//   is saved instead, so nothing the person chose is lost to a failed save.
-// - Only changes made while this account is signed in are saved. A look left
-//   in the browser by another account, or a light/dark mode chosen before
-//   sync existed, is never uploaded on its own.
+// The browser also remembers the look it last agreed on with the account
+// (the baseline, kept per account). When the app opens or comes back into
+// view:
+// - if this browser's look differs from the baseline, the person changed it
+//   here and the account hasn't confirmed it yet: it is saved;
+// - otherwise the account's look replaces this browser's, so a newer look
+//   saved on another device wins.
+// Changing something and changing it back leaves nothing to save. A look
+// left by another account, or a light/dark mode chosen before sync existed,
+// is never uploaded on its own.
 import type { AppearanceResponse } from "@opengeni/contracts/appearance";
 import {
   DEFAULT_APPEARANCE_SETTINGS,
@@ -21,34 +25,32 @@ export type AppearanceAccountClient = {
   updateAppearance(request: { settings: AppearanceSettings }): Promise<AppearanceResponse>;
 };
 
-/** Which account this browser's appearance belongs to. */
-export const APPEARANCE_ACCOUNT_KEY = "opengeni.appearanceAccount";
-/** Set while this browser holds a change its account hasn't confirmed. */
-export const APPEARANCE_UNSAVED_KEY = "opengeni.appearanceUnsaved";
+/** The look this browser last agreed on with an account: `{ accountId, settings }`. */
+export const APPEARANCE_BASELINE_KEY = "opengeni.appearanceBaseline";
 
 const SAVE_DELAY_MS = 600;
 const REFRESH_INTERVAL_MS = 60_000;
 
-type SyncState =
-  /** Reading the account; a change made meanwhile is kept and saved after. */
-  | { kind: "loading" }
-  /** In step with the account as of `saved` (null: the account has none). */
-  | { kind: "ready"; saved: string | null }
-  /** This deployment or session cannot keep appearance on the account. */
-  | { kind: "off" };
+type Baseline = { accountId: string; settings: string };
 
-function read(key: string): string | null {
+function readBaseline(): Baseline | null {
   try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+    const value: unknown = JSON.parse(localStorage.getItem(APPEARANCE_BASELINE_KEY) ?? "null");
+    if (
+      value &&
+      typeof value === "object" &&
+      typeof (value as Baseline).accountId === "string" &&
+      typeof (value as Baseline).settings === "string"
+    ) {
+      return value as Baseline;
+    }
+  } catch {}
+  return null;
 }
 
-function write(key: string, value: string | null) {
+function writeBaseline(accountId: string, settings: string) {
   try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
+    localStorage.setItem(APPEARANCE_BASELINE_KEY, JSON.stringify({ accountId, settings }));
   } catch {}
 }
 
@@ -66,85 +68,85 @@ export function AppearanceAccountSync({
   accountId: string;
 }) {
   const { settings, replaceSettings } = useAppearance();
-  const state = useRef<SyncState>({ kind: "loading" });
   const latest = useRef(settings);
   latest.current = settings;
+  /** The look when sync started, for a browser with no baseline for this account yet. */
   const mounted = useRef(JSON.stringify(settings));
+  /** loading: not yet read; failed: the read failed and is retried; off: no sync here. */
+  const phase = useRef<"loading" | "failed" | "ready" | "off">("loading");
   const lastRead = useRef(0);
+  const loadRef = useRef<(() => Promise<void>) | null>(null);
   const saveRef = useRef<((settings: AppearanceSettings) => Promise<void>) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    const owned = () => read(APPEARANCE_ACCOUNT_KEY) === accountId;
+    let reading = false;
 
     async function load() {
+      if (reading) return;
+      reading = true;
       lastRead.current = Date.now();
       let response: AppearanceResponse;
       try {
         response = await client.getAppearance();
       } catch (error) {
+        reading = false;
+        if (cancelled) return;
         // Older servers and deployments without accounts answer 404 or 403:
-        // appearance stays in this browser. Other failures retry on refocus
-        // and on the next change.
+        // appearance stays in this browser. Other failures retry on the next
+        // change and on refocus.
         const status = errorStatus(error);
-        if (!cancelled && (status === 403 || status === 404)) state.current = { kind: "off" };
+        phase.current = status === 403 || status === 404 ? "off" : "failed";
         return;
       }
+      reading = false;
       if (cancelled) return;
-      const unsaved =
-        (owned() && read(APPEARANCE_UNSAVED_KEY) === "1") ||
-        JSON.stringify(latest.current) !== mounted.current;
+      phase.current = "ready";
       const remote = response.settings ? parseAppearanceSettings(response.settings) : null;
-      let local = latest.current;
-      if (!owned() && read(APPEARANCE_ACCOUNT_KEY) !== null && !remote) {
-        // Another account's look: start this account from today's look,
-        // keeping this device's light or dark mode.
-        local = { ...DEFAULT_APPEARANCE_SETTINGS, mode: local.mode };
-        replaceSettings(local);
+      const remoteBody = remote ? JSON.stringify(remote) : null;
+      const previous = readBaseline();
+      const baseline = previous?.accountId === accountId ? previous.settings : null;
+      const local = latest.current;
+      const localBody = JSON.stringify(local);
+      if (localBody !== (baseline ?? mounted.current)) {
+        // Changed here since this browser last agreed with the account.
+        if (localBody === remoteBody) writeBaseline(accountId, localBody);
+        else void save(local);
+        return;
       }
-      write(APPEARANCE_ACCOUNT_KEY, accountId);
-      const saved = remote ? JSON.stringify(remote) : null;
-      state.current = { kind: "ready", saved };
-      mounted.current = JSON.stringify(local);
-      if (unsaved && saved !== mounted.current) {
-        void save(local);
-      } else if (remote && saved !== mounted.current) {
-        replaceSettings(remote);
-        // This device now shows the account's look, so it has nothing unsaved.
-        mounted.current = JSON.stringify(remote);
-        write(APPEARANCE_UNSAVED_KEY, null);
-      } else {
-        write(APPEARANCE_UNSAVED_KEY, null);
+      if (remote && remoteBody) {
+        writeBaseline(accountId, remoteBody);
+        if (remoteBody !== localBody) replaceSettings(remote);
+        return;
       }
+      // Nothing on the account yet. Another account's look starts over from
+      // today's look, keeping this device's light or dark mode.
+      let start = local;
+      if (previous && previous.accountId !== accountId) {
+        start = { ...DEFAULT_APPEARANCE_SETTINGS, mode: local.mode };
+        replaceSettings(start);
+      }
+      writeBaseline(accountId, JSON.stringify(start));
     }
 
     async function save(next: AppearanceSettings) {
       const body = JSON.stringify(next);
-      write(APPEARANCE_UNSAVED_KEY, "1");
       try {
-        const response = await client.updateAppearance({ settings: next });
-        if (cancelled) return;
-        state.current = {
-          kind: "ready",
-          saved: response.settings
-            ? JSON.stringify(parseAppearanceSettings(response.settings))
-            : body,
-        };
-        // This look is now the account's: a newer one from another device
-        // replaces it on the next read instead of being overwritten.
-        mounted.current = body;
-        if (JSON.stringify(latest.current) === body) write(APPEARANCE_UNSAVED_KEY, null);
+        await client.updateAppearance({ settings: next });
       } catch {
-        // Kept in this browser and marked unsaved; the next read saves it.
+        // Still differs from the baseline, so the next read saves it.
+        return;
       }
+      if (!cancelled) writeBaseline(accountId, body);
     }
 
+    loadRef.current = load;
     saveRef.current = save;
     void load();
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
       if (Date.now() - lastRead.current < REFRESH_INTERVAL_MS) return;
-      if (state.current.kind !== "off") void load();
+      if (phase.current !== "off") void load();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -154,22 +156,22 @@ export function AppearanceAccountSync({
   }, [accountId, client, replaceSettings]);
 
   useEffect(() => {
-    const current = state.current;
-    if (current.kind === "off") return;
-    const body = JSON.stringify(settings);
-    if (current.kind === "loading") {
-      // Remember the change now, so a reload before the account answers
-      // still saves it rather than replacing it.
-      if (body !== mounted.current) write(APPEARANCE_UNSAVED_KEY, "1");
-      return;
-    }
-    if (current.saved === body) return;
-    // Nothing on the account and still today's look: nothing to keep.
-    if (current.saved === null && body === mounted.current) return;
-    write(APPEARANCE_UNSAVED_KEY, "1");
-    const timer = window.setTimeout(() => void saveRef.current?.(settings), SAVE_DELAY_MS);
+    const current = phase.current;
+    // Before the first read, the read itself saves what changed meanwhile.
+    if (current === "off" || current === "loading") return;
+    const timer = window.setTimeout(() => {
+      if (current === "failed") {
+        void loadRef.current?.();
+        return;
+      }
+      const baseline = readBaseline();
+      if (baseline?.accountId === accountId && baseline.settings === JSON.stringify(settings)) {
+        return;
+      }
+      void saveRef.current?.(settings);
+    }, SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [settings]);
+  }, [accountId, settings]);
 
   return null;
 }
