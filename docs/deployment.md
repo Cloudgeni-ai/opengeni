@@ -2867,19 +2867,26 @@ partial registry state can never be mistaken for the next attempt's output.
 **Promoted main CI images (lane=release).** With the repository variable
 `RELEASE_REUSE_MAIN_CI_IMAGES=true`, a lane=release candidate reuses the
 `canary-sha-<source_sha>` digests of the sandbox, relay and desktop images
-instead of rebuilding them. Main CI builds those three with exactly the
-candidate's build inputs; the API, worker, web and artifact images bake the
-release version and are always rebuilt, as is every image of a hotfix. A digest
-is reused only when GitHub build provenance signed by `.github/workflows/ci.yml`
+instead of rebuilding them. The API, worker, web and artifact images bake the
+release version and are always rebuilt, as is every image of a hotfix. An image
+is reused only when the source's `ci.yml` builds it with the same content
+inputs (Dockerfile, context, platforms, build arguments, labels) as the
+controller's `release-candidate.yml`, compared when the candidate plans, and
+GitHub build provenance signed by `.github/workflows/ci.yml`
 for a `push` to `refs/heads/main` at exactly `source_sha`, on a GitHub-hosted
-runner, names that image and digest (`gh attestation verify` plus a re-check of
-every certificate field), and the index has the candidate's platforms. Main CI's
-`Attest reusable canary images` job creates that provenance; nothing waits on it.
-Any doubt about an image (no canary, no or mismatched provenance, other
-platforms, a lookup error) rebuilds that image as before. The candidate
+runner, in this repository (pinned by its numeric id), names that image and
+digest (`gh attestation verify` plus a re-check of every certificate field), and
+the index has the candidate's platforms. Main CI's `Attest reusable canary
+images` job creates that provenance; nothing waits on it and its failure never
+fails main CI. Any doubt about an image (no canary, no or mismatched provenance,
+other platforms, a different build recipe, a lookup error or a failed promotion
+attestation) rebuilds that image as before. The candidate
 publishes `release-candidate-reuse.json` (`kind: main-ci-promotion`: each
-promoted digest with its verified provenance bundle) with its release, attests
-it from its own run, and still proves anonymous pull of every digest. Rollback:
+promoted digest with its build recipe and verified provenance bundle) with its
+release, attests it from its own run, and still proves anonymous pull of every
+digest. One difference from a rebuild: main CI builds read the main-branch
+GitHub Actions layer cache, which any workflow running on `main` can write,
+while a rebuilt candidate starts from an empty cache. Rollback:
 set the variable to anything but `true`, or delete it, and every image is
 rebuilt. See `scripts/release/plan-main-image-reuse.ts`.
 

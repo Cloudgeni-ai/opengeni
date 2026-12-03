@@ -21,6 +21,8 @@ type WorkflowStep = {
   run?: string;
   with?: Record<string, unknown>;
   "working-directory"?: string;
+  "continue-on-error"?: boolean;
+  "timeout-minutes"?: number;
 };
 
 type ParsedWorkflow = {
@@ -987,15 +989,46 @@ describe("release image workflow contract", () => {
       'bun scripts/release/plan-main-image-reuse.ts "$GITHUB_WORKSPACE/evidence/release-candidate-reuse.json"',
     );
     expect(mainReuse?.run).toContain("cd .release/controller");
-    const promotionAttest = candidateSteps.find(
-      (step) => step.name === "Attest the main CI image promotion",
-    );
+    // Reuse is optional: a crash, hang or failed attestation rebuilds.
+    expect(mainReuse?.["continue-on-error"]).toBe(true);
+    expect(mainReuse?.["timeout-minutes"]).toBe(10);
+    // The source's ci.yml and the controller's candidate recipe are compared.
+    expect(mainReuse?.env).toMatchObject({
+      SOURCE_CI_WORKFLOW: "${{ github.workspace }}/.github/workflows/ci.yml",
+      CANDIDATE_WORKFLOW:
+        "${{ github.workspace }}/.release/controller/.github/workflows/release-candidate.yml",
+    });
+    const promotionAttest = candidateSteps[candidateStepIndex("attest-main-promotion")];
+    expect(promotionAttest?.name).toBe("Attest the main CI image promotion");
     expect(promotionAttest?.uses).toBe(
       "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
     );
     expect(promotionAttest?.with?.["subject-path"]).toBe("evidence/release-candidate-reuse.json");
-    expect(candidateSteps.indexOf(promotionAttest!)).toBeGreaterThan(
+    expect(promotionAttest?.if).toBe(
+      "${{ steps.main-reuse.outcome == 'success' && (steps.main-reuse.outputs.sandbox == 'true' || steps.main-reuse.outputs.relay == 'true' || steps.main-reuse.outputs.desktop == 'true') }}",
+    );
+    expect(promotionAttest?.["continue-on-error"]).toBe(true);
+    expect(candidateStepIndex("attest-main-promotion")).toBeGreaterThan(
       candidateStepIndex("main-reuse"),
+    );
+    // Only an attested promotion is accepted; otherwise its record is dropped.
+    const promoted = candidateSteps[candidateStepIndex("main-promoted")];
+    expect(promoted?.if).toBe(
+      "${{ steps.main-reuse.outcome == 'success' && steps.attest-main-promotion.outcome == 'success' }}",
+    );
+    expect(promoted?.["continue-on-error"]).toBe(true);
+    expect(candidateStepIndex("main-promoted")).toBeGreaterThan(
+      candidateStepIndex("attest-main-promotion"),
+    );
+    const dropRecord = candidateSteps.find(
+      (step) => step.name === "Drop an unattested main CI promotion record",
+    );
+    expect(dropRecord?.if).toBe(
+      "${{ inputs.lane == 'release' && steps.main-promoted.outcome != 'success' }}",
+    );
+    expect(dropRecord?.run).toBe("rm -f evidence/release-candidate-reuse.json");
+    expect(candidateSteps.indexOf(dropRecord!)).toBeGreaterThan(
+      candidateStepIndex("main-promoted"),
     );
     const mainReusable = new Set(["sandbox", "relay", "desktop"]);
     for (const role of [
@@ -1013,20 +1046,32 @@ describe("release image workflow contract", () => {
       expect(candidateStepIndex(`build-${role}`)).toBeGreaterThan(candidateStepIndex("main-reuse"));
       expect(candidateSteps[candidateStepIndex(`build-${role}`)]?.if).toBe(
         mainReusable.has(role)
-          ? `\${{ steps.reuse.outputs.${key} != 'true' && steps.main-reuse.outputs.${key} != 'true' }}`
+          ? `\${{ steps.reuse.outputs.${key} != 'true' && steps.main-promoted.outputs.${key} != 'true' }}`
           : `\${{ steps.reuse.outputs.${key} != 'true' }}`,
       );
       expect(candidateSteps[candidateStepIndex(role)]?.env?.REUSED_DIGEST).toBe(
         mainReusable.has(role)
-          ? `\${{ steps.reuse.outputs.${key}_digest || steps.main-reuse.outputs.${key}_digest }}`
+          ? `\${{ steps.reuse.outputs.${key}_digest || steps.main-promoted.outputs.${key}_digest }}`
           : `\${{ steps.reuse.outputs.${key}_digest }}`,
       );
     }
+    // A promoted relay still frees the runner unless the sandbox was promoted too.
+    expect(
+      candidateSteps.find((step) => step.name === "Make room for the relay candidate")?.if,
+    ).toBe(
+      "${{ steps.reuse.outputs.relay != 'true' && (steps.main-promoted.outputs.relay != 'true' || steps.main-promoted.outputs.sandbox != 'true') }}",
+    );
     // Main CI signs the provenance the candidate requires, only on main pushes.
     const ciParsed = Bun.YAML.parse(await workflow("ci.yml")) as {
       jobs: Record<
         string,
-        { if?: string; needs?: string[]; permissions?: unknown; steps?: WorkflowStep[] }
+        {
+          if?: string;
+          needs?: string[];
+          permissions?: unknown;
+          steps?: WorkflowStep[];
+          "continue-on-error"?: boolean;
+        }
       >;
     };
     const provenanceJob = ciParsed.jobs["canary-image-provenance"];
@@ -1034,7 +1079,14 @@ describe("release image workflow contract", () => {
       "${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
     );
     expect(provenanceJob?.needs).toEqual(["plan", "sandbox-image", "relay-image", "desktop-image"]);
-    expect(provenanceJob?.permissions).toEqual({ attestations: "write", "id-token": "write" });
+    expect(provenanceJob?.permissions).toEqual({
+      contents: "read",
+      attestations: "write",
+      "id-token": "write",
+    });
+    // Canary and artifact runtime publication need a green main run; a failed
+    // attestation must only cost the reuse, never main CI.
+    expect(provenanceJob?.["continue-on-error"]).toBe(true);
     expect(
       (provenanceJob?.steps ?? []).map((step) => [
         step.uses,

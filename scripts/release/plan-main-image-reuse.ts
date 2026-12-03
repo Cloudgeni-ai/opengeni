@@ -4,10 +4,14 @@
  * canary build instead of rebuilt.
  *
  * Only images whose build has no per-release input are eligible: sandbox, relay
- * and desktop. The release candidate builds them with exactly the arguments
- * main CI uses for `canary-sha-<source_sha>`. The API, worker, web and artifact
- * images bake the release version (OPENGENI_SERVER_VERSION) and are always
- * rebuilt.
+ * and desktop. The API, worker, web and artifact images bake the release
+ * version (OPENGENI_SERVER_VERSION) and are always rebuilt.
+ *
+ * An image is reused only when the source SHA's ci.yml builds it with the same
+ * content inputs (Dockerfile, context, platforms, build arguments, labels) as
+ * the controller's release-candidate.yml would. The two files are compared at
+ * plan time, so a controller whose candidate recipe differs from the source's
+ * main CI recipe rebuilds the image.
  *
  * A canary digest is reused only when GitHub build provenance signed by
  * `.github/workflows/ci.yml` for a `push` to `refs/heads/main` at exactly
@@ -17,21 +21,27 @@
  * re-checks every certificate field and the subject itself.
  *
  * Reuse is an optimisation and fails closed: any doubt about one image (no
- * canary tag, no or mismatched attestation, wrong platforms, a lookup error)
- * rebuilds that image exactly as before. The script never fails the candidate.
+ * canary tag, no or mismatched attestation, wrong platforms, a differing build
+ * recipe, a lookup error) rebuilds that image exactly as before. The script
+ * never fails the candidate.
  *
  * Usage (release-candidate.yml, controller checkout):
  *   SOURCE_SHA=<sha> OPENGENI_RELEASE_OCI_PREFIX=ghcr.io/cloudgeni-ai \
+ *   SOURCE_CI_WORKFLOW=<source>/.github/workflows/ci.yml \
+ *   CANDIDATE_WORKFLOW=<controller>/.github/workflows/release-candidate.yml \
  *   bun scripts/release/plan-main-image-reuse.ts <evidence.json>
  * Writes `<role>=true` and `<role>_digest=<digest>` step outputs for each
  * reused image and, when any image is reused, the promotion record at
  * <evidence.json>.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 export const MAIN_IMAGE_REUSE_CONTRACT = Object.freeze({
   repository: "Cloudgeni-ai/opengeni",
+  // GitHub's numeric ids survive a rename and differ for a recreated repository.
+  repositoryId: "1212552738",
+  repositoryOwnerId: "192358198",
   repositoryUri: "https://github.com/Cloudgeni-ai/opengeni",
   registryPrefix: "ghcr.io/cloudgeni-ai",
   signerWorkflow: "Cloudgeni-ai/opengeni/.github/workflows/ci.yml",
@@ -45,6 +55,12 @@ export const MAIN_IMAGE_REUSE_CONTRACT = Object.freeze({
     sandbox: Object.freeze(["linux/amd64", "linux/arm64"]),
     relay: Object.freeze(["linux/amd64", "linux/arm64"]),
     desktop: Object.freeze(["linux/amd64"]),
+  }),
+  // The Dockerfile each role is built from, in both workflows.
+  dockerfiles: Object.freeze({
+    sandbox: "docker/sandbox.Dockerfile",
+    relay: "agent/crates/opengeni-relay/Dockerfile",
+    desktop: "docker/desktop.Dockerfile",
   }),
 });
 
@@ -78,6 +94,7 @@ export type ReusedImage = {
   digest: string;
   canaryTag: string;
   platforms: string[];
+  buildRecipe: BuildRecipe;
   attestation: VerifiedAttestation;
 };
 
@@ -90,6 +107,115 @@ class NotReusable extends Error {}
 
 function refuse(reason: string): never {
   throw new NotReusable(reason);
+}
+
+/** The content inputs of one image build, with equivalent expressions resolved. */
+export type BuildRecipe = Record<string, string>;
+
+const buildActions = [
+  /^docker\/build-push-action@[0-9a-f]{40}$/,
+  /^\.\/\.github\/actions\/docker-build-retry$/,
+];
+// Inputs that choose where an image is pushed or which layer cache is read,
+// not what the image contains.
+const placementInputs = new Set(["push", "tags", "cache-from", "cache-to"]);
+// Expressions that evaluate to the same value in a ci.yml main push at
+// source_sha (the attestation pins github.sha to it) and in the candidate.
+// Any other expression makes the recipes incomparable, so the image rebuilds.
+const equivalentExpressions: Record<string, string> = {
+  "${{ inputs.source_sha }}": "<source-sha>",
+  "${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}":
+    "<source-sha>",
+  "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}":
+    "linux/amd64,linux/arm64",
+  "${{ github.repository }}": "Cloudgeni-ai/opengeni",
+};
+// CI passes the verified artifact runtime inputs as this named context; the
+// candidate places the same verified inputs in its main context at the
+// Dockerfile's default bundle path, which the Dockerfile treats identically.
+const runtimeInputsContext = "artifact-runtime-inputs=${{ runner.temp }}/artifact-runtime";
+
+function resolveExpressions(value: string, where: string): string {
+  return value.replace(/\$\{\{[^}]*\}\}/g, (expression) => {
+    const resolved = equivalentExpressions[expression];
+    if (resolved === undefined)
+      refuse(`${where} uses ${expression}, which the plan cannot compare`);
+    return resolved;
+  });
+}
+
+/**
+ * The recipe of the one step in `workflow` that builds `role`'s image for
+ * publication (cache-only warm-up builds are not publications).
+ */
+export function buildRecipe(
+  workflow: string,
+  role: ReusableRole,
+  workflowName: string,
+): BuildRecipe {
+  let parsed: { jobs?: Record<string, { steps?: unknown }> } | null;
+  try {
+    parsed = Bun.YAML.parse(workflow) as typeof parsed;
+  } catch (error) {
+    refuse(`${workflowName} is not valid YAML (${(error as Error).message})`);
+  }
+  const dockerfile = MAIN_IMAGE_REUSE_CONTRACT.dockerfiles[role];
+  const builds: Array<Record<string, unknown>> = [];
+  for (const job of Object.values(parsed?.jobs ?? {})) {
+    for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+      const { uses, with: inputs } = (step ?? {}) as { uses?: unknown; with?: unknown };
+      if (typeof uses !== "string" || !buildActions.some((pattern) => pattern.test(uses))) continue;
+      const values = (inputs ?? {}) as Record<string, unknown>;
+      if (values.file !== dockerfile || values.outputs === "type=cacheonly") continue;
+      builds.push(values);
+    }
+  }
+  if (builds.length !== 1) {
+    refuse(`${workflowName} has ${builds.length} publishing builds of ${dockerfile}, expected 1`);
+  }
+  const recipe: BuildRecipe = {};
+  for (const [input, raw] of Object.entries(builds[0]!)) {
+    if (placementInputs.has(input)) continue;
+    const value = typeof raw === "string" ? raw : JSON.stringify(raw);
+    if (input === "build-contexts") {
+      if (value.trim() !== runtimeInputsContext) {
+        refuse(`${workflowName} builds ${role} with build-contexts ${value.trim()}`);
+      }
+      continue;
+    }
+    const where = `${workflowName} ${role} ${input}`;
+    recipe[input] = value.includes("\n")
+      ? value
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => resolveExpressions(line, where))
+          .sort()
+          .join("\n")
+      : resolveExpressions(value.trim(), where);
+  }
+  return recipe;
+}
+
+/** Refuses unless the source's ci.yml and the controller's candidate build `role` alike. */
+export function sameBuildRecipe(
+  workflows: { sourceCi: string; candidate: string },
+  role: ReusableRole,
+): BuildRecipe {
+  const main = buildRecipe(workflows.sourceCi, role, "the source's ci.yml");
+  const candidate = buildRecipe(
+    workflows.candidate,
+    role,
+    "the controller's release-candidate.yml",
+  );
+  for (const input of new Set([...Object.keys(main), ...Object.keys(candidate)])) {
+    if (main[input] !== candidate[input]) {
+      refuse(
+        `main CI builds ${role} with ${input} ${JSON.stringify(main[input] ?? null)}, the candidate with ${JSON.stringify(candidate[input] ?? null)}`,
+      );
+    }
+  }
+  return candidate;
 }
 
 export function canaryTag(sourceSha: string): string {
@@ -178,6 +304,8 @@ export function checkVerifiedResult(
     ["build config", certificate.buildConfigURI, contract.signerUri],
     ["workflow repository", certificate.githubWorkflowRepository, contract.repository],
     ["source repository", certificate.sourceRepositoryURI, contract.repositoryUri],
+    ["source repository id", certificate.sourceRepositoryIdentifier, contract.repositoryId],
+    ["source owner id", certificate.sourceRepositoryOwnerIdentifier, contract.repositoryOwnerId],
     ["source ref", certificate.sourceRepositoryRef, contract.sourceRef],
     ["workflow ref", certificate.githubWorkflowRef, contract.sourceRef],
     ["source commit", certificate.sourceRepositoryDigest, expected.sourceSha],
@@ -273,6 +401,7 @@ export async function verifyMainAttestation(
 export async function planMainImageReuse(options: {
   sourceSha: string;
   ociPrefix: string;
+  workflows: { sourceCi: string; candidate: string };
   run: Run;
 }): Promise<ReusePlan> {
   const plan: ReusePlan = { reused: {}, rebuilt: {} };
@@ -290,6 +419,7 @@ export async function planMainImageReuse(options: {
     const repository = imageRepository(role);
     const tag = canaryTag(options.sourceSha);
     try {
+      const recipe = sameBuildRecipe(options.workflows, role);
       const index = await inspectCanaryIndex(`${repository}:${tag}`, options.run);
       if (!samePlatforms(index.platforms, MAIN_IMAGE_REUSE_CONTRACT.roles[role])) {
         refuse(
@@ -306,6 +436,7 @@ export async function planMainImageReuse(options: {
         digest: index.digest,
         canaryTag: tag,
         platforms: index.platforms,
+        buildRecipe: recipe,
         attestation,
       };
     } catch (error) {
@@ -377,9 +508,18 @@ if (import.meta.main) {
   let plan: ReusePlan;
   try {
     if (!evidencePath) throw new Error("usage: plan-main-image-reuse.ts <evidence.json>");
+    const workflow = (variable: string) => {
+      const path = process.env[variable];
+      if (!path) throw new Error(`${variable} is not set`);
+      return readFileSync(path, "utf8");
+    };
     plan = await planMainImageReuse({
       sourceSha,
       ociPrefix: process.env.OPENGENI_RELEASE_OCI_PREFIX ?? "",
+      workflows: {
+        sourceCi: workflow("SOURCE_CI_WORKFLOW"),
+        candidate: workflow("CANDIDATE_WORKFLOW"),
+      },
       run: runCommand,
     });
   } catch (error) {

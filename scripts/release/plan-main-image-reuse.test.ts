@@ -4,12 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MAIN_IMAGE_REUSE_CONTRACT,
+  REUSABLE_ROLES,
   checkVerifiedResult,
   planMainImageReuse,
   promotionRecord,
+  sameBuildRecipe,
   stepOutputs,
   type CommandResult,
 } from "./plan-main-image-reuse";
+
+const repoRoot = join(import.meta.dir, "..", "..");
+const workflows = {
+  sourceCi: readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"),
+  candidate: readFileSync(join(repoRoot, ".github/workflows/release-candidate.yml"), "utf8"),
+};
 
 const sourceSha = "453b575a66f3cf3a1d46afceceb5199c7d531275";
 const otherSha = "7b12b21cf59a2730a1a3232a9b7ec9c3fcd039c6";
@@ -40,6 +48,8 @@ function certificate(overrides: Record<string, unknown> = {}) {
     buildSignerDigest: sourceSha,
     runnerEnvironment: "github-hosted",
     sourceRepositoryURI: "https://github.com/Cloudgeni-ai/opengeni",
+    sourceRepositoryIdentifier: "1212552738",
+    sourceRepositoryOwnerIdentifier: "192358198",
     sourceRepositoryDigest: sourceSha,
     sourceRepositoryRef: "refs/heads/main",
     buildConfigURI: signer,
@@ -110,9 +120,12 @@ function runner(fixture: Fixture = {}) {
   return { run, calls };
 }
 
-const plan = (fixture?: Fixture, ociPrefix = "ghcr.io/cloudgeni-ai") => {
+const plan = (fixture?: Fixture, ociPrefix = "ghcr.io/cloudgeni-ai", sources = workflows) => {
   const { run, calls } = runner(fixture);
-  return planMainImageReuse({ sourceSha, ociPrefix, run }).then((result) => ({ result, calls }));
+  return planMainImageReuse({ sourceSha, ociPrefix, workflows: sources, run }).then((result) => ({
+    result,
+    calls,
+  }));
 };
 
 describe("main CI image reuse plan", () => {
@@ -325,6 +338,7 @@ describe("main CI image reuse plan", () => {
     const malformed = await planMainImageReuse({
       sourceSha: "main",
       ociPrefix: "ghcr.io/cloudgeni-ai",
+      workflows,
       run,
     });
     expect(malformed.reused).toEqual({});
@@ -334,26 +348,134 @@ describe("main CI image reuse plan", () => {
   test("checks every certificate binding itself, not only gh's flags", () => {
     const expected = { repository: repo("relay"), digest: digests.relay, sourceSha };
     expect(checkVerifiedResult(verified("relay"), expected).sourceDigest).toBe(sourceSha);
-    const fields: Record<string, unknown> = {
-      issuer: "https://example.com",
-      buildConfigURI:
-        "https://github.com/Cloudgeni-ai/opengeni/.github/workflows/release.yml@refs/heads/main",
-      githubWorkflowRepository: "someone/opengeni",
-      sourceRepositoryURI: "https://github.com/someone/opengeni",
-      githubWorkflowSHA: otherSha,
-      runInvocationURI: "https://github.com/someone/opengeni/actions/runs/1/attempts/1",
-    };
-    for (const [field, value] of Object.entries(fields)) {
+    // Each binding is mutated alone, so dropping any single check fails here.
+    const other =
+      "https://github.com/Cloudgeni-ai/opengeni/.github/workflows/release.yml@refs/heads/main";
+    const fields: Array<[string, unknown, RegExp]> = [
+      ["issuer", "https://example.com", /OIDC issuer/],
+      ["buildSignerURI", other, /signer workflow/],
+      ["subjectAlternativeName", other, /signer identity/],
+      ["buildConfigURI", other, /build config/],
+      ["githubWorkflowRepository", "someone/opengeni", /workflow repository/],
+      ["sourceRepositoryURI", "https://github.com/someone/opengeni", /source repository is/],
+      ["sourceRepositoryIdentifier", "999", /source repository id/],
+      ["sourceRepositoryOwnerIdentifier", "999", /source owner id/],
+      ["sourceRepositoryRef", "refs/heads/batch/x", /source ref/],
+      ["githubWorkflowRef", "refs/heads/batch/x", /workflow ref/],
+      ["sourceRepositoryDigest", otherSha, /source commit/],
+      ["githubWorkflowSHA", otherSha, /workflow commit/],
+      ["buildTrigger", "workflow_dispatch", /build trigger/],
+      ["githubWorkflowTrigger", "workflow_dispatch", /workflow trigger/],
+      ["runnerEnvironment", "self-hosted", /runner/],
+      ["runInvocationURI", "https://github.com/someone/opengeni/actions/runs/1", /no run of this/],
+    ];
+    for (const [field, value, reason] of fields) {
       expect(() =>
         checkVerifiedResult(verified("relay", { cert: { [field]: value } }), expected),
+      ).toThrow(reason);
+      expect(() =>
+        checkVerifiedResult(verified("relay", { cert: { [field]: undefined } }), expected),
       ).toThrow();
     }
+    const wrongPredicate = verified("relay");
+    wrongPredicate.verificationResult.statement.predicateType = "https://in-toto.io/attestation/x";
+    expect(() => checkVerifiedResult(wrongPredicate, expected)).toThrow(/predicate type/);
+    const noBundle = verified("relay") as { attestation?: unknown };
+    delete noBundle.attestation;
+    expect(() => checkVerifiedResult(noBundle, expected)).toThrow(/no bundle/);
+  });
+});
+
+describe("main CI and candidate build recipes", () => {
+  test("main CI builds every reusable image exactly as the candidate does", () => {
+    for (const role of REUSABLE_ROLES) {
+      const recipe = sameBuildRecipe(workflows, role);
+      expect(recipe.file).toBe(MAIN_IMAGE_REUSE_CONTRACT.dockerfiles[role]);
+      expect(recipe.platforms).toBe(MAIN_IMAGE_REUSE_CONTRACT.roles[role].join(","));
+    }
+    expect(sameBuildRecipe(workflows, "sandbox")["build-args"]).toBe(
+      "OPENGENI_REQUIRE_ARTIFACT_RUNTIME=true\nOPENGENI_SOURCE_SHA=<source-sha>",
+    );
+  });
+
+  const ciSandboxArgs =
+    "            OPENGENI_REQUIRE_ARTIFACT_RUNTIME=true\n          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}\n          tags: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-sandbox";
+  const drift: Array<[string, () => { sourceCi: string; candidate: string }, RegExp]> = [
+    [
+      "an extra build argument in main CI",
+      () => ({
+        ...workflows,
+        sourceCi: workflows.sourceCi.replace(
+          ciSandboxArgs,
+          ciSandboxArgs.replace(
+            "ARTIFACT_RUNTIME=true\n",
+            "ARTIFACT_RUNTIME=true\n            OPENGENI_EXTRA=1\n",
+          ),
+        ),
+      }),
+      /main CI builds sandbox with build-args/,
+    ],
+    [
+      "a different Dockerfile target in the candidate",
+      () => ({
+        ...workflows,
+        candidate: workflows.candidate.replace(
+          "          file: docker/sandbox.Dockerfile\n          platforms: linux/amd64,linux/arm64\n          push: true",
+          "          file: docker/sandbox.Dockerfile\n          target: slim\n          platforms: linux/amd64,linux/arm64\n          push: true",
+        ),
+      }),
+      /main CI builds sandbox with target null, the candidate with "slim"/,
+    ],
+    [
+      "an expression the plan cannot compare",
+      () => ({
+        ...workflows,
+        candidate: workflows.candidate.replace(
+          "          file: docker/sandbox.Dockerfile\n          platforms: linux/amd64,linux/arm64\n          push: true",
+          "          file: docker/sandbox.Dockerfile\n          platforms: ${{ vars.SANDBOX_PLATFORMS }}\n          push: true",
+        ),
+      }),
+      /uses \$\{\{ vars\.SANDBOX_PLATFORMS \}\}, which the plan cannot compare/,
+    ],
+    [
+      "another named build context in main CI",
+      () => ({
+        ...workflows,
+        sourceCi: workflows.sourceCi.replace(
+          "build-contexts: artifact-runtime-inputs=${{ runner.temp }}/artifact-runtime\n          file: docker/sandbox.Dockerfile",
+          "build-contexts: artifact-runtime-inputs=/tmp/elsewhere\n          file: docker/sandbox.Dockerfile",
+        ),
+      }),
+      /builds sandbox with build-contexts artifact-runtime-inputs=\/tmp\/elsewhere/,
+    ],
+    [
+      "a source without a main CI sandbox build",
+      () => ({
+        ...workflows,
+        sourceCi: workflows.sourceCi.replaceAll(
+          "file: docker/sandbox.Dockerfile",
+          "file: docker/other.Dockerfile",
+        ),
+      }),
+      /has 0 publishing builds of docker\/sandbox\.Dockerfile/,
+    ],
+  ];
+  test.each(drift)("rebuilds the image for %s", async (_label, mutate, reason) => {
+    const sources = mutate();
+    // Each mutation must actually change the text it targets.
+    expect(sources).not.toEqual(workflows);
+    const { result, calls } = await plan({}, "ghcr.io/cloudgeni-ai", sources);
+    expect(result.reused.sandbox).toBeUndefined();
+    expect(result.rebuilt.sandbox).toMatch(reason);
+    // The registry is never consulted for an image whose recipe differs.
+    expect(calls.some((argv) => argv.some((arg) => arg.includes("opengeni-sandbox")))).toBe(false);
+    expect(Object.keys(result.reused).sort()).toEqual(["desktop", "relay"]);
   });
 });
 
 describe("plan-main-image-reuse CLI", () => {
   // Runs the real script with stub docker and gh on PATH.
-  function cli(verifyExit: number) {
+  function cli(verifyExit: number, withWorkflows = true) {
     const dir = mkdtempSync(join(tmpdir(), "plan-main-image-reuse-"));
     try {
       const bin = join(dir, "bin");
@@ -382,6 +504,10 @@ describe("plan-main-image-reuse CLI", () => {
             PATH: `${bin}:${process.env.PATH}`,
             SOURCE_SHA: sourceSha,
             OPENGENI_RELEASE_OCI_PREFIX: "ghcr.io/cloudgeni-ai",
+            SOURCE_CI_WORKFLOW: withWorkflows ? join(repoRoot, ".github/workflows/ci.yml") : "",
+            CANDIDATE_WORKFLOW: withWorkflows
+              ? join(repoRoot, ".github/workflows/release-candidate.yml")
+              : "",
             GITHUB_OUTPUT: output,
             GITHUB_STEP_SUMMARY: join(dir, "summary"),
           },
@@ -418,5 +544,15 @@ describe("plan-main-image-reuse CLI", () => {
     expect(run.output).toBe("");
     expect(run.evidence).toBeNull();
     expect(run.summary).toContain("Rebuilding sandbox: no attestation from ci.yml on main");
+  });
+
+  test("rebuilds everything, successfully, without both workflows to compare", () => {
+    const run = cli(0, false);
+    expect(run.exitCode).toBe(0);
+    expect(run.output).toBe("");
+    expect(run.evidence).toBeNull();
+    expect(run.summary).toContain(
+      "Rebuilding sandbox: planning failed: SOURCE_CI_WORKFLOW is not set",
+    );
   });
 });
