@@ -91,7 +91,11 @@ import {
   sessionUsageCustodyPending,
 } from "./session-usage-custody";
 import { providerRecoveryCountFromMetadata, isWorkerShutdownCancellation } from "./errors";
-import { throwIfTurnOperationCancelled, waitForTurnOperation } from "./sandbox-provision";
+import {
+  throwIfTurnOperationCancelled,
+  TurnOperationCancelledError,
+  waitForTurnOperation,
+} from "./sandbox-provision";
 import { sessionForAttempt } from "./unattended";
 import type { SessionUsageLimitReachedRefusal, TurnExecutionPolicyV1 } from "@opengeni/contracts";
 import type {
@@ -564,7 +568,8 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       triggerRead,
       providerRead,
       resumeReads,
-      earlyRunAdmission,
+      // A stop or shutdown stops waiting for it, as at its usual place.
+      waitForTurnOperation(earlyRunAdmission, cancellationSignal, undefined),
       providerInputsRead,
     ]).then(([session, capabilities, policy, triggerEvent, provider, resumes, early]) => {
       if (session.status === "rejected") throw session.reason;
@@ -752,22 +757,27 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // bypass Opengeni credit/token gates)
   // AND the optional host `entitlements` port (when bound, its admitRun replaces
   // the local credit read). Unset port → today's local-ledger path.
+  const runAdmission = (): Promise<number | undefined> => {
+    if (
+      earlyAdmission &&
+      earlyAdmission.settings === capabilitySettings &&
+      earlyAdmission.verified === verifiedExecutionPolicy
+    )
+      return earlyAdmission.allowed.ok
+        ? Promise.resolve(earlyAdmission.allowed.value)
+        : Promise.reject(earlyAdmission.allowed.error);
+    // A stop during the early admission ends the claim here, where this wait
+    // would have ended it.
+    if (earlyRead.status === "rejected" && earlyRead.reason instanceof TurnOperationCancelledError)
+      return Promise.reject(earlyRead.reason);
+    return checkRunAllowed(capabilitySettings, verifiedExecutionPolicy);
+  };
   let allowanceRefusal: AllowanceRefusal | null = null;
   let sessionUsageLimitRefusal: SessionUsageLimitReachedRefusal | null = null;
   let creditsRefusal: string | null = null;
   let sessionUsageCustodyWait = false;
   try {
-    await waitForTurnOperation(
-      earlyAdmission &&
-        earlyAdmission.settings === capabilitySettings &&
-        earlyAdmission.verified === verifiedExecutionPolicy
-        ? earlyAdmission.allowed.ok
-          ? Promise.resolve(earlyAdmission.allowed.value)
-          : Promise.reject(earlyAdmission.allowed.error)
-        : checkRunAllowed(capabilitySettings, verifiedExecutionPolicy),
-      cancellationSignal,
-      undefined,
-    );
+    await waitForTurnOperation(runAdmission(), cancellationSignal, undefined);
   } catch (error) {
     if (error instanceof SessionUsageLimitReachedError) {
       sessionUsageLimitRefusal = error.refusal;

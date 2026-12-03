@@ -79,6 +79,8 @@ function productionReads() {
       assertTurnExecutionPolicyMatchesConfigV1 = (_settings, policy) => ({ policy }),
       turnFunding = () => ({}),
       ensureRunAllowed = async () => undefined,
+      waitForTurnOperation = (operation) => operation,
+      cancellationSignal,
       entitlements,
     } = ports;
     ${code}

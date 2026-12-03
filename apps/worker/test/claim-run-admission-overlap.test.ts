@@ -8,6 +8,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { claimTurnAttempt, type ClaimTurnDeps } from "../src/activities/agent-turn/claim";
 import * as admission from "../src/activities/agent-turn/admission";
 import * as servingClaim from "../src/activities/agent-turn/subscription-serving-claim";
+import { TurnOperationCancelledError } from "../src/activities/agent-turn/sandbox-provision";
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import * as capabilities from "../src/activities/capabilities";
 
@@ -48,6 +49,7 @@ type FixtureOptions = {
   failover?: boolean;
   trigger?: boolean;
   providerInputs?: Promise<unknown>;
+  cancellationSignal?: AbortSignal;
 };
 
 function fixture(options: FixtureOptions = {}) {
@@ -161,6 +163,7 @@ function fixture(options: FixtureOptions = {}) {
     ...context,
     leases: { codex: { holderId: null } },
     observability: createObservability(settings, { component: "worker" }),
+    cancellationSignal: options.cancellationSignal,
     runtime: {
       configure: () => {
         calls.push("configure");
@@ -294,6 +297,27 @@ test("a failed claim waits for the provider inputs read ahead", async () => {
     expect(await f.outcome).toEqual({ error: failure });
   } finally {
     inputs.resolve({});
+    await f.cleanup();
+  }
+});
+
+test("a stop during the early admission ends the claim without waiting for it", async () => {
+  const held = deferred<number | undefined>();
+  const stop = new AbortController();
+  const f = fixture({ admission: () => held.promise, cancellationSignal: stop.signal });
+  try {
+    f.capabilityRead.resolve(f.settings);
+    f.session.resolve({ id: "session", metadata: {} });
+    await flush();
+    expect(f.calls).toContain("admission");
+    stop.abort(new Error("user stopped the turn"));
+    const outcome = (await f.outcome) as { error: unknown };
+    expect(outcome.error).toBeInstanceOf(TurnOperationCancelledError);
+    // Raised at the usual admission place, with no second admission.
+    expect(f.calls).toContain("serving_attempt");
+    expect(f.admissionCalls()).toBe(1);
+  } finally {
+    held.resolve(undefined);
     await f.cleanup();
   }
 });
