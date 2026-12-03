@@ -513,7 +513,9 @@ describe("workflow timeout contract", () => {
       expect.stringMatching(/^timeout \d+s bun install chromium$/u),
     ]);
     expect(upgradable.stdout).toContain("Still listed after the deb cache install: libc libd");
-    expect(upgradable.stdout).toContain("Installed the browser system packages from the deb cache.");
+    expect(upgradable.stdout).toContain(
+      "Installed the browser system packages from the deb cache.",
+    );
 
     // Still listed after that second offline pass: on to the cache fill, as
     // before, and never a third offline pass.
