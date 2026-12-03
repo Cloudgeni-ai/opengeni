@@ -245,9 +245,12 @@ is the same: the env file is sourced and deleted by the same command, and
   (a rotated secret, a new one-time code) replaces it.
 - One file is at most 16 MiB.
 - The upload uses the same connection as OpenSandbox commands and their
-  output. The stock Kubernetes stack serves it as plain HTTP inside the
-  cluster ([deployment](deployment.md)); restrict or encrypt that path as you
-  would for the commands themselves.
+  output. The stock Kubernetes stack serves both hops (worker to lifecycle
+  service, lifecycle service to the sandbox Pod) as plain HTTP inside the
+  cluster. A TLS front end on the lifecycle service covers only the first hop;
+  a service mesh with mutual TLS covers both. Also restrict ingress to the
+  sandbox Pods' execd port to the lifecycle service
+  ([deployment](deployment.md)).
 - OpenSandbox has no `write_stdin` for agents, so references in typed input do
   not apply there.
 - OpenSandbox's own agent in the box writes every command's output to files
