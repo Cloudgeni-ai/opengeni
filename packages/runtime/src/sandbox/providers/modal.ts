@@ -5,6 +5,7 @@ import {
   type ModalSandboxSessionState,
 } from "@openai/agents-extensions/sandbox/modal";
 import { imageOutputFromBytes } from "@openai/agents-core/sandbox/internal";
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { effectiveModalIdleTimeoutSeconds, modalSandboxResourceBounds } from "@opengeni/config";
 import type { Settings } from "@opengeni/config";
@@ -1340,6 +1341,66 @@ export async function resolveModalCheckpointProviderBinding(
   } finally {
     modal.close();
   }
+}
+
+type ModalTurnBindingLookup = Promise<{ key: string; binding: ModalCheckpointProviderBinding }>;
+
+const modalTurnBindings = new Map<string, ModalTurnBindingLookup>();
+const failedModalTurnBindings = new Map<string, { at: number; error: unknown }>();
+
+/** How long a turn's failed Modal identity lookup is remembered, so an
+ * unreachable Modal API costs one lookup, not one per turn. */
+export const MODAL_TURN_BINDING_FAILURE_CACHE_MS = 30_000;
+
+function modalTurnBindingCacheKey(settings: Settings): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        settings.modalTokenId ?? "",
+        settings.modalTokenSecret ?? "",
+        settings.modalEnvironment ?? "",
+      ]),
+    )
+    .digest("hex");
+}
+
+/**
+ * The Modal workspace behind the configured credential, for a turn's Rig
+ * provider-image selection. Every turn of a Rig session with a ready Modal
+ * image needs it before the session's settings load, so it is resolved once
+ * per process and credential (a credential cannot move to another Modal
+ * workspace) instead of opening a new client and calling Modal on every turn.
+ * A failure is remembered briefly; the turn then boots the plain image and
+ * runs setup. Snapshot deletion, adoption and lease probes keep asking through
+ * `resolveModalCheckpointProviderBinding`.
+ */
+export async function resolveModalTurnProviderBinding(
+  settings: Settings,
+  createClient: (settings: Settings) => Promise<ModalClientLike> = createModalClient,
+  now: () => number = Date.now,
+): Promise<{ key: string; binding: ModalCheckpointProviderBinding }> {
+  const cacheKey = modalTurnBindingCacheKey(settings);
+  const cached = modalTurnBindings.get(cacheKey);
+  if (cached) return await cached;
+  const failed = failedModalTurnBindings.get(cacheKey);
+  if (failed && now() - failed.at < MODAL_TURN_BINDING_FAILURE_CACHE_MS) throw failed.error;
+  const pending = resolveModalCheckpointProviderBinding(settings, createClient);
+  modalTurnBindings.set(cacheKey, pending);
+  try {
+    const resolved = await pending;
+    failedModalTurnBindings.delete(cacheKey);
+    return resolved;
+  } catch (error) {
+    if (modalTurnBindings.get(cacheKey) === pending) modalTurnBindings.delete(cacheKey);
+    failedModalTurnBindings.set(cacheKey, { at: now(), error });
+    throw error;
+  }
+}
+
+/** Test-only: forget every turn's resolved or failed Modal identity. */
+export function __resetModalTurnProviderBindingsForTest(): void {
+  modalTurnBindings.clear();
+  failedModalTurnBindings.clear();
 }
 
 /** Positive discovery only. A missing/expired provider listing never proves

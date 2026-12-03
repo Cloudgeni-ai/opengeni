@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   deleteModalCheckpointSnapshot,
@@ -7,6 +7,11 @@ import {
   resolveModalCheckpointProviderBinding,
   resolveModalCheckpointProviderBindingForLiveSandbox,
   resolveModalCheckpointProviderBindingForSession,
+} from "../src/sandbox/providers/modal";
+import {
+  MODAL_TURN_BINDING_FAILURE_CACHE_MS,
+  __resetModalTurnProviderBindingsForTest,
+  resolveModalTurnProviderBinding,
 } from "../src/sandbox/providers/modal";
 
 function fakeModalClient(input?: {
@@ -282,5 +287,97 @@ describe("Modal checkpoint provider binding", () => {
       inspectModalSandboxLifecycle(settings, "sb-missing", null, missing.factory),
     ).resolves.toEqual({ status: "not_found", ...providerBinding });
     expect(missing.isClosed()).toBe(true);
+  });
+});
+
+describe("Modal turn provider binding", () => {
+  beforeEach(() => __resetModalTurnProviderBindingsForTest());
+
+  function countingFactory(fake: ReturnType<typeof fakeModalClient>) {
+    let created = 0;
+    return {
+      created: () => created,
+      factory: async () => {
+        created += 1;
+        return fake.client as never;
+      },
+    };
+  }
+
+  test("resolves once per process and credential, including concurrent turns", async () => {
+    const fake = fakeModalClient();
+    const counter = countingFactory(fake);
+    const settings = testSettings({
+      modalTokenId: "token-id",
+      modalTokenSecret: "token-secret",
+      modalEnvironment: "main",
+    });
+
+    const concurrent = await Promise.all([
+      resolveModalTurnProviderBinding(settings, counter.factory),
+      resolveModalTurnProviderBinding(settings, counter.factory),
+    ]);
+    const later = await resolveModalTurnProviderBinding(settings, counter.factory);
+
+    expect(counter.created()).toBe(1);
+    expect(fake.isClosed()).toBe(true);
+    expect(concurrent[0]).toEqual(later);
+    expect(concurrent[1]).toEqual(later);
+    expect(later.binding).toMatchObject({ workspaceName: "workspace-a", environment: "main" });
+  });
+
+  test("asks again for another credential or environment", async () => {
+    const fake = fakeModalClient();
+    const counter = countingFactory(fake);
+    const base = { modalTokenId: "token-id", modalTokenSecret: "token-secret" };
+
+    await resolveModalTurnProviderBinding(
+      testSettings({ ...base, modalEnvironment: "main" }),
+      counter.factory,
+    );
+    await resolveModalTurnProviderBinding(
+      testSettings({ ...base, modalEnvironment: "staging" }),
+      counter.factory,
+    );
+    await resolveModalTurnProviderBinding(
+      testSettings({ ...base, modalTokenSecret: "rotated-secret", modalEnvironment: "main" }),
+      counter.factory,
+    );
+
+    expect(counter.created()).toBe(3);
+  });
+
+  test("remembers a failed lookup briefly, then asks again", async () => {
+    const failing = countingFactory(fakeModalClient({ identityError: new Error("unavailable") }));
+    const settings = testSettings({ modalTokenId: "token-id", modalTokenSecret: "token-secret" });
+    let clock = 1_000_000;
+    const now = () => clock;
+
+    await expect(resolveModalTurnProviderBinding(settings, failing.factory, now)).rejects.toThrow(
+      "unavailable",
+    );
+    await expect(resolveModalTurnProviderBinding(settings, failing.factory, now)).rejects.toThrow(
+      "unavailable",
+    );
+    expect(failing.created()).toBe(1);
+
+    clock += MODAL_TURN_BINDING_FAILURE_CACHE_MS;
+    const healthy = countingFactory(fakeModalClient());
+    await expect(
+      resolveModalTurnProviderBinding(settings, healthy.factory, now),
+    ).resolves.toMatchObject({ binding: { workspaceName: "workspace-a" } });
+    expect(healthy.created()).toBe(1);
+  });
+
+  test("leaves the checkpoint binding uncached for destructive callers", async () => {
+    const fake = fakeModalClient();
+    const counter = countingFactory(fake);
+    const settings = testSettings({ modalTokenId: "token-id", modalTokenSecret: "token-secret" });
+
+    await resolveModalTurnProviderBinding(settings, counter.factory);
+    await resolveModalCheckpointProviderBinding(settings, counter.factory);
+    await resolveModalCheckpointProviderBinding(settings, counter.factory);
+
+    expect(counter.created()).toBe(3);
   });
 });
