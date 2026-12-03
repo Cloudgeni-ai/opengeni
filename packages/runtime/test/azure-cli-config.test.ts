@@ -240,8 +240,28 @@ describe("Azure CLI sign-in directory", () => {
     test("removes it even when the Azure CLI is missing", () => {
       const legacy = writeLegacySignIn();
       rmSync(join(bin, "az"));
-      // A PATH without any `az`: the shell's own tools only.
-      const result = run(loginCommand(), { env: { PATH: `${bin}:/usr/bin:/bin` } });
+      // A PATH that cannot hold an `az`: links to the few tools the script
+      // runs and nothing else. `/usr/bin` itself is not safe to name here,
+      // because a host or CI runner may have the real Azure CLI installed there.
+      const tools = join(root, "tools");
+      mkdirSync(tools);
+      for (const name of [
+        "sh",
+        "mkdir",
+        "chmod",
+        "cat",
+        "grep",
+        "rm",
+        "pwd",
+        "printf",
+        "sha256sum",
+        "shasum",
+      ]) {
+        const found = Bun.which(name);
+        if (found) symlinkSync(found, join(tools, name));
+      }
+      expect(existsSync(join(tools, "az"))).toBe(false);
+      const result = run(loginCommand(), { env: { PATH: tools } });
       expect(result.status).toBe(127);
       expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(false);
     });
