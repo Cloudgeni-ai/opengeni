@@ -1678,7 +1678,9 @@ export function requiredRuntimeEnvVars(
       "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
       ...(env.OPENGENI_MANAGED_EMAIL_DELIVERY === "disabled"
         ? ["OPENGENI_MANAGED_EMAIL_DELIVERY"]
-        : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
+        : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "smtp"
+          ? ["OPENGENI_MANAGED_EMAIL_DELIVERY", "OPENGENI_SMTP_HOST", "OPENGENI_EMAIL_FROM"]
+          : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
       "OPENGENI_GITHUB_APP_ID",
       "OPENGENI_GITHUB_CLIENT_ID",
       "OPENGENI_GITHUB_CLIENT_SECRET",
@@ -2733,13 +2735,22 @@ function runtimeEnvValues(
           ),
           ...(env.OPENGENI_MANAGED_EMAIL_DELIVERY === "disabled"
             ? [valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "disabled")]
-            : [
-                requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
-                valueEnv(
-                  "OPENGENI_EMAIL_FROM",
-                  env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
-                ),
-              ]),
+            : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "smtp"
+              ? [
+                  // The operator's own relay: no Resend key, and no built-in
+                  // sender, because only the operator knows what it accepts.
+                  valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "smtp"),
+                  requiredEnv("OPENGENI_SMTP_HOST", env.OPENGENI_SMTP_HOST),
+                  requiredEnv("OPENGENI_EMAIL_FROM", env.OPENGENI_EMAIL_FROM),
+                  ...MANAGED_EMAIL_SMTP_OPTIONAL_ENV.map((key) => valueEnv(key, env[key])),
+                ]
+              : [
+                  requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
+                  valueEnv(
+                    "OPENGENI_EMAIL_FROM",
+                    env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
+                  ),
+                ]),
           valueEnv(
             "OPENGENI_GITHUB_APP_MANIFEST_BASE_URL",
             env.OPENGENI_GITHUB_APP_MANIFEST_BASE_URL ?? publicBaseUrl,
@@ -3098,6 +3109,20 @@ function platformRuntimeEnv(contract: DeploymentContract, key: string): string |
 function requiredEnv(key: string, value: string | undefined): RuntimeEnvEntry {
   return { key, value: nonEmpty(value), required: true };
 }
+
+/** Everything about the SMTP relay except its required host. */
+const MANAGED_EMAIL_SMTP_OPTIONAL_ENV = [
+  "OPENGENI_SMTP_PORT",
+  "OPENGENI_SMTP_TLS_MODE",
+  "OPENGENI_SMTP_ALLOW_PLAINTEXT",
+  "OPENGENI_SMTP_TLS_VERIFY",
+  "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64",
+  "OPENGENI_SMTP_USERNAME",
+  "OPENGENI_SMTP_PASSWORD",
+  "OPENGENI_SMTP_CONNECT_TIMEOUT_MS",
+  "OPENGENI_SMTP_SOCKET_TIMEOUT_MS",
+  "OPENGENI_SMTP_SEND_TIMEOUT_MS",
+] as const;
 
 const MANAGED_AUTH_APPLE_ENV = [
   "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID",
