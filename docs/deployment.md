@@ -4369,8 +4369,8 @@ uses instead depends on who builds the command:
   that is not a plain `hostname[:port]` is refused with `400` and a message
   naming the setting. Only the copies of the scripts in the repository
   (`agent/install/`), run on their own, default to the hosted service.
-- **The console.** The Connected Machine card builds its command from the
-  address in the browser.
+- **The console.** The Connected Machine card builds its command from the API
+  address the console itself is using.
 - **Agent and MCP tools** (`connected_machine_enroll_token`,
   `sandbox_provision` with `kind=selfhosted` outside a chat). Their request
   arrives on a worker or sandbox route, often an in-cluster name, so there is
