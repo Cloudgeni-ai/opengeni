@@ -125,7 +125,10 @@ test("the worker image smoke proves the workflow compiler is absent and the VMs 
 
 // The floating buildx-stable-1 builder can change BuildKit between two
 // uncached release builds, and with it the bytes of the reused --link layers.
-// Every builder runs the same BuildKit, pinned by digest.
+// Every builder runs the same BuildKit, pinned by digest. Dependabot does not
+// bump this string: to take a BuildKit release, change it here and in every
+// workflow's setup-buildx `driver-opts` together, with the new index digest
+// (`docker buildx imagetools inspect moby/buildkit:<version>`).
 const BUILDKIT_IMAGE =
   "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c";
 

@@ -156,6 +156,11 @@ describe("the pinned speaker models artifact", () => {
 
   test("pins the same bytes the worker image bakes", () => {
     const dockerfile = readFileSync(join(root, "docker/opengeni.Dockerfile"), "utf8");
+    // The bake installs under the path the image points the worker at.
+    expect(dockerfile).toContain("models=/out-models/opt/opengeni/speakers/models;");
+    expect(dockerfile).toContain(
+      "OPENGENI_RECORDING_SPEAKER_MODELS_DIR=/opt/opengeni/speakers/models",
+    );
     for (const file of SPEAKER_MODEL_FILES) {
       expect(dockerfile).toContain(`--checksum=sha256:${file.source.sha256}`);
       expect(dockerfile).toContain(`"$models/${file.name}"`);
