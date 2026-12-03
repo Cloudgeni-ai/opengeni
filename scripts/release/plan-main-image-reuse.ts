@@ -489,7 +489,7 @@ async function runCommand(argv: string[]): Promise<CommandResult> {
   const timeout = setTimeout(() => {
     timedOut = true;
     child.kill("SIGKILL");
-  }, 180_000);
+  }, 60_000); // one stalled lookup falls back alone, well within the step timeout
   try {
     const [exitCode, stdout, stderr] = await Promise.all([
       child.exited,

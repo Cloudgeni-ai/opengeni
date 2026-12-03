@@ -2886,7 +2886,9 @@ promoted digest with its build recipe and verified provenance bundle) with its
 release, attests it from its own run, and still proves anonymous pull of every
 digest. One difference from a rebuild: main CI builds read the main-branch
 GitHub Actions layer cache, which any workflow running on `main` can write,
-while a rebuilt candidate starts from an empty cache. Rollback:
+while a rebuilt candidate starts from an empty cache. The recipe comparison
+catches drift between the two workflows; it is not a security boundary (the
+reviewed source controls the Dockerfiles either way). Rollback:
 set the variable to anything but `true`, or delete it, and every image is
 rebuilt. See `scripts/release/plan-main-image-reuse.ts`.
 
