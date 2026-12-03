@@ -398,8 +398,11 @@ export async function deliverScheduledTaskBlockerNotice(
 }
 
 /** One bounded pass over schedules with a run to review or a notice to deliver. */
-export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): Promise<void> {
-  for (const candidate of await listScheduledTaskBlockerReviews(deps.db)) {
+/** True when some review failed or the page was full: more may be due now. */
+export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): Promise<boolean> {
+  const candidates = await listScheduledTaskBlockerReviews(deps.db);
+  let failed = false;
+  for (const candidate of candidates) {
     try {
       await reviewScheduledTaskBlockers(
         deps.db,
@@ -409,10 +412,12 @@ export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): P
       );
       await deliverScheduledTaskBlockerNotice(deps, candidate.workspace_id, candidate.id);
     } catch (error) {
+      failed = true;
       deps.observability?.error("Scheduled task blocker review will retry", {
         taskId: candidate.id,
         error: errorMessage(error),
       });
     }
   }
+  return failed || candidates.length >= 32;
 }
