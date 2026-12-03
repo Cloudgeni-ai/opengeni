@@ -1341,7 +1341,7 @@ describe("release image workflow contract", () => {
       name: "api-agent-bake-${{ matrix.arch }}-${{ github.sha }}",
       path: "${{ runner.temp }}/api-agent-bake/agent-${{ matrix.arch }}.tar",
       "if-no-files-found": "error",
-      "retention-days": 1,
+      "retention-days": 3,
     });
     // After approval, api-image stages only bakes whose digest matches the
     // bake job's own outputs, outside the Docker build context, then signs.

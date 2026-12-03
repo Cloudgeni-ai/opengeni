@@ -588,21 +588,51 @@ describe("exact-source canary interaction bundle", () => {
           expect((await stageWith({ [name]: value })).exit, `${name}=${value}`).not.toBe(0);
         }
       }
-      // An archive with anything beyond the asset and its checksum is refused,
-      // even when its digest is the one reported.
-      const extra = join(directory, "extra");
-      await mkdir(extra, { recursive: true });
-      await writeFile(join(extra, "opengeni-agent-x86_64-unknown-linux-musl"), "agent");
-      await writeFile(join(extra, "opengeni-agent-x86_64-unknown-linux-musl.sha256"), "sum");
-      await writeFile(join(extra, "opengeni-agent-x86_64-unknown-linux-musl.minisig"), "sig");
-      const extraArchive = join(directory, "extra.tar");
-      expect((await run(`tar -cf ${extraArchive} -C ${extra} .`, directory, {})).exit).toBe(0);
-      await copyFile(extraArchive, join(archives, "x86_64/agent-x86_64.tar"));
-      const extraDigest = (await run(`sha256sum ${extraArchive}`, directory, {})).output.slice(
-        0,
-        64,
+      // A malformed archive is refused even when its digest is the one
+      // reported, and each refusal comes from the check meant for it.
+      const x86Archive = join(archives, "x86_64/agent-x86_64.tar");
+      const forged = async (name: string, build: string) => {
+        const source = join(directory, `forged-${name}`);
+        await mkdir(source, { recursive: true });
+        const archive = join(directory, `forged-${name}.tar`);
+        const asset = "opengeni-agent-x86_64-unknown-linux-musl";
+        const made = await run(build, source, { ASSET: asset, ARCHIVE: archive });
+        expect(made.exit, made.output).toBe(0);
+        await copyFile(archive, x86Archive);
+        const digest = (await run(`sha256sum "${archive}"`, directory, {})).output.slice(0, 64);
+        return stageWith({ BAKE_SHA256_X86_64: digest });
+      };
+      const wellFormed = `printf agent > "$ASSET" && sha256sum "$ASSET" > "$ASSET.sha256"`;
+      const control = await forged(
+        "control",
+        `${wellFormed} && tar -cf "$ARCHIVE" "$ASSET" "$ASSET.sha256"`,
       );
-      expect((await stageWith({ BAKE_SHA256_X86_64: extraDigest })).exit).not.toBe(0);
+      expect(control.exit, control.output).toBe(0);
+      for (const [name, build, message] of [
+        [
+          "extra-member",
+          `${wellFormed} && printf sig > "$ASSET.minisig" && tar -cf "$ARCHIVE" "$ASSET" "$ASSET.sha256" "$ASSET.minisig"`,
+          "must hold exactly",
+        ],
+        [
+          "symlink",
+          `ln -s /etc/hostname "$ASSET" && sha256sum "$ASSET" > "$ASSET.sha256" && tar -cf "$ARCHIVE" "$ASSET" "$ASSET.sha256"`,
+          "as regular files",
+        ],
+        [
+          "wrong-inner-checksum",
+          `printf agent > "$ASSET" && printf '%064d  %s\\n' 0 "$ASSET" > "$ASSET.sha256" && tar -cf "$ARCHIVE" "$ASSET" "$ASSET.sha256"`,
+          "does not match the checksum",
+        ],
+      ] as const) {
+        const refused = await forged(name, build);
+        expect(refused.exit, name).not.toBe(0);
+        expect(refused.output, name).toContain(message);
+      }
+      await rm(x86Archive);
+      const missing = await stageWith({});
+      expect(missing.exit).not.toBe(0);
+      expect(missing.output).toContain("missing or expired");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

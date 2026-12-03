@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "c047740af973f8b134d25e14a92bb98d5875f7fa3091768bdc2d9cf991351a1c"
+      "sha256": "aa272bae53fd33acedb36134a4e78916b975913b7ba07e5ae8cc805a58c15ac1"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -825,7 +825,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "api-image",
       "step": "Stage verified unsigned canary agent bakes",
-      "sha256": "0b4ee0ea329cfa532712d33a94a1d9aa5ff7c1a87cbc23ac5ced5e4ecced53fa"
+      "sha256": "4921d303acd9780360572e4d5982775adb56766b2ba95fbb48a5d926ec32c001"
     },
     {
       "workflow": ".github/workflows/ci.yml",

@@ -1908,7 +1908,9 @@ jobs:
           name: api-agent-bake-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/api-agent-bake/agent-${{ matrix.arch }}.tar
           if-no-files-found: error
-          retention-days: 1
+          # As long as the artifact-runtime inputs, so a run approved days
+          # after its bake can still sign it.
+          retention-days: 3
 
   api-image:
     name: Build API workload image
@@ -1969,30 +1971,47 @@ jobs:
         run: |
           set -euo pipefail
           baked=agent/install/baked
+          rerun="re-run all jobs of this run (it asks for release approval again); re-running only failed jobs reuses the same bake"
           for arch in x86_64 aarch64; do
             case "$arch" in
               x86_64) expected="$BAKE_SHA256_X86_64" ;;
               aarch64) expected="$BAKE_SHA256_AARCH64" ;;
             esac
             if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::api-agent-bake reported no valid $arch bake digest"
+              echo "::error::api-agent-bake reported no valid $arch bake digest; $rerun"
               exit 1
             fi
             archive="$BAKE_ARCHIVE_DIR/$arch/agent-$arch.tar"
+            if [ ! -f "$archive" ]; then
+              echo "::error::the unsigned $arch bake from this run is missing or expired; $rerun"
+              exit 1
+            fi
             actual="$(sha256sum "$archive" | cut -d' ' -f1)"
             if [ "$actual" != "$expected" ]; then
-              echo "::error::the $arch bake archive is sha256:$actual, but api-agent-bake built sha256:$expected"
+              echo "::error::the $arch bake archive is sha256:$actual, but api-agent-bake built sha256:$expected; refusing to sign it"
               exit 1
             fi
             asset="opengeni-agent-$arch-unknown-linux-musl"
-            if [ "$(tar -tf "$archive" | LC_ALL=C sort)" != "$(printf '%s\n' "$asset" "$asset.sha256")" ]; then
-              echo "::error::the $arch bake archive must hold exactly $asset and its checksum"
+            # Exactly the agent and its checksum, both regular files (no links,
+            # directories or paths).
+            if [ "$(tar -tf "$archive" | LC_ALL=C sort)" != "$(printf '%s\n' "$asset" "$asset.sha256")" ] \
+              || tar -tvf "$archive" | grep -qv '^-'; then
+              echo "::error::the $arch bake archive must hold exactly $asset and its checksum as regular files"
               exit 1
             fi
             rm -f "$baked/$asset" "$baked/$asset.sha256" "$baked/$asset.minisig"
             tar -xf "$archive" --no-same-owner -C "$baked"
-            test -x "$baked/$asset"
-            ( cd "$baked" && sha256sum -c --status "$asset.sha256" )
+            for file in "$asset" "$asset.sha256"; do
+              if [ ! -f "$baked/$file" ] || [ -L "$baked/$file" ]; then
+                echo "::error::$file did not extract as a regular file"
+                exit 1
+              fi
+            done
+            chmod 0755 "$baked/$asset"
+            if ! ( cd "$baked" && sha256sum -c --status "$asset.sha256" ); then
+              echo "::error::$asset does not match the checksum baked beside it; refusing to sign it"
+              exit 1
+            fi
             echo "Staged unsigned $asset from bake archive sha256:$expected"
           done
 
