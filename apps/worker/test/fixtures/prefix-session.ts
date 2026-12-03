@@ -575,6 +575,27 @@ export function prefixChat(wire: Wire) {
       spyOn(db, "ensureSessionReasoningConfiguration").mockImplementation(
         async (_db, input) => (input as { reasoningEffort: string }).reasoningEffort as never,
       ),
+      // The three channels frozen in one transaction, where the database
+      // freezes them together.
+      ...(typeof (db as Record<string, unknown>).ensureSessionTurnContextSnapshots === "function"
+        ? [
+            spyOn(db as never, "ensureSessionTurnContextSnapshots" as never).mockImplementation(
+              (async (
+                _db: unknown,
+                input: { catalog: string; governance: string | null; layout: string | null },
+              ) => {
+                if (input.catalog || channels.has("skills")) channelWrites.set("skills", input.catalog);
+                if (input.governance) channelWrites.set("governance", input.governance);
+                if (input.layout) channelWrites.set("filesystem", input.layout);
+                return {
+                  skillCatalog: input.catalog,
+                  governance: input.governance,
+                  layout: input.layout,
+                };
+              }) as never,
+            ),
+          ]
+        : []),
       // The workspace layout channel, where the database has one.
       ...(typeof (db as Record<string, unknown>).ensureSessionWorkspaceFilesystem === "function"
         ? [

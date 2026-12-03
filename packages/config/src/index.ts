@@ -27,9 +27,11 @@ export * from "./web-search";
 export * from "./side-feature-residency";
 export * from "./bedrock";
 import {
+  BEDROCK_CHAT_PROVIDER_ID,
   BEDROCK_MODEL_ID_PREFIX,
   BEDROCK_PROVIDER_ID,
   bedrockApplicationProfileBase,
+  bedrockChatModelProfile,
   bedrockClaudeBaseModelId,
   bedrockDiscoveredModels,
   bedrockPriceMultiplier,
@@ -59,6 +61,10 @@ export {
 } from "./credit-promotions";
 import { isRetiredNativeAtlassianTool } from "@opengeni/contracts/atlassian-native-retirement";
 import { modelLogoUrl } from "@opengeni/contracts/model-display";
+import {
+  normalizePersonalGitHubScopes,
+  personalGitHubTokenScopesAccepted,
+} from "@opengeni/contracts/personal-github";
 import {
   directModelConnectionSpec,
   isDirectModelProviderId,
@@ -177,6 +183,13 @@ export const DEFAULT_MODEL_STREAM_PROGRESS_TIMEOUT_MS = 600_000;
  * in that account, or Resend refuses every send (the API warns at startup).
  */
 export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
+/**
+ * The speaker models the release workflows publish (docs/recordings.md),
+ * pinned by manifest digest. A test keeps it equal to the worker's
+ * SPEAKER_MODELS_ARTIFACT_REFERENCE, the Helm values and `.env.example`.
+ */
+export const DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT =
+  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:9d8f699f5f2183c524ee612be496d7645551a241d468c9abfef489953b61556e";
 
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const registryId = /^[A-Za-z0-9_-]+$/;
@@ -906,6 +919,25 @@ const SettingsSchema = z.object({
   teamsAppName: z.string().trim().min(1).max(30).default("Opengeni"),
   integrationsStateSecret: z.string().optional(),
   integrationsAllowPrivateNetworkTargets: EnvBoolean.default(false),
+  // OpenAI-compatible model endpoints only: http and private, LAN and
+  // localhost base URLs (a model server on the same computer or network).
+  // The local deployment profiles turn it on; hosted deployments leave it off.
+  modelEndpointsAllowPrivateNetworkTargets: EnvBoolean.default(false),
+  // Where a localhost model endpoint is reached when Opengeni runs in a
+  // container: the computer the container runs on. The Kubernetes local
+  // profiles set the node's IP; Docker uses host.docker.internal by itself.
+  // A hostname or IP address only (no port, scheme or path).
+  modelEndpointsLocalhostAddress: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        isIP(value.replace(/^\[|\]$/g, "")) !== 0 ||
+        /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(value),
+      "OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS must be a hostname or IP address, without a port",
+    )
+    .optional(),
   integrationsPrivateNetworkAllowedHosts: z.preprocess(
     (value) =>
       typeof value === "string"
@@ -1251,6 +1283,23 @@ const SettingsSchema = z.object({
    */
   recordingSpeakersBinaryPath: z.string().trim().min(1).max(1024).optional(),
   recordingSpeakerModelsDir: z.string().trim().min(1).max(1024).optional(),
+  /**
+   * The pinned speaker models as an OCI artifact, by digest. A control
+   * worker whose models directory lacks them fetches this in the background,
+   * checks every file against its pinned sha256 and uses the copy once
+   * complete; the image's baked copy is preferred. `none` turns fetching off;
+   * the worker skips, and warns once about, a value that is not a digest
+   * reference (kept lenient so a typo never stops other services booting).
+   * Defaults to the artifact the release workflows publish; equal to
+   * SPEAKER_MODELS_ARTIFACT_REFERENCE in apps/worker/src/speaker-models/artifact.ts.
+   */
+  recordingSpeakerModelsArtifact: z
+    .string()
+    .trim()
+    .max(512)
+    .default(DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT),
+  /** Where fetched copies are kept; defaults to `<tmpdir>/opengeni-speaker-models`. */
+  recordingSpeakerModelsCacheDir: z.string().trim().min(1).max(1024).optional(),
   /**
    * Place a text-only model's words on the audio ourselves (forced alignment
    * with `alignment.onnx` from the speaker models directory), so models
@@ -2550,6 +2599,12 @@ const SettingsSchema = z.object({
   githubPersonalAllRepositoriesEnabled: EnvBoolean.default(false),
   githubPersonalOauthClientId: z.string().optional(),
   githubPersonalOauthClientSecret: z.string().optional(),
+  /**
+   * The scopes every Your GitHub connect asks for, space- or comma-separated:
+   * `repo`, plus `workflow` so pushes as the person may change
+   * `.github/workflows`. Only those two are allowed (`personalGitHubOAuthScopes`).
+   */
+  githubPersonalOauthScopes: z.string().default("repo workflow"),
   githubAppSlug: z.string().optional(),
   githubWebhookSecret: z.string().optional(),
   githubAppPrivateKey: z.string().optional(),
@@ -2948,6 +3003,31 @@ export function personalGitHubOAuthCallbackUrl(publicBaseUrl: string | undefined
   const origin = canonicalPublicOrigin(publicBaseUrl);
   return origin ? `${origin}/v1/integrations/github-personal/oauth/callback` : null;
 }
+
+/**
+ * The scopes a Your GitHub connect asks for by default, sorted
+ * (`OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES`, default `repo workflow`). Null
+ * when the setting names anything but `repo` and the opt-in scopes, or
+ * leaves out `repo`.
+ */
+export function personalGitHubOAuthScopes(
+  settings: Pick<Settings, "githubPersonalOauthScopes">,
+): string[] | null {
+  const scopes = normalizePersonalGitHubScopes([settings.githubPersonalOauthScopes ?? ""]);
+  return personalGitHubTokenScopesAccepted(scopes) ? scopes : null;
+}
+
+/**
+ * Whether this deployment asks for, and so offers, `workflow`: the setting is
+ * the ceiling for the reconnect link and push hint.
+ */
+export function personalGitHubOffersWorkflowScope(
+  settings: Pick<Settings, "githubPersonalOauthScopes">,
+): boolean {
+  return personalGitHubOAuthScopes(settings)?.includes("workflow") ?? false;
+}
+
+let warnedPersonalGitHubOAuthScopes = false;
 
 /** Declarative voice-input transcription provider ids. */
 export type VoiceInputProviderId =
@@ -6583,6 +6663,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     integrationsAllowPrivateNetworkTargets: optional(
       "OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS",
     ),
+    modelEndpointsAllowPrivateNetworkTargets: optional(
+      "OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS",
+    ),
+    modelEndpointsLocalhostAddress: optional("OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS"),
     integrationsPrivateNetworkAllowedHosts: optional(
       "OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS",
     ),
@@ -6688,6 +6772,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     voiceInputFfmpegPath: optional("OPENGENI_VOICE_INPUT_FFMPEG_PATH"),
     recordingSpeakersBinaryPath: optional("OPENGENI_RECORDING_SPEAKERS_BINARY_PATH"),
     recordingSpeakerModelsDir: optional("OPENGENI_RECORDING_SPEAKER_MODELS_DIR"),
+    recordingSpeakerModelsArtifact: optional("OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT"),
+    recordingSpeakerModelsCacheDir: optional("OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR"),
     recordingWordAlignment: optional("OPENGENI_RECORDING_WORD_ALIGNMENT"),
     recordingAzureSpeechEndpoint: optional("OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT"),
     recordingAzureSpeechApiKey: optional("OPENGENI_RECORDING_AZURE_SPEECH_API_KEY"),
@@ -7139,6 +7225,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     githubPersonalOauthClientId: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID"),
     githubPersonalOauthClientSecret: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET"),
+    githubPersonalOauthScopes: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES"),
     githubAppSlug: optional("OPENGENI_GITHUB_APP_SLUG"),
     githubWebhookSecret: optional("OPENGENI_GITHUB_WEBHOOK_SECRET"),
     githubAppPrivateKey: optional("OPENGENI_GITHUB_APP_PRIVATE_KEY"),
@@ -8450,8 +8537,7 @@ function configuredRegistryProviders(settings: Settings): InternalRegistryProvid
     ? opperRegistryProvider(settings, { kind: "opper-managed", apiKey: settings.opperApiKey })
     : null;
   if (opper) injected.push(opper);
-  const bedrock = bedrockRegistryProvider(settings);
-  if (bedrock) injected.push(bedrock);
+  injected.push(...bedrockRegistryProviders(settings));
   return injected;
 }
 
@@ -8518,8 +8604,28 @@ function scaledPricing(price: ModelPricing, factor: number): ModelPricing {
   };
 }
 
-/** Bedrock's price for a Claude route: Anthropic's list price at the route's multiplier. */
+/**
+ * Bedrock's price for a route: for Claude, Anthropic's list price at the
+ * route's multiplier; for a Chat Completions model, its model card price at
+ * the same multiplier.
+ */
 export function bedrockModelPricing(upstreamModelId: string): ModelPricingScheduleV1 | undefined {
+  const chat = bedrockChatModelProfile(upstreamModelId);
+  if (chat) {
+    const micros = (usd: number) => Math.round(usd * 1_000_000);
+    return {
+      default: scaledPricing(
+        {
+          inputMicrosPerMillionTokens: micros(chat.price.input),
+          cachedInputMicrosPerMillionTokens: micros(chat.price.cacheRead),
+          cacheWriteMicrosPerMillionTokens: micros(chat.price.cacheWrite),
+          outputMicrosPerMillionTokens: micros(chat.price.output),
+          marginBps: 500,
+        },
+        bedrockPriceMultiplier(upstreamModelId) ?? 1,
+      ),
+    };
+  }
   const base = bedrockClaudeBaseModelId(upstreamModelId);
   const factor = bedrockPriceMultiplier(upstreamModelId);
   const schedule = base === undefined ? undefined : reviewedModelListPricing[base];
@@ -8539,14 +8645,15 @@ export function bedrockModelPricing(upstreamModelId: string): ModelPricingSchedu
 }
 
 /**
- * The Amazon Bedrock provider (docs/amazon-bedrock.md): native Claude
- * Messages on bedrock-runtime, signed with the deployment's AWS identity.
- * Its models are the configured ids, the ids the account offers (discovery)
- * and a `bedrock/` default model, each priced and placed from its profile.
+ * The Amazon Bedrock providers (docs/amazon-bedrock.md), signed with the
+ * deployment's AWS identity: native Claude Messages, and OpenAI Chat
+ * Completions for the other reviewed models (`BEDROCK_CHAT_MODELS`). Their
+ * models are the configured ids, the ids the account offers (discovery) and
+ * a `bedrock/` default model, each priced and placed from its profile.
  */
-function bedrockRegistryProvider(settings: Settings): InternalRegistryProvider | null {
+function bedrockRegistryProviders(settings: Settings): InternalRegistryProvider[] {
   const region = settings.bedrockRegion;
-  if (!region) return null;
+  if (!region) return [];
   const endpoint = (
     settings.bedrockEndpointUrl ?? `https://bedrock-runtime.${region}.amazonaws.com`
   ).replace(/\/+$/u, "");
@@ -8571,10 +8678,26 @@ function bedrockRegistryProvider(settings: Settings): InternalRegistryProvider |
     if (upstream && !upstream.includes("/") && !names.has(upstream)) names.set(upstream, undefined);
   }
   const models: RegistryProvider["models"] = [];
+  const chatModels: RegistryProvider["models"] = [];
   for (const [upstreamModelId, name] of names) {
+    const chat = bedrockChatModelProfile(upstreamModelId);
+    if (chat) {
+      const geo = bedrockProfileGeo(upstreamModelId);
+      const pricing = bedrockModelPricing(upstreamModelId);
+      const residency = bedrockModelResidency(upstreamModelId, region);
+      chatModels.push({
+        ...bedrockChatModelDefinition(settings, chat),
+        id: bedrockProductModelId(upstreamModelId),
+        upstreamModelId,
+        label: `${chat.label} (${geo ? (BEDROCK_GEO_LABELS[geo] ?? geo) : "Global"})`,
+        ...(pricing ? { pricing } : {}),
+        ...(residency ? { residency } : {}),
+      });
+      continue;
+    }
     const base = bedrockClaudeBaseModelId(upstreamModelId);
-    // Only Claude runs on this route (Messages API). An application profile
-    // is offered once its base model is known, so it is priced and placed.
+    // Claude runs on the Messages route. An application profile is offered
+    // once its base model is known, so it is priced and placed.
     if (base === undefined) continue;
     const scope = bedrockRouteScope(upstreamModelId);
     // `claude-opus-4-6` → "Claude Opus 4.6"; a trailing date is left out.
@@ -8615,28 +8738,93 @@ function bedrockRegistryProvider(settings: Settings): InternalRegistryProvider |
       ...(residency ? { residency } : {}),
     });
   }
-  if (!models.length) return null;
+  const bedrock = {
+    region,
+    ...(settings.bedrockAttributionRoleArn
+      ? { attributionRoleArn: settings.bedrockAttributionRoleArn }
+      : {}),
+  };
+  const providers: InternalRegistryProvider[] = [];
+  if (models.length)
+    providers.push({
+      id: BEDROCK_PROVIDER_ID,
+      label: "Amazon Bedrock",
+      kind: "api-key",
+      api: "anthropic-messages",
+      wireProfile: "openai",
+      baseUrl: `${endpoint}/anthropic/v1`,
+      anthropic: {
+        auth: "api-key",
+        cacheTtl: "5m",
+        maxOutputTokens: 128000,
+        streamIdleTimeoutMs: 600000,
+      },
+      bedrock,
+      models,
+    } as InternalRegistryProvider);
+  // The other reviewed models: the same signing and identity, Chat Completions.
+  if (chatModels.length)
+    providers.push({
+      id: BEDROCK_CHAT_PROVIDER_ID,
+      label: "Amazon Bedrock",
+      kind: "api-key",
+      api: "chat",
+      wireProfile: "openai",
+      baseUrl: `${endpoint}/openai/v1`,
+      bedrock,
+      models: chatModels,
+    } as InternalRegistryProvider);
+  return providers;
+}
+
+/** A Bedrock Chat Completions model: limits, reasoning and caching from its model card. */
+function bedrockChatModelDefinition(
+  settings: Settings,
+  profile: NonNullable<ReturnType<typeof bedrockChatModelProfile>>,
+): Omit<RegistryProvider["models"][number], "id" | "upstreamModelId" | "label"> {
+  const reasoning = profile.efforts.length > 0;
   return {
-    id: BEDROCK_PROVIDER_ID,
-    label: "Amazon Bedrock",
-    kind: "api-key",
-    api: "anthropic-messages",
-    wireProfile: "openai",
-    baseUrl: `${endpoint}/anthropic/v1`,
-    anthropic: {
-      auth: "api-key",
-      cacheTtl: "5m",
-      maxOutputTokens: 128000,
-      streamIdleTimeoutMs: 600000,
-    },
-    bedrock: {
-      region,
-      ...(settings.bedrockAttributionRoleArn
-        ? { attributionRoleArn: settings.bedrockAttributionRoleArn }
-        : {}),
-    },
-    models,
-  } as InternalRegistryProvider;
+    contextWindowTokens: profile.contextWindowTokens,
+    effectiveContextWindowTokens: profile.contextWindowTokens - profile.maxOutputTokens,
+    autoCompactTokenLimit:
+      profile.contextWindowTokens >= 1_000_000
+        ? 800_000
+        : Math.min(150_000, profile.contextWindowTokens - profile.maxOutputTokens - 18_000),
+    reasoningEffort: reasoning,
+    hostedWebSearch: false,
+    toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
+    capabilities: ModelCapabilitiesV1Schema.parse({
+      reasoning: {
+        upstream: reasoning ? "supported" : "unknown",
+        runnable: reasoning,
+        efforts: [...profile.efforts],
+        defaultEffort: profile.defaultEffort,
+        required: profile.reasoningRequired,
+      },
+      functionCalling: { upstream: "supported", runnable: true },
+      structuredOutput: {
+        upstream: profile.structuredOutput ? "supported" : "unknown",
+        runnable: profile.structuredOutput,
+      },
+      hostedTools: {
+        webSearch: { upstream: "unsupported", runnable: false },
+        xSearch: { upstream: "unsupported", runnable: false },
+        codeExecution: { upstream: "unsupported", runnable: false },
+        imageGeneration: { upstream: "unsupported", runnable: false },
+      },
+      inputModalities: ["text"],
+      inputFileMediaTypes: [],
+      outputModalities: ["text"],
+      transports: {
+        sse: { upstream: "supported", runnable: true },
+        responsesWebSocket: { upstream: "unsupported", runnable: false },
+        realtimeAudio: { upstream: "unsupported", runnable: false },
+      },
+      // Opengeni marks the stable prefix with explicit cache breakpoints.
+      promptCaching: { upstream: "supported", runnable: true, mode: "automatic" },
+      latencyModes: [{ id: "standard", upstream: "supported", runnable: true }],
+    }),
+  };
 }
 
 /**
@@ -11003,6 +11191,9 @@ export function configuredModels(
   const isRegistryNamespaced = (id: string): boolean =>
     id.startsWith(CODEX_MODEL_ID_PREFIX) ||
     id.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX) ||
+    // `bedrock/` ids belong to Bedrock (or a registry provider that lists
+    // them); the built-in OpenAI provider never claims one.
+    id.startsWith(BEDROCK_MODEL_ID_PREFIX) ||
     registryAliases.has(id) ||
     (id.includes("/") && registryOwnedIds.has(id));
   const builtinProvider = providerById.get(builtinId);
@@ -14508,6 +14699,13 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
         "OPENGENI_PUBLIC_BASE_URL must be a credential-free origin without a path, query, or fragment when personal GitHub OAuth is enabled",
       );
     }
+    // Lenient: an invalid value falls back to `repo` alone at use.
+    if (!personalGitHubOAuthScopes(settings) && !warnedPersonalGitHubOAuthScopes) {
+      warnedPersonalGitHubOAuthScopes = true;
+      console.warn(
+        "OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES must include repo and may add only workflow; Your GitHub asks for repo alone",
+      );
+    }
     if (
       !settings.publicBaseUrl?.startsWith("https://") &&
       !["local", "test"].includes(settings.environment)
@@ -15047,7 +15245,10 @@ export function validateModelCatalogSettings(
         `OPENGENI_MODEL_PROVIDERS_JSON provider id ${provider.id} is reserved for a reviewed Opengeni provider`,
       );
     }
-    if (provider.id === BEDROCK_PROVIDER_ID && settings.bedrockRegion) {
+    if (
+      (provider.id === BEDROCK_PROVIDER_ID || provider.id === BEDROCK_CHAT_PROVIDER_ID) &&
+      settings.bedrockRegion
+    ) {
       throw new Error(
         `OPENGENI_MODEL_PROVIDERS_JSON provider id ${provider.id} is used by Amazon Bedrock while OPENGENI_BEDROCK_REGION is set`,
       );

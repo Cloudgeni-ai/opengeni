@@ -7508,8 +7508,13 @@ mod tests {
                     // Windows runs shell commands through cmd.exe, which has
                     // no `;` separator: there `touch` would get the rest of
                     // the line as file names and the marker never appear.
+                    // `printf` is not part of Windows; the cmd.exe builtin
+                    // `set /p` prints its prompt without a newline. It ends
+                    // with errorlevel 1 when its input is empty, hence the
+                    // `exit /b 0`, written right after the text so no space
+                    // joins the output.
                     command: vec![if cfg!(windows) {
-                        "echo started> renewal-started && ping -n 2 127.0.0.1 > nul && printf renewed"
+                        "echo started> renewal-started && ping -n 2 127.0.0.1 > nul && (<nul set /p =renewed& exit /b 0)"
                     } else {
                         "touch renewal-started; sleep 1; printf renewed"
                     }

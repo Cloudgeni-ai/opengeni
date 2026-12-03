@@ -431,7 +431,6 @@ describe.skipIf(!helm)("web asset ingress", () => {
       "app.example.test": [
         "/assets Prefix skew-opengeni-web-assets:http",
         "/office/assets Prefix skew-opengeni-web-assets:http",
-        "/react-demo/assets Prefix skew-opengeni-web-assets:http",
       ],
     });
   });
@@ -483,7 +482,14 @@ describe.skipIf(!helm)("web asset ingress", () => {
                 // Explicit asset routes stay with the primary Ingress.
                 { path: "/assets", pathType: "Prefix", service: "web" },
                 { path: "/office/", pathType: "Prefix", service: "api" },
-                { path: "/react-demo/assets/exact", pathType: "Exact", service: "api" },
+              ],
+            },
+            {
+              host: "exact.example.test",
+              paths: [
+                { path: "/", pathType: "Prefix", service: "web" },
+                // An Exact route does not take over the asset prefix.
+                { path: "/office/assets/exact", pathType: "Exact", service: "api" },
               ],
             },
             {
@@ -504,11 +510,13 @@ describe.skipIf(!helm)("web asset ingress", () => {
       "skew-opengeni-web-assets",
     );
     expect(rulePaths(assets)).toEqual({
-      "app.example.test": ["/react-demo/assets Prefix skew-opengeni-web-assets:http"],
+      "exact.example.test": [
+        "/assets Prefix skew-opengeni-web-assets:http",
+        "/office/assets Prefix skew-opengeni-web-assets:http",
+      ],
       "legacy.example.test": [
         "/assets Prefix skew-opengeni-web-assets:http",
         "/office/assets Prefix skew-opengeni-web-assets:http",
-        "/react-demo/assets Prefix skew-opengeni-web-assets:http",
       ],
     });
   });
@@ -540,14 +548,10 @@ describe.skipIf(!helm)("web asset ingress", () => {
       "skew-opengeni-web-assets",
     );
     expect(rulePaths(assets)).toEqual({
-      "app.example.test": [
-        "/office/assets Prefix skew-opengeni-web-assets:http",
-        "/react-demo/assets Prefix skew-opengeni-web-assets:http",
-      ],
+      "app.example.test": ["/office/assets Prefix skew-opengeni-web-assets:http"],
       "split.example.test": [
         "/assets Prefix skew-opengeni-web-assets:http",
         "/office/assets Prefix skew-opengeni-web-assets:http",
-        "/react-demo/assets Prefix skew-opengeni-web-assets:http",
       ],
     });
     expect(assets?.spec.rules).toHaveLength(2);
@@ -573,7 +577,6 @@ describe.skipIf(!helm)("web asset ingress", () => {
     expect(assets?.spec.rules[0].http.paths.map((path: any) => path.path)).toEqual([
       "/assets",
       "/office/assets",
-      "/react-demo/assets",
     ]);
     expect(assets?.spec.rules[1].host).toBe("app.example.test");
   });

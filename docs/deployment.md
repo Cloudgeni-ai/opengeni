@@ -778,6 +778,8 @@ manager. Runtime
 artifacts pass through `OPENGENI_GITHUB_PERSONAL_OAUTH_ENABLED`,
 `OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID`,
 `OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET`, and (when set)
+`OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES` (default `repo workflow`; only `repo`
+and `workflow` are allowed) and
 `OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED`, which offers "All my
 repositories" once every API and worker runs a release that supports it;
 enabling the feature also
@@ -846,6 +848,15 @@ The profile renders one API, web, control worker, turn worker, relay, Postgres,
 Temporal, NATS, and Garage process. It disables HPAs, disruption budgets, and
 topology spreading. Container resource requests and limits are omitted, so a
 busy role may use otherwise-idle CPU and memory on the machine.
+
+The profile lets OpenAI-compatible model endpoints use `http` and private,
+LAN and localhost addresses (`OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`),
+and sends a `localhost` model URL that nothing in the pod answers to the
+node (`OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` from `status.hostIP`), so a
+model server on the machine works with `http://localhost:<port>/v1`. Anyone
+who can add a model connection can then reach private addresses, including
+in-cluster services, from the API and workers; set the setting to `"false"`
+where you don't trust them.
 
 The single-node profile creates four non-preempting Pod priority tiers. Under
 kubelet-managed node pressure, presentation (web and relay) is evicted before
@@ -2454,6 +2465,12 @@ live `main` stay mergeable). Drop `Current-base source admission` from the
 Merging a changesets Version PR only commits package versions and changelogs; it
 does not publish packages or release images. It produces the versioned source
 required by the manually dispatched `.github/workflows/release-candidate.yml`.
+Dispatch it from the retained controller tag (`--ref opengeni-release-head-<controller_sha>`,
+created by `retain-release-controller.yml`) and only after the promotion into
+`production` has merged. Admission refuses a `lane=release` source that is not
+yet in `production` ancestry or still has a pending `.changeset/*.md` within
+seconds, using the same rules the candidate job re-checks before it builds, and
+its messages name the next step.
 Once trusted CI admits the exact Version PR head and its generating `main` base,
 later commits on `main` do not invalidate that run. The immutable head, its
 single parent, deterministic version tree, automation identity, and retained
@@ -3212,8 +3229,8 @@ kinds of tab fail to load them during and after a web rollout:
 The chart covers both directions. `web.previousAssets` (on by default, at most
 `maxImages: 2`) gives each web pod one init container per previous web image.
 It runs that image's Bun with a short copy script (old images may have no
-shell) and copies its `assets`, `office/assets` and `react-demo/assets`
-directories into a pod-local emptyDir. The server answers an asset it lacks
+shell) and copies its `assets` and `office/assets` directories into a
+pod-local emptyDir. The server answers an asset it lacks
 from those copies, newest build first, with the usual cache headers. HTML is
 never served from them and a missing asset is still a 404. `helm upgrade`
 finds the previous images with a `lookup` of the live web Deployment: its

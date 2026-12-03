@@ -1,8 +1,11 @@
 /**
- * Amazon Bedrock transport for native Claude Messages (docs/amazon-bedrock.md).
+ * Amazon Bedrock transports (docs/amazon-bedrock.md): native Claude Messages,
+ * and OpenAI Chat Completions for other models.
  *
- * Requests keep the Anthropic Messages format and go to bedrock-runtime's
- * `/anthropic/v1/messages`, signed with SigV4. Credentials come from the AWS
+ * Claude requests keep the Anthropic Messages format and go to
+ * bedrock-runtime's `/anthropic/v1/messages`; other models use the shared
+ * Chat Completions adapter against `/openai/v1/chat/completions`. Both are
+ * signed with SigV4. Credentials come from the AWS
  * SDK default chain (IRSA, EKS Pod Identity, ECS task role, instance role,
  * environment or profile), which refreshes them before they expire. With an
  * attribution role, each person's requests use that role with their own
@@ -13,6 +16,7 @@ import { createHash, createHmac } from "node:crypto";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { SignatureV4 } from "@smithy/signature-v4";
 import {
+  bedrockChatModelProfile,
   bedrockClaudeBaseModelId,
   claudeNativeModelProfile,
   setBedrockDiscoveredModels,
@@ -20,6 +24,7 @@ import {
   type ResolvedModelProvider,
   type Settings,
 } from "@opengeni/config";
+import { BEDROCK_INJECTED_CACHE_HEADER } from "./model-provider-request-policy";
 
 interface AwsCredentials {
   accessKeyId: string;
@@ -323,6 +328,7 @@ const BETA_RETRY_MS = 60 * 60_000;
 /** Test seam: forget remembered Bedrock request fallbacks. */
 export function resetBedrockFallbacksForTests() {
   refusedBetas.clear();
+  refusedCacheBreakpoints.clear();
 }
 
 type Json = Record<string, any>;
@@ -429,6 +435,164 @@ export function bedrockFetch(
   return wrapped as typeof globalThis.fetch;
 }
 
+/**
+ * Bedrock answers errors either in OpenAI's shape or in AWS's
+ * (`{"message"}` plus `x-amzn-errortype`). Give the OpenAI client one shape,
+ * keeping Bedrock's message and error type, with account ids removed.
+ */
+function openAIShaped(response: Response, text?: string): Response {
+  const headers = new Headers(response.headers);
+  const requestId = headers.get("x-amzn-requestid");
+  if (requestId && !headers.has("x-request-id")) headers.set("x-request-id", requestId);
+  if (response.ok || text === undefined)
+    return new Response(response.body, { status: response.status, headers });
+  let body = text;
+  try {
+    const parsed = JSON.parse(text) as Json;
+    const awsType = (headers.get("x-amzn-errortype") ?? "").split(":")[0] ?? "";
+    const nested = parsed.error && typeof parsed.error === "object" ? (parsed.error as Json) : null;
+    const message = nested?.message ?? parsed.message ?? parsed.Message;
+    if (typeof message === "string")
+      body = JSON.stringify({
+        error: {
+          ...nested,
+          message: redactAccountIds(
+            awsType && !nested ? `${awsType}: ${message}` : (message as string),
+          ),
+          type: nested?.type ?? AWS_ERROR_TYPES[awsType] ?? "api_error",
+          ...(nested?.code !== undefined ? {} : awsType ? { code: awsType } : {}),
+        },
+      });
+  } catch {
+    // Not JSON: pass it on unchanged; the client keeps only its status.
+  }
+  headers.delete("content-length");
+  return new Response(body, { status: response.status, headers });
+}
+
+/**
+ * How far to step back from Opengeni's cache breakpoints for a model whose
+ * request Bedrock refused because of them, with when: keep only those on the
+ * system prompt, or send no cache fields. Retried after an hour.
+ */
+const refusedCacheBreakpoints = new Map<string, { level: "system" | "none"; at: number }>();
+
+const isSystemMessage = (message: unknown) => {
+  const role = (message as { role?: unknown } | null)?.role;
+  return role === "system" || role === "developer";
+};
+
+/** Remove `prompt_cache_breakpoint` markers (all, or all outside the system prompt). */
+function withoutCacheBreakpoints(body: Json, level: "system" | "none"): boolean {
+  let changed = false;
+  if (!Array.isArray(body.messages)) return false;
+  for (const message of body.messages as Json[]) {
+    if (!Array.isArray(message?.content) || (level === "system" && isSystemMessage(message)))
+      continue;
+    for (const part of message.content as Json[])
+      if (part && typeof part === "object" && Object.hasOwn(part, "prompt_cache_breakpoint")) {
+        delete part.prompt_cache_breakpoint;
+        changed = true;
+      }
+  }
+  if (level === "none" && Object.hasOwn(body, "prompt_cache_options")) {
+    delete body.prompt_cache_options;
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * The fetch the OpenAI client uses on Bedrock's Chat Completions route:
+ * drops the SDK's placeholder credential and signs each request with SigV4,
+ * using the same identity (and per-person attribution role) as the Messages
+ * route. SigV4 signs the body's hash, so the body is read whole first.
+ *
+ * If Bedrock refuses a request because of the cache fields Opengeni added,
+ * the same request steps back, first to only the system prompt's
+ * breakpoints, then to no cache fields, and that model keeps the reduced
+ * form for an hour. A caller's own cache fields, and a refusal for any other
+ * reason, are returned as is.
+ */
+export function bedrockChatFetch(
+  provider: ResolvedModelProvider,
+  inner: typeof globalThis.fetch = globalThis.fetch,
+): typeof globalThis.fetch {
+  const bedrock = provider.bedrock;
+  if (!bedrock) throw new Error(`${provider.id} is not an Amazon Bedrock provider`);
+  const send = async (url: URL, init: RequestInit | undefined, body: string | undefined) => {
+    const method = init?.method ?? "POST";
+    const headers = new Headers(init?.headers);
+    for (const name of ["authorization", "api-key", "x-api-key", BEDROCK_INJECTED_CACHE_HEADER])
+      headers.delete(name);
+    return inner(url, {
+      ...init,
+      method,
+      headers: await signedRequest(
+        url,
+        { method, headers, ...(body === undefined ? {} : { body }) },
+        {
+          region: bedrock.region,
+          service: "bedrock",
+          credentials: await requestCredentials(bedrock, inner),
+        },
+      ),
+      ...(body === undefined ? {} : { body }),
+    });
+  };
+  const wrapped = async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (input instanceof Request)
+      throw new TypeError("Amazon Bedrock requests take a URL and init, not a Request");
+    const url = new URL(String(input));
+    // The OpenAI client streams its JSON body; SigV4 needs all of it.
+    const text =
+      init?.body == null
+        ? undefined
+        : typeof init.body === "string"
+          ? init.body
+          : await new Response(init.body).text();
+    let parsed: Json | undefined;
+    try {
+      parsed = text === undefined ? undefined : (JSON.parse(text) as Json);
+    } catch {
+      parsed = undefined;
+    }
+    // Only cache fields Opengeni added may be removed; a caller's own are sent as is.
+    const injected = new Headers(init?.headers).get(BEDROCK_INJECTED_CACHE_HEADER) === "1";
+    const key = `${provider.id}\0${String(parsed?.model ?? "")}`;
+    const remembered = refusedCacheBreakpoints.get(key);
+    if (remembered && Date.now() - remembered.at > BETA_RETRY_MS)
+      refusedCacheBreakpoints.delete(key);
+    const fallback = injected ? refusedCacheBreakpoints.get(key)?.level : undefined;
+    let body =
+      parsed && fallback && withoutCacheBreakpoints(parsed, fallback)
+        ? JSON.stringify(parsed)
+        : text;
+    const response = await send(url, init, body);
+    if (response.ok) return openAIShaped(response);
+    const error = await response.text();
+    const refusesCache = (status: number, message: string) =>
+      status === 400 && /prompt.?cache|cache.?(?:breakpoint|point|checkpoint)/iu.test(message);
+    if (!injected || !parsed || fallback === "none" || !refusesCache(response.status, error))
+      return openAIShaped(response, error);
+    // Step back within this request: first to the system prompt's breakpoints, then to none.
+    let level: "system" | "none" = fallback ? "none" : "system";
+    if (level === "system" && !withoutCacheBreakpoints(parsed, "system")) level = "none";
+    for (;;) {
+      if (level === "none") withoutCacheBreakpoints(parsed, "none");
+      refusedCacheBreakpoints.set(key, { level, at: Date.now() });
+      body = JSON.stringify(parsed);
+      const retried = await send(url, init, body);
+      if (retried.ok) return openAIShaped(retried);
+      const retriedError = await retried.text();
+      if (level === "none" || !refusesCache(retried.status, retriedError))
+        return openAIShaped(retried, retriedError);
+      level = "none";
+    }
+  };
+  return wrapped as typeof globalThis.fetch;
+}
+
 const GEOS: [RegExp, string][] = [
   [/^eu-/u, "eu"],
   [/^us-gov-/u, "us-gov"],
@@ -526,11 +690,12 @@ async function* pages(
 }
 
 /**
- * The Claude models this account offers in the region: active system
- * inference profiles (global and geographic), on-demand foundation models,
- * and application inference profiles with the base model each one copies.
- * Only models with a reviewed native Claude profile are listed; others can
- * still be named in OPENGENI_BEDROCK_MODELS.
+ * The models this account offers in the region: active system inference
+ * profiles (global and geographic) for Claude and for the reviewed Chat
+ * Completions models, on-demand Claude models, and Claude application
+ * inference profiles with the base model each one copies. Only models with
+ * a reviewed profile are listed; other Claude ids can still be named in
+ * OPENGENI_BEDROCK_MODELS.
  */
 export async function discoverBedrockModels(
   settings: Pick<Settings, "bedrockRegion">,
@@ -538,7 +703,8 @@ export async function discoverBedrockModels(
 ): Promise<BedrockDiscoveredModel[]> {
   const region = settings.bedrockRegion;
   if (!region) return [];
-  const known = (id: string) => claudeNativeModelProfile(id) !== undefined;
+  const known = (id: string) =>
+    claudeNativeModelProfile(id) !== undefined || bedrockChatModelProfile(id) !== undefined;
   const found: BedrockDiscoveredModel[] = [];
   for await (const profile of pages(
     settings,

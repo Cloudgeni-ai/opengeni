@@ -13,7 +13,7 @@
 //! keeps the machine never stops the local uninstall; the machine is then
 //! named so the person can remove it in the app.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tracing::info;
@@ -60,8 +60,69 @@ pub async fn run(args: &UninstallArgs, only_api_url: Option<&str>) -> Result<(),
         println!("removed credentials at {}.", dir.display());
     }
     note_system_service();
-    println!("opengeni-agent fully uninstalled (credentials purged).");
+    // `uninstall.sh` deletes the binary right after; it says so itself.
+    let quiet = std::env::var_os("OPENGENI_AGENT_UNINSTALL_SCRIPT").is_some();
+    // install.sh links the macOS bundle's binary onto the PATH here.
+    let link =
+        std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin/opengeni-agent"));
+    let leftovers = std::env::current_exe()
+        .map(|exe| installed_paths(&exe, link.as_deref(), cfg!(target_os = "macos")))
+        .unwrap_or_default();
+    println!("{}", purged_line(&leftovers, quiet));
     Ok(())
+}
+
+/// What to delete to remove the binary: the binary itself, or on macOS the
+/// app bundle it runs from and, when `link` is a symlink into that bundle, the
+/// link install.sh made.
+fn installed_paths(exe: &Path, link: Option<&Path>, macos: bool) -> Vec<PathBuf> {
+    let bundle = if macos {
+        exe.ancestors()
+            .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+    } else {
+        None
+    };
+    match bundle {
+        Some(bundle) => std::iter::once(bundle)
+            .chain(link.filter(|link| links_into(link, bundle)))
+            .map(Path::to_path_buf)
+            .collect(),
+        None => vec![exe.to_path_buf()],
+    }
+}
+
+/// Whether `link` is a symlink whose target lies inside `install`.
+fn links_into(link: &Path, install: &Path) -> bool {
+    if !link
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return false;
+    }
+    match (std::fs::canonicalize(link), std::fs::canonicalize(install)) {
+        (Ok(target), Ok(install)) => target.starts_with(install),
+        _ => false,
+    }
+}
+
+/// The closing line of a purge. The binary cannot remove itself while it
+/// runs, so the line names what to delete, unless `uninstall.sh` (`quiet`)
+/// deletes it next.
+fn purged_line(leftovers: &[PathBuf], quiet: bool) -> String {
+    const DONE: &str = "opengeni-agent uninstalled (credentials purged).";
+    if quiet {
+        return DONE.to_string();
+    }
+    let leftovers = if leftovers.is_empty() {
+        "the opengeni-agent binary".to_string()
+    } else {
+        leftovers
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    format!("{DONE} This command leaves its binary; delete {leftovers} to finish.")
 }
 
 /// How long a stopped agent may take to go offline and exit.
@@ -286,6 +347,84 @@ mod tests {
         assert!(app_runs_agent(dir.path()));
         drop(held);
         assert!(!app_runs_agent(dir.path()));
+    }
+
+    #[test]
+    fn a_purge_names_the_binary_it_leaves() {
+        let line = purged_line(
+            &[PathBuf::from("/home/me/.local/bin/opengeni-agent")],
+            false,
+        );
+        assert!(line.starts_with("opengeni-agent uninstalled (credentials purged)."));
+        assert!(line.ends_with("delete /home/me/.local/bin/opengeni-agent to finish."));
+        assert!(!line.contains("fully"));
+        assert!(purged_line(&[], false).ends_with("delete the opengeni-agent binary to finish."));
+        // uninstall.sh deletes the binary itself.
+        assert_eq!(
+            purged_line(&[], true),
+            "opengeni-agent uninstalled (credentials purged)."
+        );
+    }
+
+    #[test]
+    fn on_macos_the_app_bundle_and_its_link_are_what_to_delete() {
+        let exe =
+            Path::new("/Users/me/Applications/OpenGeni Agent.app/Contents/MacOS/opengeni-agent");
+        assert_eq!(
+            installed_paths(exe, None, true),
+            [PathBuf::from("/Users/me/Applications/OpenGeni Agent.app")]
+        );
+        // A link that doesn't exist is not named.
+        let missing = Path::new("/Users/me/.local/bin/opengeni-agent");
+        assert_eq!(
+            installed_paths(exe, Some(missing), true),
+            [PathBuf::from("/Users/me/Applications/OpenGeni Agent.app")]
+        );
+        // Elsewhere a folder named *.app is just a folder.
+        assert_eq!(
+            installed_paths(exe, Some(missing), false),
+            [exe.to_path_buf()]
+        );
+        let plain = Path::new("/home/me/.local/bin/opengeni-agent");
+        assert_eq!(installed_paths(plain, None, true), [plain.to_path_buf()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_path_link_is_named_only_when_it_points_into_the_bundle() {
+        let home = tempfile::tempdir().unwrap();
+        let bundle = home.path().join("Applications/OpenGeni Agent.app");
+        let exe = bundle.join("Contents/MacOS/opengeni-agent");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let link = bin.join("opengeni-agent");
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        assert_eq!(
+            installed_paths(&exe, Some(&link), true),
+            [bundle.clone(), link.clone()]
+        );
+        assert_eq!(
+            purged_line(&installed_paths(&exe, Some(&link), true), false),
+            format!(
+                "opengeni-agent uninstalled (credentials purged). This command leaves its binary; delete {} and {} to finish.",
+                bundle.display(),
+                link.display()
+            )
+        );
+        // A link to another install, or a plain file, is left out.
+        let other = home.path().join("other-opengeni-agent");
+        std::fs::write(&other, b"").unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(other, &link).unwrap();
+        assert_eq!(
+            installed_paths(&exe, Some(&link), true),
+            std::slice::from_ref(&bundle)
+        );
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, b"").unwrap();
+        assert_eq!(installed_paths(&exe, Some(&link), true), [bundle]);
     }
 
     #[test]

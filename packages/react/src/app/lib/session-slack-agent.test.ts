@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { sessionSlackAgent } from "@opengeni/contracts";
 
-import { sessionSlackAgentInfo } from "./session-slack-agent";
+import { sessionSlackAgentInfo } from "../../session-avatar-model";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 

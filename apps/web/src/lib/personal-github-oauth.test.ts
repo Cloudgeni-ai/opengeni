@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { personalGitHubSetupPath } from "@opengeni/contracts/personal-github";
+import {
+  personalGitHubSetupPath,
+  personalGitHubWorkflowAccessPath,
+} from "@opengeni/contracts/personal-github";
 
 import {
   markPersonalGitHubRepositoryChooser,
@@ -37,9 +40,30 @@ describe("Your GitHub setup link", () => {
     const search = new URL(path, "https://app.example.test").search;
     expect(personalGitHubSetupLink(search)).toEqual({
       cleanedSearch: "?open=integration%3Agithub",
+      workflow: false,
     });
-    expect(personalGitHubSetupLink("?github=personal")).toEqual({ cleanedSearch: "" });
+    expect(personalGitHubSetupLink("?github=personal")).toEqual({
+      cleanedSearch: "",
+      workflow: false,
+    });
     expect(personalGitHubSetupLink("?open=integration%3Agithub")).toBeNull();
+  });
+
+  test("the agent's workflow link offers allowing workflow changes and both markers are removed", () => {
+    const path = personalGitHubWorkflowAccessPath("ws 1");
+    expect(path).toBe(
+      "/workspaces/ws%201/plugins?open=integration%3Agithub&github=personal&githubAccess=workflow",
+    );
+    const search = new URL(path, "https://app.example.test").search;
+    expect(personalGitHubSetupLink(search)).toEqual({
+      cleanedSearch: "?open=integration%3Agithub",
+      workflow: true,
+    });
+    // Any other access value is not an offer.
+    expect(personalGitHubSetupLink("?github=personal&githubAccess=admin")).toEqual({
+      cleanedSearch: "",
+      workflow: false,
+    });
   });
 });
 

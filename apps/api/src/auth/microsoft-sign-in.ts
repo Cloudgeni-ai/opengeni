@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, randomUUID, sign, type KeyObject } from "node:crypto";
+import { createPrivateKey, randomUUID, sign, type KeyObject } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import type { MicrosoftEntraIDProfile, MicrosoftOptions } from "better-auth/social-providers";
 import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from "jose";
@@ -323,9 +323,4 @@ async function microsoftEmailVerified(
   }
   if (typeof claims.email === "string" && claims.email.trim()) return edovTrue(claims.xms_edov);
   return claims.acct === 0 || claims.acct === "0";
-}
-
-/** For tests: the thumbprint form Entra shows (SHA-1 hex) is not accepted; this is SHA-256. */
-export function certificateSha256Thumbprint(certificateDer: Buffer): string {
-  return createHash("sha256").update(certificateDer).digest("base64url");
 }

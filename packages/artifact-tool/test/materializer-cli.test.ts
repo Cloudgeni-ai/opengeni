@@ -82,6 +82,26 @@ afterAll(async () => {
 });
 
 describe("compiled native artifact materializer", () => {
+  test("a runtime that cannot load stays kernel_incompatible and says why on stderr", async () => {
+    const missing = join(fixture.root, "missing-runtime", "installation.json");
+    const identity = await invoke(
+      {
+        executable: fixture.executable,
+        environment: { ...fixture.environment, OPENGENI_ARTIFACT_RUNTIME_MANIFEST: missing },
+      },
+      IDENTITY,
+    );
+    expect(identity.exitCode).toBe(1);
+    const lines = identity.stderr.trim().split("\n");
+    expect(lines).toHaveLength(2);
+    const diagnostic = JSON.parse(lines[0]!) as { runtimeLoadFailure: string };
+    expect(diagnostic.runtimeLoadFailure.length).toBeGreaterThan(0);
+    expect(diagnostic.runtimeLoadFailure.length).toBeLessThanOrEqual(1_024);
+    expect(JSON.parse(lines[1]!)).toEqual({
+      error: { code: "materializer_failed", message: "kernel_incompatible" },
+    });
+  });
+
   test("materializes a real canonical Rust snapshot and independently reimports its XLSX", async () => {
     expect(new TextEncoder().encode(fixture.capabilities.kernelVersion).byteLength).toBeGreaterThan(
       128,

@@ -1,6 +1,16 @@
-import { managedActorTrackedResponse } from "../src/api";
+import { managedActorFetch, managedActorTrackedResponse } from "../src/api";
 
 document.querySelector<HTMLButtonElement>("#run")!.onclick = async () => {
+  const noContentUrl = new URLSearchParams(location.search).get("noContent");
+  if (noContentUrl) {
+    // An answered request whose response has no content (a DELETE's 204).
+    const outcome = await managedActorFetch(noContentUrl, { method: "DELETE" }).then(
+      (response) => ({ status: response.status }),
+      (error: unknown) => ({ name: error instanceof Error ? error.name : String(error) }),
+    );
+    document.querySelector("#result")!.textContent = JSON.stringify({ outcome });
+    return;
+  }
   const method = new URLSearchParams(location.search).get("method") === "text" ? "text" : "json";
   const actor = new AbortController();
   const events: string[] = [];

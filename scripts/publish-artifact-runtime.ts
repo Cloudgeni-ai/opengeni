@@ -24,6 +24,7 @@ import {
 } from "./artifact-runtime-distribution";
 import { verifyArchive } from "./resolve-development-artifact-runtime";
 import { artifactKernelSourceIdentity } from "./artifact-kernel-source-identity";
+import { fetchGitHubRead } from "./github-read-retry";
 
 export type RuntimePublisherApi = {
   get(path: string): Promise<any>;
@@ -247,17 +248,26 @@ export function runtimeDownloadAccept(path: string): string {
 function githubPublisherApi(token: string): RuntimePublisherApi {
   const base = `https://api.github.com/repos/${RUNTIME_REPOSITORY}/`;
   const request = async (method: string, path: string, body?: unknown, optional = false) => {
-    const response = await fetch(`${base}${path}`, {
-      method,
-      redirect: "error",
-      signal: AbortSignal.timeout(60_000),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/vnd.github+json",
-        "Content-Type": "application/json",
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json",
+    };
+    // Reads are retried on a 5xx; writes are sent once.
+    const response =
+      method === "GET"
+        ? await fetchGitHubRead(
+            `${base}${path}`,
+            { redirect: "error", headers },
+            { timeoutMs: 60_000 },
+          )
+        : await fetch(`${base}${path}`, {
+            method,
+            redirect: "error",
+            signal: AbortSignal.timeout(60_000),
+            headers,
+            body: body === undefined ? undefined : JSON.stringify(body),
+          });
     if (optional && response.status === 404) {
       await response.body?.cancel();
       return null;

@@ -331,7 +331,7 @@ spec:
 {{- $webAssetRules := list }}
 {{- range $hostName := $webAssetHosts }}
   {{- $assetPaths := list }}
-  {{- range $assetPath := list "/assets" "/office/assets" "/react-demo/assets" }}
+  {{- range $assetPath := list "/assets" "/office/assets" }}
     {{- /* The longest prefix route that matches this asset path today. */}}
     {{- $winner := dict }}
     {{- $winnerLength := -1 }}
