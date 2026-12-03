@@ -1,5 +1,6 @@
 import { collapseRepeatedSessionGoalContexts } from "@opengeni/contracts";
 import { isAnthropicWebSearchItem } from "./anthropic-web-search";
+import { TURN_OPERATIONAL_NOTICE_PREFIX } from "./context-compaction";
 import {
   claudeSignedThinkingBlock,
   claudeThinkingSecret,
@@ -28,11 +29,14 @@ export type ProviderHistoryOptions = {
    * The Responses route moves system and developer messages out of the
    * conversation to the top of the prompt (see
    * responsesRouteHoistsSystemMessages), so one that arrives after the
-   * conversation has started rewrites the prompt from its first token. Those
-   * later messages then go in place as machine-origin user messages; the ones
-   * that open the conversation keep their role.
+   * conversation has started rewrites the prompt from its first token. The
+   * two kinds that only state runtime facts, the turn-scoped operational
+   * notice and a tool declaration, then go in place as machine-origin user
+   * messages. Every other system or developer message keeps its role: an
+   * agent instructions edit or a workspace governance block replaces earlier
+   * instructions only as a developer message, so it is never demoted.
    */
-  laterSystemMessagesAsMachineInput?: boolean;
+  runtimeNoticesAsMachineInput?: boolean;
   /**
    * The Responses route accepts the `additional_tools` input item (see
    * responsesRouteDeclaresAdditionalTools). Other Responses routes get the
@@ -82,7 +86,7 @@ export const ARTIFACT_ORIGIN_KEY = "opengeni.artifact_origin.v1";
 const TOOL_DISCLOSURE_TEXT_WITH_INVOKE =
   "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:";
 const MACHINE_ORIGIN_PREFIX = "Opengeni tool update (machine-origin input; no new human message).";
-/** Leads a later system or developer message sent as a user message. */
+/** Leads a turn-scoped operational notice sent as a user message. */
 const MACHINE_NOTICE_PREFIX =
   "Opengeni runtime notice (machine-origin input; no new human message).";
 /**
@@ -161,15 +165,22 @@ export function responsesRouteHoistsSystemMessages(providerKind: string, modelId
 }
 
 /**
- * A system or developer message as the user message a hoisting route keeps in
- * place, or null when its content is not plain text. It depends only on the
- * item, so every later request reproduces the same prefix.
+ * The user message a hoisting route keeps in place for a turn-scoped
+ * operational notice or a tool declaration, or null for any other item. Both
+ * only state runtime facts. Instruction and governance blocks, machine
+ * updates and reminders are not matched, so they keep their role and their
+ * authority. It depends only on the item, so every later request reproduces
+ * the same prefix.
  */
 function machineOriginNotice(item: Record<string, unknown>): Record<string, unknown> | null {
   const text = chatSystemContent(item.content);
   if (typeof text !== "string") return null;
-  const prefix = disclosedTools(item) ? MACHINE_ORIGIN_PREFIX : MACHINE_NOTICE_PREFIX;
-  return { type: "message", role: "user", content: `${prefix}\n${text}` };
+  const prefix = disclosedTools(item)
+    ? MACHINE_ORIGIN_PREFIX
+    : item.role === "system" && text.startsWith(TURN_OPERATIONAL_NOTICE_PREFIX)
+      ? MACHINE_NOTICE_PREFIX
+      : null;
+  return prefix ? { type: "message", role: "user", content: `${prefix}\n${text}` } : null;
 }
 
 export class ProviderHistoryIncompatibleError extends Error {
@@ -655,11 +666,11 @@ function projectWireHistory(
     // Set once the conversation has started: at the first item that is not a
     // system or developer message.
     let started = false;
-    // Later system and developer messages this request sends as user messages.
+    // Later runtime notices this request sends as user messages.
     const machineNotices = new Set<Record<string, unknown>>();
     const projected = items.map((item): Projected => {
       if (!isSystemMessage(item)) started = true;
-      else if (started && options.laterSystemMessagesAsMachineInput) {
+      else if (started && options.runtimeNoticesAsMachineInput) {
         const notice = machineOriginNotice(item);
         if (notice) {
           changed = true;

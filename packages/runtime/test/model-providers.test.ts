@@ -2396,10 +2396,15 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
       },
       { modelRequestPolicy: modelRequestPolicyForProvider(provider, policies) },
     );
+    const turnNotice = (status: string) => ({
+      type: "message",
+      role: "system",
+      content: `[Opengeni turn-scoped operational notice]\n${status}`,
+    });
     const firstTurn = [
       { type: "message", role: "developer", content: "Workspace layout." },
       { type: "message", role: "user", content: "List the files" },
-      { type: "message", role: "system", content: "Sandbox is ready." },
+      turnNotice("Sandbox is ready."),
       {
         type: "message",
         role: "assistant",
@@ -2410,11 +2415,31 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
     const secondTurn = [
       ...firstTurn,
       { type: "message", role: "user", content: "Open the first" },
-      { type: "message", role: "system", content: "Sandbox is still ready." },
+      turnNotice("Sandbox is still ready."),
+    ];
+    // An agent instructions edit made during the chat.
+    const instructionsEdit = {
+      type: "message",
+      role: "developer",
+      content:
+        "<opengeni_agent_instructions>\nThe agent's instructions were edited (revision 2). These replace its instructions in the system prompt and any earlier block like this one.\n\nAlways answer in English.\n</opengeni_agent_instructions>",
+    };
+    const thirdTurn = [
+      ...secondTurn,
+      {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "Opened." }],
+      },
+      instructionsEdit,
+      { type: "message", role: "user", content: "Summarise it" },
+      turnNotice("Sandbox is ready again."),
     ];
     for (const [modelId, input] of [
       ["amazon/ergo-1.0", firstTurn],
       ["amazon/ergo-1.0", secondTurn],
+      ["amazon/ergo-1.0", thirdTurn],
     ] as const) {
       const model = buildModelInstance(provider, gatewayClient, modelId);
       for await (const _event of model.getStreamedResponse({
@@ -2431,8 +2456,8 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
     }
     const roles = (body: Record<string, any>) =>
       (body.input as Array<Record<string, any>>).map((item) => item.role);
-    // The system prompt and the opening developer block lead; nothing after the
-    // first user message is a system or developer message.
+    // The system prompt and the opening developer block lead; the turn notice
+    // after each user message is a user message.
     expect(roles(bodies[0]!)).toEqual(["system", "developer", "user", "user", "assistant"]);
     expect(roles(bodies[1]!)).toEqual([
       "system",
@@ -2444,10 +2469,17 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
       "user",
     ]);
     expect(JSON.stringify(bodies[1]!.input[3])).toContain(
-      "Opengeni runtime notice (machine-origin input; no new human message).\\nSandbox is ready.",
+      "Opengeni runtime notice (machine-origin input; no new human message).\\n[Opengeni turn-scoped operational notice]\\nSandbox is ready.",
     );
     // Bedrock reads its cache only when a request extends the previous one.
     expect(bodies[1]!.input.slice(0, bodies[0]!.input.length)).toEqual(bodies[0]!.input);
+    // An instructions edit keeps the developer role that lets it replace the
+    // agent's earlier instructions; only the turn notice around it moves.
+    expect(roles(bodies[2]!).slice(7)).toEqual(["assistant", "developer", "user", "user"]);
+    expect(bodies[2]!.input[8]).toMatchObject({
+      role: "developer",
+      content: instructionsEdit.content,
+    });
     expect(bodies[1]!.providerOptions).toEqual({
       gateway: { only: ["bedrock", "morph"], order: ["bedrock", "morph"], caching: "auto" },
     });

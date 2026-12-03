@@ -626,7 +626,7 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
           ? request.input
           : (projectHistoryForProvider(request.input, "responses", {
               declaresAdditionalTools: responsesRouteDeclaresAdditionalTools(this.provider.kind),
-              ...(this.hoistsSystemMessages ? { laterSystemMessagesAsMachineInput: true } : {}),
+              ...(this.hoistsSystemMessages ? { runtimeNoticesAsMachineInput: true } : {}),
               artifactScope: scope,
               ...(isRejectedArtifact ? { isRejectedArtifact } : {}),
             }) as ModelRequest["input"]);

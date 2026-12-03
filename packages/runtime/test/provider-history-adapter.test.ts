@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelRequest } from "@openai/agents";
+import {
+  agentInstructionsContextItem,
+  agentInstructionsContextText,
+  skillCatalogContextItem,
+  workspaceFilesystemContextItem,
+  workspaceGovernanceContextItem,
+} from "@opengeni/contracts";
 import { hostedSearchFixture } from "./fixtures/hosted-search";
 import { anthropicMessages } from "../src/anthropic-messages";
+import { TURN_OPERATIONAL_NOTICE_PREFIX } from "../src/context-compaction";
 import {
   chatRouteHoistsSystemMessages,
   MACHINE_CONTINUATION_TEXT,
@@ -889,24 +897,23 @@ describe("machine-started continuation after an answered turn", () => {
 
 describe("Responses routes that move later system messages to the top of the prompt", () => {
   const NOTICE = "Opengeni runtime notice (machine-origin input; no new human message).";
-  const hoisting = { laterSystemMessagesAsMachineInput: true } as const;
+  const hoisting = { runtimeNoticesAsMachineInput: true } as const;
   const layout: Item = { type: "message", role: "developer", content: "Workspace layout." };
   const rules: Item = { type: "message", role: "system", content: "Workspace rules." };
   const ask: Item = { type: "message", role: "user", content: "List the files" };
-  const turnNotice: Item = { type: "message", role: "system", content: "Sandbox is ready." };
+  const READY = `${TURN_OPERATIONAL_NOTICE_PREFIX}Sandbox is ready.`;
+  const turnNotice: Item = { type: "message", role: "system", content: READY };
   const reply: Item = {
     type: "message",
     role: "assistant",
     content: [{ type: "output_text", text: "Two files." }],
   };
   const nextAsk: Item = { type: "message", role: "user", content: "Open the first" };
+  const STILL_READY = `${TURN_OPERATIONAL_NOTICE_PREFIX}Sandbox is still ready.`;
   const nextNotice: Item = {
     type: "message",
-    role: "developer",
-    content: [
-      { type: "input_text", text: "Layout changed." },
-      { type: "input_text", text: "Start in /workspace." },
-    ],
+    role: "system",
+    content: [{ type: "input_text", text: STILL_READY }],
   };
   const firstTurn = [layout, rules, ask, turnNotice, C("a"), R("a"), reply];
   const secondTurn = [...firstTurn, nextAsk, nextNotice];
@@ -925,23 +932,19 @@ describe("Responses routes that move later system messages to the top of the pro
     expect(responsesRouteHoistsSystemMessages("api-key", "amazon/ergo-1.0")).toBe(false);
   });
 
-  test("the messages that open the conversation keep their role and the later ones stay in place as user messages", () => {
+  test("the opening messages keep their role and each later turn notice stays in place as a user message", () => {
     const original = JSON.stringify(secondTurn);
     const projected = projectHistoryForProvider(secondTurn, "responses", hoisting);
     expect(projected).toEqual([
       { type: "unknown", providerData: layout },
       rules,
       ask,
-      { type: "message", role: "user", content: `${NOTICE}\nSandbox is ready.` },
+      { type: "message", role: "user", content: `${NOTICE}\n${READY}` },
       C("a"),
       R("a"),
       reply,
       nextAsk,
-      {
-        type: "message",
-        role: "user",
-        content: `${NOTICE}\nLayout changed.\nStart in /workspace.`,
-      },
+      { type: "message", role: "user", content: `${NOTICE}\n${STILL_READY}` },
     ]);
     // Canonical history is never rewritten.
     expect(JSON.stringify(secondTurn)).toBe(original);
@@ -958,13 +961,52 @@ describe("Responses routes that move later system messages to the top of the pro
     }
   });
 
-  test("a machine-started turn ends on the notice itself, without a separate anchor", () => {
+  test("instruction and governance blocks keep the developer role that lets them replace earlier ones", () => {
+    const edited = agentInstructionsContextItem(
+      agentInstructionsContextText({
+        kind: "revision",
+        revision: 2,
+        instructions: "Always answer in English.",
+      }),
+    );
+    const deleted = agentInstructionsContextItem(agentInstructionsContextText({ kind: "deleted" }));
+    const governance = workspaceGovernanceContextItem("Answer formally.");
+    for (const block of [edited, deleted, governance]) {
+      const items = [layout, ask, turnNotice, reply, nextAsk, block, nextNotice];
+      const projected = projectHistoryForProvider(items, "responses", hoisting);
+      // The block goes on the wire exactly as on every other Responses route.
+      expect(projected[5]).toEqual({ type: "unknown", providerData: block });
+      expect(projected[5]).toEqual(projectHistoryForProvider(items, "responses")[5]!);
+      // The turn notices around it are still relocated.
+      expect(projected[2]!.role).toBe("user");
+      expect(projected[6]!.role).toBe("user");
+    }
+  });
+
+  test("other system and developer messages keep their role", () => {
+    // A delivered machine update, a reminder and the other context blocks may
+    // carry instructions, so only an explicit runtime notice is relocated.
     const update: Item = { type: "message", role: "system", content: "Setup completed." };
-    const projected = projectHistoryForProvider([ask, reply, update], "responses", hoisting);
-    expect(projected).toEqual([
+    const reminder: Item = { type: "message", role: "developer", content: "Reply now." };
+    const lookalike: Item = { type: "message", role: "developer", content: READY };
+    for (const later of [
+      update,
+      reminder,
+      lookalike,
+      skillCatalogContextItem("- deploy: ship a release"),
+      workspaceFilesystemContextItem("/workspace/app"),
+    ]) {
+      const items = [ask, reply, nextAsk, later];
+      expect(projectHistoryForProvider(items, "responses", hoisting)).toEqual(
+        projectHistoryForProvider(items, "responses"),
+      );
+    }
+    // A machine-started turn keeps its continuation anchor.
+    expect(projectHistoryForProvider([ask, reply, update], "responses", hoisting)).toEqual([
       ask,
       reply,
-      { type: "message", role: "user", content: `${NOTICE}\nSetup completed.` },
+      { type: "message", role: "user", content: MACHINE_CONTINUATION_TEXT },
+      update,
     ]);
   });
 
@@ -980,7 +1022,7 @@ describe("Responses routes that move later system messages to the top of the pro
   });
 
   test("a notice inside a tool step waits for the step's last result; a person's message ends it", () => {
-    const notice = { type: "message", role: "user", content: `${NOTICE}\nSandbox is ready.` };
+    const notice = { type: "message", role: "user", content: `${NOTICE}\n${READY}` };
     // Between two results of one step.
     const between = [ask, C("a"), C("b"), R("a"), turnNotice, R("b")];
     const original = JSON.stringify(between);
@@ -1020,6 +1062,6 @@ describe("Responses routes that move later system messages to the top of the pro
   test("other Responses routes are unchanged", () => {
     const projected = projectHistoryForProvider(secondTurn, "responses");
     expect(projected[3]).toBe(turnNotice);
-    expect(projected.at(-1)).toEqual({ type: "unknown", providerData: nextNotice });
+    expect(projected.at(-1)).toBe(nextNotice);
   });
 });
