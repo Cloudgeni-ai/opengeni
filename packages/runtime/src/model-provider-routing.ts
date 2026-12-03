@@ -36,7 +36,6 @@ import {
   chatRouteHoistsSystemMessages,
   projectHistoryForProvider,
   responsesRouteDeclaresAdditionalTools,
-  responsesRouteHoistsSystemMessages,
   withArtifactOrigin,
   withToolCallArtifactOrigin,
 } from "./provider-history-adapter";
@@ -415,8 +414,6 @@ function hasNativeOpaqueReasoning(item: unknown): item is Record<string, unknown
 export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
   /** Opaque reasoning the last built request sent natively to this provider. */
   private lastNativeOpaqueArtifacts: Record<string, unknown>[] = [];
-  /** See responsesRouteHoistsSystemMessages. */
-  private readonly hoistsSystemMessages: boolean;
 
   constructor(
     client: OpenAI,
@@ -425,7 +422,6 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
     private readonly declaredReasoning?: DeclaredModelReasoning,
   ) {
     super(client, model);
-    this.hoistsSystemMessages = responsesRouteHoistsSystemMessages(provider.kind, model);
   }
 
   /**
@@ -625,7 +621,6 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
           ? request.input
           : (projectHistoryForProvider(request.input, "responses", {
               declaresAdditionalTools: responsesRouteDeclaresAdditionalTools(this.provider.kind),
-              ...(this.hoistsSystemMessages ? { runtimeNoticesAsMachineInput: true } : {}),
               artifactScope: scope,
               ...(isRejectedArtifact ? { isRejectedArtifact } : {}),
             }) as ModelRequest["input"]);
