@@ -101,7 +101,7 @@ describe("speaker models publish workflow", () => {
   });
 
   for (const [file, caller, needs] of [
-    ["ci.yml", "speaker-models", "worker-image"],
+    ["ci.yml", "speaker-models", ["plan", "worker-image"]],
     ["publish-canary.yml", "speaker-models", "publish"],
     ["publish-stable.yml", "speaker-models", "publish"],
     ["release-candidate.yml", "speaker-models", "admission"],
@@ -111,7 +111,7 @@ describe("speaker models publish workflow", () => {
       const callerJob = parsed.jobs[caller]!;
       expect(callerJob.uses).toBe(REUSABLE);
       expect(callerJob.permissions).toEqual(PUBLISH_PERMISSIONS);
-      expect(callerJob.needs).toBe(needs);
+      expect(callerJob.needs).toEqual(needs);
       expect(callerJob.with?.source_sha).toMatch(/^\$\{\{ (inputs\.source_sha|github\.sha) \}\}$/);
       expect(parsed.permissions?.packages).toBeUndefined();
       const callers = Object.values(parsed.jobs).filter((candidate) => candidate.uses === REUSABLE);

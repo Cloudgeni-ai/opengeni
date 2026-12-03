@@ -2068,9 +2068,9 @@ jobs:
 
   speaker-models:
     name: Publish speaker models artifact
-    needs: worker-image
+    needs: [plan, worker-image]
     # Main pushes publish canary worker images; publish the models they may fetch.
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.worker-image.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.worker-image.result == 'success' }}
     permissions:
       contents: read
       packages: write # push the speaker models OCI artifact by digest; this job only
