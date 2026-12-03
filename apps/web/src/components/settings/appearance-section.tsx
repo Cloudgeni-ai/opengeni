@@ -77,6 +77,11 @@ const TEXT_SIZES = [
   { value: "large", label: "Large" },
 ] as const satisfies readonly { value: AppearanceTextSize; label: string }[];
 
+const EDIT_MODES = [
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+] as const satisfies readonly { value: ThemeMode; label: string }[];
+
 /** A small picture of the app in one theme: the rail, a few lines and a message. */
 function ModePreview({ theme, mode }: { theme: AppearanceTheme; mode: ThemeMode }) {
   const colors = themeColors(theme, mode);
@@ -355,8 +360,11 @@ export function AppearanceSection({ synced = false }: { synced?: boolean | undef
   const { settings, resolvedTheme, updateSettings, setAppearance, replaceSettings } =
     useAppearance();
   const [advanced, setAdvanced] = useState(false);
+  // In System mode either theme can be edited, starting with the one on screen.
+  const [editing, setEditing] = useState<ThemeMode | null>(null);
   const advancedId = useId();
-  const mode = resolvedTheme;
+  const system = settings.mode === "system";
+  const mode = system ? (editing ?? resolvedTheme) : resolvedTheme;
   const theme = settings[mode];
   const colors = themeColors(theme, mode);
   const updateTheme = (change: Partial<AppearanceTheme>) =>
@@ -420,9 +428,23 @@ export function AppearanceSection({ synced = false }: { synced?: boolean | undef
           />
         </Section>
         <Section aria-label={mode === "dark" ? "Dark theme" : "Light theme"}>
+          {system ? (
+            <SettingRow
+              controlWidth="auto"
+              label="Edit"
+              control={
+                <SegmentedControl
+                  size="sm"
+                  options={EDIT_MODES}
+                  value={mode}
+                  onValueChange={setEditing}
+                />
+              }
+            />
+          ) : null}
           <SettingRow
             controlWidth="auto"
-            label={mode === "dark" ? "Dark theme" : "Light theme"}
+            label={system ? "Theme" : mode === "dark" ? "Dark theme" : "Light theme"}
             control={
               <span className="flex items-center gap-1">
                 <ImportTheme onImport={(next) => updateSettings({ [mode]: next })} />

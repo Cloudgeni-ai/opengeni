@@ -77,6 +77,7 @@ function readabilityFailures(theme: AppearanceTheme, mode: ThemeMode, statusToo:
   }
   check("primary label", t("primary-fg"), t("primary"), 4.5);
   check("highlight", t("accent-fg"), t("accent-deep"), 4.5);
+  check("label on an accent fill", t("accent-fg"), t("accent"), 4.5);
   if (statusToo) {
     for (const name of STATUS) {
       for (const ground of [...grounds, t("selection")]) check(name, t(name), ground, 4.5);
@@ -134,6 +135,34 @@ describe("appearance tokens", () => {
       });
     }
   }
+
+  test("random themes stay readable, labels on accent fills included", () => {
+    let seed = 7;
+    const random = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const hex = () =>
+      `#${Math.floor(random() * 0xffffff)
+        .toString(16)
+        .padStart(6, "0")}` as AppearanceTheme["accent"];
+    const failures: string[] = [];
+    for (let index = 0; index < 1500; index += 1) {
+      const theme: AppearanceTheme = {
+        preset: APPEARANCE_PRESETS[index % APPEARANCE_PRESETS.length]!,
+        accent: hex(),
+        background: random() < 0.5 ? "default" : hex(),
+        foreground: random() < 0.5 ? "default" : hex(),
+      };
+      const mode = MODES[index % 2]!;
+      failures.push(
+        ...readabilityFailures(theme, mode, true).map(
+          (failure) => `${JSON.stringify(theme)} ${mode} ${failure}`,
+        ),
+      );
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+  });
 
   test("a background stays dark in dark mode and light in light mode", () => {
     expect(readableBackground("#16213e", "dark")).toBe("#16213e");

@@ -120,6 +120,21 @@ describe("Settings → Preferences → Appearance", () => {
     expect(host.textContent).toMatch(/Shown as #[0-9a-f]{6} so text stays readable\./u);
   });
 
+  test("in System mode both the light and the dark theme can be edited", async () => {
+    await render(<AppearanceSection />);
+    const other = document.documentElement.classList.contains("dark") ? "Light" : "Dark";
+    const segment = [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+      (element) => element.textContent?.trim() === other,
+    );
+    if (!segment) throw new Error(`No ${other} segment`);
+    await act(async () => segment.click());
+    await choose("Theme", "Sand");
+    const edited = other === "Dark" ? "dark" : "light";
+    const shown = other === "Dark" ? "light" : "dark";
+    expect(local()[edited].preset).toBe("sand");
+    expect(local()[shown].preset).toBe("default");
+  });
+
   test("the code font and text size are under Advanced", async () => {
     await render(<AppearanceSection />);
     expect(host.querySelector('[aria-label="Code font"]')).toBeNull();
@@ -165,6 +180,10 @@ function fakeAccount(initial: AppearanceSettings | null) {
     failures,
     get stored() {
       return stored;
+    },
+    /** Another device saves a look. */
+    set stored(next: AppearanceSettings | null) {
+      stored = next;
     },
     client: {
       getAppearance: async () => {
@@ -261,6 +280,8 @@ describe("the same look on every device", () => {
     expect(styleText()).toContain("--og-");
     await act(async () => root.unmount());
     host.remove();
+    // Even marked unsaved, the look belongs to the first account.
+    localStorage.setItem("opengeni.appearanceUnsaved", "1");
 
     const second = fakeAccount(null);
     await renderSynced(second.client, "user-b");
@@ -268,6 +289,46 @@ describe("the same look on every device", () => {
     expect(menuValue("Theme")).toContain("Opengeni");
     expect(styleText()).toBe("");
     expect(second.saves).toEqual([]);
+  });
+
+  test("a newer look saved on another device replaces this device's saved one", async () => {
+    const account = fakeAccount(themed("slate"));
+    await renderSynced(account.client);
+    await choose("Theme", "Sage");
+    await act(async () => wait(800));
+    expect(account.stored?.light.preset).toBe("sage");
+    account.stored = themed("sand");
+    await refocus();
+    await act(async () => wait(800));
+    expect(preset()).toBe("sand");
+    expect(account.stored?.light.preset).toBe("sand");
+  });
+
+  test("a change made before the account answered survives a reload", async () => {
+    const account = fakeAccount(themed("slate"));
+    await renderSynced(account.client);
+    await act(async () => root.unmount());
+    host.remove();
+
+    let answer: () => void = () => {};
+    const slow = {
+      ...account.client,
+      getAppearance: () =>
+        new Promise<AppearanceResponse>((resolve) => {
+          answer = () => void account.client.getAppearance().then(resolve);
+        }),
+    };
+    await renderSynced(slow);
+    await choose("Theme", "Sage");
+    // Reloaded before the account answered.
+    await act(async () => root.unmount());
+    host.remove();
+    answer();
+
+    await renderSynced(account.client);
+    await act(async () => wait(50));
+    expect(preset()).toBe("sage");
+    expect(account.stored?.light.preset).toBe("sage");
   });
 
   test("a change survives a failed read and is saved when the account answers again", async () => {

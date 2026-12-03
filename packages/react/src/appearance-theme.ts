@@ -390,7 +390,7 @@ function applyBackgroundAndForeground(
 }
 
 /** Labels on solid fills (the primary button, find highlights) keep 4.5:1. */
-function fixFillLabels(tokens: Tokens): void {
+function fixFillLabels(tokens: Tokens, mode: ThemeMode): void {
   const primaryFg = contrastRatio(WHITE, tokens.primary!) >= 3 ? WHITE : INK;
   tokens["primary-fg"] = primaryFg;
   tokens.primary = ensureContrast(
@@ -400,17 +400,23 @@ function fixFillLabels(tokens: Tokens): void {
     primaryFg === WHITE ? "darker" : "lighter",
   );
   tokens["primary-border"] = tokens.primary;
-  const accentFg =
-    contrastRatio(WHITE, tokens["accent-deep"]!) >= contrastRatio(INK, tokens["accent-deep"]!)
-      ? WHITE
-      : INK;
+  fixAccentFills(tokens, tokens["accent-deep"]!, mode);
+}
+
+/**
+ * Accent and accent-deep fills both carry accent-fg labels at 4.5:1. The
+ * label is whichever reads better on the accent; when neither reaches 4.5:1,
+ * the label contrasting the mode's grounds is used and the accent moves away
+ * from the grounds, so its 3:1 marks still hold.
+ */
+function fixAccentFills(tokens: Tokens, deep: string, mode: ThemeMode): void {
+  const accent = tokens.accent!;
+  const best = contrastRatio(WHITE, accent) >= contrastRatio(INK, accent) ? WHITE : INK;
+  const accentFg = contrastRatio(best, accent) >= 4.5 ? best : mode === "dark" ? INK : WHITE;
+  const direction = accentFg === WHITE ? "darker" : "lighter";
+  tokens.accent = ensureContrast(accent, [accentFg], 4.5, direction);
   tokens["accent-fg"] = accentFg;
-  tokens["accent-deep"] = ensureContrast(
-    tokens["accent-deep"]!,
-    [accentFg],
-    4.5,
-    accentFg === WHITE ? "darker" : "lighter",
-  );
+  tokens["accent-deep"] = ensureContrast(deep, [accentFg], 4.5, direction);
 }
 
 /** Status, error and link text keep their hue and 4.5:1 on every ground. */
@@ -462,18 +468,7 @@ function applyAccent(tokens: Tokens, accent: string, mode: ThemeMode): void {
   tokens.accent = ensureContrast(accent, grounds, 3, away);
   // Accent ink used as text: 4.5:1 on every surface, the raised ones included.
   tokens["accent-strong"] = ensureContrast(accent, [...grounds, tokens["surface-3"]!], 4.5, away);
-  // Find highlights fill with accent-deep under accent-fg ink.
-  const accentFg =
-    contrastRatio(WHITE, tokens["accent-strong"]) >= contrastRatio(INK, tokens["accent-strong"])
-      ? WHITE
-      : INK;
-  tokens["accent-fg"] = accentFg;
-  tokens["accent-deep"] = ensureContrast(
-    tokens["accent-strong"],
-    [accentFg],
-    4.5,
-    accentFg === WHITE ? "darker" : "lighter",
-  );
+  fixAccentFills(tokens, tokens["accent-strong"], mode);
   // The solid primary button (and a switch that is on) takes the accent with
   // whichever label reads on it, the fill adjusted until the label has 4.5:1.
   const primaryFg = contrastRatio(WHITE, accent) >= 3 ? WHITE : INK;
@@ -571,7 +566,7 @@ export function themeTokens(theme: AppearanceTheme, mode: ThemeMode): Tokens {
   enforceTextContrast(tokens, mode);
   if (ownColors) {
     enforceStatusContrast(tokens, mode);
-    if (theme.accent === "default") fixFillLabels(tokens);
+    if (theme.accent === "default") fixFillLabels(tokens, mode);
   }
   if (theme.accent !== "default") applyAccent(tokens, theme.accent, mode);
   return tokens;

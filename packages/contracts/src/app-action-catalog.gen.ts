@@ -3641,15 +3641,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
-    "id": "getAppearance",
-    "method": "GET",
-    "path": "/v1/me/appearance",
-    "request": [],
-    "response": [
-      "AppearanceResponse"
-    ]
-  },
-  {
     "id": "getAppServerStatus",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/server/status",
@@ -10934,17 +10925,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Agent",
       "AgentResponse"
-    ]
-  },
-  {
-    "id": "updateAppearance",
-    "method": "PUT",
-    "path": "/v1/me/appearance",
-    "request": [
-      "UpdateAppearanceRequest"
-    ],
-    "response": [
-      "AppearanceResponse"
     ]
   },
   {

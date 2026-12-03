@@ -128,6 +128,9 @@ export function AppearanceAccountSync({
             ? JSON.stringify(parseAppearanceSettings(response.settings))
             : body,
         };
+        // This look is now the account's: a newer one from another device
+        // replaces it on the next read instead of being overwritten.
+        mounted.current = body;
         if (JSON.stringify(latest.current) === body) write(APPEARANCE_UNSAVED_KEY, null);
       } catch {
         // Kept in this browser and marked unsaved; the next read saves it.
