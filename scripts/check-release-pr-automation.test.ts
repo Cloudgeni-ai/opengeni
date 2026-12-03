@@ -2953,6 +2953,41 @@ describe("release approval provenance", () => {
     });
     const reviewer = { login: "second-pair", id: 7002, type: "User" };
 
+    test("admits a hotfix whose production push CI skipped the workload image builds", async () => {
+      // CI bakes images only on main and batch pushes; the hotfix candidate builds its own.
+      const imageJob = "Workload image builds";
+      const skipped = { status: "completed", conclusion: "skipped" };
+      const fixture = hotfixFixture({
+        sourceChecks: RELEASE_AUTOMATION_CONTRACT.checks.requiredSource.map((name, index) =>
+          sourceCiCheck(name, index, name === imageJob ? skipped : {}),
+        ),
+        sourceAttemptJobs: RELEASE_AUTOMATION_CONTRACT.checks.requiredSource.map((name, index) =>
+          sourceCiJob(name, index, name === imageJob ? skipped : {}),
+        ),
+      });
+      const result = await verifyApprovedMerge({
+        env: hotfixEnv(),
+        fetchImpl: fixture.fetchImpl,
+        logger: { log() {} },
+      });
+      expect(result.requiredSourceChecks.map((check: { name: string }) => check.name)).toEqual(
+        RELEASE_AUTOMATION_CONTRACT.checks.hotfixRequiredSource,
+      );
+
+      const failedTests = hotfixFixture({
+        sourceAttemptJobs: RELEASE_AUTOMATION_CONTRACT.checks.requiredSource.map((name, index) =>
+          sourceCiJob(name, index, index === 0 ? { conclusion: "failure" } : {}),
+        ),
+      });
+      await expect(
+        verifyApprovedMerge({
+          env: hotfixEnv(),
+          fetchImpl: failedTests.fetchImpl,
+          logger: { log() {} },
+        }),
+      ).rejects.toThrow("did not complete successfully");
+    });
+
     test("admits an approved hotfix/* PR merged into production without a Version or release-head tag", async () => {
       const fixture = hotfixFixture({ releaseHeadRefSha: null, release: null });
       const result = await verifyApprovedMerge({
