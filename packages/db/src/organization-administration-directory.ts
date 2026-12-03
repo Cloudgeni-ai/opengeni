@@ -222,7 +222,7 @@ export async function listAllOrganizationAdministrationWorkspaces(
 /**
  * `list_organization_administration_members` answers people only; a request in
  * this transaction-local setting asks it for one page of product users
- * instead (migration 1714). It is read and cleared first, like PAGE_SETTING.
+ * instead (migration 1715). It is read and cleared first, like PAGE_SETTING.
  */
 const MEMBERS_SETTING = "opengeni.organization_administration_members";
 

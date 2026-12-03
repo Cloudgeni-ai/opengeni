@@ -846,7 +846,7 @@ workspaces per member with `sharedWorkspaceCount`; its refusal above 1000
 members remains and maps to `422 limit_exceeded`. No designed size refusal is a
 500.
 
-Product users are not members. Since migration 1714 the members list leaves
+Product users are not members. Since migration 1715 the members list leaves
 out `external_user:` memberships (the end users an embedding product manages
 through the API), and its 1000-member bound leaves them out too. Owners and
 admins read them with `GET /v1/organizations/:organizationId/product-users`
