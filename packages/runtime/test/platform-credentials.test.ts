@@ -156,7 +156,7 @@ function plantLegacyState(target: Box): void {
   for (const file of [
     ...legacyCredentialFiles(target),
     ...legacyCodemodeFiles(target),
-    ...legacyNonCredentialFiles(target).filter((file) => !file.endsWith("latest")),
+    ...legacyNonCredentialFiles(target).filter((path) => !path.endsWith("latest")),
   ]) {
     age(file, STALE_MINUTES);
   }
