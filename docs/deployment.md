@@ -1726,7 +1726,7 @@ changes unless you select `smtp`.
 | `OPENGENI_SMTP_TLS_MODE` | `starttls` | `implicit`: TLS from the first byte. `starttls`: the session must upgrade with STARTTLS before anything else is sent, and a relay that does not offer it is refused. `none`: never encrypted. |
 | `OPENGENI_SMTP_ALLOW_PLAINTEXT` | `false` | Must be `true` to use `none`, and is refused with any other mode. |
 | `OPENGENI_SMTP_TLS_VERIFY` | `true` | Verify the relay's certificate and name. `false` encrypts without authenticating the relay and logs a warning at startup. |
-| `OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64` | unset | Base64 of a PEM CA certificate or bundle (`base64 -w0 ca.pem`) for a relay behind a private CA. Trusted beside the system roots, for the SMTP connection only. |
+| `OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64` | unset | Base64 of a PEM CA certificate or bundle (`base64 -w0 ca.pem`) for a relay behind a private CA. When set, it is the only authority trusted for the relay, and only for the SMTP connection; unset, the runtime's bundled public roots apply. |
 | `OPENGENI_SMTP_USERNAME`, `OPENGENI_SMTP_PASSWORD` | unset | Set both or neither. The password is a secret: with Helm it goes in the runtime Secret, never in values. It is refused with `none`, because credentials are never sent unencrypted, and it is never logged or stored. |
 | `OPENGENI_EMAIL_FROM` | required | `Name <local@domain>` or `local@domain`, a sender your relay accepts. The built-in default sender is refused. Its address is also the SMTP envelope sender. |
 | `OPENGENI_SMTP_CONNECT_TIMEOUT_MS` | `10000` | Connecting: DNS, TCP, the greeting and the TLS upgrade (1000-60000). |

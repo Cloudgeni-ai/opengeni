@@ -66,8 +66,11 @@ class DeletionBlocked extends Error {
  * and the retry sends again under the same delivery key. A provider that keeps
  * the key collapses those sends into one message. Plain SMTP keeps none, so an
  * ambiguous send, which the relay may already have queued, ends the step
- * instead of being repeated: deletion must not wait on, or duplicate, a notice
- * that may have been delivered. A send the relay definitely refused is retried.
+ * instead of being repeated: deletion must not wait on a notice that may have
+ * been delivered, and does not knowingly resend it. A crash between a sent
+ * message and the step's progress record can still send it twice; the stable
+ * Message-ID lets many receiving systems drop the copy. A send the relay
+ * definitely refused is retried.
  */
 export function accountDeletionConfirmationSettled(
   result: ManagedEmailDeliveryResult,

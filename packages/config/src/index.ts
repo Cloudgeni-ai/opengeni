@@ -204,7 +204,7 @@ export type SmtpDeliverySettings = {
   tlsMode: SmtpTlsMode;
   /** Verify the relay's certificate. Meaningless for `none`. */
   tlsVerify: boolean;
-  /** PEM of a private CA trusted for the relay in addition to the system roots. */
+  /** PEM of a private CA: when set, the only authority trusted for the relay. */
   tlsCaPem: string | null;
   auth: { username: string; password: string } | null;
   /** Bare address of OPENGENI_EMAIL_FROM, sent as the SMTP envelope sender. */

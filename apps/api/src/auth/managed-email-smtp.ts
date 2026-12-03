@@ -2,7 +2,6 @@ import type { SmtpDeliverySettings } from "@opengeni/config";
 import type { ManagedEmailDeliveryResult, ManagedEmailMessage } from "@opengeni/core";
 import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import { rootCertificates } from "node:tls";
 import { domainToASCII } from "node:url";
 import MailComposer from "nodemailer/lib/mail-composer";
 import SMTPConnection from "nodemailer/lib/smtp-connection";
@@ -130,8 +129,10 @@ export async function deliverSmtpEmail(
     tls: {
       rejectUnauthorized: relay.tlsVerify,
       minVersion: "TLSv1.2",
-      // A private CA is trusted beside the system roots, never instead of them.
-      ...(relay.tlsCaPem ? { ca: [...rootCertificates, relay.tlsCaPem] } : {}),
+      // A configured private CA is the only authority trusted for the relay:
+      // a relay behind a private CA should not also be vouched for by any
+      // public CA. Without one, the runtime's bundled roots apply.
+      ...(relay.tlsCaPem ? { ca: [relay.tlsCaPem] } : {}),
     },
     connectionTimeout: relay.connectTimeoutMs,
     greetingTimeout: relay.connectTimeoutMs,
