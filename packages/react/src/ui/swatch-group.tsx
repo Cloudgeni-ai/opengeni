@@ -21,6 +21,8 @@ export interface SwatchGroupProps<Value extends string = string> {
   className?: string | undefined;
 }
 
+const THUMBNAIL = { width: 80, height: 56 } as const;
+
 /**
  * A choice between looks, shown as small pictures of them (light, dark,
  * system). One radio group: arrow keys move and choose, the chosen picture
@@ -57,17 +59,15 @@ export function SwatchGroup<Value extends string>({
                 value={option.value}
                 aria-label={option.label}
                 className={cn(
-                  "group/swatch relative shrink-0 cursor-pointer rounded-[10px] outline-none",
-                  "focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand/55",
+                  "relative shrink-0 cursor-pointer rounded-xl border-2 border-transparent p-0.5 outline-hidden",
+                  "hover:border-border aria-checked:border-primary-border",
+                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55",
                 )}
               >
                 <span
                   aria-hidden="true"
-                  className={cn(
-                    "block h-14 w-20 overflow-hidden rounded-[10px] border border-border ring-offset-2 ring-offset-surface transition-shadow duration-[120ms]",
-                    "group-hover/swatch:ring-2 group-hover/swatch:ring-border-strong",
-                    "group-aria-checked/swatch:ring-2 group-aria-checked/swatch:ring-fg",
-                  )}
+                  className="block overflow-hidden rounded-lg border border-border"
+                  style={THUMBNAIL}
                 >
                   {option.swatch}
                 </span>

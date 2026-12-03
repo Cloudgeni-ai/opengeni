@@ -1728,9 +1728,6 @@
 :where(.og-root).h-13,:where(.og-root) .h-13 {
     height: calc(var(--spacing) * 13);
   }
-:where(.og-root).h-14,:where(.og-root) .h-14 {
-    height: calc(var(--spacing) * 14);
-  }
 :where(.og-root).h-16,:where(.og-root) .h-16 {
     height: calc(var(--spacing) * 16);
   }
@@ -2762,9 +2759,6 @@
   }
 :where(.og-root).cursor-col-resize,:where(.og-root) .cursor-col-resize {
     cursor: col-resize;
-  }
-:where(.og-root).cursor-crosshair,:where(.og-root) .cursor-crosshair {
-    cursor: crosshair;
   }
 :where(.og-root).cursor-default,:where(.og-root) .cursor-default {
     cursor: default;
@@ -3814,9 +3808,6 @@
   }
 :where(.og-root).border-transparent,:where(.og-root) .border-transparent {
     border-color: transparent;
-  }
-:where(.og-root).border-white,:where(.og-root) .border-white {
-    border-color: var(--color-white);
   }
 :where(.og-root).border-white\/10,:where(.og-root) .border-white\/10 {
     border-color: color-mix(in srgb, #fff 10%, transparent);
@@ -5824,10 +5815,6 @@
     --tw-shadow: 0 25px 50px -12px var(--tw-shadow-color, rgb(0 0 0 / 0.25));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
-:where(.og-root).shadow-\[0_0_0_1px_rgb\(0_0_0\/0\.4\)\],:where(.og-root) .shadow-\[0_0_0_1px_rgb\(0_0_0\/0\.4\)\] {
-    --tw-shadow: 0 0 0 1px var(--tw-shadow-color, rgb(0 0 0/0.4));
-    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
-  }
 :where(.og-root).shadow-\[0_0_0_1px_var\(--og-color-border\)\],:where(.og-root) .shadow-\[0_0_0_1px_var\(--og-color-border\)\] {
     --tw-shadow: 0 0 0 1px var(--tw-shadow-color, var(--og-color-border));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
@@ -6339,10 +6326,6 @@
     --tw-ease: var(--ease-out);
     transition-timing-function: var(--ease-out);
   }
-:where(.og-root).outline-none,:where(.og-root) .outline-none {
-    --tw-outline-style: none;
-    outline-style: none;
-  }
 :where(.og-root).select-all,:where(.og-root) .select-all {
     -webkit-user-select: all;
     user-select: all;
@@ -6663,21 +6646,6 @@
       }
     }
   }
-:where(.og-root).group-hover\/swatch\:ring-2,:where(.og-root) .group-hover\/swatch\:ring-2 {
-    &:is(:where(.group\/swatch):hover *) {
-      @media (hover: hover) {
-        --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
-        box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
-      }
-    }
-  }
-:where(.og-root).group-hover\/swatch\:ring-border-strong,:where(.og-root) .group-hover\/swatch\:ring-border-strong {
-    &:is(:where(.group\/swatch):hover *) {
-      @media (hover: hover) {
-        --tw-ring-color: var(--color-border-strong);
-      }
-    }
-  }
 :where(.og-root).group-hover\/tab\:opacity-100,:where(.og-root) .group-hover\/tab\:opacity-100 {
     &:is(:where(.group\/tab):hover *) {
       @media (hover: hover) {
@@ -6761,17 +6729,6 @@
 :where(.og-root).group-disabled\/select-trigger\:text-fg-subtle,:where(.og-root) .group-disabled\/select-trigger\:text-fg-subtle {
     &:is(:where(.group\/select-trigger):disabled *) {
       color: var(--color-fg-subtle);
-    }
-  }
-:where(.og-root).group-aria-checked\/swatch\:ring-2,:where(.og-root) .group-aria-checked\/swatch\:ring-2 {
-    &:is(:where(.group\/swatch)[aria-checked="true"] *) {
-      --tw-ring-shadow: var(--tw-ring-inset,) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
-      box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
-    }
-  }
-:where(.og-root).group-aria-checked\/swatch\:ring-fg,:where(.og-root) .group-aria-checked\/swatch\:ring-fg {
-    &:is(:where(.group\/swatch)[aria-checked="true"] *) {
-      --tw-ring-color: var(--color-fg);
     }
   }
 :where(.og-root).group-aria-expanded\/select-trigger\:rotate-180,:where(.og-root) .group-aria-expanded\/select-trigger\:rotate-180 {
@@ -8557,11 +8514,6 @@
       z-index: 20;
     }
   }
-:where(.og-root).focus-visible\:border-border-strong,:where(.og-root) .focus-visible\:border-border-strong {
-    &:focus-visible {
-      border-color: var(--color-border-strong);
-    }
-  }
 :where(.og-root).focus-visible\:border-brand,:where(.og-root) .focus-visible\:border-brand {
     &:focus-visible {
       border-color: var(--color-brand);
@@ -8847,11 +8799,6 @@
 :where(.og-root).focus-visible\:outline-offset-2,:where(.og-root) .focus-visible\:outline-offset-2 {
     &:focus-visible {
       outline-offset: 2px;
-    }
-  }
-:where(.og-root).focus-visible\:outline-offset-4,:where(.og-root) .focus-visible\:outline-offset-4 {
-    &:focus-visible {
-      outline-offset: 4px;
     }
   }
 :where(.og-root).focus-visible\:outline-brand,:where(.og-root) .focus-visible\:outline-brand {

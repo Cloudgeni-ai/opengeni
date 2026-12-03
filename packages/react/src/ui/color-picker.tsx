@@ -67,6 +67,9 @@ function hsvToHex({ h, s, v }: Hsv): `#${string}` {
     .join("")}` as `#${string}`;
 }
 
+/** A picker thumb: white ring with a dark hairline, visible on any color. */
+const THUMB = { borderColor: "#fff", boxShadow: "0 0 0 1px rgb(0 0 0 / 0.4)" } as const;
+
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
 /** Calls `onChange` at most once a frame with the latest value. */
@@ -177,8 +180,9 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
         aria-valuemax={100}
         aria-valuenow={Math.round(hsv.s * 100)}
         aria-valuetext={hex}
-        className="relative h-36 cursor-crosshair touch-none rounded-md outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55"
+        className="relative h-36 touch-none rounded-md outline-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55"
         style={{
+          cursor: "crosshair",
           backgroundColor: hueColor,
           backgroundImage:
             "linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent)",
@@ -188,8 +192,13 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgb(0_0_0/0.4)]"
-          style={{ left: `${hsv.s * 100}%`, top: `${(1 - hsv.v) * 100}%`, backgroundColor: hex }}
+          className="pointer-events-none absolute size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2"
+          style={{
+            ...THUMB,
+            left: `${hsv.s * 100}%`,
+            top: `${(1 - hsv.v) * 100}%`,
+            backgroundColor: hex,
+          }}
         />
       </div>
       <div
@@ -200,7 +209,7 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
         aria-valuemax={360}
         aria-valuenow={Math.round(hsv.h)}
         aria-valuetext={`${Math.round(hsv.h)}°, ${hex}`}
-        className="relative h-3 cursor-pointer touch-none rounded-full outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55"
+        className="relative h-3 cursor-pointer touch-none rounded-full outline-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55"
         style={{
           backgroundImage: "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)",
         }}
@@ -211,8 +220,8 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_0_1px_rgb(0_0_0/0.4)]"
-          style={{ left: `${(hsv.h / 360) * 100}%`, backgroundColor: hueColor }}
+          className="pointer-events-none absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2"
+          style={{ ...THUMB, left: `${(hsv.h / 360) * 100}%`, backgroundColor: hueColor }}
         />
       </div>
       <label htmlFor={hexId} className="flex items-center gap-2 text-xs text-fg-muted">
@@ -224,7 +233,7 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
           autoComplete="off"
           maxLength={7}
           aria-label={`${label} hex`}
-          className="h-7 min-w-0 flex-1 rounded-md border border-border bg-canvas px-2 font-mono text-xs text-fg outline-none focus-visible:border-border-strong"
+          className="h-7 min-w-0 flex-1 rounded-md border border-border bg-canvas px-2 font-mono text-xs text-fg outline-hidden focus-visible:border-ring"
           onChange={(event) => {
             const text = event.currentTarget.value;
             setHexText(text);
@@ -296,8 +305,8 @@ export function ColorField({ value, onChange, label, className }: ColorFieldProp
         aria-label={`${label}, ${value}`}
         aria-describedby={joinIds(field?.describedBy)}
         className={cn(
-          "inline-flex h-8 items-center gap-2 rounded-full border border-border bg-surface px-3 font-mono text-xs text-fg uppercase outline-none hover:bg-surface-2",
-          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55 data-[state=open]:bg-surface-2",
+          "inline-flex h-8 items-center gap-2 rounded-full border border-border bg-surface px-3 font-mono text-xs text-fg uppercase outline-hidden hover:bg-surface-2 data-[state=open]:bg-surface-2",
+          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55",
           className,
         )}
       >
