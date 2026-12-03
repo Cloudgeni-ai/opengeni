@@ -48,6 +48,20 @@ function readBaseline(): Baseline | null {
   return null;
 }
 
+/**
+ * The baseline's settings for this account, read the way this release reads
+ * settings, so a baseline written by an older release still compares equal.
+ */
+function baselineFor(accountId: string): string | null {
+  const baseline = readBaseline();
+  if (baseline?.accountId !== accountId) return null;
+  try {
+    return JSON.stringify(parseAppearanceSettings(JSON.parse(baseline.settings)));
+  } catch {
+    return null;
+  }
+}
+
 function writeBaseline(accountId: string, settings: string) {
   try {
     localStorage.setItem(APPEARANCE_BASELINE_KEY, JSON.stringify({ accountId, settings }));
@@ -105,7 +119,7 @@ export function AppearanceAccountSync({
       const remote = response.settings ? parseAppearanceSettings(response.settings) : null;
       const remoteBody = remote ? JSON.stringify(remote) : null;
       const previous = readBaseline();
-      const baseline = previous?.accountId === accountId ? previous.settings : null;
+      const baseline = baselineFor(accountId);
       const local = latest.current;
       const localBody = JSON.stringify(local);
       if (localBody !== (baseline ?? mounted.current)) {
@@ -149,9 +163,12 @@ export function AppearanceAccountSync({
       if (phase.current !== "off") void load();
     };
     document.addEventListener("visibilitychange", onVisible);
+    // A window left visible behind another app comes back through focus.
+    window.addEventListener("focus", onVisible);
     return () => {
       cancelled = true;
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
     };
   }, [accountId, client, replaceSettings]);
 
@@ -164,10 +181,7 @@ export function AppearanceAccountSync({
         void loadRef.current?.();
         return;
       }
-      const baseline = readBaseline();
-      if (baseline?.accountId === accountId && baseline.settings === JSON.stringify(settings)) {
-        return;
-      }
+      if (baselineFor(accountId) === JSON.stringify(settings)) return;
       void saveRef.current?.(settings);
     }, SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);

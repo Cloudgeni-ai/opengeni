@@ -370,6 +370,23 @@ describe("the same look on every device", () => {
     expect(account.stored?.light.preset).toBe("sage");
   });
 
+  test("a baseline written by another release still counts as in step with the account", async () => {
+    const slate = themed("slate");
+    localStorage.setItem("opengeni.appearanceSettings", JSON.stringify(slate));
+    localStorage.setItem(
+      "opengeni.appearanceBaseline",
+      JSON.stringify({
+        accountId: "user-a",
+        settings: JSON.stringify({ futureField: true, ...slate }),
+      }),
+    );
+    const account = fakeAccount(themed("sand"));
+    await renderSynced(account.client);
+    await act(async () => wait(800));
+    expect(account.saves).toEqual([]);
+    expect(preset()).toBe("sand");
+  });
+
   test("a change survives a failed read and is saved when the account answers again", async () => {
     const account = fakeAccount(themed("slate"));
     account.failures.get = 1;
