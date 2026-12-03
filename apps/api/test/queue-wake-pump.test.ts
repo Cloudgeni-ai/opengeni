@@ -6,6 +6,10 @@ import {
   UNHINTED_WORK_METRIC,
 } from "../src/queue-wake-pump";
 import { WAKE_GAP_MS, WAKE_JITTER_MS } from "../src/workspace-webhook-dispatch";
+import {
+  SCHEDULED_TASK_LIFECYCLE_WAKE_GAP_MS,
+  SCHEDULED_TASK_LIFECYCLE_WAKE_JITTER_MS,
+} from "../src/scheduled-task-lifecycle";
 
 /** A manual clock: timers fire only when the test advances time. */
 function manualTimers() {
@@ -429,6 +433,7 @@ describe("wakeable delivery pumps", () => {
     const clock = manualTimers();
     const hints = hintSource();
     const passAt: number[] = [];
+    // Absolute due times on the test's clock; the reader reports the delay.
     let earliest: number | null = 30_000;
     let reads = 0;
     const stop = startWakeablePump({
@@ -437,9 +442,9 @@ describe("wakeable delivery pumps", () => {
       intervalMs: 2_000,
       idleMaxMs: 60_000,
       dueGapMs: 2_000,
-      earliestDue: async () => {
+      earliestDueInMs: async () => {
         reads += 1;
-        return earliest;
+        return earliest === null ? null : earliest - clock.timers.now();
       },
       timers: clock.timers,
       pass: async () => {
@@ -468,6 +473,69 @@ describe("wakeable delivery pumps", () => {
     await clock.advance(1_000);
     expect(passAt.length).toBe(count + 1);
     await stop();
+  });
+
+  test("a seeded due time follows the database's delay, whatever the replica's clock reads", async () => {
+    const clock = manualTimers();
+    // The replica's clock is far from the database's: only the delay is used.
+    await clock.advance(1_700_000_000_000);
+    const startedAt = clock.timers.now();
+    const hints = hintSource();
+    const passAt: number[] = [];
+    const stop = startWakeablePump({
+      queues: ["workspace_webhook"],
+      source: hints.source,
+      intervalMs: 2_000,
+      idleMaxMs: 60_000,
+      dueGapMs: 2_000,
+      earliestDueInMs: async () => 30_000,
+      timers: clock.timers,
+      pass: async () => {
+        passAt.push(clock.timers.now() - startedAt);
+        return false;
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(40_000);
+    expect(passAt.filter((at) => at >= 29_000 && at <= 31_000)).toEqual([30_250]);
+    await stop();
+  });
+
+  test("finished runs in a steady stream never make the lifecycle pump review more often than its old 30 s poll", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const passAt: number[] = [];
+    let seed = 7;
+    const stop = startWakeablePump({
+      queues: ["scheduled_task_lifecycle"],
+      source: hints.source,
+      intervalMs: 30_000,
+      idleMaxMs: 5 * 60_000,
+      minWakeGapMs: SCHEDULED_TASK_LIFECYCLE_WAKE_GAP_MS,
+      wakeJitterMs: SCHEDULED_TASK_LIFECYCLE_WAKE_JITTER_MS,
+      random: () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647,
+      timers: clock.timers,
+      pass: async () => {
+        passAt.push(clock.timers.now());
+        return false;
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(10 * 60_000);
+    const before = passAt.length;
+    // A run finishes every second for ten minutes.
+    for (let i = 0; i < 600; i += 1) {
+      hints.emit({ type: "wake", queue: "scheduled_task_lifecycle" });
+      await clock.advance(1_000);
+    }
+    const during = passAt.slice(before);
+    await stop();
+    // The first finished run after a quiet spell is reviewed at once.
+    expect(during[0]).toBe(10 * 60_000);
+    expect(during.length).toBeLessThanOrEqual(20);
+    for (let i = 1; i < during.length; i += 1) {
+      expect(during[i]! - during[i - 1]!).toBeGreaterThanOrEqual(30_000);
+    }
   });
 
   test("counts idle passes that find work no hint announced", async () => {

@@ -111,7 +111,7 @@ export async function queueWakeTriggersInstalled(
   }
 }
 
-/** The queues whose earliest later due time `queueEarliestDue` reads. */
+/** The queues whose earliest later due time `queueEarliestDueInMs` reads. */
 export const QUEUE_EARLIEST_DUE_QUEUES = [
   "workspace_webhook",
   "event_trigger",
@@ -121,25 +121,32 @@ export const QUEUE_EARLIEST_DUE_QUEUES = [
 ] as const satisfies readonly QueueWakeQueue[];
 
 /**
- * The earliest time work in a hinted queue comes due later (the webhook
- * queue includes usage maintenance), from the same indexes its claims use
- * (migration 1714's `queue_earliest_due_v1`). A pump reads it when its
- * listener (re)connects, as the hints that announced those times may have
- * been sent while it wasn't listening. Null when nothing is due later, and
- * while the runtime can't execute the reader yet (it is withheld for one
- * release) or the query fails: the pump's idle cap then covers it.
+ * How long until work in a hinted queue next comes due (the webhook queue
+ * includes usage maintenance), in milliseconds by the database's clock, from
+ * the same indexes its claims use (migration 1714's `queue_earliest_due_v1`).
+ * Relative, like a hint's `in`, so replica clock skew doesn't matter. A pump
+ * reads it when its listener (re)connects, as the hints that announced those
+ * times may have been sent while it wasn't listening. Null when nothing is
+ * due later, and while the runtime can't execute the reader yet (it is
+ * withheld for one release; checked first, so no call errors on the server)
+ * or the query fails: the pump's idle cap then covers it.
  */
-export async function queueEarliestDue(
+export async function queueEarliestDueInMs(
   db: Database,
   queue: (typeof QUEUE_EARLIEST_DUE_QUEUES)[number],
-): Promise<Date | null> {
+): Promise<number | null> {
   try {
-    // Epoch milliseconds: a raw timestamptz comes back as text JavaScript can't parse.
-    const rows = await db.execute<{ due_ms: number | string | null }>(
-      sql`select (extract(epoch from opengeni_private.queue_earliest_due_v1(${queue}::text)) * 1000)::float8 as due_ms`,
+    // A function's EXECUTE is checked when a statement starts, even in an
+    // untaken CASE branch, so ask first rather than log an error per connect.
+    const granted = await db.execute<{ granted: boolean | null }>(
+      sql`select has_function_privilege(to_regprocedure('opengeni_private.queue_earliest_due_v1(text)'), 'EXECUTE') as granted`,
     );
-    const dueMs = Number(rows[0]?.due_ms ?? Number.NaN);
-    return Number.isFinite(dueMs) ? new Date(dueMs) : null;
+    if (granted[0]?.granted !== true) return null;
+    const rows = await db.execute<{ in_ms: number | string | null }>(
+      sql`select ceil(extract(epoch from opengeni_private.queue_earliest_due_v1(${queue}::text) - clock_timestamp()) * 1000)::float8 as in_ms`,
+    );
+    const inMs = Number(rows[0]?.in_ms ?? Number.NaN);
+    return Number.isFinite(inMs) && inMs > 0 ? inMs : null;
   } catch {
     return null;
   }

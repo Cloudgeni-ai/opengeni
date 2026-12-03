@@ -21,7 +21,7 @@ import {
   markEventOccurrenceStarted,
   pruneEventIntake,
   QUEUE_DUE_WAKE_TRIGGERS,
-  queueEarliestDue,
+  queueEarliestDueInMs,
   recordEventOccurrenceStartFailure,
   sessionListChangesFor,
   wakeWorkspaceEventSourceFeeds,
@@ -145,11 +145,16 @@ async function postNotice(
   }
 }
 
-/** One bounded pass over automations with due events. Returns how many were due. */
+/**
+ * One bounded pass over automations with due events. Returns how many were
+ * due and how many dispatches failed: a dispatch that threw rolled back,
+ * leaving its task due without a hint, so the pump retries at its interval.
+ */
 export async function dispatchDueEventTriggers(
   deps: EventTriggerDispatchDependencies,
-): Promise<number> {
+): Promise<{ due: number; failed: number }> {
   const dueTasks = await listDueEventTriggerTasks(deps.db, DUE_EVENT_TRIGGER_PAGE);
+  let failed = 0;
   for (const due of dueTasks) {
     try {
       const dispatch = await claimEventTriggerDispatch(
@@ -204,13 +209,14 @@ export async function dispatchDueEventTriggers(
         }
       }
     } catch (error) {
+      failed += 1;
       deps.observability?.error("Automation event dispatch will retry", {
         taskId: due.taskId,
         error: errorMessage(error),
       });
     }
   }
-  return dueTasks.length;
+  return { due: dueTasks.length, failed };
 }
 
 function startLoop(
@@ -257,14 +263,16 @@ export function startEventTriggerDispatchPump(
     // Many automations coming due claim no more often than the fixed interval did.
     dueGapMs: intervalMs,
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.event_trigger),
-    earliestDue: () => queueEarliestDue(deps.db, "event_trigger"),
+    earliestDueInMs: () => queueEarliestDueInMs(deps.db, "event_trigger"),
     observability: deps.observability,
     pass: async () => {
       // Off: nothing to claim, and nothing hints.
       if (!eventTriggersEnabled(deps.settings)) return false;
       try {
-        // A failed start sets its own retry time, which hints.
-        return (await dispatchDueEventTriggers(deps)) >= DUE_EVENT_TRIGGER_PAGE;
+        // A failed start sets its own retry time, which hints; a failed dispatch doesn't.
+        const outcome = await dispatchDueEventTriggers(deps);
+        if (outcome.failed > 0) return "failed";
+        return outcome.due >= DUE_EVENT_TRIGGER_PAGE;
       } catch (error) {
         deps.observability?.error("Automation event dispatch failed", {
           error: errorMessage(error),
@@ -364,7 +372,7 @@ export function startEventSubscriptionPump(
     minWakeGapMs: intervalMs,
     dueGapMs: intervalMs,
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.event_subscription),
-    earliestDue: () => queueEarliestDue(deps.db, "event_subscription"),
+    earliestDueInMs: () => queueEarliestDueInMs(deps.db, "event_subscription"),
     observability: deps.observability,
     pass: async () => {
       if (!eventTriggersEnabled(deps.settings)) return false;

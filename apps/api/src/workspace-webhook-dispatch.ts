@@ -15,7 +15,7 @@ import {
   pruneOrganizationWebhookDeliveries,
   pruneWorkspaceWebhookDeliveries,
   QUEUE_DUE_WAKE_TRIGGERS,
-  queueEarliestDue,
+  queueEarliestDueInMs,
   sessionListChangesFor,
   settleOrganizationWebhookDelivery,
   settleWorkspaceWebhookDelivery,
@@ -229,7 +229,7 @@ export function startWorkspaceWebhookDispatchPump(
     // is claimed at once.
     minWakeGapMs: WAKE_GAP_MS,
     wakeJitterMs: WAKE_JITTER_MS,
-    earliestDue: () => queueEarliestDue(deps.db, "workspace_webhook"),
+    earliestDueInMs: () => queueEarliestDueInMs(deps.db, "workspace_webhook"),
     observability: deps.observability,
     // Many retries coming due claim no more often than the fixed interval did.
     dueGapMs: intervalMs,

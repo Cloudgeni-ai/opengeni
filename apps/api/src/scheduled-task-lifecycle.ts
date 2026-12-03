@@ -4,7 +4,7 @@ import {
   listExhaustedScheduledTasks,
   listScheduledTaskScheduleReconciliations,
   QUEUE_DUE_WAKE_TRIGGERS,
-  queueEarliestDue,
+  queueEarliestDueInMs,
   retireExhaustedScheduledTask,
   sessionListChangesFor,
   type Database,
@@ -22,8 +22,14 @@ import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
  * a schedule that only the clock exhausts (a day after its end) waits for this.
  */
 const SCHEDULED_TASK_LIFECYCLE_IDLE_MAX_MS = 5 * 60_000;
-/** Bursts of finished runs are reviewed together, at most this often. */
-const SCHEDULED_TASK_LIFECYCLE_WAKE_GAP_MS = 2_000;
+/**
+ * Hints only shorten an idle wait: a pass reads the whole lifecycle
+ * inventory and every replica hears every finished run, so passes come no
+ * more often than the old 30 s poll, however many runs finish.
+ */
+export const SCHEDULED_TASK_LIFECYCLE_WAKE_GAP_MS = 30_000;
+/** Spreads replicas woken by the same hints, so they don't review at once. */
+export const SCHEDULED_TASK_LIFECYCLE_WAKE_JITTER_MS = 5_000;
 
 type Dependencies = {
   db: Database;
@@ -90,8 +96,9 @@ export function startScheduledTaskLifecyclePump(
     intervalMs,
     idleMaxMs: SCHEDULED_TASK_LIFECYCLE_IDLE_MAX_MS,
     minWakeGapMs: SCHEDULED_TASK_LIFECYCLE_WAKE_GAP_MS,
+    wakeJitterMs: SCHEDULED_TASK_LIFECYCLE_WAKE_JITTER_MS,
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.scheduled_task_lifecycle),
-    earliestDue: () => queueEarliestDue(deps.db, "scheduled_task_lifecycle"),
+    earliestDueInMs: () => queueEarliestDueInMs(deps.db, "scheduled_task_lifecycle"),
     observability: deps.observability,
     pass: async () => {
       try {

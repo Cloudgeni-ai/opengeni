@@ -1151,6 +1151,57 @@ describe("event sources", () => {
       expect({ kind, ok: ms < 1_000 }).toEqual({ kind, ok: true });
     }
   }, 90_000);
+
+  test("a dispatch that throws is reported as failed, so the idle pump retries at its interval", async () => {
+    const f = await fixture({ enabled: true });
+    const created = await f.json(
+      await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Failing dispatch" }),
+      }),
+    );
+    const { source, signingSecret } = created;
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+      }),
+    );
+    const body = JSON.stringify({ type: "order.created", data: { id: "ord_fail" } });
+    expect((await f.deliver(source.webhookUrl, signingSecret, body)).status).toBe(200);
+    await makeDue(f.workspace.id);
+    // The claim's transaction fails (a lock timeout, a brief database fault)
+    // and rolls back: the task stays due, and no hint announces it.
+    const failing = new Proxy(db.db, {
+      get(target, property, receiver) {
+        if (property === "transaction") {
+          return async () => {
+            throw new Error("canceling statement due to lock timeout");
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const started: EventOccurrenceToStart[] = [];
+    const deps = {
+      settings: f.settings,
+      bus: f.bus,
+      startRun: async (occurrence: EventOccurrenceToStart) => {
+        if (occurrence.taskId === automation.id) started.push(occurrence);
+      },
+    };
+    const outcome = await dispatchDueEventTriggers({ ...deps, db: failing });
+    expect(outcome.due).toBeGreaterThanOrEqual(1);
+    expect(outcome.failed).toBe(outcome.due);
+    expect(started).toHaveLength(0);
+    const [row] = await shared.admin<{ due: Date | null }[]>`
+      select dispatch_due_at as due from scheduled_task_event_settings where task_id = ${automation.id}`;
+    expect(row!.due!.getTime()).toBeLessThanOrEqual(Date.now());
+    // Once the database answers again the same task starts.
+    const recovered = await dispatchDueEventTriggers({ ...deps, db: db.db });
+    expect(recovered.failed).toBe(0);
+    expect(started).toHaveLength(1);
+  }, 60_000);
 });
 
 describe("agent tools", () => {

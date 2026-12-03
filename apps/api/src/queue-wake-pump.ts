@@ -68,12 +68,15 @@ export type WakeablePumpOptions = {
    */
   wakeJitterMs?: number;
   /**
-   * The earliest time work comes due later (a retry, a settle delay), read
-   * when the listener connects or reconnects. Due times arrive only as hints,
-   * so without this a pump that (re)starts misses hints sent before and waits
-   * for its idle cap. Past times are ignored: the pass on connecting claims them.
+   * How long until work next comes due later (a retry, a settle delay), in
+   * milliseconds by the database's clock, read when the listener connects or
+   * reconnects. Due times arrive only as hints, so without this a pump that
+   * (re)starts misses hints sent before and waits for its idle cap. Relative,
+   * like a hint's `in`, so a replica clock that differs from the database's
+   * can't drop or advance it. Zero or less is ignored: the pass on connecting
+   * claims work already due.
    */
-  earliestDue?: () => Promise<number | Date | null | undefined>;
+  earliestDueInMs?: () => Promise<number | null | undefined>;
   /** Counts passes that found work without a hint (`UNHINTED_WORK_METRIC`). */
   observability?:
     | {
@@ -231,18 +234,16 @@ export function startWakeablePump(options: WakeablePumpOptions): () => Promise<v
     if (!running) schedule(dueDelay(at), "due");
   };
 
-  /** Remembers the earliest later due time, which hints sent while not listening announced. */
+  /** Remembers when work next comes due, which hints sent while not listening announced. */
   const seed = () => {
-    if (!options.earliestDue) return;
+    if (!options.earliestDueInMs) return;
     const attempt = (seeding += 1);
     void options
-      .earliestDue()
-      .then((due) => {
-        if (stopped || attempt !== seeding || due === null || due === undefined) return;
-        const at = typeof due === "number" ? due : due.getTime();
-        if (!Number.isFinite(at) || at <= timers.now()) return;
-        remember(at);
-        if (!running) schedule(dueDelay(at), "due");
+      .earliestDueInMs()
+      .then((inMs) => {
+        if (stopped || attempt !== seeding || inMs === null || inMs === undefined) return;
+        if (!Number.isFinite(inMs) || inMs <= 0) return;
+        wakeLater(inMs);
       })
       .catch(() => undefined);
   };

@@ -31,6 +31,12 @@
 -- ignore queues they don't know. The triggers need no grants: trigger
 -- functions run without EXECUTE checks and pg_notify is public.
 --
+-- The trigger's exception block only catches errors raised while queueing a
+-- notification. PostgreSQL adds notifications to its queue at commit, so a
+-- full notification queue (a listener stuck in a long transaction) still
+-- fails the writing transaction there, as with the existing session-list
+-- and Slack hint triggers on the same channels' queue.
+--
 -- queue_earliest_due_v1(queue) reads, from each queue's due index, the
 -- earliest time its work comes due later. A pump reads it when its listener
 -- connects or reconnects, for due times hinted while it wasn't listening (a
