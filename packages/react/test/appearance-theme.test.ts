@@ -118,8 +118,10 @@ describe("appearance tokens", () => {
 
   test("stylesheet outranks the stock theme and simplified interface selectors", () => {
     const css = appearanceStylesheet({ ...DEFAULT_APPEARANCE_SETTINGS, palette: "slate" });
-    expect(css).toContain('html:root[data-og-theme="dark"], html:root [data-og-theme="dark"]');
-    expect(css).toContain('html:root [data-og-theme="light"], html:root .og-light');
+    expect(css).toContain('html:root[data-og-theme="dark"], html:root [data-og-theme="dark"]:not(');
+    expect(css).toContain('html:root [data-og-theme="light"]:not(');
+    // A sample of another product's look keeps its own tokens.
+    expect(css).toContain(':not([data-og-appearance="none"], [data-og-appearance="none"] *)');
   });
 });
 

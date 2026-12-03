@@ -2,7 +2,7 @@ import {
   parseAppearanceSettings,
   UpdateAppearanceRequest,
   type AppearanceResponse,
-} from "@opengeni/contracts";
+} from "@opengeni/contracts/appearance";
 import {
   managedHumanClientForAccessContext,
   requireAccessContext,

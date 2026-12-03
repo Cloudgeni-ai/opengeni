@@ -10,7 +10,7 @@ import "./lib/simplified-interface-landing-boot";
 // Backs the shared session UI with this app's router and API helpers.
 import "./app-host";
 import { AppearanceProvider } from "@opengeni/react/app/lib/appearance";
-import { loadAppearanceFonts } from "./lib/appearance-fonts";
+import { loadAppearanceFonts, preloadSavedAppearanceFonts } from "./lib/appearance-fonts";
 import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
 import { SimplifiedInterfaceProvider } from "@opengeni/react/app/lib/simplified-interface";
 import { markClassicScrollbars } from "@opengeni/react/scrollbars";
@@ -108,6 +108,7 @@ if (reportClientSignals) {
 }
 
 function renderApp() {
+  preloadSavedAppearanceFonts();
   createRoot(document.getElementById("root")!, {
     // Boundaries keep their own fallback; this only adds the consented,
     // scrubbed PostHog report (see lib/analytics.ts) to React's default log.

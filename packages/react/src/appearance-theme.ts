@@ -15,7 +15,7 @@ import {
   type AppearanceTextSize,
   type AppearanceUiFont,
 } from "@opengeni/contracts/appearance-settings";
-import { STOCK_COLOR_TOKENS } from "./lib/host-theme";
+import { STOCK_COLOR_TOKENS } from "./lib/stock-color-tokens";
 
 export type ThemeMode = "light" | "dark";
 type Tokens = Record<string, string>;
@@ -192,7 +192,7 @@ export const APPEARANCE_PALETTE_SPECS: Record<AppearancePalette, PaletteSpec> = 
         "surface-1": "#ffffff",
         "surface-2": "#f0f0f0",
         "surface-3": "#e3e3e3",
-        selection: "#dedede",
+        selection: "#e6e6e6",
         border: "#949494",
         "border-strong": "#6e6e6e",
         fg: "#000000",
@@ -403,6 +403,13 @@ const declarations = (tokens: Tokens) =>
     .join(" ");
 
 /**
+ * A subtree marked `data-og-appearance="none"` keeps the stock tokens: a
+ * sample of another product's look, or a preview of the default itself.
+ */
+export const KEEP_STOCK_APPEARANCE_ATTRIBUTE = "data-og-appearance";
+const KEEP_STOCK = ':not([data-og-appearance="none"], [data-og-appearance="none"] *)';
+
+/**
  * The stylesheet for this person's settings, or "" when they keep the
  * default look. Theme blocks also reach nested themed subtrees (a light
  * preview inside a dark page), and outrank the stock theme selectors and the
@@ -414,12 +421,12 @@ export function appearanceStylesheet(settings: AppearanceSettings): string {
   const light = appearanceColorTokens(settings, "light");
   if (Object.keys(dark).length) {
     rules.push(
-      `html:root[data-og-theme="dark"], html:root [data-og-theme="dark"] { ${declarations(dark)} }`,
+      `html:root[data-og-theme="dark"], html:root [data-og-theme="dark"]${KEEP_STOCK} { ${declarations(dark)} }`,
     );
   }
   if (Object.keys(light).length) {
     rules.push(
-      `html:root[data-og-theme="light"], html:root [data-og-theme="light"], html:root .og-light { ${declarations(light)} }`,
+      `html:root[data-og-theme="light"], html:root [data-og-theme="light"]${KEEP_STOCK}, html:root .og-light${KEEP_STOCK} { ${declarations(light)} }`,
     );
   }
   const type = appearanceTypeTokens(settings);

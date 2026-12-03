@@ -1,8 +1,9 @@
 -- deployment-mode: rolling
 -- A person's own appearance settings (palette, accent, fonts, text size),
 -- synced across their devices. New standalone, subject-scoped RLS table; older
--- binaries never read it. The row holds only UI choices, no personal data, so
--- account deletion can leave it on the tombstoned account like other settings.
+-- binaries never read it. The row holds only UI choices (fixed names and one
+-- hex color), no personal data; account deletion tombstones auth_users rather
+-- than deleting it, so the row stays on the pseudonymous tombstone.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 

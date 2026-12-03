@@ -30,7 +30,7 @@ export function PreferencesPage({ workspaceId }: { workspaceId: string }) {
 
   return (
     <SectionStack>
-      <AppearanceSection />
+      <AppearanceSection synced={Boolean(context.authSession)} />
       <Section title="Interface">
         <SettingRowGroup>
           <SettingRow

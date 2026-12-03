@@ -43958,6 +43958,7 @@
       "appearanceTypeTokens": "value",
       "contrastRatio": "value",
       "isDefaultAppearance": "value",
+      "KEEP_STOCK_APPEARANCE_ATTRIBUTE": "value",
       "paletteSwatch": "value",
       "resolvedAccent": "value",
       "ThemeMode": "type"

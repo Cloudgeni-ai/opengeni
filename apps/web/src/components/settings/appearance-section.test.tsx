@@ -85,20 +85,65 @@ describe("Settings → Preferences → Appearance", () => {
     );
     expect(labels).toEqual(["Interface font", "Code font"]);
   });
+
+  test("a custom accent is one of the accent choices, and arrow keys passing over it don't open the picker", async () => {
+    await render(<AppearanceSection />);
+    const custom = radio("Accent", "Custom color");
+    const picker = host.querySelector<HTMLInputElement>('input[type="color"]')!;
+    let opened = 0;
+    picker.showPicker = () => {
+      opened += 1;
+    };
+    // A keyboard-moved focus clicks with detail 0.
+    await act(async () =>
+      custom.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })),
+    );
+    expect(opened).toBe(0);
+    await act(async () =>
+      custom.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })),
+    );
+    expect(opened).toBe(1);
+    // The browser's picker reports each colour as it moves (React onChange).
+    const props = Object.entries(picker).find(([key]) => key.startsWith("__reactProps"))![1] as {
+      onChange: (event: { currentTarget: { value: string } }) => void;
+    };
+    await act(async () => {
+      props.onChange({ currentTarget: { value: "#1F2937" } });
+      props.onChange({ currentTarget: { value: "#123456" } });
+      await wait(50);
+    });
+    expect(radio("Accent", "Custom color").getAttribute("aria-checked")).toBe("true");
+    expect(JSON.parse(localStorage.getItem("opengeni.appearanceSettings")!).accent).toBe("#123456");
+  });
 });
 
 function fakeAccount(initial: AppearanceSettings | null) {
   let stored = initial;
   const saves: AppearanceSettings[] = [];
+  const failures = { get: 0, put: 0 };
   const reply = (): AppearanceResponse => ({
     settings: stored,
     updatedAt: stored ? new Date().toISOString() : null,
   });
   return {
     saves,
+    failures,
+    get stored() {
+      return stored;
+    },
     client: {
-      getAppearance: async () => reply(),
+      getAppearance: async () => {
+        if (failures.get > 0) {
+          failures.get -= 1;
+          throw Object.assign(new Error("unavailable"), { status: 503 });
+        }
+        return reply();
+      },
       updateAppearance: async ({ settings }: { settings: AppearanceSettings }) => {
+        if (failures.put > 0) {
+          failures.put -= 1;
+          throw Object.assign(new Error("unavailable"), { status: 503 });
+        }
         saves.push(settings);
         stored = settings;
         return reply();
@@ -107,20 +152,40 @@ function fakeAccount(initial: AppearanceSettings | null) {
   };
 }
 
+async function renderSynced(
+  client: ReturnType<typeof fakeAccount>["client"],
+  accountId = "user-a",
+) {
+  await render(
+    <>
+      <AppearanceAccountSync client={client} accountId={accountId} />
+      <AppearanceSection synced />
+    </>,
+  );
+  await act(async () => wait(10));
+}
+
+async function refocus() {
+  const now = Date.now;
+  Date.now = () => now() + 120_000;
+  try {
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await act(async () => wait(10));
+  } finally {
+    Date.now = now;
+  }
+}
+
+const sage: AppearanceSettings = {
+  ...DEFAULT_APPEARANCE_SETTINGS,
+  palette: "sage",
+  accent: "#16a34a",
+};
+
 describe("the same look on every device", () => {
   test("the account's look replaces this browser's when the app opens", async () => {
-    const account = fakeAccount({
-      ...DEFAULT_APPEARANCE_SETTINGS,
-      palette: "sage",
-      accent: "#16a34a",
-    });
-    await render(
-      <>
-        <AppearanceAccountSync client={account.client} />
-        <AppearanceSection />
-      </>,
-    );
-    await act(async () => wait(10));
+    const account = fakeAccount(sage);
+    await renderSynced(account.client);
     expect(radio("Colors", "Sage").getAttribute("aria-checked")).toBe("true");
     expect(styleText()).toContain("--og-");
     expect(account.saves).toEqual([]);
@@ -128,13 +193,7 @@ describe("the same look on every device", () => {
 
   test("a change here is saved to the account once, shortly after it is made", async () => {
     const account = fakeAccount(null);
-    await render(
-      <>
-        <AppearanceAccountSync client={account.client} />
-        <AppearanceSection />
-      </>,
-    );
-    await act(async () => wait(10));
+    await renderSynced(account.client);
     await act(async () => radio("Colors", "Sand").click());
     await act(async () => radio("Accent", "Orange").click());
     expect(account.saves).toEqual([]);
@@ -149,22 +208,64 @@ describe("the same look on every device", () => {
     ]);
   });
 
+  test("a light or dark mode this browser already had is not uploaded on its own", async () => {
+    localStorage.setItem("opengeni.appearance", "dark");
+    const account = fakeAccount(null);
+    await renderSynced(account.client);
+    await act(async () => wait(800));
+    expect(account.saves).toEqual([]);
+  });
+
+  test("another account's look is not carried over to the next account", async () => {
+    const first = fakeAccount(sage);
+    await renderSynced(first.client, "user-a");
+    expect(styleText()).toContain("--og-");
+    await act(async () => root.unmount());
+    host.remove();
+
+    const second = fakeAccount(null);
+    await renderSynced(second.client, "user-b");
+    await act(async () => wait(800));
+    expect(radio("Colors", "Default").getAttribute("aria-checked")).toBe("true");
+    expect(styleText()).toBe("");
+    expect(second.saves).toEqual([]);
+  });
+
+  test("a change survives a failed read and is saved when the account answers again", async () => {
+    const account = fakeAccount({ ...DEFAULT_APPEARANCE_SETTINGS, palette: "slate" });
+    account.failures.get = 1;
+    await renderSynced(account.client);
+    await act(async () => radio("Colors", "Sage").click());
+    await act(async () => wait(800));
+    await refocus();
+    await act(async () => wait(800));
+    expect(radio("Colors", "Sage").getAttribute("aria-checked")).toBe("true");
+    expect(account.stored?.palette).toBe("sage");
+  });
+
+  test("a failed save is retried instead of being replaced by the account's older look", async () => {
+    const account = fakeAccount({ ...DEFAULT_APPEARANCE_SETTINGS, palette: "slate" });
+    await renderSynced(account.client);
+    account.failures.put = 1;
+    await act(async () => radio("Colors", "Sage").click());
+    await act(async () => wait(800));
+    expect(account.stored?.palette).toBe("slate");
+    await refocus();
+    await act(async () => wait(50));
+    expect(radio("Colors", "Sage").getAttribute("aria-checked")).toBe("true");
+    expect(account.stored?.palette).toBe("sage");
+  });
+
   test("without an account to sync to, choices stay in this browser and keep working", async () => {
     const failing = {
       getAppearance: async (): Promise<AppearanceResponse> => {
-        throw new Error("404");
+        throw Object.assign(new Error("Not found"), { status: 404 });
       },
       updateAppearance: async (): Promise<AppearanceResponse> => {
         throw new Error("unexpected save");
       },
     };
-    await render(
-      <>
-        <AppearanceAccountSync client={failing} />
-        <AppearanceSection />
-      </>,
-    );
-    await act(async () => wait(10));
+    await renderSynced(failing);
     await act(async () => radio("Accent", "Violet").click());
     await act(async () => wait(800));
     expect(styleText()).toContain("--og-");

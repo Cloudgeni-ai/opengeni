@@ -9,6 +9,11 @@ export interface SwatchOption<Value extends string = string> {
   label: string;
   /** What the swatch shows: a colour fill for a circle, a small preview for a tile. */
   swatch: ReactNode;
+  /**
+   * Runs when the person clicks the swatch or presses Enter or Space on it,
+   * but not when arrow keys pass over it: a custom choice opens its picker.
+   */
+  onPick?: (() => void) | undefined;
 }
 
 export interface SwatchGroupProps<Value extends string = string> {
@@ -66,6 +71,24 @@ export function SwatchGroup<Value extends string>({
           value={option.value}
           aria-label={option.label}
           title={shape === "circle" ? option.label : undefined}
+          onClick={
+            option.onPick
+              ? (event) => {
+                  // Arrow keys move focus with a synthetic click (detail 0).
+                  if (event.detail > 0) option.onPick?.();
+                }
+              : undefined
+          }
+          onKeyDown={
+            option.onPick
+              ? (event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    option.onPick?.();
+                  }
+                }
+              : undefined
+          }
           className={cn(
             "group/swatch relative shrink-0 cursor-pointer outline-none",
             "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55",

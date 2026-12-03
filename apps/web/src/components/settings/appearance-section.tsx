@@ -24,7 +24,7 @@ import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { SwatchGroup } from "@opengeni/react/ui/swatch-group";
 import { PipetteIcon } from "lucide-react";
-import { useId } from "react";
+import { useEffect, useRef } from "react";
 
 const MODES = [
   { value: "light", label: "Light" },
@@ -84,38 +84,38 @@ function PalettePreview({ palette }: { palette: AppearancePalette }) {
   );
 }
 
-function CustomAccent({
-  value,
-  onChange,
-}: {
-  value: string | null;
-  onChange: (hex: string) => void;
-}) {
-  const id = useId();
-  return (
-    <label
-      htmlFor={id}
-      title="Custom colour"
-      className="relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border text-fg-muted ring-offset-2 ring-offset-surface transition-shadow duration-[120ms] hover:ring-2 hover:ring-border-strong has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5 data-[checked]:ring-2 data-[checked]:ring-fg"
-      data-checked={value ? "" : undefined}
-      style={value ? { backgroundColor: value } : undefined}
-    >
-      {value ? null : <PipetteIcon aria-hidden="true" className="size-3.5" />}
-      <input
-        id={id}
-        type="color"
-        aria-label="Custom accent colour"
-        className="sr-only"
-        value={value ?? "#3b82f6"}
-        // `input` fires while the picker moves, so the app follows live.
-        onInput={(event) => onChange(event.currentTarget.value.toLowerCase())}
-        onChange={(event) => onChange(event.currentTarget.value.toLowerCase())}
-      />
-    </label>
-  );
+/**
+ * The custom accent: a hidden native colour input the Custom swatch opens.
+ * The app follows while the picker moves, at most once a frame.
+ */
+function useCustomAccentPicker(onChange: (hex: `#${string}`) => void) {
+  const input = useRef<HTMLInputElement>(null);
+  const frame = useRef(0);
+  const pending = useRef<string | null>(null);
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  const open = () => {
+    const element = input.current;
+    if (!element) return;
+    try {
+      element.showPicker();
+    } catch {
+      element.click();
+    }
+  };
+  const change = (value: string) => {
+    pending.current = value.toLowerCase();
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      if (pending.current) latest.current(pending.current as `#${string}`);
+    });
+  };
+  return { input, open, change };
 }
 
-export function AppearanceSection() {
+export function AppearanceSection({ synced = false }: { synced?: boolean | undefined }) {
   const { settings, resolvedTheme, updateSettings, setAppearance, replaceSettings } =
     useAppearance();
   // The default accent is the palette's own ink, as the primary button shows it.
@@ -125,11 +125,14 @@ export function AppearanceSection() {
   const uiFont = UI_FONTS.find((font) => font.value === settings.uiFont)!;
   const codeFont = CODE_FONTS.find((font) => font.value === settings.codeFont)!;
   const textSize = TEXT_SIZES.find((size) => size.value === settings.textSize)!;
+  const picker = useCustomAccentPicker((accent) => updateSettings({ accent }));
 
   return (
     <Section
       title="Appearance"
-      description="Only you see these, on every device you sign in on."
+      description={
+        synced ? "Only you see these, on every device you sign in on." : "Only you see these."
+      }
       action={
         isDefaultAppearance({ ...settings, mode: "system" }) ? null : (
           <Button
@@ -177,8 +180,10 @@ export function AppearanceSection() {
           description="Buttons, switches, focus and selected marks."
           control={
             <SwatchGroup
-              value={customAccent ? null : (presetAccent?.color ?? "default")}
-              onValueChange={(accent) => updateSettings({ accent })}
+              value={customAccent ? "custom" : (presetAccent?.color ?? "default")}
+              onValueChange={(accent) => {
+                if (accent !== "custom") updateSettings({ accent });
+              }}
               options={[
                 {
                   value: "default",
@@ -194,11 +199,28 @@ export function AppearanceSection() {
                     <span className="block size-full" style={{ backgroundColor: preset.color }} />
                   ),
                 })),
+                {
+                  value: "custom",
+                  label: "Custom color",
+                  onPick: picker.open,
+                  swatch: customAccent ? (
+                    <span className="block size-full" style={{ backgroundColor: customAccent }} />
+                  ) : (
+                    <span className="flex size-full items-center justify-center text-fg-muted">
+                      <PipetteIcon className="size-3.5" />
+                    </span>
+                  ),
+                },
               ]}
             >
-              <CustomAccent
-                value={customAccent}
-                onChange={(hex) => updateSettings({ accent: hex as `#${string}` })}
+              <input
+                ref={picker.input}
+                type="color"
+                tabIndex={-1}
+                aria-hidden="true"
+                className="sr-only"
+                value={customAccent ?? resolvedAccent(settings, resolvedTheme)}
+                onChange={(event) => picker.change(event.currentTarget.value)}
               />
             </SwatchGroup>
           }

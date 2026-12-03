@@ -1,7 +1,11 @@
 // The optional interface and code faces. Each loads only when someone picks
 // it, so the default bundle and first paint stay as they are; until a face
 // arrives, text keeps the default stack.
-import type { AppearanceSettings } from "@opengeni/contracts/appearance-settings";
+import {
+  parseAppearanceSettings,
+  type AppearanceSettings,
+} from "@opengeni/contracts/appearance-settings";
+import { APPEARANCE_SETTINGS_KEY } from "@opengeni/react/app/lib/appearance";
 
 const FONT_STYLESHEETS: Record<string, () => Promise<unknown>> = {
   geist: () => import("@fontsource-variable/geist/wght.css"),
@@ -19,4 +23,12 @@ export function loadAppearanceFonts(settings: AppearanceSettings): void {
     requested.add(font);
     void load().catch(() => requested.delete(font));
   }
+}
+
+/** Start the saved faces before the app renders, so text doesn't swap later. */
+export function preloadSavedAppearanceFonts(): void {
+  try {
+    const stored = localStorage.getItem(APPEARANCE_SETTINGS_KEY);
+    if (stored) loadAppearanceFonts(parseAppearanceSettings(JSON.parse(stored)));
+  } catch {}
 }

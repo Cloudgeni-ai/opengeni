@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
-import { AppearanceResponse, DEFAULT_APPEARANCE_SETTINGS } from "@opengeni/contracts";
+import { createHash, randomBytes } from "node:crypto";
+import { AppearanceResponse, DEFAULT_APPEARANCE_SETTINGS } from "@opengeni/contracts/appearance";
 import {
+  createApiKey,
   createDb,
   ensureManagedAccessForUserWithOrganizationMemberships,
   setSubjectRlsContext,
@@ -68,7 +69,7 @@ async function person(rt: Runtime) {
   const email = `${userId}@example.test`;
   await shared.admin`insert into auth_users(id,name,email,email_verified) values(${userId},'Test Human',${email},true)`;
   await shared.admin`insert into auth_identities(id,user_id,provider_id,account_id,created_at,updated_at) values(${crypto.randomUUID()},${userId},'credential',${userId},now(),now())`;
-  await ensureManagedAccessForUserWithOrganizationMemberships(db.db, {
+  const { accessContext } = await ensureManagedAccessForUserWithOrganizationMemberships(db.db, {
     userId,
     email,
     name: "Test Human",
@@ -86,7 +87,12 @@ async function person(rt: Runtime) {
   const cookie = (await rt.adapter.createLegacySelectedSessionCookies({ token } as never))
     .map((value) => value.split(";", 1)[0])
     .join("; ");
-  return { userId, cookie };
+  return {
+    userId,
+    cookie,
+    workspaceId: accessContext.defaultWorkspaceId!,
+    accountId: accessContext.defaultAccountId!,
+  };
 }
 
 const sameOrigin = (cookie: string) => ({
@@ -167,6 +173,19 @@ test("only valid choices are saved, only by the signed-in person, only from the 
     rt.app.request(APPEARANCE_PATH, { method: "PUT", headers, body: JSON.stringify(body) });
 
   expect((await rt.app.request(APPEARANCE_PATH)).status).toBeGreaterThanOrEqual(401);
+  // An API key acts for a workspace, not as the person: never their look.
+  const key = `ogk_appearance_${crypto.randomUUID().replaceAll("-", "")}`;
+  await createApiKey(db.db, {
+    accountId: p.accountId,
+    workspaceId: p.workspaceId,
+    name: "Appearance fixture",
+    prefix: key.slice(0, 12),
+    keyHash: createHash("sha256").update(key).digest("hex"),
+    permissions: ["sessions:create"],
+  });
+  const api = { authorization: `Bearer ${key}`, "content-type": "application/json" };
+  expect((await rt.app.request(APPEARANCE_PATH, { headers: api })).status).toBe(403);
+  expect((await put(api, { settings: chosen })).status).toBe(403);
   for (const settings of [
     { ...chosen, accent: "red; background: url(x)" },
     { ...chosen, accent: "#FFF" },

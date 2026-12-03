@@ -618,7 +618,11 @@ export function RootRouteComponent() {
       </SiteToolConsentProvider>
       {/* A signed-in person's appearance follows them to every device. */}
       {managedAuthRequired && authSession ? (
-        <AppearanceAccountSync key={authSession.user.id} client={client} />
+        <AppearanceAccountSync
+          key={authSession.user.id}
+          accountId={authSession.user.id}
+          client={client}
+        />
       ) : null}
       {/* The dictation shortcut works in every app, so it records here, above
       the workspace pages: switching workspace never stops a dictation. */}
