@@ -977,6 +977,90 @@ describe("event sources", () => {
       ].sort(),
     );
   });
+
+  test("a workspace-level caller's webhook belongs to the workspace: everyone uses it, admins and callers manage it", async () => {
+    const f = await fixture({ enabled: true });
+    // An organization API key acts for the workspace, not for a person.
+    const created = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.service,
+      body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Service orders" }),
+    });
+    expect(created.status).toBe(201);
+    const { source, signingSecret } = await f.json(created);
+    expect(signingSecret).toStartWith("whsec_");
+    expect(source).toMatchObject({
+      kind: "webhook",
+      adapter: "standard",
+      ownerSubjectId: null,
+      visibility: "workspace",
+      status: "active",
+    });
+
+    // A custom webhook may wait for its app's secret, also without an owner.
+    const waiting = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.service,
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "custom",
+        name: "Service alerts",
+        format: { signature: { scheme: "url_token" }, type: { path: "event" } },
+      }),
+    });
+    expect(waiting.status).toBe(201);
+    expect((await f.json(waiting)).source).toMatchObject({
+      ownerSubjectId: null,
+      visibility: "workspace",
+      status: "blocked",
+      awaitingSigningSecret: true,
+    });
+
+    // Every member sees it and points automations at it.
+    const listed = await f.json(await f.app.request(f.sources, { headers: f.other.headers }));
+    expect(listed.sources.map((entry: any) => entry.id)).toContain(source.id);
+    const automation = await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+    });
+    expect(automation.status).toBe(201);
+    const accepted = await f.deliver(
+      source.webhookUrl,
+      signingSecret,
+      JSON.stringify({ type: "order.created", data: { id: "ord_1" } }),
+    );
+    expect(accepted.status).toBe(200);
+
+    // A member who is not an admin uses it but can't change it, and it has no
+    // owner to keep it private.
+    const renamed = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Mine now" }),
+    });
+    expect(renamed.status).toBe(403);
+    const hidden = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.service,
+      body: JSON.stringify({ visibility: "private" }),
+    });
+    expect(hidden.status).toBe(422);
+    const rename = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.service,
+      body: JSON.stringify({ name: "Orders" }),
+    });
+    expect(rename.status).toBe(200);
+    expect((await f.json(rename)).name).toBe("Orders");
+
+    // The database keeps an ownerless webhook shared with the workspace.
+    let refused: unknown;
+    try {
+      await shared.admin`update event_sources set visibility = 'private' where id = ${source.id}`;
+    } catch (error) {
+      refused = error;
+    }
+    expect(String((refused as Error | undefined)?.message)).toContain("event_sources_shape_chk");
+  });
 });
 
 describe("agent tools", () => {
