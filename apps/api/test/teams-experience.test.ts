@@ -13,7 +13,8 @@ import {
   teamsPlainPreview,
   teamsAccountReply,
   teamsNotLinkedReply,
-  teamsWelcome,
+  teamsWelcomeCard,
+  teamsWelcomeLinks,
   TEAMS_CONNECT_REMINDER_TEXT,
   TEAMS_SHARED_CONNECT_TEXT,
   TEAMS_WORK_ACCOUNT_TEXT,
@@ -56,21 +57,74 @@ describe("Teams commands", () => {
   });
 });
 
+const links = teamsWelcomeLinks("https://app.example.test");
+/** The welcome card's visible text: its text blocks and commands, in order. */
+function welcomeText(state: TeamsExperienceState, connectUrl?: () => string): string {
+  return teamsWelcomeCard(state, links, connectUrl)
+    .card.body.map((item) =>
+      item.type === "FactSet"
+        ? item.facts.map((fact) => `${fact.title}: ${fact.value}`).join("\n")
+        : item.text,
+    )
+    .join("\n\n");
+}
+
 describe("Teams welcome and help", () => {
+  test("the welcome links sign-up on this deployment and the rest in the Teams guide", () => {
+    expect(links).toEqual({
+      signup: "https://app.example.test/?mode=signup",
+      getStarted: "https://docs.opengeni.ai/guides/microsoft-teams#connect-your-organization",
+      help: "https://docs.opengeni.ai/guides/microsoft-teams",
+      support: "https://docs.opengeni.ai/guides/microsoft-teams#support",
+    });
+  });
   test.each(states)(
-    "welcome says what Opengeni is, that it is AI, its requirements and how to get help (%o)",
+    "the welcome card says what it does, how to start, its commands, limits and links (%o)",
     (state) => {
-      const { text } = teamsWelcome(state);
-      expect(text).toContain("Opengeni is an AI agent");
-      expect(text).toContain("AI-generated");
-      expect(text).toContain("You need an Opengeni account");
-      expect(text).toContain("Microsoft Teams");
-      expect(text).toContain("Files and images");
-      expect(text).toContain("**help**");
-      expect(text).toContain("**unlink**");
-      expect(text).not.toMatch(/https?:/);
+      const { card, summary } = teamsWelcomeCard(state, links);
+      const text = welcomeText(state);
+      expect(text).toStartWith("Welcome to Opengeni\n\nOpengeni is an AI agent");
+      expect(text).toContain("Global Administrator or Teams Administrator connects");
+      expect(text).toContain("Each person links their Opengeni account");
+      for (const command of ["help: ", "link: ", "unlink: "]) expect(text).toContain(command);
+      expect(text).not.toContain("switch: ");
+      expect(text).toContain("Works in 1:1 chats only.");
+      expect(text).toContain("not files or other attachments");
+      expect(text).toContain("AI-generated and can be wrong");
+      expect(text).toContain(`Needs an Opengeni account. [Sign up](${links.signup})`);
+      expect(text).toContain(`[Contact support](${links.support})`);
+      expect(card.actions.slice(-2)).toEqual([
+        { type: "Action.OpenUrl", title: "Get started", url: links.getStarted },
+        { type: "Action.OpenUrl", title: "Help", url: links.help },
+      ]);
+      expect(card.fallbackText).toBe(summary);
+      expect(summary).toStartWith("Welcome to Opengeni.");
+      // Every text block wraps, so nothing is cut off on a phone.
+      for (const item of card.body) if (item.type === "TextBlock") expect(item.wrap).toBe(true);
     },
   );
+  test("the welcome lists the workspace and agent commands where routing is on", () => {
+    const text = welcomeText({
+      personal: true,
+      installation: "unavailable",
+      linked: false,
+      workspaceRouting: true,
+    });
+    for (const command of [
+      "switch: Choose the workspace or agent this chat uses",
+      "in Workspace: …: Send one message to another workspace",
+      "Agent name: …: Ask one of your agents",
+    ])
+      expect(text).toContain(command);
+    expect(
+      welcomeText({
+        personal: true,
+        installation: "active",
+        linked: true,
+        sharedConversations: true,
+      }),
+    ).toContain("and in group chats or channels where Opengeni is enabled");
+  });
   test.each(states)("help is fixed text that stays in Teams (%o)", (state) => {
     const reply = teamsHelp(state);
     expect(reply.text).toContain("**Opengeni help**");
@@ -92,14 +146,14 @@ describe("Teams welcome and help", () => {
   test("the welcome, help and notices name the bot by the configured app name", () => {
     const appName = "Opengeni Assistant";
     const state = { personal: true, installation: "active", linked: false, appName } as const;
-    const welcome = teamsWelcome(state).text;
-    expect(welcome.startsWith(`**Welcome to ${appName}**\n\n${appName} is an AI agent`)).toBe(true);
+    const welcome = welcomeText(state);
+    expect(welcome).toStartWith(`Welcome to ${appName}\n\n${appName} is an AI agent`);
     const help = teamsHelp({ ...state, sharedConversations: true }).text;
     expect(help.startsWith(`**${appName} help**\n\n${appName} is an AI agent`)).toBe(true);
     expect(help).toContain(`In a group chat or channel where ${appName} is enabled`);
     // The service and accounts keep their own name.
     for (const text of [welcome, help]) {
-      expect(text).toContain("You need an Opengeni account");
+      expect(text).toMatch(/(You need|Needs) an Opengeni account/);
       expect(text).toContain("Link your Opengeni account to start.");
     }
     expect(
@@ -115,23 +169,30 @@ describe("Teams welcome and help", () => {
     expect(teamsAppOffInConversationText(appName)).toBe(
       `${appName} isn't turned on in this conversation. Send me a direct message to give me a task instead.`,
     );
-    expect(
-      teamsWelcome({ personal: true, installation: "active", linked: false }).text,
-    ).toStartWith("**Welcome to Opengeni**");
+    expect(welcomeText({ personal: true, installation: "active", linked: false })).toStartWith(
+      "Welcome to Opengeni\n\n",
+    );
     expect(teamsAppOffInConversationText()).toStartWith("Opengeni isn't turned on");
   });
   test("only an unlinked person in a connected organization's 1:1 chat gets a link button", () => {
     for (const state of states) {
       const action = teamsHelp(state).action;
-      const welcome = teamsWelcome(state).action;
-      if (state.personal && state.installation === "active" && !state.linked) {
+      if (state.personal && state.installation === "active" && !state.linked)
         expect(action).toEqual({ kind: "link", title: "Link account" });
-        // A welcome may be read much later, so it asks for a fresh link.
-        expect(welcome).toEqual({ kind: "command", title: "Link account", command: "link" });
-      } else {
-        expect(action).toBeUndefined();
-        expect(welcome).toBeUndefined();
-      }
+      else expect(action).toBeUndefined();
+    }
+    // The welcome is always a 1:1 message. It may be read much later, so its
+    // Link account button asks for a fresh link.
+    for (const state of states) {
+      const welcome = teamsWelcomeCard(state, links, () => "https://unused.example.test/").card
+        .actions;
+      if (state.installation === "active" && !state.linked)
+        expect(welcome[0]).toEqual({
+          type: "Action.Submit",
+          title: "Link account",
+          data: { msteams: { type: "imBack", value: "link" } },
+        });
+      else expect(welcome.map((a) => a.title)).toEqual(["Get started", "Help"]);
     }
     expect(teamsHelp({ personal: false, installation: "active", linked: false }).text).toContain(
       "Send me a direct message to link your Opengeni account",
@@ -154,9 +215,31 @@ describe("Teams welcome and help", () => {
       text: `Your Teams account isn't linked to Opengeni.\n\n${teamsConnectText()}`,
       action: { kind: "link", title: "Connect your organization" },
     });
-    // A welcome may be read much later, so it points to help for a fresh link.
-    expect(teamsWelcome(connect).text).toContain(TEAMS_CONNECT_REMINDER_TEXT);
-    expect(teamsWelcome(connect).action).toBeUndefined();
+    // The welcome's Connect your organization button opens the given link;
+    // without one it points to help, which always has a fresh link.
+    const connectUrl = "https://app.example.test/teams/connect#teams_setup=proof";
+    const welcome = teamsWelcomeCard(connect, links, () => connectUrl);
+    expect(welcome.card.actions[0]).toEqual({
+      type: "Action.OpenUrl",
+      title: "Connect your organization",
+      url: connectUrl,
+    });
+    expect(welcomeText(connect, () => connectUrl)).toContain(
+      "Your organization hasn't connected Opengeni yet. If you're an admin, select **Connect your organization**. Otherwise, ask your admin to message Opengeni and connect it.",
+    );
+    // The proof is only ever the button's destination.
+    expect(JSON.stringify(welcome.card.body)).not.toContain("teams_setup");
+    expect(welcome.summary).not.toContain("teams_setup");
+    expect(welcomeText(connect)).toContain(TEAMS_CONNECT_REMINDER_TEXT);
+    expect(welcomeText(connect)).not.toContain("select **Connect");
+    expect(teamsWelcomeCard(connect, links).card.actions[0]?.title).toBe("Get started");
+    expect(welcomeText({ ...unconnected, setup: "work_account" })).toContain(
+      TEAMS_WORK_ACCOUNT_TEXT,
+    );
+    // A personal Microsoft account can't connect or link, so no setup steps.
+    const personalWelcome = teamsWelcomeCard({ ...unconnected, setup: "work_account" }, links);
+    expect(welcomeText({ ...unconnected, setup: "work_account" })).not.toContain("Administrator");
+    expect(personalWelcome.card.actions.map((action) => action.title)).toEqual(["Help"]);
     const personalAccount = { ...unconnected, setup: "work_account" } as const;
     expect(teamsHelp(personalAccount).text).toContain(TEAMS_WORK_ACCOUNT_TEXT);
     expect(teamsNotLinkedReply(personalAccount).text).toContain(TEAMS_WORK_ACCOUNT_TEXT);
@@ -594,10 +677,13 @@ describe("Teams activities", () => {
     expect(teamsPersonalInstall(install())).toEqual({
       tenantId,
       actorId,
+      activityId: null,
       conversationId: "a:personal",
       serviceUrl: "https://smba.trafficmanager.net/emea/",
       botId: "28:bot",
     });
+    // The install event's id tells a redelivery from a reinstall.
+    expect(teamsPersonalInstall(install({ id: "f:install-1" }))?.activityId).toBe("f:install-1");
     expect(teamsPersonalInstall(install({ membersAdded: [{ id: "29:person" }] }))).toBeNull();
     expect(
       teamsPersonalInstall(
