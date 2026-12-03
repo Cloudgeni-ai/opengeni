@@ -4,7 +4,10 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { getSettings } from "@opengeni/config";
-import { recordingSpeakersConfig } from "../src/activities/recording-speakers";
+import {
+  memoizeWhenAvailable,
+  recordingSpeakersConfig,
+} from "../src/activities/recording-speakers";
 import {
   parseOciDigestReference,
   sha256Hex,
@@ -430,7 +433,149 @@ describe("provisioning the speaker models", () => {
       initialBackoffMs: 60_000,
     })!;
     await Bun.sleep(20);
-    provisioner.close();
+    await provisioner.close();
     await provisioner.done;
+  });
+
+  test("slows right down after repeated checksum mismatches", async () => {
+    const settings = {
+      recordingSpeakersBinaryPath: await binary(),
+      recordingSpeakerModelsArtifact: REFERENCE,
+      recordingSpeakerModelsCacheDir: join(directory, "cache"),
+    };
+    const tampered = fakeRegistry({ blobs: { "segmentation.onnx": "segmentation model BYTES" } });
+    const delays: number[] = [];
+    const provisioner = startSpeakerModelsProvisioner({
+      role: "control",
+      settings,
+      observability: observability(),
+      fetch: tampered.fetch,
+      files: FILES,
+      random: () => 1,
+      initialBackoffMs: 1_000,
+      maxBackoffMs: 8_000,
+      mismatchBackoffMs: 3_600_000,
+      sleep: async (ms) => {
+        delays.push(ms);
+        if (delays.length === 5) void provisioner.close();
+      },
+    })!;
+    await provisioner.done;
+    expect(delays).toEqual([1_000, 2_000, 3_600_000, 3_600_000, 3_600_000]);
+  });
+
+  test("an invalid reference is reported once and never fetched", async () => {
+    const settings = {
+      recordingSpeakersBinaryPath: await binary(),
+      recordingSpeakerModelsArtifact: "ghcr.io/cloudgeni-ai/opengeni-speaker-models:latest",
+    };
+    expect(speakerModelsPlan("control", settings)).toMatchObject({
+      fetch: false,
+      reason: "invalid_reference",
+    });
+    const registry = fakeRegistry();
+    const metrics = observability();
+    expect(
+      startSpeakerModelsProvisioner({
+        role: "control",
+        settings,
+        observability: metrics,
+        fetch: registry.fetch,
+      }),
+    ).toBeNull();
+    expect(registry.seen).toEqual([]);
+    expect(metrics.events.filter((event) => event.kind === "warn")).toHaveLength(1);
+    expect(() =>
+      getSettings({
+        OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT:
+          "ghcr.io/cloudgeni-ai/opengeni-speaker-models:latest",
+      }),
+    ).toThrow();
+  });
+});
+
+describe("the speaker models cache", () => {
+  const finalName = REFERENCE.split("@sha256:")[1]!;
+
+  test("hashes a copy left in the cache again and refetches one whose bytes changed", async () => {
+    const cacheRoot = join(directory, "cache");
+    const registry = fakeRegistry();
+    const dir = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot,
+      files: FILES,
+      fetch: registry.fetch,
+    });
+    // Same size, different bytes.
+    await chmod(join(dir, "embedding.onnx"), 0o644);
+    await writeFile(join(dir, "embedding.onnx"), "EMBEDDING model bytes");
+    const again = fakeRegistry();
+    expect(
+      await fetchSpeakerModels({
+        reference: REFERENCE,
+        cacheRoot,
+        files: FILES,
+        fetch: again.fetch,
+      }),
+    ).toBe(dir);
+    expect(again.seen.length).toBeGreaterThan(0);
+    expect(readFileSync(join(dir, "embedding.onnx"), "utf8")).toBe("embedding model bytes");
+    expect(readdirSync(cacheRoot)).toEqual([finalName]);
+  });
+
+  test("replaces an incomplete copy in the way instead of failing forever", async () => {
+    const cacheRoot = join(directory, "cache");
+    await mkdir(join(cacheRoot, finalName), { recursive: true });
+    await writeFile(join(cacheRoot, finalName, "segmentation.onnx"), "partial");
+    const registry = fakeRegistry();
+    const dir = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot,
+      files: FILES,
+      fetch: registry.fetch,
+    });
+    for (const file of FILES) expect(readFileSync(join(dir, file.name), "utf8")).toBe(file.content);
+    expect(readdirSync(cacheRoot)).toEqual([finalName]);
+  });
+
+  test("an aborted download leaves no staging directory behind", async () => {
+    const cacheRoot = join(directory, "cache");
+    const registry = fakeRegistry();
+    const controller = new AbortController();
+    const aborting: FetchLike = async (input, init) => {
+      if (input.startsWith("https://blobs.test/")) {
+        controller.abort();
+        throw new DOMException("aborted", "AbortError");
+      }
+      return registry.fetch(input, init);
+    };
+    const error = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot,
+      files: FILES,
+      fetch: aborting,
+      signal: controller.signal,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(DOMException);
+    expect(readdirSync(cacheRoot)).toEqual([]);
+  });
+
+  test("recordings pick up a copy fetched after they first found none", async () => {
+    let built = 0;
+    let available = false;
+    const lookup = memoizeWhenAvailable((settings: { id: number }) => {
+      built += 1;
+      return available ? { settings } : null;
+    });
+    const settings = { id: 1 };
+    expect(lookup(settings)).toBeNull();
+    expect(lookup(settings)).toBeNull();
+    available = true;
+    const ready = lookup(settings);
+    expect(ready).toEqual({ settings });
+    expect(lookup(settings)).toBe(ready);
+    expect(built).toBe(3);
+    // New settings build again.
+    expect(lookup({ id: 2 })).not.toBe(ready);
   });
 });

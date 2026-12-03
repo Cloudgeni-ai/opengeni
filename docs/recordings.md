@@ -854,6 +854,14 @@ without our speaker models; the worker logs each failure and counts it in
 baked, fetched or missing. A baked copy always wins, and turn workers never
 fetch.
 
+Workers pull anonymously, so the ghcr package `opengeni-speaker-models` must
+be public (the publish job warns while it is not). For a cluster without
+internet access, copy the artifact into your own registry with
+`oras copy ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<digest> <registry>/<repository>`
+and point the setting at `<registry>/<repository>@sha256:<digest>`: the
+digest does not change, and the files are still checked against their pins.
+A copy found in the cache directory at startup is hashed again before use.
+
 It runs alongside transcription and only replaces the speakers on the words.
 If it fails, the transcript keeps the model's speakers and the worker logs a
 warning. The transcript version records `diarization: "ours"` when it was

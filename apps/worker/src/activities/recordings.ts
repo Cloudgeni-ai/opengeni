@@ -145,6 +145,7 @@ import { startMeetingSummary } from "./meeting-summary";
 import {
   createLocalAligner,
   createLocalDiarizer,
+  memoizeWhenAvailable,
   recordingAlignerConfig,
   recordingSpeakersConfig,
   RecordingSpeakersError,
@@ -805,25 +806,18 @@ export function createRecordingActivities(
     }
     return defaultBilling.billing;
   };
-  let defaultDiarizer: { settings: Settings; diarizer: RecordingDiarizer | null } | null = null;
-  const diarizerFor = (settings: Settings): RecordingDiarizer | null => {
-    if (options.diarizer) return options.diarizer(settings);
-    // Without models, look again next time: a fetched copy may have arrived.
-    if (defaultDiarizer?.settings !== settings || !defaultDiarizer.diarizer) {
-      const config = recordingSpeakersConfig(settings);
-      defaultDiarizer = { settings, diarizer: config ? createLocalDiarizer(config) : null };
-    }
-    return defaultDiarizer.diarizer;
-  };
-  let defaultAligner: { settings: Settings; aligner: RecordingWordAligner | null } | null = null;
-  const alignerFor = (settings: Settings): RecordingWordAligner | null => {
-    if (options.aligner) return options.aligner(settings);
-    if (defaultAligner?.settings !== settings || !defaultAligner.aligner) {
-      const config = recordingAlignerConfig(settings);
-      defaultAligner = { settings, aligner: config ? createLocalAligner(config) : null };
-    }
-    return defaultAligner.aligner;
-  };
+  const defaultDiarizer = memoizeWhenAvailable((settings: Settings) => {
+    const config = recordingSpeakersConfig(settings);
+    return config ? createLocalDiarizer(config) : null;
+  });
+  const diarizerFor = (settings: Settings): RecordingDiarizer | null =>
+    options.diarizer ? options.diarizer(settings) : defaultDiarizer(settings);
+  const defaultAligner = memoizeWhenAvailable((settings: Settings) => {
+    const config = recordingAlignerConfig(settings);
+    return config ? createLocalAligner(config) : null;
+  });
+  const alignerFor = (settings: Settings): RecordingWordAligner | null =>
+    options.aligner ? options.aligner(settings) : defaultAligner(settings);
   let defaultDictation: {
     settings: Settings;
     service: TranscriptionService;

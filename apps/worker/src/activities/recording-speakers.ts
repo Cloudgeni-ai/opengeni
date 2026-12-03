@@ -141,6 +141,22 @@ export function recordingAlignerConfig(settings: {
   return { binaryPath, modelsDir, ffmpegPath: settings.voiceInputFfmpegPath };
 }
 
+/**
+ * Build once per settings object. While there is nothing to build (no models
+ * yet), look again on the next call: a fetched copy may have arrived since.
+ */
+export function memoizeWhenAvailable<S, T>(
+  build: (settings: S) => T | null,
+): (settings: S) => T | null {
+  let memo: { settings: S; value: T } | null = null;
+  return (settings) => {
+    if (memo?.settings === settings) return memo.value;
+    const value = build(settings);
+    memo = value === null ? null : { settings, value };
+    return value;
+  };
+}
+
 /** ffmpeg decoding `input` to the models' 16 kHz mono float PCM on its stdout. */
 function decoderCommand(config: RecordingSpeakersConfig, input: string): string[] {
   return [

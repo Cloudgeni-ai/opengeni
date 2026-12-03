@@ -1291,6 +1291,13 @@ const SettingsSchema = z.object({
     .string()
     .trim()
     .max(512)
+    .refine(
+      (value) =>
+        value === "none" || /^[a-z0-9.:-]+\/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$/.test(value),
+      {
+        message: "must be none or <registry>/<repository>@sha256:<64 lowercase hex>",
+      },
+    )
     .default(DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT),
   /** Where fetched copies are kept; defaults to `<tmpdir>/opengeni-speaker-models`. */
   recordingSpeakerModelsCacheDir: z.string().trim().min(1).max(1024).optional(),

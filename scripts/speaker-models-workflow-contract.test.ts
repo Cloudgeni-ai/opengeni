@@ -17,6 +17,7 @@ type Step = {
   run?: string;
   uses?: string;
   env?: Record<string, string>;
+  with?: Record<string, string>;
 };
 type Job = {
   uses?: string;
@@ -67,6 +68,12 @@ describe("speaker models publish workflow", () => {
     expect(step("Log in to GHCR").env).toEqual({ REGISTRY_TOKEN: "${{ github.token }}" });
     expect(step("Log in to GHCR").run).toContain("--password-stdin");
     expect(step("Log out of GHCR").if).toBe("${{ always() }}");
+    // Only the login step sees the job token.
+    expect(step("Set up Bun").with?.token).toBe("");
+    const tokenSteps = steps.filter((candidate) =>
+      JSON.stringify(candidate).includes("github.token"),
+    );
+    expect(tokenSteps.map((candidate) => candidate.name)).toEqual(["Log in to GHCR"]);
   });
 
   test("installs a checksum-pinned oras", () => {
@@ -83,14 +90,26 @@ describe("speaker models publish workflow", () => {
       'bun scripts/publish-speaker-models.ts reference >> "$GITHUB_OUTPUT"',
     );
     const existing = step("Check whether the digest is already published");
-    expect(existing.run).toContain('oras manifest fetch --descriptor "${REPOSITORY}@${DIGEST}"');
+    expect(existing.run).toContain("bun scripts/publish-speaker-models.ts check-anonymous");
     const names = steps.map((candidate) => candidate.name);
-    for (const name of ["Stage and verify the pinned files", "Push blobs and manifest by digest"]) {
-      expect(names.indexOf(name)).toBeGreaterThan(names.indexOf(existing.name));
+    const order = [
+      "Check whether the digest is already published",
+      "Stage and verify the pinned files",
+      "Log in to GHCR",
+      "Push blobs and manifest by digest",
+    ];
+    expect(order.map((name) => names.indexOf(name))).toEqual(
+      order.map((name) => names.indexOf(name)).toSorted((a, b) => a - b),
+    );
+    for (const name of order.slice(1)) {
       expect(step(name).if).toBe("${{ steps.existing.outputs.published != 'true' }}");
     }
     const push = step("Push blobs and manifest by digest");
     expect(push.env?.DIGEST).toBe("${{ steps.pin.outputs.digest }}");
+    // Logged in, a private package's existing digest is skipped too.
+    expect(
+      push.run!.indexOf('oras manifest fetch --descriptor "${REPOSITORY}@${DIGEST}"'),
+    ).toBeLessThan(push.run!.indexOf("oras blob push"));
     expect(push.run).toContain('oras blob push "${REPOSITORY}@sha256:');
     // The pushed manifest must resolve to the pinned digest, or the job fails.
     expect(push.run).toContain('[ "$pushed" = "$DIGEST" ]');

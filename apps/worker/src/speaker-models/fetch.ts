@@ -5,6 +5,7 @@
 // verified, so a present `<root>/<digest hex>` is always complete.
 
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -41,7 +42,9 @@ export async function fetchSpeakerModels(options: FetchSpeakerModelsOptions): Pr
   const files = options.files ?? SPEAKER_MODEL_FILES;
   const reference = parseOciDigestReference(options.reference);
   const finalDir = join(options.cacheRoot, reference.digest.slice("sha256:".length));
-  if (await completeCopy(finalDir, files)) return finalDir;
+  // A copy left by an earlier process is used only when its bytes still
+  // match the pins: the cache may be shared or persistent storage.
+  if (await verifiedCopy(finalDir, files)) return finalDir;
 
   await mkdir(options.cacheRoot, { recursive: true, mode: 0o755 });
   await removeStalePartials(options.cacheRoot);
@@ -59,7 +62,17 @@ export async function fetchSpeakerModels(options: FetchSpeakerModelsOptions): Pr
       await rename(staging, finalDir);
     } catch (error) {
       // Another process finished the same digest first; theirs is complete.
-      if (!(await completeCopy(finalDir, files))) throw error;
+      if (await verifiedCopy(finalDir, files)) return finalDir;
+      // An incomplete or altered copy is in the way: set it aside, then retry once.
+      const stale = await mkdtemp(join(options.cacheRoot, ".partial-stale-"));
+      try {
+        await rename(finalDir, join(stale, "copy"));
+      } catch {
+        await rm(stale, { recursive: true, force: true });
+        throw error;
+      }
+      await rm(stale, { recursive: true, force: true });
+      await rename(staging, finalDir);
     }
   } finally {
     await rm(staging, { recursive: true, force: true });
@@ -79,22 +92,38 @@ export async function fetchSpeakerModelsManifest(
   pinnedLayers(await client.manifest(), options.files ?? SPEAKER_MODEL_FILES);
 }
 
-async function completeCopy(dir: string, files: readonly SpeakerModelFile[]): Promise<boolean> {
+async function verifiedCopy(dir: string, files: readonly SpeakerModelFile[]): Promise<boolean> {
   for (const file of files) {
-    const info = await stat(join(dir, file.name)).catch(() => null);
+    const path = join(dir, file.name);
+    const info = await stat(path).catch(() => null);
     if (!info?.isFile() || info.size !== file.size) return false;
+    if ((await fileSha256(path).catch(() => null)) !== file.sha256) return false;
   }
   return true;
 }
 
+async function fileSha256(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+/**
+ * Remove staging directories nothing has written to for an hour. A download
+ * in progress keeps its file's modification time fresh, so the newest entry
+ * inside, not the directory itself, says whether it is abandoned.
+ */
 async function removeStalePartials(root: string): Promise<void> {
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   const now = Date.now();
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith(".partial-")) continue;
     const path = join(root, entry.name);
-    const info = await stat(path).catch(() => null);
-    if (info && now - info.mtimeMs > STALE_PARTIAL_MS) {
+    let newest = (await stat(path).catch(() => null))?.mtimeMs ?? 0;
+    for (const name of await readdir(path).catch(() => [] as string[])) {
+      newest = Math.max(newest, (await stat(join(path, name)).catch(() => null))?.mtimeMs ?? 0);
+    }
+    if (now - newest > STALE_PARTIAL_MS) {
       await rm(path, { recursive: true, force: true });
     }
   }
@@ -155,10 +184,7 @@ class RegistryClient {
   async manifest(): Promise<unknown> {
     const url = `${this.base}/v2/${this.reference.repository}/manifests/${this.reference.digest}`;
     const response = await this.get(url, OCI_MANIFEST_MEDIA_TYPE);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > MAX_MANIFEST_BYTES) {
-      throw new Error("speaker models manifest is too large");
-    }
+    const bytes = await readBounded(response, MAX_MANIFEST_BYTES);
     const digest = `sha256:${sha256Hex(bytes)}`;
     if (digest !== this.reference.digest) {
       throw new SpeakerModelsChecksumError(
@@ -266,6 +292,36 @@ class RegistryClient {
     }
     return token;
   }
+}
+
+/** The body, read no further than `limit` bytes. */
+async function readBounded(response: Response, limit: number): Promise<Uint8Array> {
+  if (Number(response.headers.get("content-length") ?? 0) > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error("speaker models manifest is too large");
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("speaker models manifest is too large");
+      }
+      chunks.push(value);
+    }
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 export function parseBearerChallenge(header: string | null): Record<string, string> {

@@ -1089,7 +1089,7 @@ export async function createOpenGeniWorkerService(
       });
     }
   } catch (error) {
-    speakerModels?.close();
+    await speakerModels?.close();
     workerBundle?.activityTelemetry?.closeIfNeverRun();
     httpServer?.stop(true);
     await Promise.allSettled([
@@ -1142,7 +1142,8 @@ export async function createOpenGeniWorkerService(
     observability,
     closeOwnedResources: async () => {
       memoryPressureGuard?.close();
-      speakerModels?.close();
+      // Let an interrupted download remove its staging directory first.
+      await speakerModels?.close();
       closeWorkerHttpAfterActivityExecution(activeWorkerBundle.activityTelemetry, () =>
         httpServer?.stop(true),
       );

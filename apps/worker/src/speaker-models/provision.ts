@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Observability } from "@opengeni/observability";
-import { SPEAKER_MODEL_FILES, type SpeakerModelFile } from "./artifact";
+import { parseOciDigestReference, SPEAKER_MODEL_FILES, type SpeakerModelFile } from "./artifact";
 import { type FetchLike, fetchSpeakerModels, SpeakerModelsChecksumError } from "./fetch";
 
 let fetchedModelsDir: string | null = null;
@@ -48,7 +48,11 @@ export type SpeakerModelsSettings = {
 };
 
 export type SpeakerModelsPlan =
-  | { fetch: false; reason: "turn_role" | "baked" | "disabled" | "no_binary" }
+  | {
+      fetch: false;
+      reason: "turn_role" | "baked" | "disabled" | "no_binary" | "invalid_reference";
+      error?: string;
+    }
   | { fetch: true; reference: string; cacheRoot: string };
 
 /** Whether this worker fetches, decided once at startup. */
@@ -63,6 +67,11 @@ export function speakerModelsPlan(
   }
   const reference = settings.recordingSpeakerModelsArtifact.trim();
   if (!reference || reference === "none") return { fetch: false, reason: "disabled" };
+  try {
+    parseOciDigestReference(reference);
+  } catch (error) {
+    return { fetch: false, reason: "invalid_reference", error: (error as Error).message };
+  }
   // The executable ships in the image; without it the models are useless.
   const binary = settings.recordingSpeakersBinaryPath;
   if (!binary || !existsSync(binary)) return { fetch: false, reason: "no_binary" };
@@ -96,12 +105,19 @@ export type SpeakerModelsProvisionerOptions = {
   random?: () => number;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
+  /** The cap once the registry keeps serving bytes that do not match the pins. */
+  mismatchBackoffMs?: number;
 };
+
+const CLOSE_GRACE_MS = 2_000;
+/** Consecutive checksum mismatches before retries slow to `mismatchBackoffMs`. */
+const MISMATCHES_BEFORE_SLOWDOWN = 3;
 
 export type SpeakerModelsProvisioner = {
   /** Settles when the models are in place or the provisioner was closed; never rejects. */
   done: Promise<void>;
-  close: () => void;
+  /** Stop, and wait briefly for an interrupted download to clean up. */
+  close: () => Promise<void>;
 };
 
 /** Exponential backoff with jitter: a random delay in the upper half of the doubled step. */
@@ -149,6 +165,12 @@ export function startSpeakerModelsProvisioner(
   };
   if (!plan.fetch) {
     if (plan.reason !== "turn_role") setSource(plan.reason === "baked" ? "baked" : "none");
+    if (plan.reason === "invalid_reference") {
+      observability.warn(
+        "recording speaker models are not fetched: OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT is not a digest reference",
+        { error: plan.error ?? "" },
+      );
+    }
     return null;
   }
   for (const outcome of OUTCOMES) {
@@ -164,6 +186,8 @@ export function startSpeakerModelsProvisioner(
   const random = options.random ?? Math.random;
   const initialMs = options.initialBackoffMs ?? 5_000;
   const maxMs = options.maxBackoffMs ?? 10 * 60 * 1_000;
+  const mismatchMaxMs = options.mismatchBackoffMs ?? 6 * 60 * 60 * 1_000;
+  let mismatches = 0;
 
   const run = async () => {
     observability.info("fetching recording speaker models", { reference: plan.reference });
@@ -194,7 +218,13 @@ export function startSpeakerModelsProvisioner(
         const outcome =
           error instanceof SpeakerModelsChecksumError ? "checksum_mismatch" : "failure";
         observability.incrementCounter({ ...SPEAKER_MODELS_FETCHES_METRIC, labels: { outcome } });
-        const delayMs = speakerModelsBackoffMs(attempt, random, initialMs, maxMs);
+        mismatches = outcome === "checksum_mismatch" ? mismatches + 1 : 0;
+        // Wrong bytes again and again will not fix themselves soon: stop
+        // re-downloading hundreds of megabytes every few minutes.
+        const delayMs =
+          mismatches >= MISMATCHES_BEFORE_SLOWDOWN
+            ? speakerModelsBackoffMs(0, random, mismatchMaxMs, mismatchMaxMs)
+            : speakerModelsBackoffMs(attempt, random, initialMs, maxMs);
         observability.warn(
           "recording speaker models fetch failed; recordings run without our speaker models until it succeeds",
           {
@@ -215,5 +245,17 @@ export function startSpeakerModelsProvisioner(
       error: error instanceof Error ? error.message : String(error),
     });
   });
-  return { done, close: () => controller.abort() };
+  const close = async () => {
+    controller.abort();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      done,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, CLOSE_GRACE_MS);
+        timer.unref?.();
+      }),
+    ]);
+    clearTimeout(timer);
+  };
+  return { done, close };
 }
