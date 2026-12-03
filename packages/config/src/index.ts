@@ -62,6 +62,10 @@ export {
 import { isRetiredNativeAtlassianTool } from "@opengeni/contracts/atlassian-native-retirement";
 import { modelLogoUrl } from "@opengeni/contracts/model-display";
 import {
+  normalizePersonalGitHubScopes,
+  personalGitHubTokenScopesAccepted,
+} from "@opengeni/contracts/personal-github";
+import {
   directModelConnectionSpec,
   isDirectModelProviderId,
   BillingMode,
@@ -2595,6 +2599,12 @@ const SettingsSchema = z.object({
   githubPersonalAllRepositoriesEnabled: EnvBoolean.default(false),
   githubPersonalOauthClientId: z.string().optional(),
   githubPersonalOauthClientSecret: z.string().optional(),
+  /**
+   * The scopes every Your GitHub connect asks for, space- or comma-separated:
+   * `repo`, plus `workflow` so pushes as the person may change
+   * `.github/workflows`. Only those two are allowed (`personalGitHubOAuthScopes`).
+   */
+  githubPersonalOauthScopes: z.string().default("repo workflow"),
   githubAppSlug: z.string().optional(),
   githubWebhookSecret: z.string().optional(),
   githubAppPrivateKey: z.string().optional(),
@@ -2993,6 +3003,31 @@ export function personalGitHubOAuthCallbackUrl(publicBaseUrl: string | undefined
   const origin = canonicalPublicOrigin(publicBaseUrl);
   return origin ? `${origin}/v1/integrations/github-personal/oauth/callback` : null;
 }
+
+/**
+ * The scopes a Your GitHub connect asks for by default, sorted
+ * (`OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES`, default `repo workflow`). Null
+ * when the setting names anything but `repo` and the opt-in scopes, or
+ * leaves out `repo`.
+ */
+export function personalGitHubOAuthScopes(
+  settings: Pick<Settings, "githubPersonalOauthScopes">,
+): string[] | null {
+  const scopes = normalizePersonalGitHubScopes([settings.githubPersonalOauthScopes ?? ""]);
+  return personalGitHubTokenScopesAccepted(scopes) ? scopes : null;
+}
+
+/**
+ * Whether this deployment asks for, and so offers, `workflow`: the setting is
+ * the ceiling for the reconnect link and push hint.
+ */
+export function personalGitHubOffersWorkflowScope(
+  settings: Pick<Settings, "githubPersonalOauthScopes">,
+): boolean {
+  return personalGitHubOAuthScopes(settings)?.includes("workflow") ?? false;
+}
+
+let warnedPersonalGitHubOAuthScopes = false;
 
 /** Declarative voice-input transcription provider ids. */
 export type VoiceInputProviderId =
@@ -7190,6 +7225,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     githubPersonalOauthClientId: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID"),
     githubPersonalOauthClientSecret: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET"),
+    githubPersonalOauthScopes: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES"),
     githubAppSlug: optional("OPENGENI_GITHUB_APP_SLUG"),
     githubWebhookSecret: optional("OPENGENI_GITHUB_WEBHOOK_SECRET"),
     githubAppPrivateKey: optional("OPENGENI_GITHUB_APP_PRIVATE_KEY"),
@@ -14661,6 +14697,13 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
     if (!personalGitHubOAuthCallbackUrl(settings.publicBaseUrl)) {
       throw new Error(
         "OPENGENI_PUBLIC_BASE_URL must be a credential-free origin without a path, query, or fragment when personal GitHub OAuth is enabled",
+      );
+    }
+    // Lenient: an invalid value falls back to `repo` alone at use.
+    if (!personalGitHubOAuthScopes(settings) && !warnedPersonalGitHubOAuthScopes) {
+      warnedPersonalGitHubOAuthScopes = true;
+      console.warn(
+        "OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES must include repo and may add only workflow; Your GitHub asks for repo alone",
       );
     }
     if (

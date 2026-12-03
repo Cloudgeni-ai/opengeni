@@ -5,6 +5,7 @@ import {
 } from "@opengeni/react/app/components/capabilities/native-connect-setup";
 import { toast } from "sonner";
 import { userErrorText } from "@opengeni/react/ui/api-error";
+import { personalGitHubHasWorkflowScope } from "@opengeni/contracts/personal-github";
 import type {
   GitHubActionPoliciesResponse,
   GitHubActionPolicyActorState,
@@ -204,6 +205,8 @@ export function useGitHubIntegration({
   const [disconnecting, setDisconnecting] = useState(false);
   const [personalOpen, setPersonalOpen] = useState(false);
   const [personalDisconnectOpen, setPersonalDisconnectOpen] = useState(false);
+  // The agent's "allow workflow changes" link: the section offers that reconnect.
+  const [workflowOffered, setWorkflowOffered] = useState(false);
   const [actionPolicies, setActionPolicies] = useState<GitHubActionPoliciesResponse | null>(null);
   const [actionPolicyFailed, setActionPolicyFailed] = useState(false);
   const [actionPolicyBusy, setActionPolicyBusy] = useState<string | null>(null);
@@ -226,6 +229,9 @@ export function useGitHubIntegration({
   const catalogLoading = context.repoBusy || !context.githubCatalogReady;
   const personalConnection = context.personalGitHubStatus?.connection ?? null;
   const personalConnected = personalConnection?.status === "active";
+  const personalWorkflowAccess = personalConnection
+    ? personalGitHubHasWorkflowScope(personalConnection.metadata)
+    : false;
   // A disconnected (revoked) row offers Connect, not Reconnect.
   const personalNeedsAttention = Boolean(
     personalConnection &&
@@ -262,6 +268,8 @@ export function useGitHubIntegration({
 
   // `github=personal` (the agent's "connect my GitHub" link) lands on the
   // personal action: the chooser when connected, else the Connect button.
+  // With `githubAccess=workflow` a connected person gets "Allow workflow
+  // changes" there instead.
   const setupLinkHandled = useRef(false);
   useEffect(() => {
     if (setupLinkHandled.current || !personalStatusLoaded) return;
@@ -273,8 +281,12 @@ export function useGitHubIntegration({
       "",
       `${window.location.pathname}${link.cleanedSearch}${window.location.hash}`,
     );
-    // The chooser saves the allowlist, which needs connections:write.
-    if (personalConnected && canManagePersonal) {
+    const offerWorkflow =
+      link.workflow && personalConnected && canManagePersonal && !personalWorkflowAccess;
+    if (offerWorkflow) setWorkflowOffered(true);
+    // The chooser saves the allowlist, which needs connections:write. A
+    // workflow link that is already satisfied only shows the section.
+    else if (personalConnected && canManagePersonal && !link.workflow) {
       setPersonalOpen(true);
       return;
     }
@@ -286,7 +298,7 @@ export function useGitHubIntegration({
       target?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [personalStatusLoaded, personalConnected, canManagePersonal]);
+  }, [personalStatusLoaded, personalConnected, canManagePersonal, personalWorkflowAccess]);
   const actionPolicyActorKey = [
     ...installations.map((installation) => `app:${installation.installationId}`),
     personalConnection ? `personal:${personalConnection.id}` : "",
@@ -640,6 +652,7 @@ export function useGitHubIntegration({
     if (reconnecting) void context.reconnectPersonalGitHub(workspaceId);
     else void context.connectPersonalGitHub(workspaceId);
   };
+  const offerWorkflowAccess = workflowOffered && personalConnected && !personalWorkflowAccess;
   const personalSection: IntegrationSection = {
     id: "github-personal",
     ...PERSONAL_GITHUB_SECTION,
@@ -658,20 +671,29 @@ export function useGitHubIntegration({
     ...(!canManagePersonal
       ? { note: "Your access doesn't allow connecting accounts in this workspace." }
       : {
-          action: personalConnected
+          action: offerWorkflowAccess
             ? {
-                label: "Choose repos",
-                onClick: () => setPersonalOpen(true),
-                primary: personalRepositoryCount === 0 && !personalAllRepositories,
-                disabled: context.personalGitHubBusy,
-              }
-            : {
-                label: personalNeedsAttention ? "Reconnect" : "Connect",
-                onClick: () => startPersonalConnect(personalNeedsAttention),
+                label: "Allow workflow changes",
+                // The deployment's scopes include workflow, or no link offered this.
+                onClick: () => void context.reconnectPersonalGitHub(workspaceId),
                 primary: true,
                 busy: context.personalGitHubBusy,
                 connectProviderId: "github-personal",
-              },
+              }
+            : personalConnected
+              ? {
+                  label: "Choose repos",
+                  onClick: () => setPersonalOpen(true),
+                  primary: personalRepositoryCount === 0 && !personalAllRepositories,
+                  disabled: context.personalGitHubBusy,
+                }
+              : {
+                  label: personalNeedsAttention ? "Reconnect" : "Connect",
+                  onClick: () => startPersonalConnect(personalNeedsAttention),
+                  primary: true,
+                  busy: context.personalGitHubBusy,
+                  connectProviderId: "github-personal",
+                },
         }),
   };
   const operatorUnconfigured =
