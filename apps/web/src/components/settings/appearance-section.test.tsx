@@ -304,6 +304,17 @@ describe("the same look on every device", () => {
     expect(account.stored?.light.preset).toBe("sand");
   });
 
+  test("a device that took the account's look doesn't push it back over a newer one", async () => {
+    const account = fakeAccount(themed("slate"));
+    await renderSynced(account.client);
+    expect(preset()).toBe("slate");
+    account.stored = themed("sand");
+    await refocus();
+    await act(async () => wait(800));
+    expect(account.saves).toEqual([]);
+    expect(preset()).toBe("sand");
+  });
+
   test("a change made before the account answered survives a reload", async () => {
     const account = fakeAccount(themed("slate"));
     await renderSynced(account.client);

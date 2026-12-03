@@ -110,6 +110,8 @@ export function AppearanceAccountSync({
         void save(local);
       } else if (remote && saved !== mounted.current) {
         replaceSettings(remote);
+        // This device now shows the account's look, so it has nothing unsaved.
+        mounted.current = JSON.stringify(remote);
         write(APPEARANCE_UNSAVED_KEY, null);
       } else {
         write(APPEARANCE_UNSAVED_KEY, null);
