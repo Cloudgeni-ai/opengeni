@@ -1,5 +1,24 @@
 # @opengeni/react
 
+## 6.45.0
+
+### Patch Changes
+
+- 9995fdc: Remove unused internal helpers. When Skills learning is off but workspace instructions can still be saved, the agent's standing-preference guidance now says "Review first saves the rule as pending" instead of "saves it". The worker and API images now check that their shared-library scan runs on every file, including a batch of one, and that it flags the Mesa GLX driver it is told to ignore.
+
+  `opengeni-agent uninstall --purge` no longer claims to be "fully uninstalled": it names the binary it leaves for you (or `uninstall.sh`) to delete, and it no longer prints `systemctl` errors on hosts without systemd. When a re-install finds a running agent too old to restart itself, `install.sh` now says to restart it instead of to connect again.
+
+  Adding a passkey to an account that already has the most it can hold (25) is now refused before the browser creates one, with the same "remove one before adding another" message the save step already gave, so the device no longer keeps a passkey the account refuses.
+
+- dfa26a7: A host-defined model level can now always run Ultrafast: `ModelLevel.ultrafast: "always"`. Such a level runs Ultrafast whenever the catalog says its model can, and runs at standard speed when it can't. It looks like any plain level, with no hold gesture, hint, «Turn on Ultrafast» action, cost or Ultrafast mark. Picking it sets Ultrafast on web and React Native, and so does a new chat that starts on it. A chat on its model and effort shows as that level at either speed. `ultrafast: true` keeps the press-and-hold behaviour. `ModelLevelState` gains `latencyMode`, the speed picking the level runs.
+- fa97b86: Secret ask cards now always say when the answer will be saved somewhere other than where the agent asked. When the person picks another Save to target, the web and native cards show "The agent suggested Only me. This will be saved to this workspace instead." (new message key `humanInputModel.agentSuggestedSaveTo`, web override `secretSaveToChanged`, native `saveToChanged`). The "You can't save to …" note now also shows when only one target is allowed (it was silent there on both cards, and missing entirely on native) and names the target the person actually picked. New `secretSaveToChange` and `secretSaveToChangeText` in `@opengeni/react/timeline-model` give both cards the same rule and wording.
+- dec699c: Re-negotiating the same chat's sandbox (each turn or provision edge, a retry) now re-attaches the page's viewer by its id, which refreshes that same holder, instead of deleting it and attaching a new one. That removes one `DELETE /viewers/:id` per re-negotiation, and the chat's viewer count no longer drops to zero under the people watching it. The holder is still released when the page leaves the chat, unmounts, is hidden, or no longer wants a live plane; an attach still in flight is released at once as before; and a refused re-attach releases the earlier holder.
+- Updated dependencies [e2a6007]
+- Updated dependencies [f62bc67]
+  - @opengeni/sdk@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/connect@6.45.0
+
 ## 6.44.0
 
 ### Minor Changes

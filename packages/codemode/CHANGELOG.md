@@ -1,5 +1,15 @@
 # @opengeni/codemode
 
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [e2a6007]
+- Updated dependencies [f62bc67]
+  - @opengeni/sdk@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/tool-gateway@6.45.0
+
 ## 6.44.0
 
 ### Patch Changes

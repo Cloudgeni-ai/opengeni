@@ -1,5 +1,37 @@
 # @opengeni/db
 
+## 6.45.0
+
+### Patch Changes
+
+- d57265a: Console pages open with less code. A Console session, agent and the Members or Usage pages no longer download the chat's code on first load (4.7 MB, 6.0 MB and 6.0 MB raw before; 2.7 to 2.8 MB now): the conversation hooks, model marks and models UI live in small shared chunks. The agent page still shows once its editor's code is in (about 1.4 MB gzip in all, against 1.8 MB before, one round trip later). A session's transcript code (about 0.6 MB gzip) downloads only for full review, beside the transcript's events; with metadata-only review it never downloads. The agent test chat loads after the page shows. The Console overview and API keys pages no longer load the YAML parser; agent export loads it when used. The build's eager-graph check and the byte budget now cover these pages.
+
+  Idle delivery pumps cost the database less. The API's native push, Slack interaction and App Home, memory Slack and Temporal schedule cleanup pumps claimed every second on every replica. Inserts into their queues now hint on the API's existing LISTEN connection (migration 1709), so an idle pump backs off to one claim every 10 seconds and still starts new work as soon as it is queued, at most every 200 ms under a steady stream of hints. A retry a pump scheduled is claimed when it comes due. Slack thread answers keep their one-second claim while any Slack thread is open, since a chat's answer sends no hint; with no thread open that pump waits too, and a thread that opens hints it (migration 1711). While the listener is down pumps claim every second as before. The artifact materializer and outbox claims answer an empty queue from their claim indexes instead of planning the whole claim (migration 1710).
+
+  Self-hosting: apply migrations 1709 and 1711 before running this API. Without 1709 nothing hints, so an idle pump claims queued work up to 10 seconds late; without 1711 the Slack answer pump simply keeps claiming every second.
+
+- 88756d7: A turn reaches the model sooner. The Skill index, workspace governance and workspace layout are now frozen for the turn in one fenced transaction instead of three, with the same history items and turn receipts. The independent reads before the model request (Company Brain selection, the sandbox image and session MCP settings, hosted search records, the turn's system updates, and the optional sandbox recovery notices) now start together; each is still joined, and fails the turn, where it did before. Locally, with 2 ms between worker and database, a first turn reaches provider dispatch in 1,351 ms instead of 1,530 ms at the median, and a continuation in 1,503 ms instead of 1,668 ms.
+
+  In Chromium, deleting or otherwise changing something whose answer has no content (204) no longer shows as a failed request (`net::ERR_ABORTED`): the empty response is read to its end instead of cancelled. If an HTTP/2 server sends such an answer and never ends it, the browser stops waiting after about a second, so the request and account switching are not held up.
+
+  When several phone notifications in one batch must be retried, each is now retried when it comes due, instead of only the earliest one on time and the rest up to 10 seconds late.
+
+- 1aa2a72: An idle API replica no longer queries the database every few seconds for webhook deliveries, automation events, app syncs, event subscriptions, account deletions and scheduled-task lifecycle work. Each write that makes that work due now hints with when it is due (migration 1714), and each pump sleeps until then, backing off to at most 1 minute (5 minutes for account deletion and scheduled-task lifecycle) while nothing is due. Webhook deliveries and automation events still go out as soon as they are due, typically within 0.3 s instead of up to the old 2 s poll; under steady webhook traffic each replica claims at most about every 0.5–0.75 s. Until migration 1714 has run, or while hints can't be heard, each pump keeps its old fixed interval, and it checks again every 10 minutes that its hint triggers are still installed. Session usage receipts don't hint. Migration 1714 also adds a reader of when each pump's work next comes due, withheld from the runtime for one release; once a later migration grants it, a pump that restarts or reconnects picks up work hinted while it wasn't listening when it comes due instead of at its idle cap. A new `opengeni_queue_pump_unhinted_work_total` counter counts idle passes that found work no hint announced. Measured against PostgreSQL, an idle replica's queries from these pumps fall from about 3.5 to 0.2 per second.
+- 465f69d: A workspace-level caller, such as an organization API key, can create a webhook event source again. The source belongs to the workspace and is shared with everyone in it, as the API already intended; before, the database refused a webhook without an owner and the request failed with a 500. An ownerless webhook must stay shared with the workspace.
+- 37cfd0b: Microsoft Teams: adding the app for yourself now sends a welcome card in every state: what it does, how to get started, its commands and limits, your next step as a button (Connect your organization, Link account or none), Get started and Help buttons, and sign-up and support links. Removing and adding the app again sends a new welcome. The app package's full description ends with sign-up, get started, help and contact links, and the package declares `publisherDocsUrl`.
+- Updated dependencies [e98213e]
+- Updated dependencies [b507368]
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+  - @opengeni/config@6.45.0
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/codemode@6.45.0
+  - @opengeni/codex@6.45.0
+  - @opengeni/xai-subscription@6.45.0
+  - @opengeni/observability@6.45.0
+  - @opengeni/subscriptions@6.45.0
+
 ## 6.44.0
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @opengeni/codex
 
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+
 ## 6.44.0
 
 ### Patch Changes
