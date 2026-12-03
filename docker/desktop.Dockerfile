@@ -751,7 +751,6 @@ RUN set -eux; \
                /usr/local/bin/opengeni-browserd-up /usr/local/bin/opengeni-browserd-down \
                /usr/local/bin/opengeni-record /usr/local/bin/opengeni-git-askpass \
                /usr/local/bin/opengeni-browserd \
-               /usr/local/lib/opengeni/lightpanda \
                /usr/local/bin/opengeni-command-supervisor \
                /usr/local/lib/opengeni/opengeni-computer-native \
                /usr/local/bin/opengeni-agent; \

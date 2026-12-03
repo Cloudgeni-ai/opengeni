@@ -18,16 +18,26 @@ function stage(source: string, name: string): string {
 // were rebuilt and pulled again on every commit.
 test("server images set the per-release version only after their heavy, stable layers", async () => {
   const dockerfile = await read("docker/opengeni.Dockerfile");
-  for (const name of ["worker", "api", "artifact-materializer"]) {
+  for (const name of [
+    "worker",
+    "api",
+    "artifact-materializer",
+    "artifact-outbox-dispatcher",
+    "web",
+  ]) {
     const body = stage(dockerfile, name);
-    const version = body.indexOf(
-      "ARG OPENGENI_SERVER_VERSION\nENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION\n",
-    );
+    const version = body.indexOf("ARG OPENGENI_SERVER_VERSION\n");
     expect(version, name).toBeGreaterThan(0);
-    // The first instruction that sets it, and nothing earlier reads it.
-    expect(body.indexOf("ARG OPENGENI_SERVER_VERSION"), name).toBe(version);
+    // Every published server image still carries the per-commit version in
+    // its environment (/healthz, OTEL service.version), set from the arg.
+    expect(body.slice(version), name).toMatch(
+      /^ARG OPENGENI_SERVER_VERSION\nENV (?:[^\n]* )?OPENGENI_SERVER_VERSION=\$OPENGENI_SERVER_VERSION[ \\\n]/,
+    );
+    // Nothing before the arg reads it.
     expect(body.indexOf("$OPENGENI_SERVER_VERSION"), name).toBeGreaterThan(version);
-    expect(body.lastIndexOf("apt-get install"), name).toBeLessThan(version);
+    if (body.includes("apt-get install")) {
+      expect(body.lastIndexOf("apt-get install"), name).toBeLessThan(version);
+    }
   }
   const worker = stage(dockerfile, "worker");
   expect(worker.indexOf("COPY --link --from=speakers-build /out-models/ /")).toBeGreaterThan(0);
@@ -48,6 +58,7 @@ test("server images set the per-release version only after their heavy, stable l
 test("Bun, the speaker models and Lightpanda are byte-reproducible --link layers", async () => {
   const server = await read("docker/opengeni.Dockerfile");
   expect(stage(server, "server-runtime-base")).toContain("COPY --link --from=bun-layer /out/ /\n");
+  expect(stage(server, "bun-layer")).toContain("chown -R 0:0 /out");
   expect(stage(server, "bun-layer")).toContain("find /out -exec touch -h -d @0 {} +");
   expect(stage(server, "speakers-build")).toContain("find /out-models -exec touch -h -d @0 {} +");
   expect(stage(server, "speakers-build")).toContain("chown -R 0:0 /out-models");
@@ -58,7 +69,13 @@ test("Bun, the speaker models and Lightpanda are byte-reproducible --link layers
       "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS lightpanda",
     );
     expect(lightpanda, path).toContain("find /out -exec touch -h -d @0 {} +");
+    expect(lightpanda, path).toContain("chown -R 0:0 /out;");
+    expect(lightpanda, path).toContain(
+      'install -D -m 0755 "/lightpanda-assets/${lightpanda_native}" /out/usr/local/lib/opengeni/lightpanda;',
+    );
     expect(dockerfile, path).toContain("COPY --link --from=lightpanda /out/ /\n");
+    // A later chmod would copy the 44 MB binary up into another layer.
+    expect(dockerfile, path).not.toMatch(/chmod [^;]*\/usr\/local\/lib\/opengeni\/lightpanda/);
     // The controller build no longer carries Lightpanda, so a controller
     // change cannot change the Lightpanda layer.
     expect(stage(dockerfile, "browserd-build"), path).not.toContain("lightpanda-assets");
@@ -82,4 +99,17 @@ test("the headless sandbox leaves out only never-loaded files and keeps software
   expect(desktop).toContain("path-exclude=/usr/include/node/*");
   expect(desktop).toContain("rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers;");
   expect(desktop).not.toContain("libVkLayer");
+});
+
+// The worker image ships without the Temporal workflow compiler; its build
+// smoke loads the workflow VMs and proves the compiler stays out.
+test("the worker image smoke proves the workflow compiler is absent and the VMs load", async () => {
+  const worker = stage(await read("docker/opengeni.Dockerfile"), "worker");
+  for (const module of ["reusable-vm", "threaded-vm", "vm", "bun", "patch-activation-callback"]) {
+    expect(worker).toContain(`'${module}'`);
+  }
+  for (const module of ["webpack", "@swc/core", "terser", "memfs", "unionfs"]) {
+    expect(worker).toContain(`'${module}'`);
+  }
+  expect(worker).toContain("workflow compiler dependency shipped");
 });

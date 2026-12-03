@@ -266,7 +266,9 @@ ENV NODE_ENV=production
 # later apt-get install, here or in an image built FROM this one, gets
 # complete packages.
 # Per-release values (OPENGENI_SERVER_VERSION) are set only after these
-# system packages and the speaker models, so a new release reuses both layers.
+# system packages and the speaker models, so a cached build of a new release
+# reuses both layers. Uncached release builds re-run apt; there only the
+# byte-reproducible --link layers (Bun, the speaker models) keep their blob.
 USER root
 RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
@@ -306,10 +308,17 @@ USER bun
 # shipped base, so a wrong or missing build fails the image instead of a turn.
 # The Temporal worker SDK must load without its workflow compiler (webpack,
 # SWC), which the closure leaves out: production runs the prebuilt bundle.
+# The workflow VMs and the worker thread's modules load too, so an SDK upgrade that pulls
+# the compiler in eagerly fails the image, and the compiler must stay absent.
 RUN bun -e "const r = require('node:module').createRequire('/app/apps/worker/dist/process/index.js'); \
   if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp'); \
   new (r('@llamaindex/liteparse').LiteParse)({ocrEnabled:false,numWorkers:1}); \
-  if (typeof r('@temporalio/worker').Worker.create !== 'function') throw new Error('temporal worker');"
+  if (typeof r('@temporalio/worker').Worker.create !== 'function') throw new Error('temporal worker'); \
+  const t = require('node:module').createRequire(r.resolve('@temporalio/worker')); \
+  for (const m of ['reusable-vm', 'threaded-vm', 'vm', 'bun', 'patch-activation-callback']) t('./workflow/' + m); \
+  for (const m of ['webpack', '@swc/core', 'swc-loader', 'terser', 'source-map-loader', 'memfs', 'unionfs']) { \
+    let found = true; try { t.resolve(m); } catch { found = false; } \
+    if (found) throw new Error('workflow compiler dependency shipped: ' + m); }"
 CMD ["bun", "apps/worker/dist/process/index.js"]
 
 FROM base AS northstar-demo-build
@@ -364,7 +373,8 @@ ENV NODE_ENV=production
 # As in the worker image, dpkg leaves out the Mesa GPU driver libraries that
 # Debian's ffmpeg pulls in but nothing here loads, with the same ldd check
 # and the same removal of the exclude file.
-# As in the worker image, OPENGENI_SERVER_VERSION is set after these packages.
+# As in the worker image, OPENGENI_SERVER_VERSION is set after these packages
+# (reused by cached builds; uncached release builds reuse only --link layers).
 USER root
 RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers

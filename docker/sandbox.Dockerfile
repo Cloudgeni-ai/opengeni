@@ -745,7 +745,6 @@ RUN set -eux; \
                /usr/local/bin/opengeni-terminal-up /usr/local/bin/opengeni-terminal-down \
                /usr/local/bin/opengeni-browserd-up /usr/local/bin/opengeni-browserd-down \
                /usr/local/bin/opengeni-browserd \
-               /usr/local/lib/opengeni/lightpanda \
                /usr/local/lib/opengeni/opengeni-computer-native \
                /usr/local/bin/opengeni-agent; \
     opengeni-agent --version; \
