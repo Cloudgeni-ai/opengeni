@@ -326,7 +326,7 @@ export async function listBillingCreditNotifications(
       select n.id,n.kind,n.details,n.created_at::text,d.read_at is not null as read,r.personal_workspace_id
       from billing_credit_notifications n join billing_credit_notification_deliveries d on d.notification_id=n.id
       join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
-      where n.account_id=${input.accountId}::uuid and d.subject_id=${input.subjectId}
+      where n.account_id=${input.accountId}::uuid and d.subject_id=${input.subjectId} and d.dismissed_at is null
       order by n.created_at desc,n.id desc limit 100`,
     );
     return rows.map((row) => ({
@@ -349,6 +349,28 @@ export async function markBillingCreditNotificationRead(
   await withAccountRls(db, input.accountId, async (tx) => {
     await tx.execute(sql`update billing_credit_notification_deliveries d set read_at=coalesce(read_at,clock_timestamp())
       where d.account_id=${input.accountId}::uuid and d.subject_id=${input.subjectId} and d.notification_id=${input.notificationId}::uuid
+      and exists(select 1 from billing_credit_notification_recipients r where r.account_id=d.account_id and r.subject_id=d.subject_id)`);
+  });
+}
+
+/**
+ * Dismisses a notice for its recipient, with every earlier notice of the same
+ * kind: the inbox shows repeats as one row, so dismissing the row clears the
+ * repeats it stood for. A later repeat still arrives. Dismissed notices are read.
+ */
+export async function dismissBillingCreditNotification(
+  db: Database,
+  input: { accountId: string; subjectId: string; notificationId: string },
+): Promise<void> {
+  await withAccountRls(db, input.accountId, async (tx) => {
+    await tx.execute(sql`update billing_credit_notification_deliveries d
+      set dismissed_at=coalesce(d.dismissed_at,clock_timestamp()),read_at=coalesce(d.read_at,clock_timestamp())
+      from billing_credit_notifications n,billing_credit_notifications target
+      where target.account_id=${input.accountId}::uuid and target.id=${input.notificationId}::uuid
+      and exists(select 1 from billing_credit_notification_deliveries t
+        where t.account_id=target.account_id and t.notification_id=target.id and t.subject_id=${input.subjectId})
+      and n.account_id=target.account_id and n.kind=target.kind and (n.created_at,n.id)<=(target.created_at,target.id)
+      and d.account_id=n.account_id and d.notification_id=n.id and d.subject_id=${input.subjectId}
       and exists(select 1 from billing_credit_notification_recipients r where r.account_id=d.account_id and r.subject_id=d.subject_id)`);
   });
 }

@@ -101,18 +101,30 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   `{ notifications: BillingCreditNotification[] }`, newest 100 for the current
   authorized human recipient. `POST /v1/billing/notifications/:notificationId/read`
   (same account query) marks that person's notice read.
+- `POST /v1/billing/notifications/:notificationId/dismiss` (same account query,
+  `billing:read`) dismisses that notice and every earlier notice of the same
+  kind for that person (`dismissed_at` on their delivery row, migration
+  `1715_billing_notice_dismissal.sql`), and marks them read. Dismissed notices
+  leave the listing above and the inbox; a later notice of that kind still
+  arrives. Other recipients and email delivery are unaffected.
 - Existing `GET /v1/inbox` adds optional `billingNotifications`; these are not
   fabricated chat items. Workspace-filtered reads omit organization notices.
   Existing chat unread/needs-you counts keep their historical meaning.
-- The web Inbox renders these in a separate Billing section for the current
-  organization's authorized owner/admin. Unread billing notices contribute to
-  the rail's attention badge, not chat counts. Manage billing validates an
-  accessible same-organization destination; it and the row's Mark as read menu
-  acknowledge through the billing SDK. Failed acknowledgements stay unread.
-  The workspace-only view omits billing, and identity/credential/grant changes
-  retire the old inbox cache and its pending responses.
+- The web Inbox shows these to the current organization's authorized
+  owner/admin as ordinary inbox rows, with repeats of one kind collapsed into
+  one row (the latest copy and date, and a count). A failed top-up or used-up
+  credits (blocking) sit at the top of Needs you; every other notice sits in a
+  Billing section below the agents' updates. Rows are read once shown, like an
+  agent's note, open billing from the row itself (no per-row button) after
+  validating an accessible same-organization destination, and can be dismissed;
+  dismissing a row dismisses its latest notice, which covers the earlier
+  repeats. Each row adds one to the rail's attention badge while unread, or
+  until dismissed when blocking; chat counts are unchanged. The workspace-only
+  view omits billing, and identity/credential/grant changes retire the old
+  inbox cache and its pending responses.
 - SDK: `getBillingAlertSettings`, `updateBillingAlertSettings`,
-  `listBillingCreditNotifications`, `markBillingCreditNotificationRead`.
+  `listBillingCreditNotifications`, `markBillingCreditNotificationRead`,
+  `dismissBillingCreditNotification`.
 - Contracts are root-exported and available at
   `@opengeni/contracts/billing-credit-notifications`; the SDK exports the types.
 

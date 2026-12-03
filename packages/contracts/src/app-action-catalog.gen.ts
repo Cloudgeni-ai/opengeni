@@ -7829,6 +7829,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "POST /v1/billing/notifications/:notificationId/dismiss",
+    "method": "POST",
+    "path": "/v1/billing/notifications/:notificationId/dismiss",
+    "request": [],
+    "query": [
+      "accountId"
+    ],
+    "response": []
+  },
+  {
     "id": "POST /v1/console-sign-in/authorize",
     "method": "POST",
     "path": "/v1/console-sign-in/authorize",

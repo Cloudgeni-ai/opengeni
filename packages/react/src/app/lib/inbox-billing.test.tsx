@@ -7,7 +7,13 @@ import type {
 } from "@opengeni/sdk";
 import { AppContext, type AppContextValue } from "../app-context";
 import { InboxStore, inboxAttentionCount, inboxStoreFor, useInbox } from "./inbox";
-import { billingInboxActionPath, billingInboxCopy, inboxBillingAccountIds } from "./inbox-billing";
+import {
+  billingInboxActionPath,
+  billingInboxCopy,
+  groupBillingNotices,
+  inboxBillingAccountIds,
+  isBlockingBillingNotice,
+} from "./inbox-billing";
 import { actRun, registerDom, renderComponent } from "../../../test/render-hook";
 
 registerDom();
@@ -131,6 +137,68 @@ describe("billing inbox state", () => {
     expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
   });
 
+  test("dismissing a row of repeats hides it at once, survives an older poll and asks the server once", async () => {
+    const spend = (id: string, createdAt: string): BillingCreditNotification => ({
+      ...notice,
+      id,
+      kind: "unusual_spend",
+      eventType: "billing.credits.unusual_spend",
+      createdAt,
+    });
+    const repeats = [
+      spend("55555555-5555-4555-8555-000000000003", "2026-11-24T08:00:00Z"),
+      spend("55555555-5555-4555-8555-000000000002", "2026-11-12T08:00:00Z"),
+      spend("55555555-5555-4555-8555-000000000001", "2026-11-09T08:00:00Z"),
+    ];
+    const listed = (): ListInboxResponse => ({
+      ...response(),
+      billingNotifications: [...repeats, notice],
+    });
+    const calls: unknown[] = [];
+    let resolveDismiss!: (value: { ok: boolean }) => void;
+    let resolvePoll!: (value: ListInboxResponse) => void;
+    let polls = 0;
+    const store = new InboxStore({
+      listInbox: async () =>
+        ++polls === 1
+          ? listed()
+          : new Promise((resolve) => {
+              resolvePoll = resolve;
+            }),
+      dismissBillingCreditNotification: async (...args) => {
+        calls.push(args);
+        return new Promise((resolve) => {
+          resolveDismiss = resolve;
+        });
+      },
+    });
+    await store.refresh();
+    expect(inboxAttentionCount(store.snapshot.data)).toBe(2);
+    const poll = store.refresh();
+    const dismissed = store.dismissBilling(
+      groupBillingNotices(store.snapshot.data!.billingNotifications!)[0]!.notices,
+    );
+    expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
+    resolveDismiss({ ok: true });
+    await dismissed;
+    // The newest repeat stands for the group; the server dismisses the rest.
+    expect(calls).toEqual([[repeats[0]!.id, { accountId }]]);
+    resolvePoll(listed());
+    await poll;
+    expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
+    expect(inboxAttentionCount(store.snapshot.data)).toBe(1);
+  });
+
+  test("a failed dismissal brings the notices back", async () => {
+    const store = new InboxStore({
+      listInbox: async () => response(),
+      dismissBillingCreditNotification: async () => ({ ok: false }),
+    });
+    await store.refresh();
+    await expect(store.dismissBilling([notice])).rejects.toThrow();
+    expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
+  });
+
   test.each(["subject", "credential", "permissions", "organization"])(
     "%s changes retire cached data, stale polls and stale read actions",
     async (change) => {
@@ -202,6 +270,58 @@ describe("billing inbox state", () => {
 });
 
 describe("billing presentation", () => {
+  test("repeats group by organization and kind, newest first, and only blocking kinds block", () => {
+    const at = (id: number, kind: BillingCreditNotification["kind"], day: number, read = true) => ({
+      ...notice,
+      id: `55555555-5555-4555-8555-${String(id).padStart(12, "0")}`,
+      kind,
+      eventType: `billing.credits.${kind}` as const,
+      createdAt: `2026-11-${String(day).padStart(2, "0")}T08:00:00Z`,
+      read,
+    });
+    const groups = groupBillingNotices([
+      at(1, "unusual_spend", 9),
+      at(2, "low_balance", 20),
+      at(3, "unusual_spend", 24, false),
+      at(4, "unusual_spend", 12),
+      { ...at(5, "unusual_spend", 25), accountId: otherAccountId },
+      at(6, "topup_failed", 1),
+    ]);
+    expect(groups.map((group) => [group.latest.id.slice(-1), group.notices.length])).toEqual([
+      ["5", 1],
+      ["3", 3],
+      ["2", 1],
+      ["6", 1],
+    ]);
+    expect(groups[1]!.notices.map((each) => each.id.slice(-1))).toEqual(["3", "4", "1"]);
+    expect(groups.map((group) => group.unread)).toEqual([false, true, false, false]);
+    expect(groups.map((group) => group.blocking)).toEqual([false, false, false, true]);
+    expect(
+      (
+        [
+          "low_balance",
+          "exhausted",
+          "unusual_spend",
+          "topup_success",
+          "topup_failed",
+          "cap_reached",
+        ] as const
+      ).filter((kind) => isBlockingBillingNotice({ kind })),
+    ).toEqual(["exhausted", "topup_failed"]);
+    // Three unread repeats are one row of attention; a blocking notice counts until dismissed.
+    expect(
+      inboxAttentionCount({
+        items: [],
+        unreadCount: 0,
+        needsYouCount: 0,
+        billingNotifications: [
+          at(1, "unusual_spend", 9, false),
+          at(3, "unusual_spend", 24, false),
+          at(6, "topup_failed", 1),
+        ],
+      }),
+    ).toBe(2);
+  });
   test("workspace-only, member and another subject's grants never qualify", () => {
     expect(inboxBillingAccountIds(access())).toEqual([accountId]);
     for (const grant of [

@@ -1,5 +1,52 @@
 import type { AccessContext, BillingCreditNotification, Workspace } from "@opengeni/sdk";
 
+/**
+ * Billing states that stop work until the person acts: a failed top-up (the
+ * payment didn't go through) and used-up credits. They sit with what needs the
+ * person; every other notice is informational and sits below it.
+ */
+export function isBlockingBillingNotice(notice: Pick<BillingCreditNotification, "kind">): boolean {
+  return notice.kind === "topup_failed" || notice.kind === "exhausted";
+}
+
+/** Repeats of one notice, shown as one row: the latest, and how many there are. */
+export type BillingNoticeGroup = {
+  /** The newest notice; its copy, date and id stand for the group. */
+  latest: BillingCreditNotification;
+  /** Every notice in the group, newest first. */
+  notices: BillingCreditNotification[];
+  unread: boolean;
+  blocking: boolean;
+};
+
+/**
+ * Groups an organization's notices by kind, newest group first. Dismissing a
+ * group dismisses its latest notice, which the server applies to every earlier
+ * notice of that kind too.
+ */
+export function groupBillingNotices(notices: BillingCreditNotification[]): BillingNoticeGroup[] {
+  const groups = new Map<string, BillingNoticeGroup>();
+  const newestFirst = [...notices].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+  );
+  for (const notice of newestFirst) {
+    const key = `${notice.accountId}:${notice.kind}`;
+    const group = groups.get(key);
+    if (group) {
+      group.notices.push(notice);
+      group.unread ||= !notice.read;
+    } else {
+      groups.set(key, {
+        latest: notice,
+        notices: [notice],
+        unread: !notice.read,
+        blocking: isBlockingBillingNotice(notice),
+      });
+    }
+  }
+  return [...groups.values()];
+}
+
 /** Account grants, never workspace administration, authorize billing presentation. */
 export function inboxBillingAccountIds(context: AccessContext): string[] {
   return context.accountGrants

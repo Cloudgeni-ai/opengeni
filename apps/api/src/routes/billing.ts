@@ -30,6 +30,7 @@ import {
   updateBillingAlertSettings,
   listBillingCreditNotifications,
   markBillingCreditNotificationRead,
+  dismissBillingCreditNotification,
   applyCreditLedgerEntryOnce,
   getBillingBalance,
   readCreditPromotionPolicy,
@@ -113,6 +114,20 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
     const context = await requireAccessContext(c, deps);
     const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
     await markBillingCreditNotificationRead(deps.db, {
+      accountId,
+      subjectId: context.subjectId,
+      notificationId: parseRequestBody(
+        BillingCreditNotification.shape.id,
+        c.req.param("notificationId"),
+        { status: 400, message: "Invalid notification id" },
+      ),
+    });
+    return c.json({ ok: true });
+  });
+  app.post("/v1/billing/notifications/:notificationId/dismiss", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
+    await dismissBillingCreditNotification(deps.db, {
       accountId,
       subjectId: context.subjectId,
       notificationId: parseRequestBody(
