@@ -367,7 +367,7 @@ describe("Modal turn provider binding", () => {
     expect(healthy.created()).toBe(1);
   });
 
-  test("a stalled lookup times out as one bounded attempt and is remembered as a failure", async () => {
+  test("a stalled lookup times out and is remembered as a failure", async () => {
     const callOptions: unknown[] = [];
     let created = 0;
     let closed = 0;
@@ -402,7 +402,8 @@ describe("Modal turn provider binding", () => {
     );
 
     expect(created).toBe(1);
-    expect(callOptions).toEqual([{ timeoutMs: 20, retries: 0 }]);
+    // Only `timeoutMs`: Modal 0.9.0 drops the deadline when `retries: 0` is set.
+    expect(callOptions).toEqual([{ timeoutMs: 20 }]);
     expect(closed).toBe(0);
   });
 
