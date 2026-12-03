@@ -18,8 +18,11 @@ export async function run(command: string[], cwd?: string, env?: NodeJS.ProcessE
 // GitHub release downloads intermittently answer with a 5xx (or a nonstandard
 // 6xx from its CDN) or drop the connection. Retry those a bounded number of
 // times; a 4xx other than 408/425/429 is a wrong URL and fails at once. The
-// caller still verifies every archive against the official checksums.
+// caller still verifies every archive against the official checksums. All
+// attempts share one 120 s budget, the single attempt's limit before retries,
+// so a stalled mirror cannot hold a test longer than it did.
 const DOWNLOAD_ATTEMPTS = 4;
+const DOWNLOAD_BUDGET_MS = 120_000;
 
 function transientStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
@@ -30,16 +33,21 @@ export async function download(
   options: {
     fetch?: (url: string, init: RequestInit) => Promise<Response>;
     sleep?: (ms: number) => Promise<unknown>;
+    now?: () => number;
   } = {},
 ): Promise<Uint8Array> {
   const get = options.fetch ?? fetch;
   const sleep = options.sleep ?? Bun.sleep;
+  const now = options.now ?? Date.now;
+  const deadline = now() + DOWNLOAD_BUDGET_MS;
   for (let attempt = 1; ; attempt += 1) {
     let failure: string;
     let retryable: boolean;
     let cause: unknown;
     try {
-      const response = await get(url, { signal: AbortSignal.timeout(120_000) });
+      const response = await get(url, {
+        signal: AbortSignal.timeout(Math.max(1, deadline - now())),
+      });
       if (response.ok) return new Uint8Array(await response.arrayBuffer());
       await response.body?.cancel().catch(() => undefined);
       failure = `${response.status}`;
@@ -50,14 +58,14 @@ export async function download(
       retryable = true;
       cause = error;
     }
-    if (!retryable || attempt >= DOWNLOAD_ATTEMPTS) {
+    // 1 s, 2 s, 4 s: about 7 s in total before the last attempt.
+    const delayMs = 1_000 * 2 ** (attempt - 1);
+    if (!retryable || attempt >= DOWNLOAD_ATTEMPTS || now() + delayMs >= deadline) {
       throw new Error(
         `Cannot download test tool: ${failure} ${url}`,
         cause === undefined ? undefined : { cause },
       );
     }
-    // 1 s, 2 s, 4 s: about 7 s in total before the last attempt.
-    const delayMs = 1_000 * 2 ** (attempt - 1);
     console.warn(
       `test tool download attempt ${attempt} failed (${failure}); retrying in ${delayMs} ms: ${url}`,
     );

@@ -75,3 +75,17 @@ test("a missing file fails at once", async () => {
   expect(requests).toBe(1);
   expect(delays).toEqual([]);
 });
+
+test("a stalled download is not retried past the shared budget", async () => {
+  reset([]);
+  const timeout = new DOMException("The operation timed out.", "TimeoutError");
+  const stub = answering([timeout, timeout]);
+  // The first attempt used up all but half a second of the 120 s budget.
+  const clock = [0, 0, 119_500];
+  const now = () => clock.shift() ?? 119_500;
+  await expect(download(url, { fetch: stub.fetch, sleep, now })).rejects.toThrow(
+    `Cannot download test tool: The operation timed out. ${url}`,
+  );
+  expect(stub.calls).toHaveLength(1);
+  expect(delays).toEqual([]);
+});
