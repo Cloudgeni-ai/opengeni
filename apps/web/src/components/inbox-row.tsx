@@ -69,7 +69,8 @@ export function InboxRow(props: {
   meta: string[];
   when: string;
   actions?: ReactNode;
-  menu: ReactNode;
+  /** More actions; left out when the row's open and dismiss cover them all. */
+  menu?: ReactNode;
   /** One-click removal, shown on hover or focus (always on touch). */
   dismiss?: { label: string; pending: boolean; onDismiss: () => void };
   onOpen: () => void;
@@ -82,7 +83,8 @@ export function InboxRow(props: {
     <li className="relative min-w-0">
       <div
         className={cn(
-          "group/row relative isolate flex min-w-0 gap-3 rounded-[10px] px-3 py-3.5 transition-colors duration-[120ms] hover:bg-hover",
+          "group/row relative isolate flex min-w-0 gap-3 rounded-[10px] px-3 py-3.5 transition-colors duration-[120ms]",
+          props.canOpen === false ? null : "hover:bg-hover",
           "has-[[data-row-open]:focus-visible]:outline-2 has-[[data-row-open]:focus-visible]:-outline-offset-2 has-[[data-row-open]:focus-visible]:outline-brand/55",
         )}
       >
@@ -94,7 +96,10 @@ export function InboxRow(props: {
               ? props.title
               : `${props.title}. ${props.openLabel ?? "Open session"}`
           }
-          className="absolute inset-0 z-0 cursor-pointer rounded-[10px] outline-none"
+          className={cn(
+            "absolute inset-0 z-0 rounded-[10px] outline-none",
+            props.canOpen === false ? "cursor-default" : "cursor-pointer",
+          )}
           onClick={props.onOpen}
         />
         <span className="pointer-events-none relative mt-0.5 inline-flex shrink-0 self-start">
@@ -153,20 +158,22 @@ export function InboxRow(props: {
               <XIcon aria-hidden="true" className="size-4" />
             </button>
           ) : null}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={`More actions for ${props.title}`}
-                className="grid size-8 place-items-center rounded-[10px] text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-3 hover:text-fg data-[state=open]:bg-surface-3 data-[state=open]:text-fg pointer-coarse:size-11"
-              >
-                <MoreHorizontalIcon aria-hidden="true" className="size-4" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-48">
-              {props.menu}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {props.menu ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={`More actions for ${props.title}`}
+                  className="grid size-8 place-items-center rounded-[10px] text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-3 hover:text-fg data-[state=open]:bg-surface-3 data-[state=open]:text-fg pointer-coarse:size-11"
+                >
+                  <MoreHorizontalIcon aria-hidden="true" className="size-4" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-48">
+                {props.menu}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
         </div>
       </div>
     </li>

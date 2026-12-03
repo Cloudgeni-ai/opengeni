@@ -10,6 +10,7 @@ import { InboxStore, inboxAttentionCount, inboxStoreFor, useInbox } from "./inbo
 import {
   billingInboxActionPath,
   billingInboxCopy,
+  billingGroupNeedsYou,
   groupBillingNotices,
   inboxBillingAccountIds,
   isBlockingBillingNotice,
@@ -199,6 +200,24 @@ describe("billing inbox state", () => {
     expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
   });
 
+  test("a failed dismissal brings the notices back even when the refresh fails too", async () => {
+    let polls = 0;
+    const store = new InboxStore({
+      listInbox: async () => {
+        if (++polls > 1) throw new Error("offline");
+        return response();
+      },
+      dismissBillingCreditNotification: async () => {
+        throw new Error("offline");
+      },
+    });
+    await store.refresh();
+    await expect(store.dismissBilling([notice])).rejects.toThrow();
+    expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
+    await store.refresh();
+    expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
+  });
+
   test.each(["subject", "credential", "permissions", "organization"])(
     "%s changes retire cached data, stale polls and stale read actions",
     async (change) => {
@@ -321,6 +340,54 @@ describe("billing presentation", () => {
         ],
       }),
     ).toBe(2);
+  });
+  test("a later recovery resolves a blocking notice, and one the person can't act on here doesn't need them", () => {
+    const at = (id: number, kind: BillingCreditNotification["kind"], day: number) => ({
+      ...notice,
+      id: `66666666-6666-4666-8666-${String(id).padStart(12, "0")}`,
+      kind,
+      eventType: `billing.credits.${kind}` as const,
+      createdAt: `2026-11-${String(day).padStart(2, "0")}T08:00:00Z`,
+      read: true,
+    });
+    const blocking = (notices: BillingCreditNotification[]) =>
+      Object.fromEntries(groupBillingNotices(notices).map((g) => [g.latest.kind, g.blocking]));
+    // Credits added after a failed top-up resolve it; a failure after them doesn't.
+    expect(blocking([at(1, "topup_failed", 2), at(2, "topup_success", 3)]).topup_failed).toBe(
+      false,
+    );
+    expect(blocking([at(1, "topup_failed", 4), at(2, "topup_success", 3)]).topup_failed).toBe(true);
+    // A balance above zero (low, or topped up) after used-up credits resolves them.
+    expect(blocking([at(1, "exhausted", 2), at(2, "low_balance", 3)]).exhausted).toBe(false);
+    expect(blocking([at(1, "exhausted", 2), at(2, "unusual_spend", 3)]).exhausted).toBe(true);
+    // Another organization's recovery never resolves this one.
+    expect(
+      blocking([
+        at(1, "topup_failed", 2),
+        { ...at(2, "topup_success", 3), accountId: otherAccountId },
+      ]).topup_failed,
+    ).toBe(true);
+
+    const [failed] = groupBillingNotices([at(1, "topup_failed", 2)]);
+    const workspaces = [{ id: workspaceId, accountId }];
+    expect(billingGroupNeedsYou(failed!, { showPurchasePrompts: true, workspaces })).toBe(true);
+    expect(billingGroupNeedsYou(failed!, { showPurchasePrompts: false, workspaces })).toBe(false);
+    expect(billingGroupNeedsYou(failed!, { showPurchasePrompts: true, workspaces: [] })).toBe(
+      false,
+    );
+    // Once read, a blocking row the person can't act on no longer holds the badge.
+    const data = {
+      items: [],
+      unreadCount: 0,
+      needsYouCount: 0,
+      billingNotifications: [at(1, "topup_failed", 2)],
+    };
+    expect(inboxAttentionCount(data)).toBe(1);
+    expect(
+      inboxAttentionCount(data, (group) =>
+        billingGroupNeedsYou(group, { showPurchasePrompts: false, workspaces }),
+      ),
+    ).toBe(0);
   });
   test("workspace-only, member and another subject's grants never qualify", () => {
     expect(inboxBillingAccountIds(access())).toEqual([accountId]);

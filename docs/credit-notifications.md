@@ -113,13 +113,16 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
 - The web Inbox shows these to the current organization's authorized
   owner/admin as ordinary inbox rows, with repeats of one kind collapsed into
   one row (the latest copy and date, and a count). A failed top-up or used-up
-  credits (blocking) sit at the top of Needs you; every other notice sits in a
-  Billing section below the agents' updates. Rows are read once shown, like an
+  credits (blocking) sit at the top of Needs you while the person can act on
+  them there (purchase prompts shown, a same-organization billing destination)
+  and no later notice resolves them (credits added; for used-up credits also a
+  low but non-zero balance). Every other notice sits in a Billing section last,
+  below replies. Rows are read once shown, like an
   agent's note, open billing from the row itself (no per-row button) after
   validating an accessible same-organization destination, and can be dismissed;
   dismissing a row dismisses its latest notice, which covers the earlier
   repeats. Each row adds one to the rail's attention badge while unread, or
-  until dismissed when blocking; chat counts are unchanged. The workspace-only
+  while it sits in Needs you; chat counts are unchanged. The workspace-only
   view omits billing, and identity/credential/grant changes retire the old
   inbox cache and its pending responses.
 - SDK: `getBillingAlertSettings`, `updateBillingAlertSettings`,

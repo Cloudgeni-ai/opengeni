@@ -15,7 +15,11 @@ import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
 import { userErrorText } from "../../ui/api-error";
-import { groupBillingNotices, inboxBillingAccountIds } from "./inbox-billing";
+import {
+  groupBillingNotices,
+  inboxBillingAccountIds,
+  type BillingNoticeGroup,
+} from "./inbox-billing";
 import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
 import { appViewerKey } from "./viewer-key";
 
@@ -256,7 +260,19 @@ export class InboxStore {
       if (!result.ok) throw new Error("The notification could not be dismissed.");
     } catch (error) {
       for (const notice of notices) this.dismissedBillingIds.delete(notice.id);
-      if (this.active) void this.refresh();
+      if (this.active) {
+        // Put them back now rather than wait on a refresh that may fail too.
+        const data = this.state.data;
+        if (data?.billingNotifications) {
+          const shown = new Set(data.billingNotifications.map((notice) => notice.id));
+          const restored = [
+            ...data.billingNotifications,
+            ...notices.filter((notice) => !shown.has(notice.id)),
+          ].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+          this.set({ data: this.withBillingState({ ...data, billingNotifications: restored }) });
+        }
+        void this.refresh();
+      }
       throw error;
     }
   };
@@ -404,9 +420,12 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
 /**
  * Rail attention only; API chat counts keep their historical meaning. A row
  * of repeated billing notices counts once: while unread, or always when it
- * blocks work, as what needs the person does.
+ * needs the person (see billingGroupNeedsYou), as what needs them does.
  */
-export function inboxAttentionCount(data: InboxView | ListInboxResponse | null): number {
+export function inboxAttentionCount(
+  data: InboxView | ListInboxResponse | null,
+  billingNeedsYou: (group: BillingNoticeGroup) => boolean = (group) => group.blocking,
+): number {
   if (!data) return 0;
   const now = Date.now();
   return (
@@ -416,7 +435,7 @@ export function inboxAttentionCount(data: InboxView | ListInboxResponse | null):
         (isNeedsYouKind(item.kind) || item.unread),
     ).length +
     groupBillingNotices(data.billingNotifications ?? []).filter(
-      (group) => group.blocking || group.unread,
+      (group) => group.unread || billingNeedsYou(group),
     ).length
   );
 }

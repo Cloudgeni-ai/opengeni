@@ -114,7 +114,7 @@ test("billing remains reachable when a workspace filter outlives the final chat 
   }
 });
 
-test("what needs the person comes first: repeated billing alerts are one dismissable row below it; only blocking billing joins it", async () => {
+test("what needs the person comes first: repeated billing alerts are one dismissable row last, below replies; only blocking billing joins it", async () => {
   const spend = (id: number, micros: number, day: number): BillingCreditNotification => ({
     ...notice,
     id: `77777777-7777-4777-8777-${String(id).padStart(12, "0")}`,
@@ -172,6 +172,14 @@ test("what needs the person comes first: repeated billing alerts are one dismiss
             sourceKey: "research-ready",
             title: "Research is ready",
           },
+          {
+            ...chat,
+            id: "99999999-9999-4999-8999-000000000003",
+            sessionId: "99999999-9999-4999-8999-100000000003",
+            kind: "reply",
+            sourceKey: "reply",
+            title: "Deploy notes",
+          },
         ],
         billingNotifications: billing,
         unreadCount: 0,
@@ -225,14 +233,23 @@ test("what needs the person comes first: repeated billing alerts are one dismiss
         label: list.getAttribute("aria-label"),
         rows: [...list.querySelectorAll(":scope > li")].map((row) => row.textContent ?? ""),
       }));
-    expect(lists().map((list) => list.label)).toEqual(["Needs you", "From your agents", "Billing"]);
-    const [needsYou, , billingList] = lists();
+    expect(lists().map((list) => list.label)).toEqual([
+      "Needs you",
+      "From your agents",
+      "Replies",
+      "Billing",
+    ]);
+    const [needsYou, , , billingList] = lists();
     expect(needsYou!.rows[0]).toContain("Credit top-up failed");
     expect(needsYou!.rows[1]).toContain("Which region should we use?");
     expect(billingList!.rows).toHaveLength(1);
     expect(billingList!.rows[0]).toContain("$10.74 used in the last hour");
-    expect(billingList!.rows[0]).toContain("3 alerts");
+    expect(billingList!.rows[0]).toContain("3 notices");
     expect(view.container.textContent).not.toContain("Manage billing");
+    // Open and dismiss cover every action; a billing row has no "more" menu.
+    expect(
+      view.container.querySelector('[aria-label="More actions for Spending is higher than usual"]'),
+    ).toBeNull();
     // Unread repeats are one row of attention; the failed top-up counts until dismissed.
     expect(inboxAttentionCount(inboxStoreFor(context).snapshot.data)).toBe(3);
     // Shown notices are read, like an agent's note.
@@ -245,7 +262,7 @@ test("what needs the person comes first: repeated billing alerts are one dismiss
     await actRun(() => dismiss.click());
     expect(dismissals).toEqual([[repeats[0]!.id, { accountId }]]);
     await actRun(() => inboxStoreFor(context).refresh());
-    expect(lists().map((list) => list.label)).toEqual(["Needs you", "From your agents"]);
+    expect(lists().map((list) => list.label)).toEqual(["Needs you", "From your agents", "Replies"]);
     expect(view.container.textContent).toContain("Credit top-up failed");
   } finally {
     await view.unmount();

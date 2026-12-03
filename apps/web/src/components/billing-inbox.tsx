@@ -6,7 +6,6 @@ import {
   type BillingNoticeGroup,
 } from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@opengeni/react/ui/dropdown-menu";
 import { InboxRow } from "./inbox-row";
 
 /**
@@ -18,14 +17,12 @@ export function BillingInboxRow({
   group,
   workspaces,
   unread,
-  dismissing,
   onOpen,
   onDismiss,
 }: {
   group: BillingNoticeGroup;
   workspaces: Pick<Workspace, "id" | "accountId">[];
   unread: boolean;
-  dismissing: boolean;
   onOpen: (path: string, notices: BillingCreditNotification[]) => void;
   onDismiss: (group: BillingNoticeGroup) => void;
 }) {
@@ -41,25 +38,12 @@ export function BillingInboxRow({
       unread={unread}
       title={copy.title}
       body={copy.body}
-      meta={group.notices.length > 1 ? [`${group.notices.length} alerts`] : []}
+      meta={group.notices.length > 1 ? [`${group.notices.length} notices`] : []}
       when={group.latest.createdAt}
       onOpen={open}
       openLabel="Open billing"
       canOpen={path !== null}
-      dismiss={{ label: "Dismiss", pending: dismissing, onDismiss: () => onDismiss(group) }}
-      menu={
-        <>
-          {path ? (
-            <>
-              <DropdownMenuItem onSelect={open}>Open billing</DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
-          ) : null}
-          <DropdownMenuItem disabled={dismissing} onSelect={() => onDismiss(group)}>
-            Dismiss
-          </DropdownMenuItem>
-        </>
-      }
+      dismiss={{ label: "Dismiss", pending: false, onDismiss: () => onDismiss(group) }}
     />
   );
 }

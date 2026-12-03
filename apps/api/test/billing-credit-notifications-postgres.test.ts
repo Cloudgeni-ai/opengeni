@@ -137,6 +137,9 @@ test("billing notices are dismissed over HTTP with billing authority and leave t
   expect(dismissed.status).toBe(200);
   expect(await dismissed.json()).toEqual({ ok: true });
   expect(await listed()).toEqual([]);
+  // Settle this test's emails so a later delivery pump never picks them up.
+  await fixture!
+    .admin`update billing_credit_notification_deliveries set status='suppressed' where account_id=${org.accountId} and status='pending'`;
 });
 
 test("provider accepted-but-reply-lost retries the same key once, then records success", async () => {

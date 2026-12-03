@@ -16,8 +16,24 @@ export type BillingNoticeGroup = {
   /** Every notice in the group, newest first. */
   notices: BillingCreditNotification[];
   unread: boolean;
+  /** Blocking, and not since resolved by a newer notice for the same account. */
   blocking: boolean;
 };
+
+/**
+ * A newer notice that shows a blocking state is over: credits added after a
+ * failed top-up, or credits added or a balance (low, but above zero) after
+ * credits ran out. A resolved notice is informational from then on.
+ */
+const RESOLVED_BY: Partial<
+  Record<BillingCreditNotification["kind"], BillingCreditNotification["kind"][]>
+> = {
+  topup_failed: ["topup_success"],
+  exhausted: ["topup_success", "low_balance"],
+};
+
+const newerThan = (a: BillingCreditNotification, b: BillingCreditNotification) =>
+  a.createdAt.localeCompare(b.createdAt) > 0;
 
 /**
  * Groups an organization's notices by kind, newest group first. Dismissing a
@@ -40,11 +56,34 @@ export function groupBillingNotices(notices: BillingCreditNotification[]): Billi
         latest: notice,
         notices: [notice],
         unread: !notice.read,
-        blocking: isBlockingBillingNotice(notice),
+        blocking:
+          isBlockingBillingNotice(notice) &&
+          !newestFirst.some(
+            (other) =>
+              other.accountId === notice.accountId &&
+              (RESOLVED_BY[notice.kind] ?? []).includes(other.kind) &&
+              newerThan(other, notice),
+          ),
       });
     }
   }
   return [...groups.values()];
+}
+
+/**
+ * Whether a group sits with what needs the person: it blocks work and they can
+ * act on it here (purchase prompts are shown and billing opens in a same-org
+ * workspace). A blocking notice they can't act on is informational.
+ */
+export function billingGroupNeedsYou(
+  group: BillingNoticeGroup,
+  options: { showPurchasePrompts: boolean; workspaces: Pick<Workspace, "id" | "accountId">[] },
+): boolean {
+  return (
+    group.blocking &&
+    options.showPurchasePrompts &&
+    billingInboxActionPath(group.latest, options.workspaces) !== null
+  );
 }
 
 /** Account grants, never workspace administration, authorize billing presentation. */

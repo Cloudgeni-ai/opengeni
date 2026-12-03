@@ -36,7 +36,6 @@ test("repeats are one compact row: the latest copy, a quiet count, no per-row bu
     group: group!,
     workspaces: [{ id: workspaceId, accountId }],
     unread: true,
-    dismissing: false,
     onOpen: (path: string, notices: BillingCreditNotification[]) =>
       opened.push([path, notices.map((notice) => notice.id)]),
     onDismiss: (value: BillingNoticeGroup) => dismissed.push(value),
@@ -51,7 +50,7 @@ test("repeats are one compact row: the latest copy, a quiet count, no per-row bu
   expect(text).toContain("Spending is higher than usual");
   expect(text).toContain("$10.74 used in the last hour");
   expect(text).not.toContain("$10.37");
-  expect(text).toContain("3 alerts");
+  expect(text).toContain("3 notices");
   expect(text).not.toContain("Manage billing");
   expect(view.container.querySelector("a")).toBeNull();
   expect(view.container.querySelector('[aria-label="Unread"]')).not.toBeNull();
@@ -76,7 +75,7 @@ test("repeats are one compact row: the latest copy, a quiet count, no per-row bu
       />
     </ul>,
   );
-  expect(view.container.textContent).not.toContain("alerts");
+  expect(view.container.textContent).not.toContain("notices");
   await actRun(() => view.container.querySelector<HTMLButtonElement>("[data-row-open]")!.click());
   expect(opened.length).toBe(1);
   await view.unmount();

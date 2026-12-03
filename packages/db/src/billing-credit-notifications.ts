@@ -370,7 +370,7 @@ export async function dismissBillingCreditNotification(
       and exists(select 1 from billing_credit_notification_deliveries t
         where t.account_id=target.account_id and t.notification_id=target.id and t.subject_id=${input.subjectId})
       and n.account_id=target.account_id and n.kind=target.kind and (n.created_at,n.id)<=(target.created_at,target.id)
-      and d.account_id=n.account_id and d.notification_id=n.id and d.subject_id=${input.subjectId}
+      and d.account_id=n.account_id and d.notification_id=n.id and d.subject_id=${input.subjectId} and d.dismissed_at is null
       and exists(select 1 from billing_credit_notification_recipients r where r.account_id=d.account_id and r.subject_id=d.subject_id)`);
   });
 }

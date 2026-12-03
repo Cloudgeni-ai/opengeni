@@ -55,9 +55,11 @@ import {
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
 import {
+  billingGroupNeedsYou,
   groupBillingNotices,
   type BillingNoticeGroup,
 } from "@opengeni/react/app/lib/inbox-billing";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { BillingInboxRow } from "../components/billing-inbox";
 import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
 
@@ -235,11 +237,14 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     [scope, allBillingNotifications],
   );
   // Repeats of a notice are one row. Only what blocks work (a failed top-up,
-  // used-up credits) joins what needs the person; the rest sits below it.
+  // used-up credits) and the person can act on here joins what needs them;
+  // the rest sits last, below replies.
+  const showPurchasePrompts = useShowPurchasePrompts();
   const billingGroups = groupBillingNotices(billingNotifications);
-  const blockingBilling = billingGroups.filter((group) => group.blocking);
-  const billingUpdates = billingGroups.filter((group) => !group.blocking);
-  const [dismissingBilling, setDismissingBilling] = useState<ReadonlySet<string>>(new Set());
+  const billingNeedsYou = (group: BillingNoticeGroup) =>
+    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces: context.workspaces });
+  const blockingBilling = billingGroups.filter(billingNeedsYou);
+  const billingUpdates = billingGroups.filter((group) => !billingNeedsYou(group));
   const { markBillingRead, dismissBilling } = inbox;
 
   useEffect(() => {
@@ -306,19 +311,10 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   };
 
   const dismissBillingGroup = (group: BillingNoticeGroup) => {
-    const key = group.latest.id;
-    setDismissingBilling((current) => new Set(current).add(key));
-    void dismissBilling(group.notices)
-      .catch((error: unknown) => {
-        toast.error(userErrorText(error, "Couldn't dismiss this notice. Try again."));
-      })
-      .finally(() =>
-        setDismissingBilling((current) => {
-          const next = new Set(current);
-          next.delete(key);
-          return next;
-        }),
-      );
+    // Hidden at once; the store puts it back if the server refuses.
+    void dismissBilling(group.notices).catch((error: unknown) => {
+      toast.error(userErrorText(error, "Couldn't dismiss this notice. Try again."));
+    });
   };
 
   const billingRow = (group: BillingNoticeGroup) => (
@@ -329,7 +325,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       unread={
         group.unread || group.notices.some((notice) => unreadThisVisit.current.has(notice.id))
       }
-      dismissing={dismissingBilling.has(group.latest.id)}
       onOpen={openBilling}
       onDismiss={dismissBillingGroup}
     />
@@ -632,14 +627,14 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
             <InboxList label="From your agents">{fromAgents.map(row)}</InboxList>
           </Section>
         ) : null}
-        {billingUpdates.length > 0 ? (
-          <Section title="Billing">
-            <InboxList label="Billing">{billingUpdates.map(billingRow)}</InboxList>
-          </Section>
-        ) : null}
         {replies.length > 0 ? (
           <Section title="Replies">
             <InboxList label="Replies">{replies.map(row)}</InboxList>
+          </Section>
+        ) : null}
+        {billingUpdates.length > 0 ? (
+          <Section title="Billing">
+            <InboxList label="Billing">{billingUpdates.map(billingRow)}</InboxList>
           </Section>
         ) : null}
         {awake.length === 0 && blockingBilling.length === 0 && snoozed.length > 0 ? (
