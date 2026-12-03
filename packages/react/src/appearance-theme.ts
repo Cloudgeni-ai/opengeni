@@ -486,7 +486,7 @@ function applyAccent(tokens: Tokens, accent: string, mode: ThemeMode): void {
 
 /* Type ------------------------------------------------------------------------ */
 
-const STOCK_SANS_TAIL = `"Noto Sans JP Variable", "Noto Sans Arabic Variable", ui-sans-serif, system-ui, sans-serif`;
+const STOCK_SANS_TAIL = `"Inter Variable", "Noto Sans JP Variable", "Noto Sans Arabic Variable", ui-sans-serif, system-ui, sans-serif`;
 const STOCK_MONO_TAIL = `ui-monospace, SFMono-Regular, "Noto Sans JP Variable", "Noto Sans Arabic Variable", Menlo, monospace`;
 
 export const APPEARANCE_UI_FONT_FAMILIES: Record<
@@ -642,6 +642,22 @@ export function appearanceStylesheet(settings: AppearanceSettings): string {
     rules.push(
       `html:root[data-og-theme="light"], html:root [data-og-theme="light"]${KEEP_STOCK}, html:root .og-light${KEEP_STOCK} { ${declarations(light)} }`,
     );
+  }
+  // A subtree kept stock gets the stock value of every changed color, so it
+  // doesn't inherit the person's colors from the page around it.
+  const changed = new Set([...Object.keys(dark), ...Object.keys(light)]);
+  if (changed.size) {
+    for (const mode of ["light", "dark"] as const) {
+      const stock: Tokens = {};
+      for (const name of changed) {
+        const value =
+          STOCK_COLOR_TOKENS[name as keyof typeof STOCK_COLOR_TOKENS]?.[MODE_INDEX[mode]];
+        if (value) stock[name] = value;
+      }
+      rules.push(
+        `html:root [data-og-appearance="none"][data-og-theme="${mode}"] { ${declarations(stock)} }`,
+      );
+    }
   }
   const type = appearanceTypeTokens(settings);
   if (Object.keys(type).length) rules.push(`html:root { ${declarations(type)} }`);

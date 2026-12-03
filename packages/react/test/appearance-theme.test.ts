@@ -196,8 +196,8 @@ describe("appearance tokens", () => {
       ...DEFAULT_APPEARANCE_SETTINGS,
       dark: { ...DEFAULT_APPEARANCE_THEME, accent: "#8b5cf6" },
     });
-    expect(css).toContain('[data-og-theme="dark"]');
-    expect(css).not.toContain('[data-og-theme="light"]');
+    expect(css).toContain('html:root[data-og-theme="dark"]');
+    expect(css).not.toContain('html:root[data-og-theme="light"]');
   });
 
   test("custom accents keep their hue", () => {
@@ -240,6 +240,30 @@ describe("appearance tokens", () => {
     expect(css).toContain('html:root [data-og-theme="light"]:not(');
     // A sample of another product's look keeps its own tokens.
     expect(css).toContain(':not([data-og-appearance="none"], [data-og-appearance="none"] *)');
+    // ...and gets the stock colors back instead of inheriting the page's.
+    const canvas = "--og-color-canvas";
+    const kept = css
+      .split("\n")
+      .find((rule) =>
+        rule.startsWith('html:root [data-og-appearance="none"][data-og-theme="dark"]'),
+      );
+    expect(kept).toContain(`${canvas}: ${STOCK_COLOR_TOKENS[canvas]![0]};`);
+  });
+
+  test("accent labels sit only on accent fills, never on another fill", async () => {
+    const misused: string[] = [];
+    for (const dir of ["packages/react/src", "apps/web/src"]) {
+      const root = `${import.meta.dir}/../../../${dir}`;
+      for await (const file of new Bun.Glob("**/*.tsx").scan(root)) {
+        const lines = (await Bun.file(`${root}/${file}`).text()).split("\n");
+        lines.forEach((line, index) => {
+          if (/\btext-og-accent-fg\b/u.test(line) && /\bbg-og-(?!accent)/u.test(line)) {
+            misused.push(`${dir}/${file}:${index + 1}`);
+          }
+        });
+      }
+    }
+    expect(misused).toEqual([]);
   });
 });
 
