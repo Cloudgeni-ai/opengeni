@@ -29,7 +29,7 @@ import {
 
 // Unique to this file: configuredProviders resolves `apiKeyEnv` from the
 // process environment at request time, as the API and workers do.
-const GATEWAY_KEY_ENV = "OPENGENI_TEST_PRIVATE_GATEWAY_KEY_OPE1074";
+const GATEWAY_KEY_ENV = "OPENGENI_TEST_PRIVATE_GATEWAY_KEY_FIXTURE";
 const GATEWAY_KEY = "sk-private-gateway-fixture";
 const PRODUCT_MODEL = "gateway/fixture-model";
 const UPSTREAM_MODEL = "fixture-upstream-model";
