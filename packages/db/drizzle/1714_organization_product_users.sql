@@ -313,6 +313,10 @@ BEGIN
     ON membership.subject_id = 'user:' || auth_user.id
   WHERE membership.account_id = p_account_id
     AND membership.subject_id NOT LIKE 'external_user:%';
+  -- The lifecycle marker set above is this call's alone.
+  PERFORM pg_catalog.set_config(
+    'opengeni.organization_tenancy_lifecycle', coalesce(previous_marker, ''), true
+  );
   RETURN result;
 END
 $body$;

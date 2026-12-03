@@ -1388,7 +1388,7 @@ describe("Product users", () => {
     expect(text).not.toContain("Unnamed person");
     expect(text).toContain("kontali-edge-dev");
     expect(text).toContain("kontali-dev:a");
-    expect(text).toContain("They don't use seats.");
+    expect(text).toContain("Product users don't use seats.");
     // Roles and Maria belong to Members.
     expect(text).not.toContain("Maria Chen");
     expect(listOrganizationProductUsers).toHaveBeenCalledWith("org-a", { limit: 50 });
@@ -1405,7 +1405,7 @@ describe("Product users", () => {
     await view.unmount();
   });
 
-  test("removing a product user ends their membership by id and reloads the list", async () => {
+  test("removing a product user ends their membership by id and takes their row away", async () => {
     let users = [productUser("a", { displayName: "Kari Nordmann" })];
     const listOrganizationProductUsers = mock(async () => page(users));
     const updateOrganizationMember = mock(

@@ -524,7 +524,7 @@ function useInvitationWorkspaceNames(
 type PeopleFilter = "all" | "invited" | "suspended";
 
 /** The people list's search and filter, kept in the address. */
-const PEOPLE_LIST_PARAMS = ["q", "show", "tab"] as const;
+const PEOPLE_LIST_PARAMS = ["q", "show", "tab", "pq"] as const;
 
 function peopleListKey(organizationId: string): string {
   return listSearchKey("people", organizationId);
@@ -557,7 +557,11 @@ function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: Pe
       {tab === "members" ? (
         <PeopleList nav={nav} actions={actions} list={list} />
       ) : (
-        <ProductUsersList onTotal={setProductUsers} />
+        <ProductUsersList
+          query={list.values.pq}
+          onQueryChange={(pq) => list.set({ pq })}
+          onTotal={setProductUsers}
+        />
       )}
     </LineTabs>
   );

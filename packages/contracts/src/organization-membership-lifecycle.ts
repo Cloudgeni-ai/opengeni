@@ -132,12 +132,15 @@ export const OrganizationProductUser = /* @__PURE__ */ defineSchema(() =>
     subjectId: z.string().min(1).max(1024),
     /** The product's namespace for its ids (`identity.source`, "default" when unset). */
     source: z.string().min(1).max(200).nullable(),
-    /** The product's own id for the user (`asUser(id)`), when Opengeni knows it. */
-    externalId: z.string().min(1).max(1024).nullable(),
+    /**
+     * The product's own id for the user (`asUser(id)`), when Opengeni knows it.
+     * These limits are UTF-16 units, double the database's character limits.
+     */
+    externalId: z.string().min(1).max(2048).nullable(),
     /** The name the product sent; display only. */
-    displayName: z.string().min(1).max(256).nullable(),
+    displayName: z.string().min(1).max(512).nullable(),
     /** The email the product sent, as given; display only. */
-    email: z.string().min(1).max(320).nullable(),
+    email: z.string().min(1).max(640).nullable(),
     status: z.enum(["provisioning", "active", "suspended"]),
     authorizationRevision: primitives.positiveInteger,
     /** The first shared-workspace grants in name order (at most 50). */

@@ -1056,11 +1056,7 @@ export function OrganizationDirectoryProvider({
 
   const readProductUsers = useCallback(
     async (page: { q?: string; cursor?: string; limit?: number }) => {
-      try {
-        return await client.listOrganizationProductUsers(identity.organizationId, page);
-      } catch (error) {
-        throw failure(error, "The product users changed. Refresh and try again.");
-      }
+      return await client.listOrganizationProductUsers(identity.organizationId, page);
     },
     [client, identity.organizationId],
   );

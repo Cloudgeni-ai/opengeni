@@ -65,8 +65,21 @@ const INITIAL: ProductUsersState = {
 export function useProductUserCount(): [number | null, (count: number) => void] {
   const directory = useOrganizationDirectory();
   const { readProductUsers, canAdminister } = directory;
-  const [count, setCount] = useState<number | null>(null);
+  const organizationId = directory.identity.organizationId;
+  // The last count is kept per organization, so coming back to the list
+  // shows the tabs at once instead of inserting them after a read.
+  const [count, setLocalCount] = useState<number | null>(
+    () => knownProductUserCounts.get(organizationId) ?? null,
+  );
+  const setCount = useCallback(
+    (next: number) => {
+      knownProductUserCounts.set(organizationId, next);
+      setLocalCount(next);
+    },
+    [organizationId],
+  );
   useEffect(() => {
+    setLocalCount(knownProductUserCounts.get(organizationId) ?? null);
     if (!canAdminister) return;
     let live = true;
     readProductUsers({ limit: 1 }).then(
@@ -75,15 +88,17 @@ export function useProductUserCount(): [number | null, (count: number) => void] 
       },
       () => {
         // Older servers have no product-user list: no tab.
-        if (live) setCount(null);
+        if (live) setLocalCount(null);
       },
     );
     return () => {
       live = false;
     };
-  }, [canAdminister, readProductUsers]);
+  }, [canAdminister, organizationId, readProductUsers, setCount]);
   return [count, setCount];
 }
+
+const knownProductUserCounts = new Map<string, number>();
 
 /** The product's namespace, unless it is the unnamed default. */
 function sourceLabel(source: string | null): string {
@@ -92,11 +107,21 @@ function sourceLabel(source: string | null): string {
 
 type Confirm = { kind: "suspend" | "remove"; user: OrganizationProductUser };
 
-export function ProductUsersList({ onTotal }: { onTotal?: (total: number) => void }) {
+export function ProductUsersList({
+  query,
+  onQueryChange,
+  onTotal,
+}: {
+  /** The search box's text, kept in the address by the page. */
+  query: string;
+  onQueryChange: (query: string) => void;
+  /** The organization's product-user count, after each unfiltered read. */
+  onTotal?: (total: number) => void;
+}) {
   const directory = useOrganizationDirectory();
   const { readProductUsers } = directory;
-  const [query, setQuery] = useState("");
-  const [search, setSearch] = useState("");
+  const setQuery = onQueryChange;
+  const [search, setSearch] = useState(query.trim());
   const [state, setState] = useState<ProductUsersState>(INITIAL);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const request = useRef(0);
@@ -128,7 +153,10 @@ export function ProductUsersList({ onTotal }: { onTotal?: (total: number) => voi
         }));
       } catch (error) {
         if (id !== request.current) return;
-        setState((current) => ({ ...current, loading: false, error }));
+        // A failed first page shows the error alone, never the last search's rows.
+        setState((current) =>
+          cursor ? { ...current, loading: false, error } : { ...INITIAL, loading: false, error },
+        );
       }
     },
     [onTotal, readProductUsers, search],
@@ -159,7 +187,6 @@ export function ProductUsersList({ onTotal }: { onTotal?: (total: number) => voi
       toast.success(`Restored ${productUserName(user)}`);
     } catch (error) {
       toast.error(userErrorText(error));
-      await load();
     }
   };
 
@@ -264,7 +291,20 @@ export function ProductUsersList({ onTotal }: { onTotal?: (total: number) => voi
           })}
         </RowList>
       )}
-      {state.nextCursor ? (
+      {state.error ? (
+        <ErrorMessage
+          variant="inline"
+          title="Couldn't load more product users."
+          action={
+            <RowButton onClick={() => void load(state.nextCursor ?? undefined)}>
+              Try again
+            </RowButton>
+          }
+          {...apiErrorDetails(state.error)}
+        >
+          {userErrorText(state.error)}
+        </ErrorMessage>
+      ) : state.nextCursor ? (
         <div>
           <RowButton
             disabled={state.loading}
@@ -275,9 +315,7 @@ export function ProductUsersList({ onTotal }: { onTotal?: (total: number) => voi
         </div>
       ) : null}
       {!firstLoad && state.users.length > 0 ? (
-        <p className="text-xs leading-4.5 text-fg-subtle">
-          Managed by your products through the API. They don't use seats.
-        </p>
+        <p className="text-xs leading-4.5 text-fg-subtle">Product users don't use seats.</p>
       ) : null}
       <ProductUserConfirm confirm={confirm} onClose={() => setConfirm(null)} onDone={changed} />
     </div>
@@ -310,7 +348,7 @@ function ProductUserConfirm({
         onOpenChange={onOpenChange}
         title={`Suspend ${name}?`}
         consequences={[
-          "Your product can't start sessions for them until you restore their access.",
+          "Your product can't act as them until you restore their access.",
           names.length > 0
             ? `Their access to ${joinNames(names)} is removed. After you restore them, your product can give it back.`
             : "They have no shared workspaces right now.",
@@ -338,7 +376,7 @@ function ProductUserConfirm({
           ? `They lose access to ${joinNames(names)} right away.`
           : "They lose access right away.",
         "Their unfinished work is stopped.",
-        "Your product can't use this user again.",
+        "Your product can't use this user's id again.",
       ]}
       confirmLabel="Remove"
       pendingLabel="Removing…"
