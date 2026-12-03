@@ -10,8 +10,10 @@ import {
   parseOpenSandboxLoadArgs,
   percentile,
 } from "./opensandbox-load-profile";
+import { parseAllDocuments } from "yaml";
 import {
   forbiddenEnvironmentNames,
+  metadataEgressPolicyGaps,
   parseOpenSandboxClusterVerificationArgs,
 } from "./verify-opensandbox-cluster";
 
@@ -112,6 +114,78 @@ describe("OpenSandbox operator harnesses", () => {
     expect(parseOpenSandboxClusterVerificationArgs(["--expect-zero"])).toMatchObject({
       expectZero: true,
       namespace: "opensandbox",
+    });
+  });
+
+  test("reads whether the sandbox namespace's policy objects deny the metadata endpoints", async () => {
+    const shipped = parseAllDocuments(
+      await readFile(
+        resolve(
+          import.meta.dir,
+          "../../deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml",
+        ),
+        "utf8",
+      ),
+    ).map((document) => document.toJS());
+    expect(metadataEgressPolicyGaps({ items: shipped })).toEqual([]);
+
+    expect(metadataEgressPolicyGaps({ items: [] })).toEqual([
+      "no egress NetworkPolicy selects every Pod in the namespace",
+    ]);
+
+    // Allows add up: a second, permissive policy reopens what the first denies.
+    const permissive = {
+      metadata: { name: "allow-all-egress" },
+      spec: { podSelector: {}, policyTypes: ["Egress"], egress: [{}] },
+    };
+    expect(metadataEgressPolicyGaps({ items: [...shipped, permissive] })).toEqual([
+      "allow-all-egress has an egress rule with no destination, which allows every address",
+    ]);
+
+    const linkLocal = {
+      metadata: { name: "link-local" },
+      spec: {
+        podSelector: { matchLabels: { app: "one" } },
+        policyTypes: ["Egress"],
+        egress: [{ to: [{ ipBlock: { cidr: "169.254.0.0/16", except: ["169.254.169.254/32"] } }] }],
+      },
+    };
+    expect(metadataEgressPolicyGaps({ items: [...shipped, linkLocal] })).toEqual([
+      "link-local allows 169.254.169.252 through ipBlock 169.254.0.0/16",
+    ]);
+
+    // A wider exception covers the address; an ingress-only policy isolates nothing.
+    const strict = {
+      metadata: { name: "strict" },
+      spec: {
+        podSelector: {},
+        policyTypes: ["Egress"],
+        egress: [
+          {
+            to: [
+              {
+                ipBlock: {
+                  cidr: "0.0.0.0/0",
+                  except: ["169.254.0.0/16", "168.63.129.16/32", "100.64.0.0/10"],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    expect(metadataEgressPolicyGaps({ items: [strict] })).toEqual([]);
+    expect(
+      metadataEgressPolicyGaps({
+        items: [{ metadata: { name: "in" }, spec: { podSelector: {}, policyTypes: ["Ingress"] } }],
+      }),
+    ).toEqual(["no egress NetworkPolicy selects every Pod in the namespace"]);
+
+    expect(
+      parseOpenSandboxClusterVerificationArgs(["--expect-metadata-egress-denied"]),
+    ).toMatchObject({ expectMetadataEgressDenied: true, expectZero: false });
+    expect(parseOpenSandboxClusterVerificationArgs([])).toMatchObject({
+      expectMetadataEgressDenied: false,
     });
   });
 
