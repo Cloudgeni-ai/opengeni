@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { QueueWakeNotification } from "@opengeni/db";
-import { startWakeablePump } from "../src/queue-wake-pump";
+import { queueWakeTriggersReady, startWakeablePump } from "../src/queue-wake-pump";
 
 /** A manual clock: timers fire only when the test advances time. */
 function manualTimers() {
@@ -37,7 +37,7 @@ function manualTimers() {
 }
 
 async function settle() {
-  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  for (let i = 0; i < 50; i += 1) await Promise.resolve();
 }
 
 function hintSource() {
@@ -239,5 +239,198 @@ describe("wakeable delivery pumps", () => {
       expect(during[i]! - during[i - 1]!).toBeGreaterThanOrEqual(200);
     }
     await stop();
+  });
+
+  test("a hint that work comes due later claims when it is due, keeping the idle back-off", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const passAt: number[] = [];
+    const stop = startWakeablePump({
+      queues: ["event_trigger"],
+      source: hints.source,
+      intervalMs: 2_000,
+      idleMaxMs: 60_000,
+      dueGapMs: 2_000,
+      timers: clock.timers,
+      pass: async () => {
+        passAt.push(clock.timers.now());
+        return false;
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(200_000);
+    const before = passAt.length;
+    // An event matched: its automation is due after a 3 s settle delay.
+    hints.emit({ type: "wake", queue: "event_trigger", inMs: 3_000 });
+    await clock.advance(10_000);
+    const after = passAt.slice(before);
+    // Not at once: when due (plus the clock-skew slack).
+    expect(after[0]).toBe(203_250);
+    expect(after.length).toBe(1);
+    // It stays backed off: the next pass is the idle cap, not 2 s later.
+    await clock.advance(60_000);
+    expect(passAt.slice(before).length).toBeLessThanOrEqual(2);
+    await stop();
+  });
+
+  test("many due times claim no more often than the due gap", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const passAt: number[] = [];
+    const stop = startWakeablePump({
+      queues: ["event_subscription"],
+      source: hints.source,
+      intervalMs: 5_000,
+      idleMaxMs: 60_000,
+      dueGapMs: 5_000,
+      timers: clock.timers,
+      pass: async () => {
+        passAt.push(clock.timers.now());
+        return false;
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(200_000);
+    const before = passAt.length;
+    // 300 subscriptions each due at a different time over the next 30 s.
+    for (let i = 0; i < 300; i += 1)
+      hints.emit({ type: "wake", queue: "event_subscription", inMs: 100 * (i + 1) });
+    await clock.advance(40_000);
+    const during = passAt.slice(before);
+    for (let i = 1; i < during.length; i += 1) {
+      expect(during[i]! - during[i - 1]!).toBeGreaterThanOrEqual(5_000);
+    }
+    // Each is claimed no later than the old 5 s timer would have.
+    expect(during[0]).toBeLessThanOrEqual(200_000 + 100 + 5_000);
+    expect(during.at(-1)).toBeGreaterThanOrEqual(230_000);
+    expect(during.at(-1)).toBeLessThanOrEqual(230_000 + 5_250);
+    await stop();
+  });
+
+  test("a due time beyond the idle cap waits for the regular cadence", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    const delays: number[] = [];
+    const passAt: number[] = [];
+    const timers = {
+      ...clock.timers,
+      setTimeout: (run: () => void, delayMs: number) => {
+        delays.push(delayMs);
+        return clock.timers.setTimeout(run, delayMs);
+      },
+    };
+    const stop = startWakeablePump({
+      queues: ["usage_maintenance"],
+      source: hints.source,
+      intervalMs: 2_000,
+      idleMaxMs: 60_000,
+      timers,
+      pass: async () => {
+        passAt.push(clock.timers.now());
+        return false;
+      },
+    });
+    hints.emit({ type: "connected" });
+    // An allowance period ends in 40 days: no timer may overflow.
+    hints.emit({ type: "wake", queue: "usage_maintenance", inMs: 40 * 86_400_000 });
+    await clock.advance(600_000);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(60_000);
+    expect(passAt.length).toBeLessThanOrEqual(20);
+    await stop();
+  });
+
+  test("until its hint triggers are installed it claims every interval", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    let ready = false;
+    let passes = 0;
+    const stop = startWakeablePump({
+      queues: ["workspace_webhook"],
+      source: hints.source,
+      intervalMs: 2_000,
+      idleMaxMs: 60_000,
+      hintsReady: async () => ready,
+      timers: clock.timers,
+      pass: async () => {
+        passes += 1;
+        return false;
+      },
+    });
+    // Listening, but the migration hasn't run: nothing would hint.
+    hints.emit({ type: "connected" });
+    await clock.advance(60_000);
+    expect(passes).toBeGreaterThanOrEqual(30);
+    // Once the triggers exist it backs off.
+    ready = true;
+    passes = 0;
+    await clock.advance(300_000);
+    expect(passes).toBeLessThanOrEqual(10);
+    await stop();
+  });
+
+  test("a failing readiness probe keeps the fixed interval", async () => {
+    const clock = manualTimers();
+    const hints = hintSource();
+    let passes = 0;
+    const stop = startWakeablePump({
+      queues: ["app_sync"],
+      source: hints.source,
+      intervalMs: 5_000,
+      hintsReady: async () => {
+        throw new Error("catalog unavailable");
+      },
+      timers: clock.timers,
+      pass: async () => {
+        passes += 1;
+        return false;
+      },
+    });
+    hints.emit({ type: "connected" });
+    await clock.advance(60_000);
+    expect(passes).toBeGreaterThanOrEqual(12);
+    await stop();
+  });
+});
+
+describe("hint trigger readiness", () => {
+  /** A database whose catalog probe answers from `installed`. */
+  function catalog(installed: () => number) {
+    let probes = 0;
+    return {
+      db: {
+        execute: async () => {
+          probes += 1;
+          return [{ installed: installed() }];
+        },
+      } as never,
+      probes: () => probes,
+    };
+  }
+
+  test("asks again every ten minutes while a trigger is missing, and never once all exist", async () => {
+    let now = 0;
+    let count = 1;
+    const probe = catalog(() => count);
+    const ready = queueWakeTriggersReady(probe.db, ["a_v1", "b_v1"], () => now);
+    expect(await ready()).toBe(false);
+    now += 60_000;
+    expect(await ready()).toBe(false);
+    expect(probe.probes()).toBe(1);
+    count = 2;
+    now += 10 * 60_000;
+    expect(await ready()).toBe(true);
+    expect(probe.probes()).toBe(2);
+    now += 24 * 60 * 60_000;
+    expect(await ready()).toBe(true);
+    expect(probe.probes()).toBe(2);
+  });
+
+  test("a probe that fails counts as missing", async () => {
+    const db = {
+      execute: async () => {
+        throw new Error("connection lost");
+      },
+    } as never;
+    expect(await queueWakeTriggersReady(db, ["a_v1"], () => 0)()).toBe(false);
   });
 });

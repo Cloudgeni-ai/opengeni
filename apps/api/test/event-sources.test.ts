@@ -28,6 +28,7 @@ import {
   deleteGitHubInstallationBinding,
   encryptEnvironmentValue,
   ensureExternalIdentity,
+  EVENT_DISPATCH_SETTLE_MS,
   eventOccurrenceProducerKey,
   finishEventSourceFeedStep,
   getScheduledTask,
@@ -35,12 +36,14 @@ import {
   githubInstallationRouteKey,
   listGitHubInstallationAccessForWorkspace,
   markEventOccurrenceStarted,
+  sessionListChangesFor,
   wakeWorkspaceEventSourceFeeds,
   withBillingOriginOverride,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { waitFor } from "@opengeni/testing/process";
 import {
   type FakeMcpEventsProfile,
   type FakeMcpEventsServer,
@@ -49,7 +52,11 @@ import {
 } from "@opengeni/testing/mcp-events-server";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../src/app";
-import { dispatchDueEventTriggers, startWorkspaceFactWakes } from "../src/event-trigger-dispatch";
+import {
+  dispatchDueEventTriggers,
+  startEventTriggerDispatchPump,
+  startWorkspaceFactWakes,
+} from "../src/event-trigger-dispatch";
 import {
   runPendingGitHubInstallationRepositoryResyncs,
   settleGitHubInstallationRepositorySyncs,
@@ -1061,6 +1068,89 @@ describe("event sources", () => {
     }
     expect(String((refused as Error | undefined)?.message)).toContain("event_sources_shape_chk");
   });
+
+  test("an idle dispatch pump starts an automation when its events settle, no later than the old 2 s poll", async () => {
+    const f = await fixture({ enabled: true });
+    const created = await f.json(
+      await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Latency" }),
+      }),
+    );
+    const { source, signingSecret } = created;
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+      }),
+    );
+    // Its own client, which LISTENs for the database's hints.
+    const listened = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    const hints = sessionListChangesFor(listened.db)!;
+    let connected = false;
+    const release = hints.subscribeQueueWakes!((event) => {
+      if (event.type !== "wake") connected = event.type === "connected";
+    });
+    await waitFor(() => connected, { timeoutMs: 10_000 });
+    const starts: number[] = [];
+    let failNext = false;
+    const stop = startEventTriggerDispatchPump({
+      db: listened.db,
+      settings: f.settings,
+      bus: f.bus,
+      startRun: async (occurrence) => {
+        if (occurrence.taskId !== automation.id) return;
+        starts.push(Date.now());
+        if (failNext) {
+          failNext = false;
+          throw new Error("worker unavailable");
+        }
+      },
+    });
+    const late: Record<string, number> = {};
+    const send = async (id: string) => {
+      const body = JSON.stringify({ type: "order.created", data: { id } });
+      const sentAt = Date.now();
+      expect((await f.deliver(source.webhookUrl, signingSecret, body, id)).status).toBe(200);
+      return sentAt;
+    };
+    try {
+      // Idle for a while first: the pump has backed off.
+      await Bun.sleep(6_000);
+      let sentAt = await send("msg_latency_1");
+      await waitFor(() => starts.length >= 1, { timeoutMs: 15_000, intervalMs: 5 });
+      late["matched event"] = starts[0]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
+
+      // A start that fails is retried at its retry time.
+      await Bun.sleep(5_000);
+      failNext = true;
+      sentAt = await send("msg_latency_2");
+      await waitFor(() => starts.length >= 2, { timeoutMs: 15_000, intervalMs: 5 });
+      late["second event"] = starts[1]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
+      let retryDue = 0;
+      await waitFor(
+        async () => {
+          const [row] = await shared.admin<{ due: Date | null }[]>`
+            select dispatch_due_at as due from scheduled_task_event_settings
+            where task_id = ${automation.id}`;
+          retryDue = row?.due?.getTime() ?? 0;
+          return retryDue > starts[1]!;
+        },
+        { timeoutMs: 5_000, intervalMs: 20 },
+      );
+      await waitFor(() => starts.length >= 3, { timeoutMs: 30_000, intervalMs: 5 });
+      late["start retry"] = starts[2]! - retryDue;
+    } finally {
+      await stop();
+      release();
+      await listened.close();
+    }
+    console.info("Automation event lateness after its due time (ms):", late);
+    for (const [kind, ms] of Object.entries(late)) {
+      // The old poll started it up to 2 s after it was due.
+      expect({ kind, ok: ms < 1_000 }).toEqual({ kind, ok: true });
+    }
+  }, 90_000);
 });
 
 describe("agent tools", () => {

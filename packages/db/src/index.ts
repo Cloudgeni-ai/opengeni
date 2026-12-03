@@ -1729,7 +1729,12 @@ export type {
   QueueWakeNotification,
   QueueWakeQueue,
 } from "./session-list-notifications";
-export { notifyActorDraftChanged, QUEUE_WAKE_QUEUES } from "./session-list-notifications";
+export {
+  notifyActorDraftChanged,
+  QUEUE_DUE_WAKE_TRIGGERS,
+  QUEUE_WAKE_QUEUES,
+  queueWakeTriggersInstalled,
+} from "./session-list-notifications";
 export {
   BROKERED_CREDENTIAL_SHAPE_HINT,
   brokeredCredentialBundleProblem,

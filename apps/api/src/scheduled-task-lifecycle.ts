@@ -3,7 +3,9 @@ import {
   deferScheduledTaskScheduleReconciliation,
   listExhaustedScheduledTasks,
   listScheduledTaskScheduleReconciliations,
+  QUEUE_DUE_WAKE_TRIGGERS,
   retireExhaustedScheduledTask,
+  sessionListChangesFor,
   type Database,
 } from "@opengeni/db";
 import type { ScheduledTask } from "@opengeni/contracts";
@@ -11,6 +13,16 @@ import type { EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
 import { reviewScheduledTaskBlockerInventory } from "./scheduled-task-blockers";
 import { errorMessage } from "@opengeni/contracts/values";
+import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
+
+/**
+ * The longest an idle lifecycle pump waits while it hears hints. Runs
+ * finishing, tasks changing and reconciliation times hint (migration 1714);
+ * a schedule that only the clock exhausts (a day after its end) waits for this.
+ */
+const SCHEDULED_TASK_LIFECYCLE_IDLE_MAX_MS = 5 * 60_000;
+/** Bursts of finished runs are reviewed together, at most this often. */
+const SCHEDULED_TASK_LIFECYCLE_WAKE_GAP_MS = 2_000;
 
 type Dependencies = {
   db: Database;
@@ -20,21 +32,28 @@ type Dependencies = {
   observability?: Pick<Observability, "error">;
 };
 
-export async function reconcileExhaustedScheduledTasks(deps: Dependencies): Promise<void> {
+/**
+ * One lifecycle pass. True when more may be due at once: a full inventory
+ * page or a review that failed (a failed reconciliation sets its own retry).
+ */
+export async function reconcileExhaustedScheduledTasks(deps: Dependencies): Promise<boolean> {
+  let more = false;
   // Review before retiring, so a schedule's failed last run is told to its
   // owner in the same pass (retirement waits for that review), and before
   // Temporal reconciliation, so a schedule that paused itself stops firing.
   if (deps.bus) {
-    await reviewScheduledTaskBlockerInventory({
+    more = await reviewScheduledTaskBlockerInventory({
       db: deps.db,
       bus: deps.bus,
       observability: deps.observability,
     });
   }
-  for (const candidate of await listExhaustedScheduledTasks(deps.db)) {
+  const exhausted = await listExhaustedScheduledTasks(deps.db);
+  for (const candidate of exhausted) {
     await retireExhaustedScheduledTask(deps.db, candidate.workspace_id, candidate.id);
   }
-  for (const pending of await listScheduledTaskScheduleReconciliations(deps.db)) {
+  const reconciliations = await listScheduledTaskScheduleReconciliations(deps.db);
+  for (const pending of reconciliations) {
     try {
       // The synchronizer takes the shared external-write lock and rereads the
       // current task, including edits/deletion committed since retirement.
@@ -56,31 +75,29 @@ export async function reconcileExhaustedScheduledTasks(deps: Dependencies): Prom
       });
     }
   }
+  return more || exhausted.length >= 32 || reconciliations.length >= 32;
 }
 
 export function startScheduledTaskLifecyclePump(
   deps: Dependencies,
   intervalMs = 30_000,
 ): () => Promise<void> {
-  let stopped = false;
-  let running: Promise<void> | undefined;
-  const tick = () => {
-    if (stopped || running) return;
-    running = reconcileExhaustedScheduledTasks(deps)
-      .catch((error: unknown) => {
+  return startWakeablePump({
+    queues: ["scheduled_task_lifecycle"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs,
+    idleMaxMs: SCHEDULED_TASK_LIFECYCLE_IDLE_MAX_MS,
+    minWakeGapMs: SCHEDULED_TASK_LIFECYCLE_WAKE_GAP_MS,
+    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.scheduled_task_lifecycle),
+    pass: async () => {
+      try {
+        return await reconcileExhaustedScheduledTasks(deps);
+      } catch (error) {
         deps.observability?.error("Exhausted schedule inventory failed", {
           error: errorMessage(error),
         });
-      })
-      .finally(() => {
-        running = undefined;
-      });
-  };
-  const timer = setInterval(tick, intervalMs);
-  queueMicrotask(tick);
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+        return true;
+      }
+    },
+  });
 }

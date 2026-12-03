@@ -20,6 +20,7 @@ import {
   listDueEventTriggerTasks,
   markEventOccurrenceStarted,
   pruneEventIntake,
+  QUEUE_DUE_WAKE_TRIGGERS,
   recordEventOccurrenceStartFailure,
   sessionListChangesFor,
   wakeWorkspaceEventSourceFeeds,
@@ -32,6 +33,7 @@ import {
 import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
 import { errorMessage } from "@opengeni/contracts/values";
+import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
 
 /**
  * Turns queued events into runs. Each pass claims automations whose inbox is
@@ -39,6 +41,15 @@ import { errorMessage } from "@opengeni/contracts/values";
  * storm guard), and starts one scheduled-task run per occurrence. A run start
  * that fails is retried with backoff; the occurrence id makes it idempotent.
  */
+
+/** Automations listed per dispatch pass; a full page means more are due now. */
+const DUE_EVENT_TRIGGER_PAGE = 32;
+/**
+ * The longest an idle event pump waits while it hears hints. Every write that
+ * makes an automation's events or a subscription due hints with its due time;
+ * only a lease left by a crashed replica waits for this.
+ */
+const EVENT_PUMP_IDLE_MAX_MS = 60_000;
 
 export type EventTriggerDispatchDependencies = {
   db: Database;
@@ -132,11 +143,12 @@ async function postNotice(
   }
 }
 
-/** One bounded pass over automations with due events. */
+/** One bounded pass over automations with due events. Returns how many were due. */
 export async function dispatchDueEventTriggers(
   deps: EventTriggerDispatchDependencies,
-): Promise<void> {
-  for (const due of await listDueEventTriggerTasks(deps.db)) {
+): Promise<number> {
+  const dueTasks = await listDueEventTriggerTasks(deps.db, DUE_EVENT_TRIGGER_PAGE);
+  for (const due of dueTasks) {
     try {
       const dispatch = await claimEventTriggerDispatch(
         deps.db,
@@ -196,6 +208,7 @@ export async function dispatchDueEventTriggers(
       });
     }
   }
+  return dueTasks.length;
 }
 
 function startLoop(
@@ -223,23 +236,38 @@ function startLoop(
 }
 
 /**
- * Polls for due automations. Matching sets a short settle delay before an
- * inbox is due, so a burst of events lands in one run.
+ * Starts runs for automations whose events are due. Matching sets a short
+ * settle delay before an inbox is due, so a burst of events lands in one run.
+ * Every change to that due time hints with it (migration 1714), so an idle
+ * pump sleeps until the next one instead of polling; it claims every
+ * `intervalMs` while it finds work or can't hear hints.
  */
 export function startEventTriggerDispatchPump(
   deps: EventTriggerDispatchDependencies,
   intervalMs = 2_000,
 ): () => Promise<void> {
-  return startLoop(
-    async () => {
-      if (eventTriggersEnabled(deps.settings)) await dispatchDueEventTriggers(deps);
-    },
+  return startWakeablePump({
+    queues: ["event_trigger"],
+    source: sessionListChangesFor(deps.db),
     intervalMs,
-    (error) =>
-      deps.observability?.error("Automation event dispatch failed", {
-        error: errorMessage(error),
-      }),
-  );
+    idleMaxMs: EVENT_PUMP_IDLE_MAX_MS,
+    // Many automations coming due claim no more often than the fixed interval did.
+    dueGapMs: intervalMs,
+    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.event_trigger),
+    pass: async () => {
+      // Off: nothing to claim, and nothing hints.
+      if (!eventTriggersEnabled(deps.settings)) return false;
+      try {
+        // A failed start sets its own retry time, which hints.
+        return (await dispatchDueEventTriggers(deps)) >= DUE_EVENT_TRIGGER_PAGE;
+      } catch (error) {
+        deps.observability?.error("Automation event dispatch failed", {
+          error: errorMessage(error),
+        });
+        return true;
+      }
+    },
+  });
 }
 
 const DAY_SECONDS = 24 * 60 * 60;
@@ -308,7 +336,8 @@ export function startWorkspaceFactWakes(deps: EventSourceFeedPumpDeps): {
  * webhook subscription created or refreshed, and each due source feed (Gmail)
  * is read, and "This workspace" feeds are also read when their facts commit.
  * Steps hold a lease, so replicas share the work without stepping on each
- * other.
+ * other. Each step's release hints with its next action time (migration
+ * 1714), so an idle pump sleeps until then instead of polling.
  */
 export function startEventSubscriptionPump(
   deps: McpEventSubscriptionPumpDeps & EventSourceFeedPumpDeps,
@@ -316,24 +345,36 @@ export function startEventSubscriptionPump(
 ): () => Promise<void> {
   const wakes = startWorkspaceFactWakes(deps);
   const pumpDeps = { ...deps, workspaceFactsHeard: wakes.heard };
-  const stop = startLoop(
-    async () => {
-      if (!eventTriggersEnabled(deps.settings)) return;
-      // Keep going while full batches come back, so a backlog drains promptly.
-      for (let pass = 0; pass < 10; pass += 1) {
-        const stepped = await Promise.all([
-          pumpDueMcpEventSubscriptions(pumpDeps),
-          pumpDueEventSourceFeeds(pumpDeps),
-        ]);
-        if (stepped.every((count) => count < 32)) return;
+  const stop = startWakeablePump({
+    queues: ["event_subscription"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs,
+    idleMaxMs: EVENT_PUMP_IDLE_MAX_MS,
+    // A step that asks to run again at once can't step more often than the
+    // fixed interval did.
+    minWakeGapMs: intervalMs,
+    dueGapMs: intervalMs,
+    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.event_subscription),
+    pass: async () => {
+      if (!eventTriggersEnabled(deps.settings)) return false;
+      try {
+        // Keep going while full batches come back, so a backlog drains promptly.
+        for (let pass = 0; pass < 10; pass += 1) {
+          const stepped = await Promise.all([
+            pumpDueMcpEventSubscriptions(pumpDeps),
+            pumpDueEventSourceFeeds(pumpDeps),
+          ]);
+          if (stepped.every((count) => count < 32)) return false;
+        }
+        return true;
+      } catch (error) {
+        deps.observability?.error("Event subscription pass failed", {
+          error: errorMessage(error),
+        });
+        return true;
       }
     },
-    intervalMs,
-    (error) =>
-      deps.observability?.error("Event subscription pass failed", {
-        error: errorMessage(error),
-      }),
-  );
+  });
   return async () => {
     await stop();
     await wakes.stop();
