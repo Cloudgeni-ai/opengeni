@@ -368,6 +368,7 @@ function ProductUserConfirm({
             ? `Their access to ${joinNames(names)} is removed. After you restore them, your product can give it back.`
             : "They have no shared workspaces right now.",
           "Their unfinished work is stopped.",
+          "Schedules they own stop running and pause themselves.",
         ]}
         confirmLabel="Suspend"
         pendingLabel="Suspending…"
@@ -391,6 +392,7 @@ function ProductUserConfirm({
           ? `They lose access to ${joinNames(names)} right away.`
           : "They lose access right away.",
         "Their unfinished work is stopped.",
+        "Schedules they own stop running for good.",
         "Your product can't use this user's id again.",
       ]}
       confirmLabel="Remove"

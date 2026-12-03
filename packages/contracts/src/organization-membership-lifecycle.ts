@@ -158,7 +158,7 @@ export const ListOrganizationProductUsersQuery = /* @__PURE__ */ defineSchema(()
     /** Part of a name, email, the product's id or its source; case-insensitive. */
     q: z.string().trim().max(200).optional(),
     /** The previous page's `nextCursor`, with the same `q`. */
-    cursor: z.string().min(1).max(8192).optional(),
+    cursor: z.string().min(1).max(16384).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
   }),
 );
@@ -168,7 +168,7 @@ export type ListOrganizationProductUsersQuery = z.infer<typeof ListOrganizationP
 export const ListOrganizationProductUsersResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     productUsers: z.array(OrganizationProductUser).max(100),
-    nextCursor: z.string().min(1).max(8192).nullable(),
+    nextCursor: z.string().min(1).max(16384).nullable(),
     /** Every product user the query matches, across pages. */
     total: primitives.nonnegativeInteger,
   }),
