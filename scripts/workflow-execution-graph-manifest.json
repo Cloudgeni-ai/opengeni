@@ -18,11 +18,11 @@
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
-      "sha256": "576a10a36b828daca7253d29188ece282226002f4eeaf3fbb208a759bad3fb52"
+      "sha256": "c54b04d0e2d2a4a7a749475abe14965cde00da3761b69f1ad6cbe88fa1735a7d"
     },
     {
       "path": ".github/workflows/backup-image.yml",
-      "sha256": "f6c70651a4623b3d5404e6dc7d740ebc5f85b844f4f9f622e9359f5ee7c798b9"
+      "sha256": "1e67aca8cf12ada49fe2b99bcfcde198f58b97f572fc7a90902fc3e5bf624662"
     },
     {
       "path": ".github/workflows/bot-pin-pr-queue.yml",
@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "95a126a319eb15c348b1614cc7a01dbcdd5a26145b69881c3dabb8905f9d06b1"
+      "sha256": "6c8e5ae925619e6fac62feceafa4f9f296b6ccfd1d9e26c94c083ac36c316372"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -54,7 +54,7 @@
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "9d646b7deced415698352fd122ccb6ba4505db0b295af3fafd9bb72be758ece2"
+      "sha256": "ba2926e49f1cbde29f94cf1911fa4fde7fe5db8df16341d783eb2f88279344e1"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
@@ -106,7 +106,7 @@
     },
     {
       "path": ".github/workflows/publish-canary-chart.yml",
-      "sha256": "d0dc30b0ce84dcf55b413704473c56b28bd550f7ee8e976d3fa23e546993aeb9"
+      "sha256": "f22f7947ba4dcd9660e77b4ccf4bb77c7a0ca3fae1f54ab1bb4ecce756e31dab"
     },
     {
       "path": ".github/workflows/publish-canary.yml",
@@ -118,7 +118,7 @@
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
-      "sha256": "fcc7112a455c2037c49b4cd0f9c5bac52e2bae43de67d54f0b6c809965fc3bbf"
+      "sha256": "b2a9f0db50eb6cdddc29b877b06999c8623450402e2fbd1a0b6fbb46f7cd044f"
     },
     {
       "path": ".github/workflows/publish-packages.yml",
@@ -150,11 +150,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "dc330047c40c7c79f3d459027818d91882fb3869d8c0e8017f3b7f14cde10055"
+      "sha256": "2e4cb2e6dfe6411f04873b7ae8bc96d29c1b93cef56e38b47bb54d4bb83a6e6b"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "84ee20aec70559c306be1e51124d621964ed5365f05a3df3204217ba430e91bb"
+      "sha256": "b13acd74eeefe06c3e0cad9aee6920ef5442848dc6c23418efd7d42932822ca7"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "82ea5bdae0c07806a420d400637f7dd592018c91273fcc73677a810ce98282b1"
+      "sha256": "15e8a1201115c7b4cc3b716ac96539593b9ba3df100978b80dd23f91068bb6b1"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -186,7 +186,7 @@
     },
     {
       "path": ".github/workflows/staging-canary-dispatch.yml",
-      "sha256": "2d8092283b8a218ecf82a7ea0bfe4650df8c4edbcd0d4c374d89727f5b2cf9e3"
+      "sha256": "66b22ada263079c40c3d28c354ab4ffd6c3122f9dd6f3bc5e9feba5bb8639871"
     },
     {
       "path": ".github/workflows/verify-public-container-packages.yml",

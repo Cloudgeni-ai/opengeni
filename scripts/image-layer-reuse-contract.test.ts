@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { parse } from "yaml";
 
 const root = resolve(import.meta.dir, "..");
 const read = (path: string) => readFile(resolve(root, path), "utf8");
@@ -108,8 +109,52 @@ test("the worker image smoke proves the workflow compiler is absent and the VMs 
   for (const module of ["reusable-vm", "threaded-vm", "vm", "bun", "patch-activation-callback"]) {
     expect(worker).toContain(`'${module}'`);
   }
-  for (const module of ["webpack", "@swc/core", "terser", "memfs", "unionfs"]) {
+  for (const module of [
+    "webpack",
+    "@swc/core",
+    "swc-loader",
+    "terser",
+    "source-map-loader",
+    "memfs",
+    "unionfs",
+  ]) {
     expect(worker).toContain(`'${module}'`);
   }
   expect(worker).toContain("workflow compiler dependency shipped");
+});
+
+// The floating buildx-stable-1 builder can change BuildKit between two
+// uncached release builds, and with it the bytes of the reused --link layers.
+// Every builder runs the same BuildKit, pinned by digest.
+const BUILDKIT_IMAGE =
+  "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c";
+
+type WorkflowStep = { uses?: string; with?: Record<string, unknown> };
+type Workflow = { jobs?: Record<string, { steps?: WorkflowStep[] }> };
+
+test("every workflow builder runs the pinned BuildKit", async () => {
+  const files = (await readdir(resolve(root, ".github/workflows"))).filter((file) =>
+    /\.ya?ml$/.test(file),
+  );
+  const builders: string[] = [];
+  for (const file of files) {
+    const workflow = parse(await read(`.github/workflows/${file}`)) as Workflow;
+    for (const [job, { steps = [] }] of Object.entries(workflow.jobs ?? {})) {
+      for (const step of steps) {
+        if (!step.uses?.startsWith("docker/setup-buildx-action@")) continue;
+        builders.push(`${file}#${job}`);
+        expect(step.with?.["driver-opts"], `${file}#${job}`).toBe(`image=${BUILDKIT_IMAGE}`);
+      }
+    }
+  }
+  // Every image build in CI and the release workflows sets up a builder here.
+  for (const builder of [
+    "ci.yml#worker-image",
+    "ci.yml#sandbox-image",
+    "ci.yml#desktop-image",
+    "release-candidate.yml#candidate",
+    "release.yml#images",
+  ]) {
+    expect(builders).toContain(builder);
+  }
 });
