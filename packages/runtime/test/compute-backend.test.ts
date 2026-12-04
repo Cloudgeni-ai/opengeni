@@ -2596,6 +2596,37 @@ describe("a box restarted because its agent stopped answering", () => {
     expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
     expect(plane.natsSubjects.at(-1)).not.toContain(old);
   }, 30_000);
+
+  test("a wake or ping the box's host holds counts against the wake's bound", async () => {
+    // Staging E2E: on a running box whose agent hangs, the ping after the
+    // wake was held for the request's whole timeout, so the restart came two
+    // minutes late.
+    const never = () => new Promise<never>(() => {});
+    const connection = {
+      workspaceId: WORKSPACE,
+      connectionInstanceId: "hung",
+    } as unknown as ComputeAgentConnection;
+    for (const held of ["wake", "ping"] as const) {
+      let wakes = 0;
+      const gate = new ComputeWakeGate({
+        control: {
+          wake: async () => {
+            wakes += 1;
+            return held === "wake" ? await never() : ({} as never);
+          },
+        },
+        sandboxId: "box",
+        enrollmentId: "agent",
+        resolveConnection: async () => connection,
+        probe: async () => await never(),
+        readyTimeoutMs: 60_000,
+      });
+      const startedAt = Date.now();
+      expect(await gate.wakeAndAnswer(300)).toBe(false);
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(wakes).toBe(1);
+    }
+  }, 10_000);
 });
 
 function pingRequestFor(): ControlRequest {

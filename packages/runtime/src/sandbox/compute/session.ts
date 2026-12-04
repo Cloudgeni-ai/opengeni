@@ -327,17 +327,20 @@ export class ComputeWakeGate {
   }
 
   /** Ask the control service to wake the sandbox now, however recently it
-   *  was asked, and wait at most `answerWithinMs` until its agent answers.
-   *  True once it answers. */
+   *  was asked, and wait at most `answerWithinMs` in all until its agent
+   *  answers. True once it answers. The wake and the pings count against the
+   *  bound: a running box whose agent hangs can hold either for the request's
+   *  whole timeout, and the caller restarts the box instead. */
   async wakeAndAnswer(answerWithinMs: number): Promise<boolean> {
+    const deadline = this.now() + answerWithinMs;
     this.lastWakeAtMs = Number.NEGATIVE_INFINITY;
-    await this.wake();
-    try {
-      await this.waitForAgent(this.now() + answerWithinMs);
+    const answered = (async () => {
+      await this.wake();
+      await this.waitForAgent(deadline);
       return true;
-    } catch {
-      return false;
-    }
+    })();
+    answered.catch(() => undefined);
+    return (await withinMs(answerWithinMs, async () => await answered).catch(() => false)) ?? false;
   }
 
   /** Runs `recover` for the box's agent that stopped answering, one at a
