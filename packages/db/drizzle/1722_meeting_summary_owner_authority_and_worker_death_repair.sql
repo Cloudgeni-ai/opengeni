@@ -18,8 +18,9 @@
 --    first reconciliation (right after the heartbeat timeout) cannot settle
 --    them yet, the workflow closes, and nothing woke the chat again, so it
 --    stayed `recovering` forever, also after a Pause. The inventory now
---    includes those turns under 1693's same rules; the scoped repair
---    rechecks everything and only registers an ordinary wake.
+--    includes those turns, with the same pause and blocker filters as a
+--    quiesced turn; otherwise 1693's body. The scoped repair rechecks
+--    everything and only registers an ordinary wake.
 --
 -- Rolling: CREATE OR REPLACE keeps owner, ACL and signature. The previous
 -- release calls the same signatures. Its scoped wake repair rechecks the
@@ -317,6 +318,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
             session.status = 'recovering' AS projection_recovering,
             session.admission_block IS NOT NULL AS admission_blocked,
             attempt.quiesced_at IS NOT NULL AS quiesced,
+            attempt.outcome = 'lease_lost_recoverable' AS worker_death,
             (
               (turn.metadata -> 'sandboxSetupOutcomeUnknown') @> jsonb_build_object(
                 'version', 1, 'reason', 'sandbox_command_start_outcome_unknown')
@@ -381,7 +383,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
               ARRAY[path_row.id]::uuid[] AS ancestry_path,
               false AS ancestry_cycle
             FROM %1$I.sessions path_row
-            WHERE candidate.quiesced AND path_row.workspace_id = candidate.candidate_workspace_id
+            WHERE (candidate.quiesced OR candidate.worker_death)
+              AND path_row.workspace_id = candidate.candidate_workspace_id
               AND path_row.id = candidate.candidate_session_id
             UNION ALL
             SELECT parent.workspace_id, parent.parent_session_id,
@@ -407,7 +410,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
                   WHERE override_row.ancestry_depth < pause.ancestry_depth
                     AND override_row.ancestry_override_revision > pause.ancestry_pause_revision))
             -- A workspace pause is defeated by any newer override on the path.
-            OR candidate.quiesced AND EXISTS (
+            OR (candidate.quiesced OR candidate.worker_death) AND EXISTS (
               SELECT 1 FROM %1$I.workspace_inference_controls control_row
               WHERE control_row.workspace_id = candidate.candidate_workspace_id
                 AND control_row.workspace_state = 'paused'
@@ -417,7 +420,10 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
                     AND override_row.ancestry_override_revision > control_row.workspace_pause_revision))
           ) AS effectively_paused
         ) control
-        WHERE NOT candidate.quiesced
+        -- A worker death passes the same pause and blocker filters as a
+        -- quiesced turn: its wake is useful only to park it under Pause or
+        -- to admit it; a blocked one is woken by its blocker's clearing.
+        WHERE (NOT candidate.quiesced AND NOT candidate.worker_death)
           OR (control.effectively_paused AND candidate.projection_recovering)
           OR (NOT control.effectively_paused AND NOT candidate.admission_blocked
             AND NOT candidate.setup_blocked)

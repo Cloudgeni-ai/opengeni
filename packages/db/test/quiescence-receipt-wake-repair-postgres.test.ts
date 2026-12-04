@@ -614,6 +614,32 @@ describe("missing quiescence-receipt wake repair", () => {
   });
 
   test("admission blocks and sandbox setup markers are durable waits, not lost wakes", async () => {
+    // A worker death without a receipt waits on them the same way.
+    const died = await strandedRecovery({
+      closedSecondsAgo: 300,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    const [diedTurn] = await shared.admin<{ id: string }[]>`
+      select active_turn_id::text as id from sessions where id = ${died.sessionId}`;
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns
+        set metadata = coalesce(metadata, '{}'::jsonb) || ${tx.json({
+          sandboxSetupOutcomeUnknown: {
+            version: 1,
+            turnId: diedTurn!.id,
+            attemptId: died.attemptId,
+            reason: "sandbox_command_start_outcome_unknown",
+          },
+        })}
+        where id = ${diedTurn!.id}`;
+    });
+    expect((await peekSessionWork(client.db, died.workspaceId, died.sessionId)).kind).toBe(
+      "admission-blocked",
+    );
+    expect(await discovered(died.sessionId)).toBe(false);
+
     const blocked = await strandedRecovery({
       closedSecondsAgo: 300,
       wakeDeliveredSecondsAgo: 1_200,
@@ -797,12 +823,40 @@ describe("missing quiescence-receipt wake repair", () => {
 
   test("owner-key, quiet-window, wake-claim and worker-death migrations change only their part and preserve routine authority on replay", async () => {
     const QUIET_WINDOW_1014 = "wake.updated_at < now() - interval '10 minutes'";
-    // 1722 adds only worker-death closures to the recoverable outcomes.
-    const OUTCOME_1693 = "attempt.outcome = 'interrupted_recoverable'";
-    const OUTCOME_1722 = "attempt.outcome IN ('interrupted_recoverable', 'lease_lost_recoverable')";
+    // 1722 adds only worker-death closures: to the recoverable outcomes, and
+    // to the pause and blocker filters a quiesced turn already passes.
+    const WORKER_DEATH_1722: Array<[string, string]> = [
+      [
+        "attempt.outcome IN ('interrupted_recoverable', 'lease_lost_recoverable')",
+        "attempt.outcome = 'interrupted_recoverable'",
+      ],
+      [
+        "AS quiesced,\n            attempt.outcome = 'lease_lost_recoverable' AS worker_death,\n",
+        "AS quiesced,\n",
+      ],
+      [
+        "WHERE (candidate.quiesced OR candidate.worker_death)\n              AND path_row.workspace_id",
+        "WHERE candidate.quiesced AND path_row.workspace_id",
+      ],
+      [
+        "OR (candidate.quiesced OR candidate.worker_death) AND EXISTS (",
+        "OR candidate.quiesced AND EXISTS (",
+      ],
+      [
+        "        -- A worker death passes the same pause and blocker filters as a\n" +
+          "        -- quiesced turn: its wake is useful only to park it under Pause or\n" +
+          "        -- to admit it; a blocked one is woken by its blocker's clearing.\n" +
+          "        WHERE (NOT candidate.quiesced AND NOT candidate.worker_death)",
+        "        WHERE NOT candidate.quiesced",
+      ],
+    ];
     const withoutWorkerDeath = (body: string) => {
-      expect(body.split(OUTCOME_1722)).toHaveLength(2);
-      return body.replace(OUTCOME_1722, OUTCOME_1693);
+      for (const [added, previous] of WORKER_DEATH_1722) {
+        expect(body.split(added)).toHaveLength(2);
+        body = body.replace(added, previous);
+      }
+      expect(body).not.toContain("worker_death");
+      return body;
     };
     const QUIET_WINDOW_1239 = "wake.updated_at < now() - interval '2 minutes'";
     // 1677 adds only the call's 'wakes' maintenance claim around the query.

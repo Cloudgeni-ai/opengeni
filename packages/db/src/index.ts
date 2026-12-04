@@ -87923,8 +87923,8 @@ export async function reconcileSessionAttemptQuiescence(
   },
 ): Promise<ReconcileSessionAttemptQuiescenceResult> {
   if (input.activitySettled && (await settleExitedWorkerAdmissions(db, input)) > 0) {
-    // A worker-death closure needs no receipt, so this reconciliation reports
-    // `stale` below and its workflow run may close; the wake brings it back.
+    // The receipt below is written in its own transaction, and the workflow
+    // run may already be closing; the wake brings it back either way.
     await withRlsContext(db, { accountId: input.accountId, workspaceId: input.workspaceId }, (tx) =>
       enqueueSessionWorkflowWakeInTransaction(tx, {
         accountId: input.accountId,

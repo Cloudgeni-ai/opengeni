@@ -1754,10 +1754,11 @@ closed and nothing woke the session again: it showed `recovering` forever,
 also after Pause. Now the repair wakes it after the close grace; the
 reconciliation settles the request, writes the attempt's receipt like a
 worker-shutdown one, and then admits the same turn again, or under Pause
-parks the session idle (`paused_recovery_settled`) for Resume. Without a
-receipt, a worker death is woken only when the peek routes it to that
-reconciliation or to admission; one waiting on its own blocker is woken by
-that blocker's clearing. A late worker whose fenced activity drains after
+parks the session idle (`paused_recovery_settled`) for Resume. The inventory
+applies a quiesced turn's pause and blocker filters to a worker death even
+before its receipt, and the scoped repair wakes it only when the peek routes
+it to that reconciliation or to admission; one waiting on its own blocker is
+woken by that blocker's clearing. A late worker whose fenced activity drains after
 the heartbeat timeout may also write its own attempt's receipt, the same
 drain-backed receipt an interrupted attempt writes. Existing stranded
 sessions are found the same way after deploy, so an unpaused one resumes

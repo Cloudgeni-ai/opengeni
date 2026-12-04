@@ -786,7 +786,7 @@ describe("built-in meeting summary", () => {
     });
   }, 180_000);
 
-  test("an Only me meeting's notes may use the owner's own subscription when the shared accounts run out", async () => {
+  test("in a shared workspace an Only me meeting's notes freeze the owner entry, as the owner's own message would", async () => {
     if (!realDb) return;
     serveCodex();
     const scope = await workspace({ subscription: true });
@@ -794,8 +794,9 @@ describe("built-in meeting summary", () => {
     const input = await scope.meeting("private");
     const started = await startMeetingSummary(services(), input);
     if (!started.started) throw new Error(started.reason);
-    // Without the owner's entry the turn could only wait for a shared
-    // account; with it, placement can use the owner's own account.
+    // The owner turned no account on here, so the entry serves only an
+    // explicit choice of their own account in this chat (D-53), exactly as
+    // for the owner's own message; the next test turns one on.
     const { human, authority } = await firstTurnAuthority(started.sessionId);
     expect(human).toBe(scope.owner);
     expect(authority).toEqual({
