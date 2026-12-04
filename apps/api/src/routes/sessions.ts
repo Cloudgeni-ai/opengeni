@@ -27,7 +27,11 @@ import {
   ModelPolicyRefusedError,
   ModelUnavailableError,
 } from "@opengeni/contracts";
-import { ContinueAfterCapabilitySetupRequest, connectionCardNoticeKey } from "@opengeni/contracts";
+import {
+  ContinueAfterCapabilitySetupRequest,
+  GOAL_SESSION_FAILED_RATIONALE,
+  connectionCardNoticeKey,
+} from "@opengeni/contracts";
 import {
   connectionCardWithdrawals,
   type ConnectionCardWithdrawalKey,
@@ -4079,6 +4083,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
     // Resume: only valid from paused; resets counters and re-arms the loop.
     if (existing.status !== "paused") {
+      // Reads show an active goal in a chat a failure stopped as paused
+      // (`projectGoalStoppedBySessionFailure`); only a message revives it.
+      if (
+        existing.status === "active" &&
+        (await getSession(db, workspaceId, sessionId))?.status === "failed"
+      ) {
+        throw new HTTPException(409, { message: GOAL_SESSION_FAILED_RATIONALE });
+      }
       throw new HTTPException(409, {
         message: `session goal is ${existing.status}; only paused goals can be resumed`,
       });
