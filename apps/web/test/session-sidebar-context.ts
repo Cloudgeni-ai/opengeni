@@ -862,7 +862,7 @@ export const client = {
   listChannels: async () =>
     [
       { id: redesignId, name: "Website redesign", position: 0 },
-      { id: bugfixesId, name: "Bugfixes", position: 1 },
+      { id: bugfixesId, name: "Bugfixes", position: 1, description: "Fixes for reported bugs." },
     ].map((project) => ({
       ...project,
       workspaceId,
