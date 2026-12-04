@@ -1431,9 +1431,10 @@ export class SelfhostedSession {
         if (stopped.aborted) throw commandCancelledBeforeStart();
       } catch (error) {
         // This region has issued no command RPC and registered no live consumer.
-        // This local fact, not the error's code/shape, proves non-dispatch.
+        // This local fact, not the error's code/shape, proves non-dispatch,
+        // and the error carries it on, so a caller may run the command again.
         notifyRemoteOperationNotDispatched(opId);
-        throw error;
+        throw neverSentBeforeDispatch(error);
       }
       try {
         return await this.execViaOpStream(
@@ -3396,6 +3397,35 @@ function mediaTypeFromPath(path: string): string | undefined {
   if (p.endsWith(".tif") || p.endsWith(".tiff")) return "image/tiff";
   if (p.endsWith(".svg") || p.endsWith(".svgz")) return "image/svg+xml";
   return undefined;
+}
+
+/** A command's failure before its start was sent anywhere (its admission
+ *  timed out waiting for the box's agent, its deadline passed): it says the
+ *  command never reached the machine. Stop keeps the runner's tombstone
+ *  shape, which does not. */
+function neverSentBeforeDispatch(error: unknown): unknown {
+  if (
+    !(error instanceof SelfhostedControlError) ||
+    error.neverSent ||
+    error.detail.cancelled === "true"
+  ) {
+    return error;
+  }
+  return new SelfhostedControlError({
+    message: error.message,
+    code: error.code,
+    reason: error.reason,
+    retryable: error.retryable,
+    fenced: error.fenced,
+    draining: error.draining,
+    agentOffline: error.agentOffline,
+    osNotFound: error.osNotFound,
+    payloadTooLarge: error.payloadTooLarge,
+    neverSent: true,
+    connectionReplaced: error.connectionReplaced,
+    controlRequestId: error.controlRequestId,
+    detail: error.detail,
+  });
 }
 
 /** The same error with `extra` added to its detail. */

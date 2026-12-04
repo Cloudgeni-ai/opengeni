@@ -2593,6 +2593,25 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(plane.execs.filter((exec) => exec.cmd.includes("echo probe"))).toHaveLength(1);
   }, 30_000);
 
+  test("a command whose admission outlasts the restarted box's boot says it was never sent", async () => {
+    const { plane, session } = await restartedBox(
+      async (machine) => {
+        await machine.restartMachine();
+        return "restarted";
+      },
+      // The new agent connects only after the next command's ready bound.
+      { bootAfterMs: 30_000 },
+    );
+    const late = await session.exec({ cmd: "echo late" }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(late).toBeInstanceOf(SelfhostedControlError);
+    // Proof the setup replay guard needs to run the command again safely.
+    expect((late as SelfhostedControlError).neverSent).toBe(true);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo late"))).toHaveLength(0);
+  }, 60_000);
+
   test("a command stopped while it waits for the recovery is never started", async () => {
     const { plane, session } = await restartedBox(
       async (machine) => {
