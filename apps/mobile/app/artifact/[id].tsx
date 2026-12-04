@@ -7,7 +7,7 @@ import {
 import type { ArtifactCatalogItem, ArtifactCatalogKind } from "@opengeni/sdk";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
-import { Stack, router, useLocalSearchParams } from "expo-router";
+import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -25,6 +25,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import { downloadArtifact } from "@/artifact-download";
+import { useDownloadSlot } from "@/download-slot";
 import {
   artifactChanged,
   cachedArtifact,
@@ -94,12 +95,12 @@ function ArtifactViewer() {
     workspaceId ? cachedArtifact(client, workspaceId, kind, params.id) : null,
   );
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [webFileMissing, setWebFileMissing] = useState(false);
-  /* The download in progress: one at a time, stopped when the screen closes or the account changes. */
-  const download = useRef<AbortController | null>(null);
-  useEffect(() => () => download.current?.abort(), [client]);
+  /* One download at a time, stopped when the screen loses focus (Open chat
+     keeps it mounted under the chat), closes or the account changes. */
+  const { busy, start: startDownload, cancel: cancelDownload } = useDownloadSlot(client);
+  useFocusEffect(useCallback(() => cancelDownload, [cancelDownload]));
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -179,21 +180,9 @@ function ArtifactViewer() {
             void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           }
           return;
-        case "download": {
-          if (download.current) return;
-          const controller = new AbortController();
-          download.current = controller;
-          setBusy(true);
-          try {
-            await downloadArtifact(client, workspaceId, item, controller.signal);
-          } catch (caught) {
-            if (!controller.signal.aborted) throw caught;
-          } finally {
-            if (download.current === controller) download.current = null;
-            setBusy(false);
-          }
+        case "download":
+          await startDownload((signal) => downloadArtifact(client, workspaceId, item, signal));
           return;
-        }
         case "delete": {
           const words = deleteConfirmation(item);
           Alert.alert(words.title, words.message, [
@@ -215,7 +204,7 @@ function ArtifactViewer() {
         }
       }
     },
-    [client, item, setItem, url, workspaceId],
+    [client, item, setItem, startDownload, url, workspaceId],
   );
   const runAction = useRef(run);
   runAction.current = run;
