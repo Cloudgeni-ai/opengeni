@@ -338,7 +338,11 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "workspaces",
   ],
   "nango_connections_in_use_v1(text[])": ["connections"],
-  "slack_interaction_delivery_open_v1()": ["slack_interactions"],
+  "slack_interaction_delivery_open_v1()": [
+    "slack_interactions",
+    "sessions",
+    "opengeni_private.maintenance_claim_capabilities",
+  ],
   "queue_earliest_due_v1(text)": [
     "workspace_webhook_deliveries",
     "organization_webhook_deliveries",

@@ -4297,6 +4297,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "inbox_items",
     "organization_tenancy_inventory_capabilities",
     "usage_maintenance_due",
+    "maintenance_claim_capabilities",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
