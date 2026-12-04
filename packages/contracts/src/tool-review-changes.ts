@@ -286,6 +286,20 @@ export function toolReviewOtherFields(
   return labels;
 }
 
+/**
+ * Field labels as one line of at most `limit` characters: as many as fit,
+ * then how many more ("Vault policy, Pinned accounts and 3 more").
+ */
+export function toolReviewFieldList(labels: readonly string[], limit = 256): string {
+  const all = labels.join(", ");
+  if (all.length <= limit) return all;
+  for (let shown = labels.length - 1; shown > 0; shown -= 1) {
+    const text = `${labels.slice(0, shown).join(", ")} and ${labels.length - shown} more`;
+    if (text.length <= limit) return text;
+  }
+  return `${labels.length} fields`;
+}
+
 const plural = (count: number, one: string, many: string) =>
   `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
 

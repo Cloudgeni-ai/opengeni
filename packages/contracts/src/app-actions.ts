@@ -4,6 +4,7 @@ import {
   toolReviewBeforeValues,
   toolReviewChangeFacts,
   toolReviewChanges,
+  toolReviewFieldList,
   toolReviewOtherFields,
   type ToolReviewBefore,
 } from "./tool-review-changes";
@@ -413,7 +414,12 @@ export function appActionTargetFacts(
   const otherFields = toolReviewOtherFields(body, before);
   const sets =
     otherFields.length > 0
-      ? [{ label: changes.length > 0 ? "Also sets" : "Sets", value: otherFields.join(", ") }]
+      ? [
+          {
+            label: changes.length > 0 ? "Also sets" : "Sets",
+            value: toolReviewFieldList(otherFields),
+          },
+        ]
       : [];
   if (changes.length > 0) {
     const others = facts.filter(
