@@ -5774,6 +5774,9 @@
 :where(.og-root).accent-current,:where(.og-root) .accent-current {
     accent-color: currentcolor;
   }
+:where(.og-root).accent-fg,:where(.og-root) .accent-fg {
+    accent-color: var(--color-fg);
+  }
 :where(.og-root).accent-og-accent,:where(.og-root) .accent-og-accent {
     accent-color: var(--og-color-accent);
   }

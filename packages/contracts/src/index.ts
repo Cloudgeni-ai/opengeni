@@ -1,5 +1,6 @@
 export * from "./model-inference";
 export * from "./ai-processing-consent";
+export type * from "./appearance";
 export type * from "./decision-types";
 export * from "./billing-credit-notifications";
 export * from "./account-deletion";

@@ -159,6 +159,7 @@ export const SECTION_KEYS = [
   "page-admin-step-up",
   "page-github-integration",
   "page-sidebar",
+  "page-appearance",
 ] as const;
 
 export type SectionKey = (typeof SECTION_KEYS)[number];
@@ -1073,6 +1074,15 @@ export const SECTIONS: readonly SectionMeta[] = [
       "The rail's links and groups and the Sidebar page, with an in-memory layout: agent links, renaming a group, and Customize.",
     usedOn: "Rail > links above the chats; Sidebar page",
     load: () => import("./page-sidebar"),
+  },
+  {
+    key: "page-appearance",
+    group: "Pages",
+    title: "Appearance",
+    purpose:
+      "A person's own look: light, dark or system, a theme for each (preset, accent, background, foreground), fonts and text size, applied to the whole app at once.",
+    usedOn: "Settings > Preferences > Appearance",
+    load: () => import("./page-appearance"),
   },
   {
     key: "page-agent-trigger",

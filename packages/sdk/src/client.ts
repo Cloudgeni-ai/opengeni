@@ -2,6 +2,8 @@ import { version as sdkVersion } from "../package.json";
 import type {
   AiProcessingConsentResponse,
   GrantAiProcessingConsentRequest,
+  AppearanceResponse,
+  UpdateAppearanceRequest,
   AccountDeletionPreview,
   StartAccountDeletionRequest,
   StartAccountDeletionResponse,
@@ -1634,6 +1636,15 @@ export class OpenGeniClient {
 
   withdrawAiProcessingConsent(): Promise<AiProcessingConsentResponse> {
     return this.requestJson("DELETE", "/v1/me/ai-processing-consent");
+  }
+
+  /** The signed-in person's own appearance, the same on every device. */
+  getAppearance(): Promise<AppearanceResponse> {
+    return this.requestJson("GET", "/v1/me/appearance");
+  }
+
+  updateAppearance(request: UpdateAppearanceRequest): Promise<AppearanceResponse> {
+    return this.requestJson("PUT", "/v1/me/appearance", request);
   }
 
   constructor(options: OpenGeniClientOptions) {

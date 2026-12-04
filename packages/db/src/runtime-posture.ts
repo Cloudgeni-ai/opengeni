@@ -2671,6 +2671,7 @@ export const FORCE_RLS_TABLES = [
   "turn_personal_resource_snapshots",
   "turn_timing_profiles",
   "usage_events",
+  "user_appearance_preferences",
   "vault_field_versions",
   "vault_item_fields",
   "vault_item_name_aliases",
@@ -3306,6 +3307,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   // 1557_sticky_tool_data_marks: when a manager last reset a target.
   "site_tool_data_resets",
   "slack_user_link_access_requests",
+  // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
+  "user_appearance_preferences",
   "workspace_interaction_revisions",
 ] as const;
 

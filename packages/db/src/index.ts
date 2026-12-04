@@ -1553,6 +1553,7 @@ export * from "./vaults";
 export * from "./persistence-errors";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
+export * from "./appearance-preferences";
 export * from "./entra-sso";
 export * from "./capability-integrations";
 export * from "./integration-bindings";
