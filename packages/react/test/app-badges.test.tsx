@@ -1,4 +1,4 @@
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, jest, setSystemTime, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { CountBadge, countBadgeAriaLabel } from "../src/app/components/rail/count-badge";
@@ -58,6 +58,36 @@ test("a live hint reads again once per revision, not on the first one seen", asy
   store.noteRevision(2);
   await Bun.sleep(0);
   expect(reads).toBe(1);
+});
+
+test("an open app marks itself seen again after the interval, unless the person left", () => {
+  const hadDocument = "document" in globalThis;
+  if (!hadDocument)
+    (globalThis as { document?: unknown }).document = { visibilityState: "visible" };
+  jest.useFakeTimers();
+  try {
+    const opens: string[] = [];
+    const store = new AppBadgesStore(
+      {
+        listAppBadges: async () => ({ badges: [] }),
+        recordSiteOpened: async (_w, siteId) => void opens.push(siteId),
+      },
+      "w",
+    );
+    store.markSeen("a");
+    store.markSeen("a");
+    store.markSeen("b");
+    store.markSeen("b");
+    expect(opens).toEqual(["a", "b"]);
+    // The person leaves b before its follow-up: only a records again.
+    store.cancelSeen("b");
+    jest.advanceTimersByTime(10_000);
+    expect(opens).toEqual(["a", "b", "a"]);
+    store.retire();
+  } finally {
+    jest.useRealTimers();
+    if (!hadDocument) delete (globalThis as { document?: unknown }).document;
+  }
 });
 
 test("muting shows at once and is undone when saving fails", async () => {

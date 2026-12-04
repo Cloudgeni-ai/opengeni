@@ -671,6 +671,12 @@ function normalizeBadge(input: unknown): SiteDataBadgeRule | null {
         throw validationError(
           'Badge filters cannot use $owner "me"; each person already counts only what they can read',
         );
+      // A write that leaves the data as it was still moves these, without
+      // touching the badge.
+      if (normalized.field === "$version" || normalized.field === "$updatedAt")
+        throw validationError(
+          `Badge filters cannot use ${normalized.field}; filter on data fields`,
+        );
       assertFilterValue(normalized);
       // Compiling checks the field, operator and value exactly as a query does.
       compileFilter(BADGE_FILTER_CALLER, BADGE_FILTER_COLLECTION, normalized);
@@ -1065,7 +1071,7 @@ function badgeReadByEveryone(collection: SiteDataCollection): boolean {
   return collection.accessMode === "shared" || collection.accessMode === "shared_read";
 }
 
-/** A dot stamp this recent from the same writer already sent its hint. */
+/** A stamp from the same writer hints again only after this long. */
 const BADGE_DOT_HINT_INTERVAL = "5 seconds";
 
 /**
@@ -1073,39 +1079,51 @@ const BADGE_DOT_HINT_INTERVAL = "5 seconds";
  * badge dot: once for collections everyone reads, else once per record owner.
  * Stamps use the commit-time clock, so a change committed after someone opened
  * the app is newer than their open. Returns the owners whose dot may have just
- * appeared (a new writer, or a quiet stamp), so a burst of writes hints once.
+ * appeared (a new writer, or no hint for a while), so a steady writer hints at
+ * most once per interval.
  */
 async function stampBadgeChanges(
   tx: Database,
   caller: SiteDataCaller,
   collection: SiteDataCollection,
-  owners: readonly string[],
+  changedOwners: readonly string[],
 ): Promise<string[]> {
+  // Only people have a sidebar: guests', tasks' and services' records need no stamp.
+  const owners = changedOwners.filter(
+    (owner) => owner === BADGE_EVERYONE || owner.startsWith("user:"),
+  );
   if (owners.length === 0) return [];
   const rows = await rawRows<{ owner_principal: string }>(
     tx,
     sql`with stamp as (
         select distinct value as owner_principal
         from jsonb_array_elements_text(${JSON.stringify(owners)}::jsonb)
+      ), t as (
+        select clock_timestamp() as at, left(${caller.actor}, 300) as actor
       ), before as (
-        select c.owner_principal, c.changed_at, c.changed_by
+        select c.owner_principal, c.changed_by, c.hinted_at
         from site_data_badge_changes c join stamp s using (owner_principal)
         where c.workspace_id = ${caller.workspaceId} and c.collection_id = ${collection.id}
+      ), hint as (
+        select s.owner_principal from stamp s cross join t left join before b using (owner_principal)
+        where b.changed_by is null or b.changed_by <> t.actor
+          or b.hinted_at <= t.at - ${BADGE_DOT_HINT_INTERVAL}::interval
       ), stamped as (
         insert into site_data_badge_changes as c
-          (account_id, workspace_id, site_id, collection_id, owner_principal, changed_at, changed_by)
+          (account_id, workspace_id, site_id, collection_id, owner_principal, changed_at,
+           changed_by, hinted_at)
         select ${caller.accountId}, ${caller.workspaceId}, ${caller.siteId}, ${collection.id},
-          s.owner_principal, clock_timestamp(), left(${caller.actor}, 300)
-        from stamp s
+          s.owner_principal, t.at, t.actor, t.at
+        from stamp s cross join t
         on conflict (workspace_id, collection_id, owner_principal) do update set
           others_changed_at = case when c.changed_by = excluded.changed_by
             then c.others_changed_at else c.changed_at end,
           changed_at = excluded.changed_at,
-          changed_by = excluded.changed_by
+          changed_by = excluded.changed_by,
+          hinted_at = case when excluded.owner_principal in (select owner_principal from hint)
+            then excluded.hinted_at else c.hinted_at end
       )
-      select s.owner_principal from stamp s left join before b using (owner_principal)
-      where (b.changed_by is null or b.changed_by <> left(${caller.actor}, 300)
-          or b.changed_at < clock_timestamp() - ${BADGE_DOT_HINT_INTERVAL}::interval)`,
+      select owner_principal from hint`,
   );
   return rows.map((row) => row.owner_principal);
 }
@@ -2527,31 +2545,6 @@ export function createPostgresSiteDataStore(
               where workspace_id = ${caller.workspaceId} and id = ${collection.id}`,
           );
         }
-        if (badgeTouched.size > 0) {
-          const hint = { everyone: false, principals: new Set<string>() };
-          for (const { collection, ids, owners, deleted } of badgeTouched.values()) {
-            const everyone = badgeReadByEveryone(collection);
-            const counted =
-              collection.badge?.count &&
-              ((await syncBadgeMatches(tx, caller, collection, [...ids])) || deleted);
-            if (counted) {
-              if (everyone) hint.everyone = true;
-              else for (const owner of owners) hint.principals.add(owner);
-            }
-            if (collection.badge?.dot) {
-              const dotted = await stampBadgeChanges(
-                tx,
-                caller,
-                collection,
-                everyone ? [BADGE_EVERYONE] : [...owners],
-              );
-              for (const owner of dotted)
-                if (owner === BADGE_EVERYONE) hint.everyone = true;
-                else hint.principals.add(owner);
-            }
-          }
-          if (hint.everyone || hint.principals.size > 0) await hintBadgeChanges(tx, caller, hint);
-        }
         if (summary.byteDelta > 0) {
           if (usage.recordBytes + summary.byteDelta > options.limits.recordBytesPerSite)
             throw new SiteDataError(
@@ -2603,6 +2596,33 @@ export function createPostgresSiteDataStore(
             appChanges,
           );
         await options.afterWrite?.(tx, summary);
+        // Badges last, just before commit: the dot's stamp is then as late as
+        // it can be, so an open before the commit never hides this change.
+        if (badgeTouched.size > 0) {
+          const hint = { everyone: false, principals: new Set<string>() };
+          for (const { collection, ids, owners, deleted } of badgeTouched.values()) {
+            const everyone = badgeReadByEveryone(collection);
+            const counted =
+              collection.badge?.count &&
+              ((await syncBadgeMatches(tx, caller, collection, [...ids])) || deleted);
+            if (counted) {
+              if (everyone) hint.everyone = true;
+              else for (const owner of owners) hint.principals.add(owner);
+            }
+            if (collection.badge?.dot) {
+              const dotted = await stampBadgeChanges(
+                tx,
+                caller,
+                collection,
+                everyone ? [BADGE_EVERYONE] : [...owners],
+              );
+              for (const owner of dotted)
+                if (owner === BADGE_EVERYONE) hint.everyone = true;
+                else hint.principals.add(owner);
+            }
+          }
+          if (hint.everyone || hint.principals.size > 0) await hintBadgeChanges(tx, caller, hint);
+        }
         return { results, summary };
       });
     },

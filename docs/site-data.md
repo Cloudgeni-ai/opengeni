@@ -135,8 +135,9 @@ count's style, on web, desktop and the phone app.
 
 - `count: {where}` counts the records matching `where`, the query filter
   language minus `$now` and `$owner: "me"` (each person already counts only
-  what they read). It is for things that need the person, so it goes down
-  as they act.
+  what they read), `$version` and `$updatedAt` (a write that leaves the data
+  as it was moves them without re-evaluating the badge). It is for things
+  that need the person, so it goes down as they act.
 - `dot: true` shows a dot when another principal (an agent, including the
   person's own agents, a schedule, another viewer) changed records the
   person can read after they last opened the app (`site_opens`). Their own
@@ -165,7 +166,7 @@ its author and the last change by anyone else, stamped with
 an open is never dated before it. Counts past 99 show as 99+.
 
 **Updates.** A write that changes a collection's matches or moves a dot
-stamp (a repeat by the same writer within 5 seconds does not), a rule
+stamp (the same writer again within 5 seconds of its last hint does not), a rule
 change, a reset or delete, and a person's own open or mute send `pg_notify`
 on `opengeni_session_lists` (`appBadges`, no counts). Own-reach collections
 hint only the record owners. Each workspace live stream checks that its

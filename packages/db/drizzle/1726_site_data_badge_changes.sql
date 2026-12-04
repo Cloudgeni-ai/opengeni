@@ -4,7 +4,8 @@
 -- ('*' for collections everyone reads), for the "changed since you last
 -- opened it" dot. others_changed_at is the last change by anyone but
 -- changed_by, so a person's own write never hides someone else's. Its foreign
--- key locks site_data_collections only.
+-- key locks site_data_collections only. hinted_at is when a stamp last sent a
+-- live hint, so a steady writer hints every few seconds, not on every write.
 --
 -- Rolling: a new FORCE-RLS table the previous release neither reads nor
 -- writes; its writes, should it serve any after a rule exists, leave the
@@ -21,6 +22,7 @@ CREATE TABLE site_data_badge_changes (
   changed_at timestamptz NOT NULL,
   changed_by text NOT NULL,
   others_changed_at timestamptz,
+  hinted_at timestamptz NOT NULL,
   CONSTRAINT site_data_badge_changes_pkey PRIMARY KEY (workspace_id, collection_id, owner_principal),
   CONSTRAINT site_data_badge_changes_owner_check
     CHECK (char_length(owner_principal) BETWEEN 1 AND 300),

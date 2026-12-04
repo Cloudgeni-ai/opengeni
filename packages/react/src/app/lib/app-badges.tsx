@@ -196,6 +196,14 @@ export class AppBadgesStore {
       .catch(() => undefined);
   }
 
+  /** The app is no longer open: a pending mark must not record an open it didn't see. */
+  cancelSeen(appId: string) {
+    const timer = this.seenTimers.get(appId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.seenTimers.delete(appId);
+  }
+
   retire() {
     this.active = false;
     this.stopPolling?.();
@@ -274,7 +282,9 @@ export function useAppBadge(
   const active = options.active === true;
   const seenNeeded = active && badge?.dot === true;
   useEffect(() => {
-    if (seenNeeded) store.markSeen(appId);
+    if (!seenNeeded) return;
+    store.markSeen(appId);
+    return () => store.cancelSeen(appId);
   }, [appId, seenNeeded, store]);
   const setMuted = useCallback((muted: boolean) => store.setMuted(appId, muted), [appId, store]);
   if (!badge) return null;

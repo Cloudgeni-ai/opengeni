@@ -400,6 +400,9 @@ test("badge rules refuse time- and reader-dependent filters and unknown settings
     { count: { where: [{ field: "due", op: "lt", value: "$now" }] } },
     { count: { where: [{ field: "$owner", op: "eq", value: "me" }] } },
     { count: { where: [{ field: "$owner", op: "in", value: ["me"] }] } },
+    // A write that leaves the data as it was moves these without the badge.
+    { count: { where: [{ field: "$version", op: "gte", value: 2 }] } },
+    { count: { where: [{ field: "$updatedAt", op: "gt", value: "2026-01-01T00:00:00Z" }] } },
     { count: { where: [{ field: "a", op: "near", value: 1 }] } },
     { count: { where: [{ field: "a..b", op: "eq", value: 1 }] } },
     { count: { where: [] }, extra: true },
@@ -587,6 +590,11 @@ test("counts follow each access mode's reach, include guests' records and skip a
     { name: "guestbook", accessMode: "shared", guestAccess: "append", badge: all },
     limits,
   );
+  await data.defineCollection(
+    as("p1"),
+    { name: "intake", accessMode: "append_only", guestAccess: "append", badge: { dot: true } },
+    limits,
+  );
   await data.write(as("p1"), [{ op: "insert", collection: "board", data: {} }], { limits });
   await data.write(
     as("p2"),
@@ -605,9 +613,18 @@ test("counts follow each access mode's reach, include guests' records and skip a
       framed: true,
       guest: true,
     },
-    [{ op: "insert", collection: "guestbook", data: {} }],
+    [
+      { op: "insert", collection: "guestbook", data: {} },
+      { op: "insert", collection: "intake", data: {} },
+    ],
     { limits },
   );
+  // A guest has no sidebar, so their own records get no dot stamp.
+  const [guestStamps] = await shared.admin<Array<{ n: number }>>`
+    select count(*)::int as n from site_data_badge_changes
+    where workspace_id = ${scope.workspaceId} and owner_principal not like 'user:%'
+      and owner_principal <> '*'`;
+  expect(guestStamps?.n).toBe(0);
   // p1 manages the app, yet counts only what its pages show p1: not p2's own records.
   expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 2 });
   expect(await badgeOf(scope, "p2", siteId)).toMatchObject({ count: 4 });
@@ -654,11 +671,22 @@ test("own-record collections hint only the owners, and only when a badge may cha
       [{ op: "patch", collection: "tasks", key: "t", data: { note: "more" } }],
       { limits },
     );
+    // A steady writer still hints once its last hint is old, however recent
+    // its last stamp.
+    await shared.admin`update site_data_badge_changes
+      set hinted_at = hinted_at - interval '6 seconds'
+      where workspace_id = ${scope.workspaceId}`;
+    await data.write(
+      agent,
+      [{ op: "patch", collection: "tasks", key: "t", data: { note: "again" } }],
+      { limits },
+    );
     // Then a shared collection's change hints everyone.
     await data.write(agent, [{ op: "insert", collection: "work", data: {} }], { limits });
-    for (let tries = 0; seen.length < 2 && tries < 200; tries++) await Bun.sleep(25);
+    for (let tries = 0; seen.length < 3 && tries < 200; tries++) await Bun.sleep(25);
     await Bun.sleep(100);
     expect(seen.map((change) => [change.subjectId, change.appBadges])).toEqual([
+      ["p2", siteId],
       ["p2", siteId],
       [null, siteId],
     ]);

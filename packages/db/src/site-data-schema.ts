@@ -67,7 +67,7 @@ export const siteDataCollections = pgTable(
 /**
  * When records of a collection with a badge dot rule last changed, per record
  * owner ('*' when everyone reads them), and the last change by anyone but
- * that writer (migration 1726).
+ * that writer (migration 1726). hinted_at: when the stamp last sent a live hint.
  */
 export const siteDataBadgeChanges = pgTable(
   "site_data_badge_changes",
@@ -80,6 +80,7 @@ export const siteDataBadgeChanges = pgTable(
     changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
     changedBy: text("changed_by").notNull(),
     othersChangedAt: timestamp("others_changed_at", { withTimezone: true }),
+    hintedAt: timestamp("hinted_at", { withTimezone: true }).notNull(),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.workspaceId, table.collectionId, table.ownerPrincipal] }),
