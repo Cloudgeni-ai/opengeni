@@ -5283,6 +5283,7 @@ export const englishMessages = {
   "sessionList.newChat": "New chat",
   "sessionList.noChatsYet": "No chats yet",
   "sessionList.rename": "Rename",
+  "sessionList.retry": "Retry",
   "sessionList.save": "Save",
   "sessionList.showMore": "Show more",
   "sessionList.undo": "Undo",

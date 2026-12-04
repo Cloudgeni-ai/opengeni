@@ -144,7 +144,6 @@ import {
   type SessionPaginationGroup,
 } from "../../lib/session-group-pagination";
 import {
-  SESSION_GROUP_DISCLOSURE_SCAN_CEILING,
   SESSION_GROUP_DISCLOSURE_SCAN_LIMIT,
   SESSION_GROUP_FOLDED_PAGE_SIZE,
   SESSION_GROUP_VISIBLE_STEP,
@@ -724,6 +723,12 @@ export function SessionList() {
     counts: ReadonlyMap<string, number>;
   }>({ generation: -1, counts: new Map() });
   const archiveFillFreeze = useRef<{ generation: number; height: number } | null>(null);
+  // Show less holds that group's automatic fill where it was, so fill does
+  // not take the freed rows straight back. Its next Show more releases it.
+  const fillHolds = useRef<{ generation: number; counts: Map<string, number> }>({
+    generation: -1,
+    counts: new Map(),
+  });
   const archiveReduction = useCallback(
     (key: string) =>
       archiveWindowReductions.generation === pageGeneration
@@ -3328,19 +3333,15 @@ export function SessionList() {
             : [...received.keys()].filter((id) => !loadedIds.has(id)).length;
         let scanned = pageRead.page.sessions.length;
         let continuationFailed = false;
-        const scanCeiling = deepScan
-          ? SESSION_GROUP_DISCLOSURE_SCAN_CEILING
-          : SESSION_GROUP_DISCLOSURE_SCAN_LIMIT;
         // Client-only groups (running/creator discovery), overlapping
         // discovery pages and folded runs can add no new row. One disclosure
-        // action continues, in larger pages, until its display step is filled
-        // or the cursor ends. Past the scan bound it stops at the first new
-        // row, so a click is never answered with nothing while rows remain.
+        // action continues, in larger pages, until its display step is filled,
+        // the cursor ends or the scan bound is reached. The bound also caps
+        // what quiet refreshes re-read until runs fold on the server.
         while (
           reads.at(-1)!.page.nextCursor &&
           newlyLoadedCount() < minimumAdditional &&
-          (scanned < SESSION_GROUP_DISCLOSURE_SCAN_LIMIT ||
-            (newlyLoadedCount() === 0 && scanned < scanCeiling))
+          scanned < SESSION_GROUP_DISCLOSURE_SCAN_LIMIT
         ) {
           let read;
           try {
@@ -3657,12 +3658,12 @@ export function SessionList() {
       ...(expandedByPerson
         ? {
             onShowLess: () => {
-              // Fill must not take the freed space straight back.
-              const height = listRef.current?.closest<HTMLElement>(
-                "[data-rail-scroll-viewport]",
-              )?.clientHeight;
-              if (height !== undefined)
-                archiveFillFreeze.current = { generation: pageGeneration, height };
+              const holds =
+                fillHolds.current.generation === pageGeneration
+                  ? fillHolds.current.counts
+                  : new Map<string, number>();
+              holds.set(group.key, fillCount);
+              fillHolds.current = { generation: pageGeneration, counts: holds };
               setArchiveWindowReductions((current) => {
                 const counts = new Map(current.counts);
                 counts.delete(group.key);
@@ -3707,6 +3708,8 @@ export function SessionList() {
         // A current failure keeps its Retry control, but never advances the
         // disclosure window. Stale/no-op loads still return no focus outcome.
         if (result.failed) return false;
+        if (fillHolds.current.generation === pageGeneration)
+          fillHolds.current.counts.delete(group.key);
         setArchiveWindowReductions((current) => {
           const counts = new Map(current.counts);
           counts.delete(group.key);
@@ -3901,7 +3904,10 @@ export function SessionList() {
     const generation = fillGenerationRef.current;
     setGroupFill((current) => {
       const counts = current.generation === generation ? current.counts : new Map<string, number>();
-      const next = planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink);
+      const next = new Map(planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink));
+      if (fillHolds.current.generation === generation)
+        for (const [key, held] of fillHolds.current.counts)
+          if ((next.get(key) ?? 0) > held) next.set(key, held);
       return current.generation === generation && sameSessionGroupFill(counts, next)
         ? current
         : { generation, counts: next };

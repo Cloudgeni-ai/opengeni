@@ -14,9 +14,6 @@ export const SESSION_GROUP_FOLDED_PAGE_SIZE = 50;
 /** Sessions one disclosure reads at most before showing what it found. */
 export const SESSION_GROUP_DISCLOSURE_SCAN_LIMIT = 1000;
 
-/** Hard ceiling for a disclosure that has found no new row yet. */
-export const SESSION_GROUP_DISCLOSURE_SCAN_CEILING = 10_000;
-
 /**
  * Counts the rail rows that received root sessions add to those already
  * loaded. Runs of one automation fold into one row (`groupScheduledRuns`), and

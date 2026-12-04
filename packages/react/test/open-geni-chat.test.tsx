@@ -185,7 +185,7 @@ describe("SessionList", () => {
     );
     const more = () =>
       [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-        /Show more|Loading chats/.test(button.textContent ?? ""),
+        /Show more|Loading chats|Retry/.test(button.textContent ?? ""),
       );
     const titles = () =>
       [...view.container.querySelectorAll("[data-og-session-row]")].map((row) => row.textContent);
@@ -195,6 +195,7 @@ describe("SessionList", () => {
       await flush(50);
       expect(view.container.querySelector("[role=alert]")).not.toBeNull();
       expect(titles().join()).toContain("Quarterly report");
+      expect(more()?.textContent).toBe("Retry");
       expect(more()?.disabled).toBe(false);
       await actRun(() => more()!.click());
       await flush(50);

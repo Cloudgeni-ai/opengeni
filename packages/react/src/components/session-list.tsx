@@ -20,6 +20,8 @@ export type SessionListLabels = {
   empty: string;
   loading: string;
   loadMore: string;
+  /** Shown in place of "Show more" after loading more chats failed. */
+  retry: string;
   rename: string;
   archive: string;
   /** Shown for a few seconds after archiving, before the chat's name. */
@@ -35,6 +37,7 @@ const DEFAULT_LABELS = (t: OpenGeniText): SessionListLabels => ({
   empty: t("sessionList.noChatsYet"),
   loading: t("sessionList.loadingChats"),
   loadMore: t("sessionList.showMore"),
+  retry: t("sessionList.retry"),
   rename: t("sessionList.rename"),
   archive: t("sessionList.archive"),
   archived: t("sessionList.archived"),
@@ -203,7 +206,7 @@ export function SessionList({
           </button>
         ) : null}
       </div>
-      {error || list.error ? (
+      {error || (list.error && !growFailed) ? (
         <p role="alert" className="px-2 text-og-xs text-og-status-failed">
           {formatError(error ? error.cause : list.error)}
         </p>
@@ -306,6 +309,11 @@ export function SessionList({
         })}
         {list.nextCursor || growing || growFailed ? (
           <li>
+            {growFailed ? (
+              <p role="alert" className="px-2 pt-1 text-og-xs text-og-status-failed">
+                {formatError(list.error)}
+              </p>
+            ) : null}
             <button
               type="button"
               disabled={growing}
@@ -315,7 +323,7 @@ export function SessionList({
               }
               className="w-full rounded-md px-2 py-1.5 text-left text-og-xs text-og-fg-muted hover:bg-og-surface-1 disabled:hover:bg-transparent"
             >
-              {growing ? labels.loading : labels.loadMore}
+              {growing ? labels.loading : growFailed ? labels.retry : labels.loadMore}
             </button>
           </li>
         ) : null}
