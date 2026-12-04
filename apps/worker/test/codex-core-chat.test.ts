@@ -1336,6 +1336,11 @@ describe("core Codex failure settlement", () => {
       () => subscriptionCoreCapacityFailure("pinned_account_disabled", null),
       "user",
     ],
+    [
+      "a model not allowed, even with a known reset",
+      () => subscriptionCoreCapacityFailure("model_not_allowed", new Date("2026-12-04T15:00:00Z")),
+      "user",
+    ],
     ["the failover bound", () => subscriptionCoreFailoverExhaustedFailure(4, 4), "automatic"],
     ["an exhausted lease-busy chain", () => subscriptionCoreLeaseBusyExhaustedFailure(), "wait"],
     [

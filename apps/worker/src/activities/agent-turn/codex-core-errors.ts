@@ -53,7 +53,7 @@ export type SubscriptionCoreCodexFailurePayload = {
    * the next placement decides afresh, so an automatic goal continuation keeps
    * its paced retries instead of pausing. Absent means a person must act.
    */
-  recoveryHint?: "automatic" | "wait";
+  recoveryHint?: "user" | "automatic" | "wait";
   /** Combined model/provider changes and refusals, not a refusal count. */
   failoverSteps?: number;
   maxFailoverSteps?: number;
@@ -170,9 +170,10 @@ export function subscriptionCoreCapacityFailure(
       code: "subscription_capacity_unavailable",
       retryable: false,
       // A wait that needs action (a disabled or ineligible pinned account, a
-      // model not allowed) does not pass by itself. Any other only waited
-      // for capacity, which is not a failure of the goal's work.
-      ...(subscriptionCapacityWaitNeedsAction(reason) ? {} : { recoveryHint: "wait" as const }),
+      // model not allowed) does not pass by itself, not even at a reset. Any
+      // other only waited for capacity, which is not a failure of the goal's
+      // work.
+      recoveryHint: subscriptionCapacityWaitNeedsAction(reason) ? "user" : "wait",
       waitReason: reason,
       ...(earliestResetAt ? { resetsAt: earliestResetAt.toISOString() } : {}),
     },

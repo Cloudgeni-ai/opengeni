@@ -508,7 +508,10 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   account), a capacity wait that could not be armed, and a usage limit
   without a known reset. Turns that only waited and gave up carry
   `recoveryHint: "wait"`: capacity failures whose wait reason needs no action
-  and an exhausted lease-busy chain. The worker also stamps `failureOrigin`.
+  and an exhausted lease-busy chain. A capacity failure whose wait reason
+  needs action (a disabled or ineligible pinned account, a model not allowed)
+  carries `recoveryHint: "user"`, even with a reset time. The worker also
+  stamps `failureOrigin`.
   - When an automatic continuation (a goal-owned turn) fails with `user`, its
     settlement pauses the goal in the same commit (`goal.paused`,
     `actor: "system"`, reason `continuation_failed`) instead of arming another

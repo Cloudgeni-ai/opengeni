@@ -4112,6 +4112,48 @@ describe("session-level wait_for_input", () => {
   });
 });
 
+/** A live peer agent attempt in the same workspace (the production caller shape). */
+async function agentCallerIn(ctx: GoalFixture) {
+  const session = await createSession(client.db, {
+    accountId: ctx.grant.accountId,
+    workspaceId: ctx.grant.workspaceId!,
+    initialMessage: "caller",
+    resources: [],
+    tools: [],
+    metadata: {},
+    createdBy: { kind: "subject", subjectId: ctx.grant.subjectId },
+    model: "scripted-model",
+    reasoningEffort: "medium" as const,
+    latencyMode: "standard" as const,
+    sandboxBackend: "none",
+  });
+  await initializeSessionStartAtomically(client.db, {
+    accountId: ctx.grant.accountId,
+    workspaceId: ctx.grant.workspaceId!,
+    sessionId: session.id,
+    clientEventId: `initial:${session.id}`,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+  });
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: `dispatch-${crypto.randomUUID()}`,
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error("caller turn was not claimed");
+  return {
+    type: "agent_attempt" as const,
+    sessionId: session.id,
+    turnId: claimed.turn.id,
+    attemptId,
+    executionGeneration: claimed.turn.executionGeneration,
+  };
+}
+
 describe("input-aware continuation cap and idle backoff", () => {
   function materializeWith(
     ctx: GoalFixture,
@@ -4548,48 +4590,6 @@ describe("input-aware continuation cap and idle backoff", () => {
     expect((await materializeWith(ctx, { idleBackoff })).action).toBe("continue");
     expect(await goalRow(ctx)).toMatchObject({ auto_continuations: 1 });
   });
-
-  /** A live peer agent attempt in the same workspace (the production caller shape). */
-  async function agentCallerIn(ctx: GoalFixture) {
-    const session = await createSession(client.db, {
-      accountId: ctx.grant.accountId,
-      workspaceId: ctx.grant.workspaceId!,
-      initialMessage: "caller",
-      resources: [],
-      tools: [],
-      metadata: {},
-      createdBy: { kind: "subject", subjectId: ctx.grant.subjectId },
-      model: "scripted-model",
-      reasoningEffort: "medium" as const,
-      latencyMode: "standard" as const,
-      sandboxBackend: "none",
-    });
-    await initializeSessionStartAtomically(client.db, {
-      accountId: ctx.grant.accountId,
-      workspaceId: ctx.grant.workspaceId!,
-      sessionId: session.id,
-      clientEventId: `initial:${session.id}`,
-      reasoningEffortFallback: "low",
-      createdEventPayload: {},
-    });
-    const attemptId = crypto.randomUUID();
-    const claimed = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
-      sessionId: session.id,
-      workflowId: `session-${session.id}`,
-      workflowRunId: crypto.randomUUID(),
-      attemptId,
-      dispatchId: `dispatch-${crypto.randomUUID()}`,
-      trigger: { kind: "next" },
-    });
-    if (claimed.action !== "claimed") throw new Error("caller turn was not claimed");
-    return {
-      type: "agent_attempt" as const,
-      sessionId: session.id,
-      turnId: claimed.turn.id,
-      attemptId,
-      executionGeneration: claimed.turn.executionGeneration,
-    };
-  }
 
   async function eventsById(ctx: GoalFixture, ids: string[]) {
     const rows = await shared.admin<
@@ -5214,6 +5214,29 @@ describe("a failed automatic goal continuation", () => {
     expect(human.turn.source).toBe("user");
     expect((await settleCompleted(ctx, human)).action).toBe("settled");
     expect((await materialize(ctx)).action).toBe("continue");
+  });
+
+  test("an Agent message waiting when the continuation fails keeps the goal going", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    const caller = await agentCallerIn(ctx);
+    await withWorkspaceRls(client.db, ctx.grant.workspaceId!, (db) =>
+      db.transaction((tx) =>
+        sendAgentMessageInTransaction(tx as unknown as typeof db, {
+          accountId: ctx.grant.accountId,
+          workspaceId: ctx.grant.workspaceId!,
+          targetSessionId: ctx.session.id,
+          actor: caller,
+          operationKey: crypto.randomUUID(),
+          text: "Use the other model",
+        }),
+      ),
+    );
+    expect((await settleFailed(ctx, continuation, PLAN_BLOCKED)).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({ status: "active", paused_reason: null });
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
   });
 
   test("a failure that resets later wakes the goal at its reset time instead of polling", async () => {
