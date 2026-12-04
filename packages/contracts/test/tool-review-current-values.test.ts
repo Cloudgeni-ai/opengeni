@@ -5,6 +5,7 @@ import {
 } from "../src/app-action-current-values";
 import { appActionTargetFacts } from "../src/app-actions";
 import { ToolReviewContext } from "../src/tool-action-review";
+import { toolReviewFields } from "../src/tool-review-presentation";
 import {
   toolReviewChangedSinceRequested,
   toolReviewChanges,
@@ -716,4 +717,23 @@ test("an error result or one with several parts isn't read", () => {
   expect(toolResultJson({ isError: true, content: [text] })).toBe(undefined);
   expect(toolResultJson({ structuredContent: { a: 1 } })).toEqual({ a: 1 });
   expect(toolResultJson({ content: [text, text] })).toBe(undefined);
+});
+
+test("the card leaves out the record id its title already names", () => {
+  const context = {
+    kind: "generic" as const,
+    title: "Update ABC-12 in Linear",
+    after: { values: {}, replaces: ["id"] },
+  };
+  const card = toolReviewFields({ id: "ABC-12", priority: 1 }, context, "save_issue");
+  expect(card.fields.map((field) => field.label)).toEqual(["Priority"]);
+  // Only a whole name counts, and only for an argument that names the record.
+  expect(
+    toolReviewFields({ id: "ABC-1", priority: 1 }, context, "save_issue").fields.map(
+      (field) => field.label,
+    ),
+  ).toEqual(["ID", "Priority"]);
+  expect(
+    toolReviewFields({ id: "ABC-12" }, { ...context, after: { values: {} } }, "save_issue").fields,
+  ).toHaveLength(1);
 });
