@@ -35,12 +35,19 @@ export type ToolReviewBefore = {
 export const TOOL_REVIEW_BEFORE_VALUE_LIMIT = 65_536;
 /** At most this many fields are snapshotted for one approval. */
 export const TOOL_REVIEW_BEFORE_FIELDS_MAX = 32;
+/** Each side of a change is cut to this many characters, so a review always loads. */
+export const TOOL_REVIEW_CHANGE_TEXT_LIMIT = 65_536;
+/** At most this many other fields are named. */
+export const TOOL_REVIEW_OTHER_FIELDS_MAX = 16;
 /** Text past this many characters (or with a line break) reads as a line diff. */
 const SHORT_VALUE_LIMIT = 120;
 
 // Bookkeeping the person never checks: the version check, ids, keys.
 const BOOKKEEPING_KEY =
   /^(id|operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag)$|Ids?$/;
+// What only guards the request; every other field, ids included, is something it sets.
+const REQUEST_GUARD_KEY =
+  /^(operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag|expectedExecutionDigest)$/;
 
 /** Names a person reads, where the argument name alone isn't one. */
 const CHANGE_LABELS: Readonly<Record<string, string>> = {
@@ -50,6 +57,7 @@ const CHANGE_LABELS: Readonly<Record<string, string>> = {
   runMode: "Where it runs",
   overlapPolicy: "If the last run is still going",
   "agentConfig.prompt": "Prompt",
+  "agentConfigPatch.prompt": "Prompt",
 };
 
 /** Coded values in words. */
@@ -57,6 +65,7 @@ const CODED_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> =
   visibility: { private: "Only me", workspace: "Workspace", organization: "Organization" },
   editAccess: { creator_and_admins: "Its creator and admins", everyone: "Everyone" },
   permission: { allow: "Allow", ask: "Ask", block: "Block" },
+  status: { active: "On", paused: "Paused" },
   runMode: {
     new_session_per_run: "A new chat each run",
     reusable_session: "The same chat each run",
@@ -83,14 +92,17 @@ function jsonBytes(value: unknown): number {
 
 /**
  * The fields a call sets, by name, and one level down by path
- * ("agentConfig.prompt"), in the order it sets them.
+ * ("agentConfig.prompt"), in the order it sets them. A name with a dot in
+ * it is never one: it could pose as a path the server reads.
  */
 function sentFields(body: Record<string, unknown>): Array<[string, unknown]> {
   const fields: Array<[string, unknown]> = [];
   for (const [key, value] of Object.entries(body)) {
+    if (key.includes(".")) continue;
     fields.push([key, value]);
     if (plainObject(value) && !secretFieldName(key))
-      for (const [name, entry] of Object.entries(value)) fields.push([`${key}.${name}`, entry]);
+      for (const [name, entry] of Object.entries(value))
+        if (!name.includes(".")) fields.push([`${key}.${name}`, entry]);
   }
   return fields;
 }
@@ -125,7 +137,8 @@ function scalarText(value: unknown, key: string): string | null {
     const coded = Object.hasOwn(CODED_VALUES, key) ? CODED_VALUES[key] : undefined;
     return coded && Object.hasOwn(coded, value) ? coded[value]! : value;
   }
-  if (typeof value === "boolean") return key === "memoryEnabled" ? (value ? "On" : "Off") : value ? "Yes" : "No";
+  if (typeof value === "boolean")
+    return key === "memoryEnabled" ? (value ? "On" : "Off") : value ? "Yes" : "No";
   if (typeof value === "number" || typeof value === "bigint") return String(value);
   return null;
 }
@@ -136,13 +149,14 @@ function itemText(value: unknown, key = ""): string {
   if (scalar !== null) return scalar;
   if (Array.isArray(value)) return value.map((entry) => itemText(entry)).join(", ");
   if (!plainObject(value)) return "";
-  // A Can use rule reads as what it covers and the choice.
+  // A Can use rule reads as what it covers and the choice; a rule without
+  // a tool covers every tool, as the API saves it.
   if (
     typeof value.connector === "string" &&
-    typeof value.tool === "string" &&
+    (value.tool === undefined || typeof value.tool === "string") &&
     typeof value.permission === "string"
   ) {
-    const tool = value.tool === "*" ? "every tool" : value.tool;
+    const tool = value.tool === undefined || value.tool === "*" ? "every tool" : value.tool;
     const connector = value.connector === "*" ? "Every connection" : value.connector;
     return `${connector} · ${tool}: ${scalarText(value.permission, "permission")}`;
   }
@@ -170,7 +184,9 @@ function changeText(value: unknown, key: string): { text: string | null; list: b
     return {
       text:
         Object.entries(value)
-          .filter(([name, entry]) => entry !== null && entry !== undefined && !secretFieldName(name))
+          .filter(
+            ([name, entry]) => entry !== null && entry !== undefined && !secretFieldName(name),
+          )
           .map(([name, entry]) => `${toolReviewFieldLabel(name)}: ${itemText(entry, name)}`)
           .join("\n") || null,
       list: true,
@@ -178,10 +194,19 @@ function changeText(value: unknown, key: string): { text: string | null; list: b
   return { text: itemText(value, key), list: false };
 }
 
+const label = (key: string) =>
+  Object.hasOwn(CHANGE_LABELS, key) ? CHANGE_LABELS[key]! : toolReviewFieldLabel(lastName(key));
+
+const clipText = (text: string | null) =>
+  text === null || text.length <= TOOL_REVIEW_CHANGE_TEXT_LIMIT
+    ? text
+    : `${text.slice(0, TOOL_REVIEW_CHANGE_TEXT_LIMIT - 1)}…`;
+
 /**
  * Each field `body` sets whose value differs from `before`, in the order the
  * call sets them. Fields the server didn't read are left out: there is
- * nothing to compare them with, and the sent values stay in Details.
+ * nothing to compare them with; `toolReviewOtherFields` names them. Each
+ * field once, at most `TOOL_REVIEW_BEFORE_FIELDS_MAX`, each side clipped.
  */
 export function toolReviewChanges(
   body: unknown,
@@ -189,14 +214,18 @@ export function toolReviewChanges(
 ): ToolReviewChange[] {
   if (!before || !plainObject(body) || !plainObject(before.values)) return [];
   const changes: ToolReviewChange[] = [];
+  const seen = new Set<string>();
   for (const [key, sent] of sentFields(body)) {
+    if (changes.length >= TOOL_REVIEW_BEFORE_FIELDS_MAX) break;
     const name = lastName(key);
     if (
+      seen.has(key) ||
       !Object.hasOwn(before.values, key) ||
       secretFieldName(name) ||
       BOOKKEEPING_KEY.test(name)
     )
       continue;
+    seen.add(key);
     const now = changeText(before.values[key], name);
     const next = changeText(sent, name);
     if (now.text === next.text) continue;
@@ -205,13 +234,51 @@ export function toolReviewChanges(
     );
     changes.push({
       key,
-      label: Object.hasOwn(CHANGE_LABELS, key) ? CHANGE_LABELS[key]! : toolReviewFieldLabel(name),
+      label: label(key),
       format: now.list || next.list ? "list" : long ? "text" : "value",
-      before: now.text,
-      after: next.text,
+      before: clipText(now.text),
+      after: clipText(next.text),
     });
   }
   return changes;
+}
+
+/**
+ * The fields `body` sets that can't be compared, because the server didn't
+ * read their current value (all of them when `before` is undefined), by
+ * label, so an approval never hides part of what it does. A field holding a
+ * secret is named, never shown. One level down for an object the server read
+ * part of ("agentConfigPatch.model").
+ */
+export function toolReviewOtherFields(
+  body: unknown,
+  before: ToolReviewBefore | undefined,
+): string[] {
+  if (!plainObject(body)) return [];
+  const read = before && plainObject(before.values) ? before.values : {};
+  const labels: string[] = [];
+  const add = (key: string) => {
+    const text = clip(label(key), 64);
+    if (!labels.includes(text) && labels.length < TOOL_REVIEW_OTHER_FIELDS_MAX) labels.push(text);
+  };
+  for (const [key, value] of Object.entries(body)) {
+    if (key.includes(".") || REQUEST_GUARD_KEY.test(key) || value === undefined) continue;
+    if (Object.hasOwn(read, key)) continue;
+    const nested = plainObject(value) && !secretFieldName(key) ? Object.keys(value) : [];
+    const readInside = nested.some((name) => Object.hasOwn(read, `${key}.${name}`));
+    if (!readInside) {
+      add(key);
+      continue;
+    }
+    for (const name of nested)
+      if (
+        !name.includes(".") &&
+        !REQUEST_GUARD_KEY.test(name) &&
+        !Object.hasOwn(read, `${key}.${name}`)
+      )
+        add(`${key}.${name}`);
+  }
+  return labels;
 }
 
 const plural = (count: number, one: string, many: string) =>

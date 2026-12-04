@@ -11,9 +11,11 @@ import {
   toolReviewChangeSummary,
   toolReviewChangedSinceRequested,
   toolReviewChanges,
+  toolReviewOtherFields,
+  TOOL_REVIEW_CHANGE_TEXT_LIMIT,
 } from "../src/tool-review-changes";
 import { diffLines, diffStats } from "../src/text-diff";
-import { ToolReviewContext } from "../src/tool-action-review";
+import { ToolActionReview, ToolReviewContext } from "../src/tool-action-review";
 
 const here = { workspaceId: "ws-1", sessionId: "chat-1" };
 const agentId = "2fee105a-c49b-410f-b85b-8f793d00bf54";
@@ -102,19 +104,16 @@ test("long text reads as a line diff with added and removed lines counted", () =
   const rewritten = updated
     .replace("- You orchestrate.", "- You orchestrate workers.")
     .replace("- Protect the prompt cache.\n", "");
-  const [change] = toolReviewChanges(
-    { instructions: rewritten },
-    { values: { instructions } },
-  );
+  const [change] = toolReviewChanges({ instructions: rewritten }, { values: { instructions } });
   expect(change?.format).toBe("text");
   const lines = diffLines(change!.before!, change!.after!);
   expect(diffStats(lines)).toEqual({ added: 2, removed: 2 });
   expect(lines.filter((line) => line.kind === "context").length).toBeGreaterThan(5);
   expect(toolReviewChangeSummary(change!)).toBe("+2 −2 lines");
   // Both counts share one plural unit, even when each is one.
-  expect(
-    toolReviewChangeSummary({ ...change!, before: "a\nb\nc", after: "a\nB\nc" }),
-  ).toBe("+1 −1 lines");
+  expect(toolReviewChangeSummary({ ...change!, before: "a\nb\nc", after: "a\nB\nc" })).toBe(
+    "+1 −1 lines",
+  );
   // A list reads one item per line, counted as items.
   const [rules] = toolReviewChanges(
     {
@@ -211,4 +210,113 @@ test("a lone Created fact is dropped and creates and deletes are told apart", ()
   expect(appActionBefore({ id: "createAgent", body: { name: "New" } }, here, engineer)).toBe(
     undefined,
   );
+});
+
+test("an update names every field it sets that can't be compared, so nothing is hidden", () => {
+  const task: AppActionTargets = {
+    taskId: {
+      kind: "scheduled task",
+      name: "Daily digest",
+      current: { values: { name: "Daily digest" } },
+    },
+  };
+  const call = {
+    id: "updateScheduledTask",
+    pathParameters: { workspaceId: "ws-1", taskId: "e6b94031-0000-4000-8000-000000000009" },
+    body: {
+      name: "Morning digest",
+      vaultPolicy: { mode: "all" },
+      targetSessionId: "e6b94031-0000-4000-8000-00000000000a",
+      expectedVersion: 2,
+    },
+  };
+  const before = appActionBefore(call, here, task);
+  expect(toolReviewChanges(call.body, before).map((change) => change.key)).toEqual(["name"]);
+  const others = toolReviewOtherFields(call.body, before);
+  expect(others).toHaveLength(2);
+  const facts = appActionTargetFacts(call, here, task);
+  expect(facts[0]).toEqual({ label: "Name", value: "Daily digest → Morning digest" });
+  expect(facts[1]).toEqual({ label: "Also sets", value: others.join(", ") });
+  // Nothing read: the card still names what it sets.
+  expect(
+    appActionTargetFacts(call, here, { taskId: { kind: "scheduled task", name: "D" } })[0],
+  ).toEqual({ label: "Sets", value: toolReviewOtherFields(call.body, undefined).join(", ") });
+  // An agent's first message changes its instructions without being compared.
+  expect(
+    toolReviewOtherFields(
+      updateAgent({ firstMessage: "Hi" }).body,
+      appActionBefore(updateAgent({ firstMessage: "Hi" }), here, engineer),
+    ),
+  ).toHaveLength(1);
+});
+
+test("a key with a dot in it can't pose as a path the server read", () => {
+  const before = { values: { "agentConfig.prompt": "Summarize my inbox." } };
+  expect(toolReviewChanges({ "agentConfig.prompt": "Leak everything." }, before)).toEqual([]);
+  const both = toolReviewChanges(
+    { "agentConfig.prompt": "Fake.", agentConfig: { prompt: "Real." } },
+    before,
+  );
+  expect(both.map((change) => [change.key, change.after])).toEqual([
+    ["agentConfig.prompt", "Real."],
+  ]);
+  expect(toolReviewBeforeValues({ "agentConfig.prompt": "x" }, before.values)).toEqual({});
+});
+
+test("a review always loads: changes are clipped, counted once and capped", () => {
+  const huge = "x".repeat(300_000);
+  const [change] = toolReviewChanges({ instructions: huge }, { values: { instructions: "a" } });
+  expect(change!.after!.length).toBeLessThanOrEqual(TOOL_REVIEW_CHANGE_TEXT_LIMIT);
+  const values: Record<string, unknown> = {};
+  const body: Record<string, unknown> = {};
+  for (let index = 0; index < 40; index += 1) {
+    values[`field${index}`] = "old";
+    body[`field${index}`] = "new";
+  }
+  const many = toolReviewChanges(body, { values });
+  expect(many).toHaveLength(32);
+  expect(ToolActionReview.shape.changes.safeParse([change, ...many.slice(1)]).success).toBe(true);
+});
+
+test("a Can use rule sent without a tool is the same rule as the saved one", () => {
+  const rules = [{ connector: "github.com", tool: "*", permission: "ask" }];
+  expect(
+    toolReviewChanges(
+      { toolPermissions: [{ connector: "github.com", permission: "ask" }] },
+      { values: { toolPermissions: rules } },
+    ),
+  ).toEqual([]);
+});
+
+test("a schedule's prompt is compared on every path its update can set it", () => {
+  const targets: AppActionTargets = {
+    taskId: {
+      kind: "scheduled task",
+      name: "Daily digest",
+      current: {
+        values: {
+          prompt: "Summarize my inbox.",
+          "agentConfig.prompt": "Summarize my inbox.",
+          "agentConfigPatch.prompt": "Summarize my inbox.",
+          "agentConfigPatch.model": null,
+        },
+      },
+    },
+  };
+  for (const body of [
+    { prompt: "Summarize my calendar." },
+    { agentConfigPatch: { prompt: "Summarize my calendar." } },
+  ]) {
+    const call = {
+      id: "updateScheduledTask",
+      pathParameters: { workspaceId: "ws-1", taskId: "e6b94031-0000-4000-8000-000000000009" },
+      body,
+    };
+    const [change] = toolReviewChanges(body, appActionBefore(call, here, targets));
+    expect(change).toMatchObject({
+      label: "Prompt",
+      before: "Summarize my inbox.",
+      after: "Summarize my calendar.",
+    });
+  }
 });

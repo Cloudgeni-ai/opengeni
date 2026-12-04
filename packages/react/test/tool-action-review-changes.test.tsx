@@ -6,9 +6,8 @@ import { flush, registerDom, renderComponent, type RenderedComponent } from "./r
 registerDom();
 
 // Radix picks its layout-effect implementation at import time: load after the DOM exists.
-const { ToolActionReviewCard, ToolActionReviewDetails } = await import(
-  "../src/components/tool-action-review"
-);
+const { ToolActionReviewCard, ToolActionReviewDetails } =
+  await import("../src/components/tool-action-review");
 
 let mounted: RenderedComponent | null = null;
 
@@ -92,6 +91,28 @@ test("a card whose record moved on says so before anyone allows it", async () =>
   expect(mounted.container.querySelector("[data-og-review-stale]")?.textContent).toContain(
     "Changed since this was requested",
   );
+  // Allowing it won't apply, so Cancel leads and Allow steps back.
+  const buttons = [...mounted.container.querySelectorAll("button")];
+  const allow = buttons.find((button) => button.textContent === "Allow")!;
+  const decline = buttons.find((button) => button.textContent === "Decline")!;
+  expect(decline.classList.contains("bg-og-fg")).toBe(true);
+  expect(allow.classList.contains("bg-og-fg")).toBe(false);
+});
+
+test("only the review's own changes are counted in colour", async () => {
+  mounted = await renderComponent(
+    <ToolActionReviewCard
+      review={review({
+        changes: undefined,
+        fields: [{ path: "/$target/0", label: "Notes", preview: "+3 lines", truncated: false }],
+      })}
+      onApprove={() => {}}
+      onReject={() => {}}
+    />,
+  );
+  await flush();
+  expect(mounted.container.textContent).toContain("+3 lines");
+  expect(mounted.container.querySelector(".text-og-status-idle")).toBeNull();
 });
 
 test("Details shows a line diff with unchanged lines folded, the sent values one tap away", async () => {
@@ -150,4 +171,27 @@ test("Details of a create or a delete is labelled New or Removes, with its value
     mounted = null;
     await current.unmount();
   }
+});
+
+test("Details names the fields it also sets and shows their sent values from the start", async () => {
+  mounted = await renderComponent(
+    <ToolActionReviewDetails
+      review={review({ otherFields: ["Vault policy", "Pinned accounts"] })}
+      load={async () => sentPage}
+      onBack={() => {}}
+      manageFocus={false}
+    />,
+  );
+  await flush();
+  const container = mounted.container;
+  expect(container.querySelector("[data-og-review-other-fields]")?.textContent).toContain(
+    "Vault policy, Pinned accounts",
+  );
+  const toggle = container.querySelector<HTMLButtonElement>("[data-og-review-sent-toggle]")!;
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(container.textContent).toContain("Expected version");
+  // The person's choice then sticks.
+  await act(async () => toggle.click());
+  await flush();
+  expect(container.textContent).not.toContain("Expected version");
 });

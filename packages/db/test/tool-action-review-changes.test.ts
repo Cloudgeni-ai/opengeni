@@ -181,4 +181,24 @@ test("a waiting agent update lists its changes and notices when the agent change
   // Someone edits the agent before anyone decides: the review says so.
   await sql`update agents set version = version + 1 where id = ${agent.id}`;
   expect((await review())?.changedSinceRequested).toBe(true);
+
+  // A member who can't see the agent now isn't shown its saved values.
+  const bob = `user:${crypto.randomUUID()}`;
+  const [bobPersonal] =
+    await sql`insert into workspaces (account_id, name) values (${scope.accountId}, 'bob') returning id`;
+  await sql`insert into organization_memberships (account_id, subject_id, status, personal_workspace_id) values (${scope.accountId}, ${bob}, 'active', ${bobPersonal!.id})`;
+  await sql`insert into workspace_memberships (account_id, workspace_id, subject_id, permissions) values (${scope.accountId}, ${scope.workspaceId}, ${bob}, ${sql.json(["workspace:read", "sessions:read"])})`;
+  const asBob = () =>
+    getToolActionReview(client.db, {
+      ...scope,
+      sessionId: session.id,
+      approvalId,
+      viewerSubjectId: bob,
+    });
+  expect((await asBob())?.changes).toHaveLength(1);
+  await sql`update agents set visibility = 'private', owner_subject_id = ${alice} where id = ${agent.id}`;
+  const hidden = await asBob();
+  expect(hidden?.changes).toBeUndefined();
+  expect(hidden).not.toHaveProperty("changedSinceRequested");
+  expect((await review())?.changes).toHaveLength(1);
 }, 180_000);
