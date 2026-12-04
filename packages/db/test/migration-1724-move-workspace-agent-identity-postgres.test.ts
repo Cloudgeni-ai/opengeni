@@ -53,6 +53,32 @@ afterAll(async () => {
 
 type Workspace = { accountId: string; workspaceId: string };
 
+async function activate(
+  target: Workspace,
+  kind: "charter" | "policy",
+  content: string,
+): Promise<string> {
+  const draft = await createWorkspaceInstructionPolicyDraft(client!.db, {
+    ...target,
+    kind,
+    scope: "global",
+    roleKey: null,
+    content,
+    provenanceSource: "human",
+    provenanceSourceId: null,
+    supersedesRevisionId: null,
+    createdBySubjectId: subjectId,
+  });
+  await activateWorkspaceInstructionPolicyRevision(client!.db, {
+    ...target,
+    revisionId: draft.id,
+    expectedCurrentRevisionId: null,
+    actorSubjectId: subjectId,
+    reason: "Before the move",
+  });
+  return draft.id;
+}
+
 async function workspace(
   name: string,
   settings: Record<string, unknown>,
@@ -153,6 +179,22 @@ describe("1724 moves the workspace agent identity into the instructions (real Po
       sessionAgentDefaults: { capabilities: "all" },
     });
     const untouchedBefore = await settingsOf(untouched);
+    // E: an active charter already turned the earlier-settings instructions
+    // off, so only the identity moves.
+    const withCharter = await workspace(
+      "With charter",
+      { sessionAgentDefaults: { identity: "You are Contoso's agent." } },
+      "{{core}}\n\nOld persona.",
+    );
+    await activate(withCharter, "charter", "Our charter.");
+    // F: a cleared global version composes nothing, so the earlier-settings
+    // instructions still apply and come first.
+    const cleared = await workspace(
+      "Cleared instructions",
+      { sessionAgentDefaults: { identity: "You are Fabrikam's agent." } },
+      "Use metric units.\n\n{{core}}",
+    );
+    const clearedRevision = await activate(cleared, "policy", "");
 
     await migrate(owned!.ownerUrl);
 
@@ -203,6 +245,16 @@ describe("1724 moves the workspace agent identity into the instructions (real Po
 
     expect(await activeText(untouched)).toHaveLength(0);
     expect(await settingsOf(untouched)).toEqual(untouchedBefore);
+
+    expect((await activeText(withCharter))[0]).toMatchObject({
+      content: "You are Contoso's agent.",
+      activationVersion: "1",
+    });
+    expect((await activeText(cleared))[0]).toMatchObject({
+      content: "Use metric units.\n\nYou are Fabrikam's agent.",
+      activationVersion: "2",
+      supersedes: clearedRevision,
+    });
 
     // The application continues from the moved head with its own
     // compare-and-set save.

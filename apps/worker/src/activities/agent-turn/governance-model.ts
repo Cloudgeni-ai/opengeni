@@ -373,6 +373,7 @@ export async function prepareGovernanceAndModel(
   const workspaceAgentIdentity = pinnedPersona.identity;
   const promptPersonaChangeNote = renderPromptPersonaChangeNote({
     agentComposition: Boolean(session.agent),
+    sessionIdentity: session.agent?.identity,
     pinned: pinnedPersona,
     current: currentPersona,
   });

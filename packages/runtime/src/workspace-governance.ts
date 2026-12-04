@@ -11,6 +11,7 @@ import {
   type ResolvedWorkspaceInstructionPolicySnapshotEntry,
   type ResolvedCompanyProfileSnapshot,
 } from "@opengeni/contracts";
+import { identityFromLegacyTemplate } from "./agent-instructions/identity";
 
 export type WorkspaceGovernanceContext = {
   /** Trusted policy frozen for the accepted logical turn, never source-authored text. */
@@ -77,13 +78,22 @@ export function hasActiveWorkspaceInstructionPolicy(
 export function renderPromptPersonaChangeNote(input: {
   /** The chat composes its prompt from the agent identity (configured agents). */
   agentComposition: boolean;
+  /** The chat's own identity, which the workspace identity never replaces. */
+  sessionIdentity?: string | null | undefined;
   pinned: { identity: string | null; template: string | null };
   current: { identity: string | null; template: string | null };
 }): string | null {
   if (input.agentComposition) {
-    if (input.pinned.identity === input.current.identity) return null;
-    return input.current.identity
-      ? `# Workspace agent identity changed\n\nThe workspace agent identity was edited after this chat started. Use this one instead of the identity in your system prompt:\n\n${input.current.identity}`
+    if (input.sessionIdentity?.trim()) return null;
+    // The workspace identity the prompt composes: the explicit identity,
+    // else the earlier-settings persona (the runtime's identity fallback).
+    const effective = (persona: { identity: string | null; template: string | null }) =>
+      identityFromLegacyTemplate(persona.identity || persona.template);
+    const pinned = effective(input.pinned);
+    const current = effective(input.current);
+    if (pinned === current) return null;
+    return current
+      ? `# Workspace agent identity changed\n\nThe workspace agent identity was edited after this chat started. Use this one instead of the identity in your system prompt:\n\n${current}`
       : "# Workspace agent identity changed\n\nThe workspace agent identity was removed after this chat started; disregard the one in your system prompt.";
   }
   if (input.pinned.template === input.current.template) return null;

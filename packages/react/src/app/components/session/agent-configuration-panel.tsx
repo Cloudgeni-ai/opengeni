@@ -233,7 +233,15 @@ export function AgentConfigurationPanel(props: {
       : config.source === "workspace_default" || config.source === "deployment_default"
         ? "Defaults when this chat started"
         : "Changed for this chat";
-  const identitySource = config?.identity ? "Set for this chat" : "Opengeni's default";
+  // Without its own identity, a chat takes the earlier-settings workspace
+  // persona (workspace agentInstructions, set through the API) while no
+  // workspace instructions replace it, else Opengeni's own.
+  const legacyPersona = workspace?.agentInstructions?.split("{{core}}").join("").trim() || null;
+  const identitySource = config?.identity
+    ? "Set for this chat"
+    : legacyPersona
+      ? "Workspace default"
+      : "Opengeni's default";
   const defaultsHref = workspaceAgentDefaultsHref(session.workspaceId);
   // Composer + > Chat settings: open the editor on what the agent can do.
   const focusRequest = props.learningFocusRequest ?? 0;
@@ -321,7 +329,7 @@ export function AgentConfigurationPanel(props: {
                       ? `Use ${AGENT_IDENTITY_MAX_CHARACTERS.toLocaleString()} characters or fewer.`
                       : undefined
                   }
-                  hint="Empty uses Opengeni's default."
+                  hint="Empty uses the default."
                 >
                   <TextArea
                     rows={3}
@@ -371,10 +379,10 @@ export function AgentConfigurationPanel(props: {
                 <p
                   className={cn(
                     "text-sm leading-5 break-words whitespace-pre-wrap",
-                    config?.identity ? "text-fg" : "text-fg-muted",
+                    config?.identity || legacyPersona ? "text-fg" : "text-fg-muted",
                   )}
                 >
-                  {config?.identity ?? "Opengeni's general assistant."}
+                  {config?.identity ?? legacyPersona ?? "Opengeni's general assistant."}
                 </p>
               </PanelSection>
               <PanelSection

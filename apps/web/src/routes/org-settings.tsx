@@ -477,9 +477,15 @@ export function OrgSettingsRoute({
             </p>
           ) : null}
 
-          {/* Owners and admins rename the organization. */}
-          {!modelsRefused && section === "general" && administrator ? (
-            <OrganizationGeneralPage />
+          {/* Owners and admins rename the organization; a direct link says who can. */}
+          {!modelsRefused && section === "general" ? (
+            administrator ? (
+              <OrganizationGeneralPage />
+            ) : (
+              <p className="m-0 text-sm leading-5 text-fg-muted">
+                Only admins manage the organization.
+              </p>
+            )
           ) : null}
 
           {!modelsRefused && section === "people" ? (

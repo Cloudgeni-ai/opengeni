@@ -9,7 +9,9 @@
 > identity through Agents or a session's `agent.identity`. The stored data, the
 > REST routes and the SDK methods remain (deprecated) so existing integrations
 > keep working, and turns still record a profile snapshot for their context
-> receipt. The rest of this page describes the retired behavior.
+> receipt. A turn that was waiting on `company_profile_confirm` resumes without
+> that tool, so its proposal stays unconfirmed. The rest of this page describes
+> the retired behavior.
 
 Organization identity is the single active always-on authority for two small,
 stable facts: who the company is and why it exists. It is organization-scoped
@@ -40,14 +42,13 @@ Canonical implementation:
 - policy-governed owner agent administration:
   `packages/db/src/company-profile-agent-admin.ts`,
   `packages/db/src/company-profile-agent-policy.ts`,
-  `packages/core/src/domain/company-profile-agent-admin.ts`,
-  `apps/api/src/mcp/company-profile-agent-admin.ts` (removed), and migration
+  `packages/core/src/domain/company-profile-agent-admin.ts`, the removed
+  agent tool registration, and migration
   `0324_human_confirmed_company_profile_agent_admin.sql` plus
   `0380_autonomous_company_profile_agent_policy.sql`;
 - the only prompt composer: `packages/runtime/src/workspace-governance.ts`,
   resolved by `apps/worker/src/activities/agent-turn/governance-model.ts`;
-- admin presentation (removed): Organization settings → Organization identity in
-  `apps/web/src/components/organization/identity-page.tsx`.
+- admin presentation (removed): Organization settings → Organization identity.
 
 ## Scope and authority
 
@@ -283,7 +284,7 @@ receipts and public `AUTHORITY_WRITE_FAILED` translation.
 ## Agent proposals, review, and automatic activation
 
 The first-party `company_profile_propose` and `company_profile_confirm` tools
-(`apps/api/src/mcp/company-profile-agent-admin.ts`) are the agent-facing path the
+(now removed) were the agent-facing path the
 Organization settings → Organization identity "Create with Opengeni" prompt directs a session to. They register
 only for exact worker-signed agent attempts with `workspace:read` plus
 `sessions:control`. Proposal input contains only identity and mission; the

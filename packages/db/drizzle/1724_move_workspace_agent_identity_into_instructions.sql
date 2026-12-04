@@ -10,9 +10,12 @@
 -- revision of its global workspace instructions is saved and activated the
 -- way the application does it (createDraft + changeActiveRevision in
 -- packages/db/src/workspace-instruction-policies.ts): the active text, a
--- blank line, then the identity. With no active text, the earlier-settings
--- instructions (agent_instructions without {{core}}) come first, because an
--- active instruction turns that older form off. Then the identity key is
+-- blank line, then the identity. When no workspace instructions are active
+-- yet (no charter or global text; a cleared '' version counts as none), the
+-- earlier-settings instructions (agent_instructions without {{core}}) still
+-- apply, so they come first, because an active instruction turns that older
+-- form off. A result over the application's 262,144-character limit is left
+-- as it is, setting included, with a notice. Then the identity key is
 -- removed from every workspace's sessionAgentDefaults (an object left empty
 -- is removed too, which means Opengeni's defaults), so a second run finds
 -- nothing to move.
@@ -23,9 +26,10 @@
 -- itself is not row-level secured. Row locks only, like the application's
 -- lockWorkspace; no table lock and no advisory lock.
 --
--- Rolling: no schema change. The previous release ignores nothing it needs:
--- it reads the same instruction tables, and a missing identity is its
--- "Opengeni's default".
+-- Rolling: no schema change. The previous release reads the same
+-- instruction tables and treats a missing identity as Opengeni's default.
+-- An identity the previous release's editor saves while the rollout is still
+-- under way is not moved; the setting is ignored from this release on.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
@@ -72,9 +76,20 @@ BEGIN
         SELECT r.content INTO base_content FROM workspace_instruction_policy_revisions r
           WHERE r.account_id = ws.account_id AND r.workspace_id = ws.id AND r.id = head.revision_id;
       END IF;
-      -- A cleared (blank) version adds nothing, so the earlier-settings
-      -- instructions still apply; keep them ahead of the identity.
-      IF base_content IS NULL OR btrim(base_content, blank) = '' THEN
+      -- A cleared version ('') composes nothing. With no active charter
+      -- either, the earlier-settings instructions still apply; keep them
+      -- ahead of the identity.
+      IF base_content = '' THEN
+        base_content := NULL;
+      END IF;
+      IF base_content IS NULL AND NOT EXISTS (
+        SELECT 1 FROM workspace_instruction_policy_heads ch
+        JOIN workspace_instruction_policy_revisions cr
+          ON cr.account_id = ch.account_id AND cr.workspace_id = ch.workspace_id
+            AND cr.id = ch.revision_id
+        WHERE ch.account_id = ws.account_id AND ch.workspace_id = ws.id
+          AND ch.kind = 'charter' AND ch.scope = 'global' AND cr.content <> ''
+      ) THEN
         base_content := nullif(
           btrim(replace(coalesce(ws.agent_instructions, ''), '{{core}}', ''), blank), '');
       END IF;
@@ -84,6 +99,10 @@ BEGIN
         WHEN right(base_content, 1) = E'\n' THEN base_content || E'\n' || identity_text
         ELSE base_content || E'\n\n' || identity_text
       END;
+      IF char_length(new_content) > 262144 THEN
+        RAISE NOTICE 'workspace % keeps its agent identity setting: the combined instructions would exceed 262144 characters', ws.id;
+        CONTINUE;
+      END IF;
       INSERT INTO workspace_instruction_policy_revisions (
         account_id, workspace_id, operation_id, request_fingerprint, kind, scope, role_key,
         content, content_hash, provenance_source, provenance_source_id,
