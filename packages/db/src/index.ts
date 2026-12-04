@@ -360,7 +360,7 @@ export {
   withSubscriptionCorePlacementWorld,
   type SubscriptionCoreCodexRefreshResult,
 } from "./subscription-core-codex-bindings";
-import type { GoalAdmissionPausedReason } from "@opengeni/contracts";
+import type { MODEL_PLAN_GOAL_PAUSED_REASON, GoalAdmissionPausedReason } from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
@@ -92540,6 +92540,18 @@ export type ApplySessionTurnSettlementInput = {
    * limit (`session_usage_limit`).
    */
   allowanceGoalPause?: { rationale: string; reason?: "allowance" | "session_usage_limit" };
+  /**
+   * Pause the active goal atomically with a failed automatic goal continuation
+   * (a turn whose source is `goal`) whose failure would repeat on every later
+   * continuation until a person acts, such as a definitive model account
+   * refusal. No further continuation is armed for it. It applies only while
+   * the goal's latest continuation is still this turn. Any other turn,
+   * including a person's own message, ignores this and settles as before.
+   */
+  goalContinuationFailurePause?: {
+    rationale: string;
+    reason: typeof MODEL_PLAN_GOAL_PAUSED_REASON;
+  };
   events: AppendEventInput[];
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
@@ -93752,14 +93764,37 @@ export async function applySessionTurnSettlement(
               },
             }
           : null;
-      let allowanceGoalEvent: AppendEventInput | null = null;
-      if (input.allowanceGoalPause && input.turnStatus === "completed") {
+      // A recoverable stop (allowance, task usage limit) on a completed turn,
+      // or a repeating failure of an automatic goal continuation, pauses the
+      // active goal in this same commit. The pause also observes the pending
+      // wake revision, and the arming below only touches an active goal, so
+      // this settlement never schedules another continuation.
+      // A failure pause applies only while the goal still points at this turn
+      // as its latest continuation. Resuming, setting the goal again or
+      // clearing it mid-turn resets that pointer, so a stale refusal never
+      // pauses a goal the person has acted on since. Editing only the objective
+      // keeps the pointer: the model refusal repeats regardless of objective.
+      const failurePause =
+        input.goalContinuationFailurePause &&
+        input.turnStatus === "failed" &&
+        turn.source === "goal"
+          ? input.goalContinuationFailurePause
+          : null;
+      const goalPause =
+        input.allowanceGoalPause && input.turnStatus === "completed"
+          ? {
+              reason: input.allowanceGoalPause.reason ?? "allowance",
+              rationale: input.allowanceGoalPause.rationale,
+            }
+          : failurePause;
+      let goalPauseEvent: AppendEventInput | null = null;
+      if (goalPause) {
         const [pausedGoal] = await tx
           .update(schema.sessionGoals)
           .set({
             status: "paused",
-            pausedReason: input.allowanceGoalPause.reason ?? "allowance",
-            rationale: input.allowanceGoalPause.rationale,
+            pausedReason: goalPause.reason,
+            rationale: goalPause.rationale,
             continuationObservedRevision: sql`${schema.sessionGoals.continuationWakeRevision}`,
             version: sql`${schema.sessionGoals.version} + 1`,
             updatedAt: now,
@@ -93769,6 +93804,9 @@ export async function applySessionTurnSettlement(
               eq(schema.sessionGoals.workspaceId, workspaceId),
               eq(schema.sessionGoals.sessionId, input.sessionId),
               eq(schema.sessionGoals.status, "active"),
+              ...(failurePause
+                ? [eq(schema.sessionGoals.lastContinuationTurnId, input.turnId)]
+                : []),
             ),
           )
           .returning({
@@ -93777,13 +93815,13 @@ export async function applySessionTurnSettlement(
             noProgressStreak: schema.sessionGoals.noProgressStreak,
           });
         if (pausedGoal) {
-          allowanceGoalEvent = {
+          goalPauseEvent = {
             type: "goal.paused",
             payload: {
               goalId: pausedGoal.id,
               actor: "system",
-              reason: input.allowanceGoalPause.reason ?? "allowance",
-              rationale: input.allowanceGoalPause.rationale,
+              reason: goalPause.reason,
+              rationale: goalPause.rationale,
               autoContinuations: pausedGoal.autoContinuations,
               noProgressStreak: pausedGoal.noProgressStreak,
             },
@@ -93799,7 +93837,7 @@ export async function applySessionTurnSettlement(
         ...(consumedChildResultEvent ? [consumedChildResultEvent] : []),
         ...inputEvents,
         ...(interactionRefusalEvent ? [interactionRefusalEvent] : []),
-        ...(allowanceGoalEvent ? [allowanceGoalEvent] : []),
+        ...(goalPauseEvent ? [goalPauseEvent] : []),
       ];
       const values = settlementEvents.map((event) => {
         const payload =

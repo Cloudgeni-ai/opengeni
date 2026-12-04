@@ -955,6 +955,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         ...(inputSettlement.allowanceGoalPause
           ? { allowanceGoalPause: inputSettlement.allowanceGoalPause }
           : {}),
+        ...(inputSettlement.goalContinuationFailurePause
+          ? { goalContinuationFailurePause: inputSettlement.goalContinuationFailurePause }
+          : {}),
         events: inputs,
         ...(runState ? { runState } : {}),
         ...(compactionRequestFailure ? { compactionRequestFailure } : {}),

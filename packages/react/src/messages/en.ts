@@ -5082,6 +5082,8 @@ export const englishMessages = {
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
   "sessionChrome.noAgentDetails": "No agent details.",
+  "sessionChrome.noConnectedPlanIncludesThisGoalModel":
+    "No connected account's plan includes this goal's model. Choose another model or account, then resume.",
   "sessionChrome.noprogressstreakStalled": "{noProgressStreak} stalled",
   "sessionChrome.notConfirmed": "Not confirmed",
   "sessionChrome.notConfirmedCheckTheQueue": "Not confirmed. Check the queue before retrying.",
@@ -5118,6 +5120,8 @@ export const englishMessages = {
   "sessionChrome.pausedReasonManually": "manually",
   /** The selected model is unavailable. */
   "sessionChrome.pausedReasonModel": "model",
+  /** No usable model account's plan includes the goal's model. */
+  "sessionChrome.pausedReasonPlan": "plan",
   /** A model policy blocks the selected model. */
   "sessionChrome.pausedReasonPolicy": "policy",
   "sessionChrome.pausedSuffix": "Paused · {suffix}",
