@@ -223,6 +223,14 @@ export async function recordSiteOpened(
       )
       .limit(1);
     if (!site) throw new WorkspaceArtifactNotFoundError("App not found");
+    // Wait for a write to this app in flight (it holds the usage row for
+    // update) and stamp the open after it, so the open never acknowledges a
+    // change before it commits, and any later change is newer than the open.
+    await scoped.execute(
+      sql`select 1 from site_data_usage
+        where workspace_id = ${input.workspaceId} and site_id = ${input.siteId}
+        for share`,
+    );
     const [row] = await scoped
       .insert(schema.siteOpens)
       .values({
@@ -230,10 +238,11 @@ export async function recordSiteOpened(
         workspaceId: input.workspaceId,
         subjectId: input.subjectId,
         siteId: input.siteId,
+        openedAt: sql`clock_timestamp()`,
       })
       .onConflictDoUpdate({
         target: [schema.siteOpens.workspaceId, schema.siteOpens.subjectId, schema.siteOpens.siteId],
-        set: { openedAt: sql`greatest(${schema.siteOpens.openedAt}, now())` },
+        set: { openedAt: sql`greatest(${schema.siteOpens.openedAt}, clock_timestamp())` },
       })
       .returning({ openedAt: schema.siteOpens.openedAt });
     // Opening a Site again brings an archived Site row back to the sidebar.

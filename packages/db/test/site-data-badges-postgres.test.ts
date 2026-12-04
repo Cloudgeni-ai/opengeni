@@ -565,6 +565,48 @@ test("the dot keeps someone else's change past the person's own write; refreshes
   expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 1 });
 });
 
+test("an open during a write waits for it, so it never acknowledges an uncommitted change", async () => {
+  const scope = await workspace();
+  const { siteId, as } = await app(scope);
+  const data = store();
+  await data.defineCollection(
+    as("p1"),
+    { name: "work", accessMode: "shared", badge: { dot: true } },
+    limits,
+  );
+  await data.write(as("p1"), [{ op: "put", collection: "work", key: "a", data: {} }], { limits });
+  const open = () =>
+    recordSiteOpened(client.db, {
+      workspaceId: scope.workspaceId,
+      subjectId: "p1",
+      viewer: { subjectId: "p1" },
+      siteId,
+    });
+  await open();
+  // A writer on another connection holds the app's write lock and has
+  // stamped its change, but not committed, when the person opens the app.
+  let opening: Promise<unknown> | null = null;
+  let opened = false;
+  await shared.admin.begin(async (tx) => {
+    await tx`select 1 from site_data_usage
+      where workspace_id = ${scope.workspaceId} and site_id = ${siteId} for update`;
+    await tx`update site_data_badge_changes
+      set others_changed_at = changed_at, changed_at = clock_timestamp(), changed_by = 'agent:late'
+      where workspace_id = ${scope.workspaceId} and owner_principal = '*'`;
+    opening = open().then(() => (opened = true));
+    await Bun.sleep(300);
+    expect(opened).toBe(false);
+  });
+  await opening;
+  // The open is stamped after the change committed, so it acknowledges it.
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ dot: false });
+  // A change after the open shows the dot again.
+  await data.write(as("p2", "agent:b"), [{ op: "put", collection: "work", key: "b", data: {} }], {
+    limits,
+  });
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ dot: true });
+});
+
 test("counts follow each access mode's reach, include guests' records and skip archived apps", async () => {
   const scope = await workspace();
   const { siteId, as } = await app(scope);
