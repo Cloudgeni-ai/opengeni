@@ -3473,7 +3473,14 @@ export function codexUsageLimitFailurePayload(
   info: { resetsInSeconds: number | null },
   detail: string,
   opts?: { allAccounts?: boolean; now?: Date },
-): { error: string; code: string; retryable: false; resetsAt?: string; detail?: string } {
+): {
+  error: string;
+  code: string;
+  retryable: false;
+  recoveryHint: "reset" | "automatic";
+  resetsAt?: string;
+  detail?: string;
+} {
   // P3: when EVERY connected subscription is rate-limited the message names the
   // earliest reset across accounts; the single-account message is unchanged.
   const error = opts?.allAccounts
@@ -3490,6 +3497,9 @@ export function codexUsageLimitFailurePayload(
     error,
     code: "codex_usage_limit_reached",
     retryable: false,
+    // A usage limit passes by itself: an automatic goal continuation waits
+    // for `resetsAt` (or its paced retries when the reset is unknown).
+    recoveryHint: resetsAt ? "reset" : "automatic",
     ...(resetsAt ? { resetsAt } : {}),
     ...(detail ? { detail } : {}),
   };

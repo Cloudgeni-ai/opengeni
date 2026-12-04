@@ -1298,6 +1298,8 @@ describe("SessionChrome goal pill reasons", () => {
       ["model_unavailable", "model"],
       ["model_policy", "policy"],
       ["model_plan", "plan"],
+      ["continuation_failed", "failed"],
+      ["continuation_failure_limit", "repeated failures"],
       ["credits", "credits"],
       ["budget", "budget"],
       ["usage_limit", "usage limit"],
@@ -1340,6 +1342,16 @@ describe("SessionChrome goal pill reasons", () => {
     expect(
       sessionChromeGoalPillExplanation(englishText, "paused", paused("model_plan").goal),
     ).toContain("then resume");
+    expect(
+      sessionChromeGoalPillExplanation(englishText, "paused", paused("continuation_failed").goal),
+    ).toContain("Send a message or resume the goal");
+    expect(
+      sessionChromeGoalPillExplanation(
+        englishText,
+        "paused",
+        paused("continuation_failure_limit").goal,
+      ),
+    ).toContain("kept failing");
     // The server's own rationale, as the pause stores it, leads with Resume too.
     const serverRationale =
       "None of the Codex subscriptions available to this goal can run GPT-6 Astra. Choose another model or connect a subscription whose plan includes it, then resume the goal.";

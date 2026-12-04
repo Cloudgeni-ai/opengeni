@@ -7,6 +7,7 @@ export type SubscriptionCapacityArmingFailurePayload = {
   code: string;
   retryable: true;
   recovery: "user_message";
+  recoveryHint: "automatic";
 };
 
 const PROVIDER_NAMES = { codex: "Codex", claude: "Claude", xai: "SuperGrok" } as const;
@@ -41,6 +42,8 @@ export function subscriptionCapacityArmingFailure(
     code: provider + "_capacity_wait_unavailable",
     retryable: true,
     recovery: "user_message",
+    // Arming failed, not the capacity: a later automatic continuation may arm it.
+    recoveryHint: "automatic",
   };
 }
 
