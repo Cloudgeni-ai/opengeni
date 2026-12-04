@@ -1067,7 +1067,11 @@ class AgentLink implements ApiWebSocketConnection {
         own,
       },
     );
-    this.endOverflowed(session, "the host did not take the session's messages fast enough", own);
+    // A session evicted for a full link or gateway counts as overflowing
+    // too when it held more than half its own share, so a guest that sits
+    // just under its share still waits before it reopens.
+    const strike = own || session.outboxBytes > this.gateway.sessionSendQueueBytes / 2;
+    this.endOverflowed(session, "the host did not take the session's messages fast enough", strike);
   }
 
   /** End a session that exceeded its share: its claim is released before
