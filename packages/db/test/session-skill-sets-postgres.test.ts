@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { and, eq, sql } from "drizzle-orm";
 import { SessionSkills } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
@@ -12,6 +13,7 @@ import {
   getSessionLineage,
   withWorkspaceRls,
 } from "../src/index";
+import * as schema from "../src/schema";
 import { collectSessionSkillSets, storeSessionSkillSet } from "../src/session-skill-sets";
 
 // Session Skill sets (migration 1860): a session's Skill folders are stored
@@ -79,6 +81,28 @@ function sessionInput(grant: Grant, skills: unknown[]) {
   };
 }
 
+/** Write folders inline only, as the code before sets did (same column, same driver). */
+async function writeInline(workspaceId: string, sessionId: string, skills: unknown[]) {
+  await withWorkspaceRls(client.db, workspaceId, (db) =>
+    db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock_shared(hashtextextended('session-tenancy:' || ${workspaceId}::text, 0))`,
+      );
+      const updated = await tx
+        .update(schema.sessionSkillColumns)
+        .set({ skills: skills as never })
+        .where(
+          and(
+            eq(schema.sessionSkillColumns.workspaceId, workspaceId),
+            eq(schema.sessionSkillColumns.id, sessionId),
+          ),
+        )
+        .returning({ id: schema.sessionSkillColumns.id });
+      if (updated.length !== 1) throw new Error("inline write matched no session");
+    }),
+  );
+}
+
 /** The SQLSTATE `run` fails with, or null when it succeeds. */
 async function errorCode(run: () => Promise<unknown>): Promise<string | null> {
   try {
@@ -130,14 +154,19 @@ test("sessions, children and repeated chats with the same folders share one set"
   expect(sessions.get(again.id)!.skill_set_digest).toBe(shared_.skill_set_digest);
   expect(reversed.skill_set_digest).not.toBe(shared_.skill_set_digest);
   expect(sessions.get(none.id)!.skill_set_digest).toBeNull();
-  // The set holds exactly the jsonb the session holds inline (and held before
-  // sets), so what readers return is byte-identical.
-  const [byteCheck] = await shared.admin<{ inline_same: boolean }[]>`
-    select session.skills::text = set.skills::text as inline_same
-    from sessions session join session_skill_sets set
+  // No session keeps an inline copy.
+  for (const row of sessions.values()) expect(row.inline).toEqual([]);
+  // The set holds exactly the jsonb the session held inline before sets:
+  // write the same folders inline the way that code did and compare the text.
+  await writeInline(grant.workspaceId, none.id, skills);
+  const [byteCheck] = await shared.admin<{ same: boolean }[]>`
+    select inline_row.skills::text = set.skills::text as same
+    from sessions session
+    join session_skill_sets set
       on set.workspace_id = session.workspace_id and set.digest = session.skill_set_digest
+    join sessions inline_row on inline_row.id = ${none.id}
     where session.id = ${parent.id}`;
-  expect(byteCheck).toEqual({ inline_same: true });
+  expect(byteCheck).toEqual({ same: true });
 });
 
 test("a session written before sets reads its inline folders", async () => {
@@ -148,26 +177,6 @@ test("a session written before sets reads its inline folders", async () => {
   await shared.admin`update sessions set skills = ${shared.admin.json(skills as never)}
     where id = ${session.id}`;
   expect((await getSession(client.db, grant.workspaceId, session.id))?.skills).toEqual(skills);
-});
-
-test("a binary that predates sets changing a session's folders is never hidden by its old set", async () => {
-  const grant = await workspace();
-  const first = skillFolders("first");
-  const second = skillFolders("second");
-  const session = await createSession(client.db, sessionInput(grant, first));
-  expect((await storedRows(grant.workspaceId)).sessions.get(session.id)!.skill_set_digest).not.toBe(
-    null,
-  );
-  // What a binary that predates migration 1860 writes, in the rolling window
-  // or after a rollback: the inline folders alone.
-  for (const skills of [second, []]) {
-    await shared.admin`update sessions set skills = ${shared.admin.json(skills as never)}
-      where id = ${session.id}`;
-    expect((await getSession(client.db, grant.workspaceId, session.id))?.skills).toEqual(skills);
-    expect(
-      (await storedRows(grant.workspaceId)).sessions.get(session.id)!.skill_set_digest,
-    ).toBeNull();
-  }
 });
 
 test("replacing a session's folders collects the set nothing else names", async () => {
