@@ -55,6 +55,12 @@ through its `guestAccess` rule, set with `app_data_define_collection`:
 `none` (default), `read`, `append` (add and read their own) or `own` (add,
 read, change and delete their own). Grant guests the least the page needs.
 
+To show a badge on the app's sidebar row, give a collection a `badge`:
+`{count: {where: [...]}}` counts matching records that need the person (the
+`list` filters, without `$now`, `$owner: "me"`, `$version` or `$updatedAt`), and `dot: true` marks
+changes since they last opened the app. The server counts only what each
+person can read, so badges stay current while the app is closed.
+
 In the app, use the same client:
 
 ```ts
