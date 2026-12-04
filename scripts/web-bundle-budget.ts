@@ -96,7 +96,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console members or usage opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-    measured: { raw: 2_823_493, gzip: 792_224, files: 100 },
+    measured: { raw: 2_858_075, gzip: 803_522, files: 100 },
   },
 ];
 
