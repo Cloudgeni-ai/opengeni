@@ -94001,9 +94001,15 @@ export async function applySessionTurnSettlement(
               )
               .map((row) => row.turnId),
           );
-          const counted = previous
-            .filter((row) => !waitedTurnIds.has(row.id))
-            .slice(0, GOAL_CONTINUATION_FAILURE_LIMIT - 1);
+          // The run is this turn plus the newest previous turns up to the 4th
+          // counted one, with any `wait` turns between them.
+          const counted: typeof previous = [];
+          let span = 1;
+          for (const row of previous) {
+            if (counted.length === GOAL_CONTINUATION_FAILURE_LIMIT - 1) break;
+            span += 1;
+            if (!waitedTurnIds.has(row.id)) counted.push(row);
+          }
           if (
             counted.length === GOAL_CONTINUATION_FAILURE_LIMIT - 1 &&
             counted.every((row) => row.status === "failed" && row.source === "goal")
@@ -94011,10 +94017,41 @@ export async function applySessionTurnSettlement(
             failurePause = {
               reason: CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON,
               rationale: GOAL_CONTINUATION_FAILURE_LIMIT_RATIONALE,
-              minAutoContinuations: GOAL_CONTINUATION_FAILURE_LIMIT,
+              // Every turn of the run, waits included, must be a continuation
+              // of this epoch: a Resume restarts the count.
+              minAutoContinuations: span,
             };
           }
         }
+      }
+      // Directed input already waiting (a person's prompt, an Agent message
+      // or Steer) continues the goal: it would have resumed this pause had it
+      // arrived after it, so the failure does not pause the goal under it.
+      if (failurePause) {
+        const promptWaiting = await runnableQueuedTurnExists(tx as unknown as Database, {
+          accountId: session.accountId,
+          workspaceId,
+          sessionId: input.sessionId,
+          sources: ["user", "api"],
+        });
+        const [agentInputWaiting] = promptWaiting
+          ? [{ id: "prompt" }]
+          : await tx
+              .select({ id: schema.sessionSystemUpdates.id })
+              .from(schema.sessionSystemUpdates)
+              .where(
+                and(
+                  eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
+                  eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
+                  eq(schema.sessionSystemUpdates.state, "pending"),
+                  inArray(schema.sessionSystemUpdates.kind, [
+                    "agent_message",
+                    "agent_steer_instruction",
+                  ]),
+                ),
+              )
+              .limit(1);
+        if (agentInputWaiting) failurePause = null;
       }
       const goalPause =
         input.allowanceGoalPause && input.turnStatus === "completed"

@@ -474,10 +474,12 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   is left as-is. A new human prompt can revive the session; it does not
   silently resume a goal that the user paused. Reads (`GET .../goal`, session
   discovery, the session monitoring summary) show an active goal in a failed
-  session as paused with `continuation_failed` and a "send a message" rationale
+  session as paused with `continuation_failed` and the rationale "The chat
+  stopped after a failed turn. Send a message to continue."
   (`projectGoalStoppedBySessionFailure`), because it cannot continue until a
   message revives the chat; the stored row is unchanged and continues after
-  that message. This read projection also covers goals that stopped before
+  that message. `PATCH .../goal` with `status: "active"` answers 409 with that
+  rationale. This read projection also covers goals that stopped before
   failure pauses existed, so no data migration is needed.
 - Terminal sessions skip catalog/model validation entirely. An eligible goal
   whose inherited model is missing, retired, disallowed, or no longer supports
@@ -530,8 +532,11 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
     waits, transient retries (`turn.recovery.requested`), agent waits and
     lease-busy retries keep the same turn and are not failures.
   - Both pauses apply only while the goal's `lastContinuationTurnId` is that
-    turn, so a goal the person resumed, re-stated, replaced or cleared mid-turn
-    stays as they left it. A person's own turn never pauses the goal. The
+    turn and every turn of the counted run belongs to the current continuation
+    epoch, so a goal the person resumed, re-stated, replaced or cleared mid-turn
+    stays as they left it. A person's own turn never pauses the goal, and
+    neither does a failure settling while a person's prompt, an Agent message
+    or Steer is already waiting: that input continues the goal. The
     person's next message (or an Agent message or Steer) resumes the goal in
     the same commit (`goal.resumed`, `reason: "external_input"`), runs, and
     the goal continues after it; Resume works too. Automated input such as a

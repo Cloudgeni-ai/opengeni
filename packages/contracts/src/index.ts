@@ -9796,7 +9796,8 @@ export const GOAL_CONTINUATION_FAILURE_LIMIT_RATIONALE = `The goal's last ${GOAL
  * The rationale a goal shows while its chat is stopped by a failure. Reads
  * project it for active goals whose failure did not pause them.
  */
-export const GOAL_SESSION_FAILED_RATIONALE = GOAL_CONTINUATION_FAILED_SESSION_RATIONALE;
+export const GOAL_SESSION_FAILED_RATIONALE =
+  "The chat stopped after a failed turn. Send a message to continue.";
 
 /**
  * How reads show a goal whose chat a failure stopped. An active goal there

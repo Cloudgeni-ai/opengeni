@@ -4716,6 +4716,9 @@ describe("a failed automatic goal continuation", () => {
   };
   const SESSION_FAILED_RATIONALE =
     "The goal's last automatic turn failed and stopped the chat. Send a message to continue.";
+  // What reads show for an active goal whose chat any failure stopped.
+  const STOPPED_CHAT_RATIONALE =
+    "The chat stopped after a failed turn. Send a message to continue.";
   const LIMIT_RATIONALE =
     "The goal's last 5 automatic turns failed. Send a message or resume the goal to continue.";
 
@@ -5175,6 +5178,44 @@ describe("a failed automatic goal continuation", () => {
     expect(await goalPausedEvents(ctx)).toHaveLength(1);
   });
 
+  test("after a resume, waits from the new run do not complete an older failure run", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    for (let index = 0; index < 5; index += 1) await failContinuation(ctx, UNHINTED);
+    expect(await goalRow(ctx)).toMatchObject({ paused_reason: "continuation_failure_limit" });
+    await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+      status: "active",
+      event: { type: "goal.resumed", actor: "api" },
+    });
+    const WAITED = {
+      error: "No Codex subscription has capacity for this turn right now.",
+      code: "subscription_capacity_unavailable",
+      retryable: false,
+      recovery: "user_message",
+      recoveryHint: "wait",
+    };
+    for (let index = 0; index < 4; index += 1) await failContinuation(ctx, WAITED);
+    await failContinuation(ctx, UNHINTED);
+    expect(await goalRow(ctx)).toMatchObject({ status: "active", paused_reason: null });
+    expect(await goalPausedEvents(ctx)).toHaveLength(1);
+  });
+
+  test("a message sent while the failing continuation runs keeps the goal going", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    expect(continuation.turn.source).toBe("goal");
+    await send(ctx, "Switch the model and keep going");
+    expect((await settleFailed(ctx, continuation, PLAN_BLOCKED)).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({ status: "active", paused_reason: null });
+    expect(await goalPausedEvents(ctx)).toHaveLength(0);
+    const human = await claimNext(ctx);
+    expect(human.turn.source).toBe("user");
+    expect((await settleCompleted(ctx, human)).action).toBe("settled");
+    expect((await materialize(ctx)).action).toBe("continue");
+  });
+
   test("a failure that resets later wakes the goal at its reset time instead of polling", async () => {
     const ctx = await runningGoalFixture();
     await settleIdle(ctx);
@@ -5261,7 +5302,7 @@ describe("a failed automatic goal continuation", () => {
     expect(read).toMatchObject({
       status: "paused",
       pausedReason: "continuation_failed",
-      rationale: SESSION_FAILED_RATIONALE,
+      rationale: STOPPED_CHAT_RATIONALE,
       continuation: { state: "inactive", reason: "goal_inactive" },
     });
     const listed = await listSessionDiscoverySummaries(client.db, ctx.grant.workspaceId!, {
