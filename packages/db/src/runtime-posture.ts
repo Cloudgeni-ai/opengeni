@@ -188,11 +188,9 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * is granted, a Slack callback keeps 1538's per-workspace probe.
  * 1599 withheld the admins' notice for a member's connection request and 1679
  * granted it.
- * 1711 withholds the check whether any Slack thread waits for its chat's
- * answer; until it is granted, the Slack answer pump claims every second (as
- * before) instead of waiting for a hint while no thread is open.
- * 1714 withheld the idle pumps' read of when their work next comes due and
- * 1715 granted it.
+ * 1711 withheld the check whether any Slack thread waits for its chat's
+ * answer and 1714 the idle pumps' read of when their work next comes due;
+ * 1715 granted both.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -205,7 +203,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "sync_subscription_relogin_notice_v1(uuid)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
-  "slack_interaction_delivery_open_v1()",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
