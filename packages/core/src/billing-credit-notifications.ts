@@ -96,6 +96,10 @@ export function billingCreditEmail(input: {
     );
   if (input.details.lastHourSpendMicros !== undefined)
     lines.push(`Spent in the last hour: ${dollars(input.details.lastHourSpendMicros)}.`);
+  if (input.kind === "unusual_spend" && input.details.baselineHourlySpendMicros !== undefined)
+    lines.push(
+      `Busiest hour in the previous 7 days: ${dollars(input.details.baselineHourlySpendMicros)}.`,
+    );
   const workspaces = input.spend?.workspaces ?? [];
   const hours = input.spend?.windowHours ?? 1;
   const window = hours === 1 ? "the last hour" : `the last ${hours} hours`;

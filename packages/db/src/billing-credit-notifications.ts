@@ -1,8 +1,9 @@
 import {
-  BillingAlertSettings,
   BillingCreditNotificationDetails,
   BillingCreditNotificationKind,
   DEFAULT_LOW_BALANCE_THRESHOLD_MICROS,
+  UpdateBillingAlertSettingsRequest,
+  type BillingAlertSettings,
   type BillingCreditNotification,
 } from "@opengeni/contracts/billing-credit-notifications";
 import { sql } from "drizzle-orm";
@@ -95,15 +96,25 @@ export async function billingCreditSpendBreakdown(
     : null;
 }
 
+/** An hour of spending is unusual when it is at least $20 and at least twice
+ * the busiest hour of the previous seven days. The busiest hour, not the
+ * average one: idle nights and weekends pull an average far below an ordinary
+ * working hour, which made routine heavy use look unusual. */
+export const UNUSUAL_SPEND_MIN_HOUR_MICROS = 20_000_000;
+export const UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE = 2;
+/** Ledger history the comparison needs before it can say anything. */
+export const UNUSUAL_SPEND_MIN_HISTORY_HOURS = 24;
+
 export function unusualCreditSpend(input: {
   historyHours: number;
-  baselineSpendMicros: number;
+  /** Most spent in any 60 minutes of the seven days before the last hour. */
+  busiestHourSpendMicros: number;
   lastHourSpendMicros: number;
 }): boolean {
   return (
-    input.historyHours >= 24 &&
-    input.lastHourSpendMicros >= 10_000_000 &&
-    input.lastHourSpendMicros >= 5 * (input.baselineSpendMicros / Math.min(168, input.historyHours))
+    input.historyHours >= UNUSUAL_SPEND_MIN_HISTORY_HOURS &&
+    input.lastHourSpendMicros >= UNUSUAL_SPEND_MIN_HOUR_MICROS &&
+    input.lastHourSpendMicros >= UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE * input.busiestHourSpendMicros
   );
 }
 
@@ -112,29 +123,46 @@ export async function getBillingAlertSettings(
   accountId: string,
 ): Promise<BillingAlertSettings> {
   return withAccountRls(db, accountId, async (tx) => {
-    const [row] = await rawRows<{ threshold: string }>(
+    const [row] = await rawRows<{ threshold: string; unusual: boolean }>(
       tx,
       sql`
-      select low_balance_threshold_micros::text as threshold from billing_credit_alert_settings where account_id=${accountId}::uuid`,
+      select low_balance_threshold_micros::text as threshold,unusual_spend_alerts_enabled as unusual
+      from billing_credit_alert_settings where account_id=${accountId}::uuid`,
     );
     return {
       accountId,
       lowBalanceThresholdMicros: row ? Number(row.threshold) : DEFAULT_LOW_BALANCE_THRESHOLD_MICROS,
+      unusualSpendAlertsEnabled: row ? row.unusual : true,
     };
   });
 }
 
+/** Writes only the settings the request names, so a client that predates a
+ * setting (or edits another one) never resets it. */
 export async function updateBillingAlertSettings(
   db: Database,
-  input: BillingAlertSettings,
+  input: UpdateBillingAlertSettingsRequest,
 ): Promise<BillingAlertSettings> {
-  const settings = BillingAlertSettings.parse(input);
+  const settings = UpdateBillingAlertSettingsRequest.parse(input);
+  const threshold = settings.lowBalanceThresholdMicros ?? null;
+  const unusual = settings.unusualSpendAlertsEnabled ?? null;
   return withAccountRls(db, settings.accountId, async (tx) => {
-    // Preserve crossing state; the next sample applies the newly configured threshold.
-    await tx.execute(sql`insert into billing_credit_alert_settings(account_id,low_balance_threshold_micros)
-      values (${settings.accountId}::uuid,${settings.lowBalanceThresholdMicros})
-      on conflict(account_id) do update set low_balance_threshold_micros=excluded.low_balance_threshold_micros,updated_at=clock_timestamp()`);
-    return settings;
+    // Preserve crossing state; the next sample applies the new settings.
+    const [row] = await rawRows<{ threshold: string; unusual: boolean }>(
+      tx,
+      sql`insert into billing_credit_alert_settings as s(account_id,low_balance_threshold_micros,unusual_spend_alerts_enabled)
+      values (${settings.accountId}::uuid,coalesce(${threshold}::bigint,${DEFAULT_LOW_BALANCE_THRESHOLD_MICROS}),coalesce(${unusual}::boolean,true))
+      on conflict(account_id) do update set
+        low_balance_threshold_micros=coalesce(${threshold}::bigint,s.low_balance_threshold_micros),
+        unusual_spend_alerts_enabled=coalesce(${unusual}::boolean,s.unusual_spend_alerts_enabled),
+        updated_at=clock_timestamp()
+      returning low_balance_threshold_micros::text as threshold,unusual_spend_alerts_enabled as unusual`,
+    );
+    return {
+      accountId: settings.accountId,
+      lowBalanceThresholdMicros: Number(row!.threshold),
+      unusualSpendAlertsEnabled: row!.unusual,
+    };
   });
 }
 
@@ -204,6 +232,23 @@ export async function listBillingCreditAlertAccounts(
   return rows.map((row) => row.account_id);
 }
 
+/** Most spent in any 60 minutes of the seven days before the last hour (the
+ * same spend definition as the last hour). Every such window ends at one of
+ * the week's spend entries, so a running one-hour sum over them (read through
+ * the (account_id, created_at) index) finds the busiest one exactly. */
+async function busiestSpendHourMicros(tx: Database, accountId: string, now: string) {
+  const [row] = await rawRows<{ busiest: string }>(
+    tx,
+    sql`
+    select coalesce(max(hour),0)::text as busiest from (
+      select sum(-amount_micros) over (order by created_at range between interval '1 hour' preceding and current row) as hour
+      from credit_ledger_entries where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+        and created_at>=${now}::timestamptz-interval '169 hours' and created_at<${now}::timestamptz-interval '1 hour'
+    ) hours`,
+  );
+  return Number(row?.busiest ?? 0);
+}
+
 /** Sample once per minute, serializing canonical balance and the crossing receipt. */
 export async function evaluateBillingCreditAlerts(
   db: Database,
@@ -223,6 +268,8 @@ export async function evaluateBillingCreditAlerts(
       exhausted_active: boolean;
       unusual_active: boolean;
       last_unusual_at: string | null;
+      unusual_spend_alerts_enabled: boolean;
+      funded: boolean;
       now: string;
       due: boolean;
     }>(
@@ -232,22 +279,30 @@ export async function evaluateBillingCreditAlerts(
       from billing_credit_alert_settings where account_id=${accountId}::uuid for update`,
     );
     if (!state?.due) return [];
+    const unusualEnabled = state.unusual_spend_alerts_enabled !== false;
+    // Each part reads only what it needs through the (account_id, created_at)
+    // ledger index: the oldest entry, and the last two hours while the
+    // unusual-spend alert is on. Funding is searched for only until it is
+    // first seen; the ledger is append-only, so it stays seen.
     const [usage] = await rawRows<{
       funded: boolean;
       first_at: string | null;
-      baseline: string;
       recent: string;
+      previous: string;
     }>(
       tx,
       sql`
-      select coalesce(bool_or(amount_micros>0 and eligible_model_ids is null
-        and type in ('credit_topup','grant','manual_credit_grant','plan_credit_grant')),false) as funded,
-        min(created_at)::text as first_at,
-        coalesce(sum(-amount_micros) filter(where amount_micros<0 and type not in (${notSpend()})
-          and created_at>=${state.now}::timestamptz-interval '169 hours' and created_at<${state.now}::timestamptz-interval '1 hour'),0)::text as baseline,
-        coalesce(sum(-amount_micros) filter(where amount_micros<0 and type not in (${notSpend()})
-          and created_at>=${state.now}::timestamptz-interval '1 hour' and created_at<=${state.now}::timestamptz),0)::text as recent
-      from credit_ledger_entries where account_id=${accountId}::uuid`,
+      select ${state.funded === true}::boolean or exists(select 1 from credit_ledger_entries where not ${state.funded === true}::boolean
+          and account_id=${accountId}::uuid
+          and amount_micros>0 and eligible_model_ids is null
+          and type in ('credit_topup','grant','manual_credit_grant','plan_credit_grant')) as funded,
+        (select min(created_at) from credit_ledger_entries where account_id=${accountId}::uuid)::text as first_at,
+        (select coalesce(sum(-amount_micros),0) from credit_ledger_entries where ${unusualEnabled}::boolean
+          and account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+          and created_at>=${state.now}::timestamptz-interval '1 hour' and created_at<=${state.now}::timestamptz)::text as recent,
+        (select coalesce(sum(-amount_micros),0) from credit_ledger_entries where ${unusualEnabled}::boolean
+          and account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+          and created_at>=${state.now}::timestamptz-interval '2 hours' and created_at<${state.now}::timestamptz-interval '1 hour')::text as previous`,
     );
     // No usage selector: canonical app-general availability excludes all scoped
     // promotional funding, held legacy grants, pending expiry and applicable debt.
@@ -261,12 +316,24 @@ export async function evaluateBillingCreditAlerts(
       ? Math.max(0, (Date.parse(state.now) - Date.parse(usage.first_at)) / HOUR_MS - 1)
       : 0;
     const recent = Number(usage?.recent ?? 0);
-    const baseline = Number(usage?.baseline ?? 0);
-    const unusual = unusualCreditSpend({
-      historyHours,
-      baselineSpendMicros: baseline,
-      lastHourSpendMicros: recent,
-    });
+    // The busiest hour matters only for an hour that could be unusual. The
+    // hour before the last one is part of the week, so the busiest hour is at
+    // least that much: when it is over half the last hour, the last hour is
+    // not unusual. Steady heavy use therefore never reads the week either.
+    const busiest =
+      unusualEnabled &&
+      historyHours >= UNUSUAL_SPEND_MIN_HISTORY_HOURS &&
+      recent >= UNUSUAL_SPEND_MIN_HOUR_MICROS &&
+      recent >= UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE * Number(usage?.previous ?? 0)
+        ? await busiestSpendHourMicros(tx, accountId, state.now)
+        : null;
+    const unusual =
+      busiest !== null &&
+      unusualCreditSpend({
+        historyHours,
+        busiestHourSpendMicros: busiest,
+        lastHourSpendMicros: recent,
+      });
     const ids: string[] = [];
     const enqueue = async (
       kind: BillingCreditNotificationKind,
@@ -298,9 +365,10 @@ export async function evaluateBillingCreditAlerts(
       await enqueue("unusual_spend", {
         availableBalanceMicros,
         lastHourSpendMicros: recent,
-        baselineHourlySpendMicros: baseline / Math.min(168, historyHours),
+        baselineHourlySpendMicros: busiest ?? 0,
       });
-    await tx.execute(sql`update billing_credit_alert_settings set low_active=${low},exhausted_active=${exhausted},
+    await tx.execute(sql`update billing_credit_alert_settings set funded=${Boolean(usage?.funded)},
+      low_active=${low},exhausted_active=${exhausted},
       unusual_active=${unusual && (state.unusual_active || unusualSent)},
       last_unusual_at=case when ${unusualSent} then ${state.now}::timestamptz else last_unusual_at end,
       checked_at=${state.now}::timestamptz where account_id=${accountId}::uuid`);

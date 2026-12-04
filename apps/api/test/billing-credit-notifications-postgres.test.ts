@@ -73,12 +73,46 @@ test("real billing HTTP settings require current organization billing authority 
     return app.fetch(request);
   };
   const path = `/v1/billing/alerts?accountId=${org.accountId}`;
-  expect((await call("GET", path, ["billing:read"])).status).toBe(200);
+  const initial = await call("GET", path, ["billing:read"]);
+  expect(initial.status).toBe(200);
+  expect(await initial.json()).toEqual({
+    accountId: org.accountId,
+    lowBalanceThresholdMicros: 10_000_000,
+    unusualSpendAlertsEnabled: true,
+  });
   const settings = { accountId: org.accountId, lowBalanceThresholdMicros: 25_000_000 };
   expect((await call("PUT", "/v1/billing/alerts", ["billing:read"], settings)).status).toBe(403);
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", ["billing:read"], {
+        accountId: org.accountId,
+        unusualSpendAlertsEnabled: false,
+      })
+    ).status,
+  ).toBe(403);
+  // The switch alone: the threshold keeps its value.
+  const off = await call("PUT", "/v1/billing/alerts", ["billing:manage"], {
+    accountId: org.accountId,
+    unusualSpendAlertsEnabled: false,
+  });
+  expect(off.status).toBe(200);
+  expect(await off.json()).toEqual({
+    accountId: org.accountId,
+    lowBalanceThresholdMicros: 10_000_000,
+    unusualSpendAlertsEnabled: false,
+  });
+  // A client from before the switch sends only the threshold; the switch stays off.
   const changed = await call("PUT", "/v1/billing/alerts", ["billing:manage"], settings);
   expect(changed.status).toBe(200);
-  expect(await changed.json()).toEqual(settings);
+  expect(await changed.json()).toEqual({ ...settings, unusualSpendAlertsEnabled: false });
+  expect(await (await call("GET", path, ["billing:read"])).json()).toEqual({
+    ...settings,
+    unusualSpendAlertsEnabled: false,
+  });
+  for (const bad of [{ unusualSpendAlertsEnabled: "false" }, { unknownSetting: true }])
+    expect(
+      (await call("PUT", "/v1/billing/alerts", ["billing:manage"], { ...settings, ...bad })).status,
+    ).toBe(400);
   expect(
     (
       await call("PUT", "/v1/billing/alerts", ["billing:manage"], {

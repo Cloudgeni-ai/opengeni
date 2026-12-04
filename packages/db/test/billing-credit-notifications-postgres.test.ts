@@ -80,6 +80,32 @@ async function due(accountId: string) {
     );
   });
 }
+/** Usage debits as [hours ago, dollars], in one statement. */
+async function usage(accountId: string, entries: [agoHours: number, dollars: number][]) {
+  await fixture!
+    .admin`insert into credit_ledger_entries(account_id,amount_micros,type,source_type,source_id,idempotency_key,created_at)
+    select ${accountId}::uuid,-round(e.dollars*1000000)::bigint,'model_usage_debit','credit-alert-test',gen_random_uuid()::text,
+      gen_random_uuid()::text,clock_timestamp()-e.ago*interval '1 hour'
+    from unnest(${entries.map(([ago]) => ago)}::float8[],${entries.map(([, dollars]) => dollars)}::float8[]) as e(ago,dollars)`;
+}
+/** A week of ordinary working-hours use: about $30 a day in bursts of $10 to
+ * $15 an hour, idle nights and weekend. Its average hour is about $1.25. */
+function workingWeek(): [number, number][] {
+  const entries: [number, number][] = [];
+  for (let day = 0; day < 7; day++) {
+    if (day === 2 || day === 3) continue; // the weekend
+    const start = 2 + day * 24; // working hours end two hours ago
+    entries.push([start + 0.5, 6], [start + 0.6, 7]); // a $13 hour
+    entries.push([start + 3.2, 10]); // a $10 hour
+    entries.push([start + 5.1, 9], [start + 5.4, 6]); // the busiest: $15
+  }
+  return entries;
+}
+async function unusualNotices(accountId: string) {
+  return fixture!.admin<{ details: Record<string, number> }[]>`
+    select details from billing_credit_notifications where account_id=${accountId} and kind='unusual_spend'
+    order by created_at`;
+}
 const message = (_kind: unknown, _details: unknown, email: string) => ({
   from: "test@example.test",
   to: email,
@@ -128,10 +154,49 @@ test("settings default to $10, validate integer micros and isolate tenants at ru
   expect(await getBillingAlertSettings(client.db, a.accountId)).toEqual({
     accountId: a.accountId,
     lowBalanceThresholdMicros: 10_000_000,
+    unusualSpendAlertsEnabled: true,
   });
-  await updateBillingAlertSettings(client.db, {
+  expect(
+    await updateBillingAlertSettings(client.db, {
+      accountId: a.accountId,
+      lowBalanceThresholdMicros: 5_000_000,
+    }),
+  ).toEqual({
     accountId: a.accountId,
     lowBalanceThresholdMicros: 5_000_000,
+    unusualSpendAlertsEnabled: true,
+  });
+  // Each setting changes alone; a request without the switch (an older
+  // client) never turns it back on.
+  await updateBillingAlertSettings(client.db, {
+    accountId: a.accountId,
+    unusualSpendAlertsEnabled: false,
+  });
+  expect(
+    await updateBillingAlertSettings(client.db, {
+      accountId: a.accountId,
+      lowBalanceThresholdMicros: 7_000_000,
+    }),
+  ).toEqual({
+    accountId: a.accountId,
+    lowBalanceThresholdMicros: 7_000_000,
+    unusualSpendAlertsEnabled: false,
+  });
+  expect(await getBillingAlertSettings(client.db, a.accountId)).toEqual({
+    accountId: a.accountId,
+    lowBalanceThresholdMicros: 7_000_000,
+    unusualSpendAlertsEnabled: false,
+  });
+  // A first write of only the switch keeps the default threshold.
+  expect(
+    await updateBillingAlertSettings(client.db, {
+      accountId: b.accountId,
+      unusualSpendAlertsEnabled: false,
+    }),
+  ).toEqual({
+    accountId: b.accountId,
+    lowBalanceThresholdMicros: 10_000_000,
+    unusualSpendAlertsEnabled: false,
   });
   await expect(
     updateBillingAlertSettings(client.db, {
@@ -437,34 +502,132 @@ test("ordinary members receive nothing and a changed email cannot reuse a frozen
   expect(await claim(a.accountId)).toBeNull();
 });
 
-test("spend floors, baseline history, excluded reversals, recovery and rolling-day suppression", async () => {
-  expect(
+test("an hour is unusual only at $20 or more and twice the busiest hour, after a day of history", () => {
+  const rule = (historyHours: number, busiest: number, lastHour: number) =>
     unusualCreditSpend({
-      historyHours: 23.99,
-      baselineSpendMicros: 0,
-      lastHourSpendMicros: 10_000_000,
-    }),
-  ).toBe(false);
-  expect(
-    unusualCreditSpend({
-      historyHours: 168,
-      baselineSpendMicros: 0,
-      lastHourSpendMicros: 9_999_999,
-    }),
-  ).toBe(false);
-  expect(
-    unusualCreditSpend({
-      historyHours: 24,
-      baselineSpendMicros: 48_000_000,
-      lastHourSpendMicros: 10_000_000,
-    }),
-  ).toBe(true);
+      historyHours,
+      busiestHourSpendMicros: busiest,
+      lastHourSpendMicros: lastHour,
+    });
+  expect(rule(23.99, 0, 50_000_000)).toBe(false);
+  expect(rule(168, 0, 19_999_999)).toBe(false);
+  expect(rule(24, 0, 20_000_000)).toBe(true);
+  expect(rule(168, 10_000_000, 20_000_000)).toBe(true);
+  expect(rule(168, 10_000_001, 20_000_000)).toBe(false);
+  expect(rule(168, 15_000_000, 29_999_999)).toBe(false);
+  expect(rule(168, 15_000_000, 30_000_000)).toBe(true);
+});
+
+test("ordinary bursty working hours never alert; twice the busiest hour does", async () => {
+  if (!client) return;
+  const a = await account();
+  await ledger(a.accountId, 500_000_000, "grant", 200);
+  await usage(a.accountId, workingWeek());
+  // Another ordinary hour, even a few dollars over the busiest one, is quiet.
+  // The average-hour rule alerted on each of these.
+  for (const [ago, dollars] of [
+    [0.5, 10.18],
+    [0.4, 4.82], // $15 in the hour
+    [0.3, 5], // $20
+    [0.2, 9.99], // $29.99, just under twice the busiest $15
+  ] as const) {
+    await usage(a.accountId, [[ago, dollars]]);
+    await due(a.accountId);
+    expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toEqual([]);
+  }
+  // Twice the busiest hour and at least $20.
+  await usage(a.accountId, [[0.1, 0.01]]);
+  await due(a.accountId);
+  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toHaveLength(1);
+  expect((await unusualNotices(a.accountId)).map((n) => n.details)).toEqual([
+    {
+      availableBalanceMicros: 280_000_000,
+      lastHourSpendMicros: 30_000_000,
+      baselineHourlySpendMicros: 15_000_000,
+    },
+  ]);
+});
+
+test("the busiest hour is any 60 minutes of the previous week, not a clock hour", async () => {
+  if (!client) return;
+  const a = await account();
+  await ledger(a.accountId, 500_000_000, "grant", 200);
+  // $16 within 48 minutes that no whole hour counted back from now holds, a
+  // refund that is not spend, and a large hour just older than seven days.
+  await usage(a.accountId, [
+    [3.2, 8],
+    [2.4, 8],
+    [170.5, 100],
+  ]);
+  await ledger(a.accountId, -90_000_000, "credit_refund", 5);
+  await usage(a.accountId, [[0.2, 31]]);
+  await due(a.accountId);
+  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toEqual([]); // $31 < 2 × $16
+  await usage(a.accountId, [[0.1, 1]]);
+  await due(a.accountId);
+  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toHaveLength(1);
+  expect((await unusualNotices(a.accountId))[0]?.details.baselineHourlySpendMicros).toBe(
+    16_000_000,
+  );
+});
+
+test("with the unusual-spend switch off nothing is sent, and other alerts still are", async () => {
+  if (!client) return;
+  const a = await account();
+  await ledger(a.accountId, 40_000_000, "grant", 48);
+  await updateBillingAlertSettings(client.db, {
+    accountId: a.accountId,
+    unusualSpendAlertsEnabled: false,
+  });
+  await usage(a.accountId, [[0.2, 35]]); // unusual, and leaves $5: low
+  const ids = await evaluateBillingCreditAlerts(client.db, a.accountId);
+  expect(ids).toHaveLength(1);
+  expect((await listBillingCreditNotifications(client.db, a)).map((n) => n.kind)).toEqual([
+    "low_balance",
+  ]);
+  // Funding, once seen, is remembered: the append-only ledger cannot lose it.
+  const [latched] = await fixture!
+    .admin`select funded from billing_credit_alert_settings where account_id=${a.accountId}`;
+  expect(latched?.funded).toBe(true);
+  await due(a.accountId);
+  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toEqual([]);
+  // Turned back on during the same unusual hour, the next sample reports it.
+  await updateBillingAlertSettings(client.db, {
+    accountId: a.accountId,
+    unusualSpendAlertsEnabled: true,
+  });
+  await due(a.accountId);
+  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toHaveLength(1);
+  expect(await unusualNotices(a.accountId)).toHaveLength(1);
+});
+
+test("steady heavy use is never unusual, and a spike over it is", async () => {
+  if (!client) return;
+  const a = await account();
+  await ledger(a.accountId, 5_000_000_000, "grant", 48);
+  // $25 about every hour (a little over, so no hour holds two).
+  await usage(
+    a.accountId,
+    Array.from({ length: 40 }, (_, hour) => [1.5 + hour * 1.05, 25] as [number, number]),
+  );
+  await usage(a.accountId, [[0.5, 45]]); // under twice the $25 hour before it
+  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toEqual([]);
+  await usage(a.accountId, [[0.4, 5]]); // $50: twice every hour of the week
+  await due(a.accountId);
+  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toHaveLength(1);
+  expect((await unusualNotices(a.accountId))[0]?.details).toMatchObject({
+    lastHourSpendMicros: 50_000_000,
+    baselineHourlySpendMicros: 25_000_000,
+  });
+});
+
+test("excluded reversals, recovery and rolling-day suppression", async () => {
   if (!client) return;
   const a = await account();
   await ledger(a.accountId, 100_000_000, "grant", 48);
-  await ledger(a.accountId, -15_000_000, "credit_refund");
+  await ledger(a.accountId, -25_000_000, "credit_refund");
   expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toEqual([]);
-  await ledger(a.accountId, -10_000_000, "model_usage");
+  await ledger(a.accountId, -20_000_000, "model_usage");
   await due(a.accountId);
   expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toHaveLength(1);
   await due(a.accountId);
@@ -473,7 +636,8 @@ test("spend floors, baseline history, excluded reversals, recovery and rolling-d
     .admin`update credit_ledger_entries set created_at=now()-interval '2 hours' where account_id=${a.accountId} and type='model_usage'`;
   await due(a.accountId);
   await evaluateBillingCreditAlerts(client.db, a.accountId);
-  await ledger(a.accountId, -10_000_000, "model_usage");
+  // Twice the $20 hour that is now the busiest, inside the one-day cooldown.
+  await ledger(a.accountId, -40_000_000, "model_usage");
   await due(a.accountId);
   expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toEqual([]);
   await fixture!
@@ -522,9 +686,9 @@ test("first claim names the organization and its window's top workspaces without
     return context!;
   };
   await ledger(a.accountId, 100_000_000, "grant", 48);
-  await spend(a.accountId, prod, -40_000_000, 3); // outside the one-hour window
+  await spend(a.accountId, prod, -4_000_000, 3); // outside the one-hour window
   await spend(a.accountId, prod, -20_000_000, 0, "credit_refund"); // not spend
-  await spend(a.accountId, dev, -4_000_000, 0);
+  await spend(a.accountId, dev, -14_000_000, 0);
   await spend(a.accountId, dev, -5_000_000, 0);
   await spend(a.accountId, personal, -2_000_000, 0);
   await spend(a.accountId, prod, -1_500_000, 0);
@@ -539,12 +703,16 @@ test("first claim names the organization and its window's top workspaces without
     "baselineHourlySpendMicros",
     "lastHourSpendMicros",
   ]);
+  expect(notice!.details).toMatchObject({
+    lastHourSpendMicros: 23_000_000,
+    baselineHourlySpendMicros: 4_000_000,
+  });
   const context = await claimContext(a.accountId);
   expect(context.organizationName).toBe("Pronta");
   expect(context.spend).toEqual({
     windowHours: 1,
     workspaces: [
-      { kind: "workspace", workspaceId: dev, name: "Dev <b>", spendMicros: 9_000_000 },
+      { kind: "workspace", workspaceId: dev, name: "Dev <b>", spendMicros: 19_000_000 },
       // A member's personal workspace is grouped without its name.
       { kind: "personal", workspaceId: null, name: null, spendMicros: 2_000_000 },
       { kind: "workspace", workspaceId: prod, name: "Prod", spendMicros: 1_500_000 },
