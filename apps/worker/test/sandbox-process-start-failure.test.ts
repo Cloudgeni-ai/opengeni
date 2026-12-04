@@ -257,17 +257,11 @@ describe("a sandbox that cannot start programs", () => {
   test("a setup script that started is not replayed by a restart", async () => {
     const turn = computeTurn();
     const guard = createSandboxSetupReplayGuard();
-    const coordinate = guard.trackRigSetup(async ({ execute }) => {
-      await execute();
-      return "executed";
-    });
-    await coordinate({
-      specHash: "sha256:rig",
-      timeoutMs: 1_000,
-      execute: async () => {
+    await guard
+      .runRigSetupScript(async () => {
         throw processStartError("/bin/sh", NULL_DEVICE_MISSING);
-      },
-    }).catch(() => undefined);
+      })
+      .catch(() => undefined);
     const error = await recoverSandboxSetupFailure(
       guard,
       processStartError("/bin/sh", NULL_DEVICE_MISSING),

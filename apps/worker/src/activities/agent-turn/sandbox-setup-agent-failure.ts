@@ -79,32 +79,25 @@ export function isSandboxAgentLivenessFailure(error: unknown): boolean {
   return false;
 }
 
-type SharedRigSetupCoordinator = (input: {
-  specHash: string;
-  timeoutMs: number;
-  execute: () => Promise<void>;
-}) => Promise<"executed" | "reused">;
-
 /**
  * Tracks whether one setup run stayed replay safe. Every setup hook is
  * idempotent except the rig setup script, which runs user-defined commands:
- * once it has started without finishing, a liveness failure leaves the setup
- * failed rather than retrying it.
+ * once the command that runs it has been sent without an answer, a liveness
+ * failure leaves the setup failed rather than retrying it. The rig's
+ * read-only marker probe and the staging of its script are idempotent like
+ * every other step, so a liveness failure there (as when the box's agent is
+ * replaced while setup checks whether the rig is already set up) is retried.
  */
 export function createSandboxSetupReplayGuard() {
   let rigScriptUnfinished = false;
   return {
-    /** Wrap the shared rig setup coordinator so the guard sees its script run. */
-    trackRigSetup(coordinator: SharedRigSetupCoordinator): SharedRigSetupCoordinator {
-      return async (input) =>
-        await coordinator({
-          ...input,
-          execute: async () => {
-            rigScriptUnfinished = true;
-            await input.execute();
-            rigScriptUnfinished = false;
-          },
-        });
+    /** Runs the command that runs the rig's setup script, so the guard sees
+     * it start and finish (`runOwnedSandboxSetup`'s `runRigSetupScript`). */
+    runRigSetupScript: async <T>(run: () => Promise<T>): Promise<T> => {
+      rigScriptUnfinished = true;
+      const result = await run();
+      rigScriptUnfinished = false;
+      return result;
     },
     replaySafe(): boolean {
       return !rigScriptUnfinished;
@@ -678,6 +671,10 @@ export async function recoverUnresponsiveComputeAgent(
   if (await (recovery.hostBusy?.() ?? Promise.resolve(false)).catch(() => false)) {
     return "host_busy";
   }
+  // A box asleep on a host with no room for it never wakes for a request
+  // alone: only the control service's wake moves it to a host with room
+  // (compute ADR 38). Once its agent answers, no restart is needed.
+  if (machine.wakeAgent && (await machine.wakeAgent().catch(() => false))) return "answering";
   let restarts: { started: number; completed: number };
   try {
     restarts = await recovery.restartsThisTurn();

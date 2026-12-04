@@ -146,6 +146,7 @@ export async function runEagerOwnedSandboxSetup(
               }
               await eventing.publish([{ type: event.type, payload: event.payload }], true);
             },
+            runRigSetupScript: setupReplayGuard.runRigSetupScript,
             ...(setupCommandFence
               ? {
                   commandRunner: setupCommandFence.runSandboxCommand.bind(setupCommandFence),
@@ -153,22 +154,20 @@ export async function runEagerOwnedSandboxSetup(
               : {}),
             ...(sandboxState.sandboxGroupId && sandboxState.sandboxHolderId
               ? {
-                  coordinateSharedRigSetup: setupReplayGuard.trackRigSetup(
-                    createSharedRigSetupCoordinator({
-                      db: deps.db,
-                      accountId: input.accountId,
-                      workspaceId: input.workspaceId,
-                      sandboxGroupId: sandboxState.sandboxGroupId,
-                      attemptId: input.attemptId,
-                      holderId: sandboxState.sandboxHolderId,
-                      sandbox: eagerResolvedSandbox,
-                      ...(deps.runtimeCancellationSignal
-                        ? { signal: deps.runtimeCancellationSignal }
-                        : {}),
-                      observe: (measurement) =>
-                        recordSandboxSharedPreparation(observability, measurement),
-                    }),
-                  ),
+                  coordinateSharedRigSetup: createSharedRigSetupCoordinator({
+                    db: deps.db,
+                    accountId: input.accountId,
+                    workspaceId: input.workspaceId,
+                    sandboxGroupId: sandboxState.sandboxGroupId,
+                    attemptId: input.attemptId,
+                    holderId: sandboxState.sandboxHolderId,
+                    sandbox: eagerResolvedSandbox,
+                    ...(deps.runtimeCancellationSignal
+                      ? { signal: deps.runtimeCancellationSignal }
+                      : {}),
+                    observe: (measurement) =>
+                      recordSandboxSharedPreparation(observability, measurement),
+                  }),
                 }
               : {}),
           },

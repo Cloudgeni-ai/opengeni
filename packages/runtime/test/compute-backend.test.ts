@@ -77,6 +77,8 @@ class FakeControlService {
     [];
   wakes = 0;
   restarts = 0;
+  /** Refuse every restart as unavailable (`503`). */
+  failRestarts = false;
   /** Answer the next N creates with this status before succeeding. */
   failCreates: number[] = [];
   /** Refuse the next create as invalid with this message. */
@@ -217,6 +219,9 @@ class FakeControlService {
         }
         if (request.method === "POST" && parts[3] === "restart") {
           this.restarts += 1;
+          if (this.failRestarts) {
+            return Response.json({ code: "unavailable", message: "host busy" }, { status: 503 });
+          }
           this.onRestart(box);
           return Response.json(this.view(box));
         }
@@ -2467,6 +2472,129 @@ describe("an exec whose agent stops answering and does not come back", () => {
     );
     expect(control.restarts).toBe(0);
     expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+  }, 30_000);
+});
+
+describe("a box restarted because its agent stopped answering", () => {
+  // Staging, 2026-12-04: a box asleep on a full host never woke for the
+  // turn's first setup command, so its agent was taken as unresponsive and
+  // the box restarted. The next setup command (the rig's marker probe) was
+  // admitted at once on the connection the restart had ended, whose record
+  // still named it, and failed when the new agent connected: "The machine's
+  // agent was replaced before this command's outcome was known".
+  async function restartedBox(
+    recover: (machine: UnresponsiveComputeMachine) => Promise<UnresponsiveAgentRecovery>,
+    options: { unresponsiveRecoveryMs?: number; bootAfterMs?: number; wakeMoves?: boolean } = {},
+  ) {
+    const { plane, client, control } = setup({
+      controlTimeoutMs: 300,
+      execTimeoutMs: 0,
+      startUnansweredMs: 1_500,
+      readyTimeoutMs: 8_000,
+      ...(options.unresponsiveRecoveryMs !== undefined
+        ? { unresponsiveRecoveryMs: options.unresponsiveRecoveryMs }
+        : {}),
+    });
+    plane.natsTransport = true;
+    const created = await client.create(undefined, { opengeniCreateIdentity: identity });
+    const session = (created as ComputeSandboxSession).bindTurn({
+      recoverUnresponsiveAgent: recover,
+    });
+    const agentId = session.state.enrollmentId;
+    expect((await session.exec({ cmd: "echo hi" })).exitCode).toBe(0);
+    const old = plane.sessions.get(agentId)!;
+    // The host holds requests for the asleep box and never wakes it.
+    plane.heldInstances.add(old);
+    // The restart ends the old agent; the box boots afresh and its new agent
+    // connects a little later. Until then the record still names the old one.
+    control.onRestart = () => {
+      setTimeout(() => plane.open(agentId), options.bootAfterMs ?? 600);
+    };
+    // The control service's wake hands the box to a host with room, where it
+    // comes up on a new agent connection.
+    if (options.wakeMoves) control.onWake = () => void plane.open(agentId);
+    const first = await session.exec({ cmd: "echo repair" }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    return { plane, control, session, old, first };
+  }
+
+  test("the next command waits for the restarted box's new agent and runs there once", async () => {
+    const { plane, control, session, old, first } = await restartedBox(async (machine) => {
+      await machine.restartMachine();
+      return "restarted";
+    });
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restarted",
+    );
+    expect(control.restarts).toBe(1);
+    const result = await session.exec({ cmd: "echo probe" });
+    expect(result.exitCode).toBe(0);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo probe"))).toHaveLength(1);
+    const subjects = plane.natsSubjects.filter((subject) => subject.includes(old));
+    const after = plane.natsSubjects.slice(plane.natsSubjects.lastIndexOf(subjects.at(-1)!) + 1);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.every((subject) => !subject.includes(old))).toBe(true);
+  }, 30_000);
+
+  test("a command sent while the recovery is still under way waits for it", async () => {
+    const { plane, control, session, first } = await restartedBox(
+      async (machine) => {
+        await Bun.sleep(700);
+        await machine.restartMachine();
+        return "restarted";
+      },
+      { unresponsiveRecoveryMs: 100 },
+    );
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restarting",
+    );
+    const result = await session.exec({ cmd: "echo probe" });
+    expect(result.exitCode).toBe(0);
+    expect(control.restarts).toBe(1);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo probe"))).toHaveLength(1);
+  }, 30_000);
+
+  test("a restart that was refused keeps the box's connection in use", async () => {
+    const { plane, control, session, old } = await restartedBox(async (machine) => {
+      control.failRestarts = true;
+      try {
+        await machine.restartMachine();
+        return "restarted";
+      } catch {
+        return "restart_failed";
+      }
+    });
+    // Its agent answers again on the same connection.
+    plane.heldInstances.clear();
+    const wakes = control.wakes;
+    const startedAt = Date.now();
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(control.wakes).toBe(wakes);
+    expect(plane.natsSubjects.at(-1)).toContain(old);
+  }, 30_000);
+
+  test("a box the control service's wake moves to a host with room is not restarted", async () => {
+    let woken: boolean | undefined;
+    const { plane, control, session, old, first } = await restartedBox(
+      async (machine) => {
+        woken = await machine.wakeAgent!();
+        if (woken) return "answering";
+        await machine.restartMachine();
+        return "restarted";
+      },
+      { wakeMoves: true },
+    );
+    expect(woken).toBe(true);
+    expect(control.wakes).toBeGreaterThanOrEqual(1);
+    expect(control.restarts).toBe(0);
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "answering",
+    );
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+    expect(plane.natsSubjects.at(-1)).not.toContain(old);
   }, 30_000);
 });
 
