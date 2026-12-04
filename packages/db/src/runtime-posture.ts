@@ -4893,6 +4893,7 @@ export function evaluateRuntimeDatabasePosture(
   }
   const catalogTables = new Set(tableByName.keys());
   const notYetCreatedTables = new Set(options.tablesCreatedByLaterMigrations ?? []);
+  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   const missingRuntimeTables = difference(directRuntimeTables, catalogTables).filter(
     (name) => !RETIRING_FEATURE_TABLE_NAMES.has(name) && !notYetCreatedTables.has(name),
   );
@@ -7117,8 +7118,6 @@ export function evaluateRuntimeDatabasePosture(
     posture.privateTables.some((table) => MAINTENANCE_PROBE_TABLES.includes(table.name))
   ) {
     const owner = tableByName.get("workspaces")?.owner;
-    const notYetCreatedTables = new Set(options.tablesCreatedByLaterMigrations ?? []);
-    const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
     for (const name of MAINTENANCE_PRIVATE_TABLES) {
       const table = posture.privateTables.find((candidate) => candidate.name === name);
       if (!table && notYetCreatedTables.has(`opengeni_private.${name}`)) continue;
@@ -7336,7 +7335,6 @@ export function evaluateRuntimeDatabasePosture(
       violations.push(`runtime role lacks EXECUTE on private routine ${routine.name}`);
     }
   }
-  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   for (const name of RUNTIME_DEFINER_ROUTINES) {
     if (
       RUNTIME_DEFINER_ROUTINE_TABLES[name].every((table) => definerTableByName.has(table)) &&
