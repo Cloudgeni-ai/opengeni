@@ -246,6 +246,11 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   phone has no Capabilities, Knowledge or Agents entries.
   It refreshes each time the menu opens and on pull to refresh, and shows the
   last layout at once.
+- **App badges** (all clients): an app row shows its badge, a count of
+  things that need you or a dot for changes since you opened it, in the
+  Inbox count's style (see [Site data](site-data.md#sidebar-badges)). On the
+  web the row's menu has Mute badge or Unmute badge, for you only; the phone
+  app honors it.
 
 ## Apps as pages
 

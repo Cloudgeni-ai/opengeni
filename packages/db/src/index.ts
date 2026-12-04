@@ -768,6 +768,7 @@ import {
 export { SessionMessageSearchCursorError } from "./session-message-search";
 export * from "./artifact-catalog";
 export * from "./site-data";
+export * from "./site-data-badges";
 export * from "./app-activity-events";
 export * from "./sidebar-layouts";
 export * from "./site-publishing";
@@ -1745,6 +1746,7 @@ export type {
 } from "./session-list-notifications";
 export {
   notifyActorDraftChanged,
+  notifyAppBadgesChanged,
   QUEUE_DUE_WAKE_TRIGGERS,
   QUEUE_EARLIEST_DUE_QUEUES,
   QUEUE_WAKE_QUEUES,
