@@ -53,7 +53,7 @@ export type PageGraph = Readonly<{
  * chunks add 5 files and 13 KB raw (8 KB gzip) to a chat opened directly.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_280_907, gzip: 604_122, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_301_840, gzip: 611_475, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
@@ -71,27 +71,27 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_303_067, gzip: 613_029, files: 60 },
+    measured: { raw: 2_324_000, gzip: 620_381, files: 60 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_686_911, gzip: 743_822, files: 82 },
+    measured: { raw: 2_707_719, gzip: 751_153, files: 82 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_686_538, gzip: 743_716, files: 81 },
+    measured: { raw: 2_707_346, gzip: 751_042, files: 81 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_706_159, gzip: 750_631, files: 83 },
+    measured: { raw: 2_726_836, gzip: 757_936, files: 83 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_727_603, gzip: 758_562, files: 86 },
+    measured: { raw: 2_748_283, gzip: 765_862, files: 86 },
   },
   {
     name: "Console members or usage opened directly",
