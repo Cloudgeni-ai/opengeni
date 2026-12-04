@@ -235,6 +235,11 @@ export class CuaComputerBackend implements ComputerBackend {
   private pending = 0;
   private nativeTools: CuaNativeTools | null = null;
   private nativeObservations = false;
+  /** Windows (`pid:windowId`) that took pointer input through this backend
+   * since the native tools last read them with a screenshot. Their native
+   * pixels are refused until that read: CUA keeps each session's own frame
+   * of a window, so its own check no longer sees this input. */
+  private readonly pointerSinceNativeRead = new Set<string>();
   /** Windows CUA could not read because they are sheets of another window. */
   private readonly unreadableSheets = new Set<string>();
   /** macOS windows on the current Space that their app never shows. A window
@@ -357,6 +362,18 @@ export class CuaComputerBackend implements ComputerBackend {
         this.identity.platform,
       );
       await this.nativeTools.validate(request);
+      const stale = nativePixelWindows(request.tool, request.arguments).find(({ pid, windowId }) =>
+        [...this.pointerSinceNativeRead].some((window) =>
+          windowId === undefined ? window.startsWith(`${pid}:`) : window === `${pid}:${windowId}`,
+        ),
+      );
+      if (stale)
+        throw new ComputerBackendError(
+          "frame_stale",
+          `This window took pointer input outside these tools since your last get_window_state of it, so pixels read before then are not used: call get_window_state(pid:${stale.pid}${stale.windowId === undefined ? "" : `, window_id:${stale.windowId}`}) and take x,y from its new screenshot`,
+          false,
+          false,
+        );
       // CUA reclaims idle sessions independently of ComputerSession. Reassert
       // the same owned label before dispatch; active snapshots stay intact and
       // revived sessions reject their expired tokens through CUA's own checks.
@@ -373,9 +390,19 @@ export class CuaComputerBackend implements ComputerBackend {
         // Input the person-input reading would also see is noted, so it is
         // not reported as a person's afterwards.
         const nativeTools = this.nativeTools;
-        return reachesHidTimers(request.tool, request.arguments)
+        const receipt = reachesHidTimers(request.tool, request.arguments)
           ? await this.agentInput.around(() => nativeTools.call(request))
           : await nativeTools.call(request);
+        const read = request.arguments as Record<string, unknown>;
+        if (
+          request.tool === "get_window_state" &&
+          receipt.outcome === "completed" &&
+          read.include_screenshot !== false &&
+          typeof read.pid === "number" &&
+          typeof read.window_id === "number"
+        )
+          this.pointerSinceNativeRead.delete(`${read.pid}:${read.window_id}`);
+        return receipt;
       } finally {
         await fronted?.giveBack();
       }
@@ -500,11 +527,14 @@ export class CuaComputerBackend implements ComputerBackend {
       if (command.action.type === "focus") return await this.dispatchFocus(command);
       // Passive previews never change the native action frame. Human pointer
       // input obtains its own fresh frame under the same serialized queue.
-      // CUA then refuses stale native pixel/zoom input until the agent re-reads.
+      // Native pixel/zoom input to that window is then refused until the
+      // native tools read it again (see callNative).
       if (command.action.type === "pointer") {
         await this.operations(command);
         const source = this.frames.get(command.action.frameId)!;
         const fresh = await this.captureTarget(command.targetId, undefined, true);
+        const pointed = await this.target(command.targetId);
+        this.pointerSinceNativeRead.add(`${pointed.pid}:${pointed.windowId}`);
         const current = this.frames.get(fresh.frameId)!;
         if (
           Math.abs(source.windowWidth - current.windowWidth) >= 0.5 ||
@@ -3566,6 +3596,63 @@ function inputFailures(
 
 function unsupported(message: string): ComputerBackendError {
   return new ComputerBackendError("unsupported", message, false, false);
+}
+
+/** Native tools whose x,y (drag ends, zoom corners) are pixels of a window's
+ * screenshot, unless the call is desktop-scoped. */
+const WINDOW_PIXEL_TOOLS = new Set([
+  "click",
+  "double_click",
+  "right_click",
+  "drag",
+  "type_text",
+  "press_key",
+  "hotkey",
+  "scroll",
+  "move_cursor",
+  "zoom",
+]);
+const PIXEL_ARGUMENTS = ["x", "y", "from_x", "from_y", "to_x", "to_y", "x1", "y1", "x2", "y2"];
+
+/** The windows a native call sends screenshot-pixel input to, a step of
+ * run_steps included: its pid and window id (undefined when the call names
+ * none, so any window of that pid may be meant). */
+export function nativePixelWindows(
+  tool: string,
+  args: Record<string, unknown>,
+): Array<{ pid: number; windowId: number | undefined }> {
+  const windows: Array<{ pid: number; windowId: number | undefined }> = [];
+  const visit = (
+    name: unknown,
+    values: Record<string, unknown>,
+    outer: Record<string, unknown>,
+  ) => {
+    if (typeof name !== "string" || !WINDOW_PIXEL_TOOLS.has(name)) return;
+    if (values.scope === "desktop" || values.coordinate_frame === "desktop") return;
+    if (
+      values.from_zoom !== true &&
+      !PIXEL_ARGUMENTS.some((key) => typeof values[key] === "number")
+    )
+      return;
+    const pid = typeof values.pid === "number" ? values.pid : outer.pid;
+    const windowId = typeof values.window_id === "number" ? values.window_id : outer.window_id;
+    if (typeof pid !== "number") return;
+    windows.push({ pid, windowId: typeof windowId === "number" ? windowId : undefined });
+  };
+  if (tool !== "run_steps") {
+    visit(tool, args, args);
+    return windows;
+  }
+  for (const step of Array.isArray(args.steps) ? args.steps : []) {
+    if (!step || typeof step !== "object") continue;
+    const { tool: name, args: nested, ...flat } = step as Record<string, unknown>;
+    visit(
+      name,
+      nested && typeof nested === "object" ? (nested as Record<string, unknown>) : flat,
+      args,
+    );
+  }
+  return windows;
 }
 
 /** The step for an action on a macOS menu-bar item ("File", "View"), or null
