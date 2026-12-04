@@ -1,5 +1,6 @@
 import type { ModelBillingAttributionV1 } from "@opengeni/contracts";
 import { failureOrigin, type FailureOrigin } from "@opengeni/observability";
+import type { TurnRecoveryCause } from "../../observability-metrics";
 
 /** The turn control fields that carry attribution from settlement to the terminal metric. */
 export interface TurnFailureOriginControl {
@@ -32,6 +33,16 @@ export function recordSettledTurnFailureOrigin(
   control.customerToolServerFailure = false;
   control.turnFailureOrigin = origin;
   return origin;
+}
+
+/** A tool retry because a customer's own tool server failed setup is theirs. */
+export function attributedTurnRecoveryCause(
+  cause: TurnRecoveryCause,
+  control: TurnFailureOriginControl,
+): TurnRecoveryCause {
+  return cause === "tool" && control.customerToolServerFailure === true
+    ? "customer_tool_server"
+    : cause;
 }
 
 /** The attribution finalization passes to the terminal turn metric. */

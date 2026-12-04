@@ -1,9 +1,20 @@
 import {
+  attributedTurnRecoveryCause,
   recordSettledTurnFailureOrigin,
   settledTurnFailureOrigin,
   turnFailureOriginMetricFields,
 } from "../src/activities/agent-turn/failure-attribution";
 import { expect, test } from "bun:test";
+
+test("a tool retry caused by a customer's own tool server is theirs; other causes keep theirs", () => {
+  const customer = { customerToolServerFailure: true };
+  const ours = { customerToolServerFailure: false };
+  expect(attributedTurnRecoveryCause("tool", customer)).toBe("customer_tool_server");
+  expect(attributedTurnRecoveryCause("tool", ours)).toBe("tool");
+  expect(attributedTurnRecoveryCause("tool", {})).toBe("tool");
+  for (const cause of ["provider", "sandbox", "worker", "other"] as const)
+    expect(attributedTurnRecoveryCause(cause, customer)).toBe(cause);
+});
 import { APIError } from "openai";
 import { failureOrigin, createObservability, type FailureOrigin } from "@opengeni/observability";
 import { CompactionProviderResponseError } from "@opengeni/runtime";
