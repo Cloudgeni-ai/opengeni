@@ -73,7 +73,8 @@ export const QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS = 120;
 export const WORKER_LOSS_RESUME_WINDOW_MS = 15 * 60_000;
 
 /** The window measured from the attempt's close (`closed_at`, written when the
- * heartbeat-timeout recovery runs, so an outage does not count against it). */
+ * heartbeat-timeout recovery runs, so an outage of the workers that detect the
+ * loss does not count; a turn-worker backlog longer than the window does). */
 export function workerLossResumeWindowMs(processExitDeadlineMs: number): number {
   return processExitDeadlineMs + WORKER_LOSS_RESUME_WINDOW_MS;
 }

@@ -1767,7 +1767,10 @@ process-exit deadline (the same one the reconciliation applies) plus
 `WORKER_LOSS_RESUME_WINDOW_MS`, 15 minutes (the longest backoff any recovery
 may request). After that deadline a normal worker death resumes within the
 close grace and the wake quiet window. `closed_at` is written when the
-recovery runs, after workers are back, so an outage does not count. Only the
+heartbeat-timeout recovery runs, so an outage of the workers that detect the
+loss does not count. A turn-worker backlog longer than the window does: a
+resume still waiting for a turn worker then stops like any other expired
+loss, by design of the rule. Only the
 repair applies the window, to an unpaused loss that nothing else resumed:
 Pause, Resume and blocker waits resume through their own wakes and never
 count against it, and a paused one still parks idle for Resume. An expired
