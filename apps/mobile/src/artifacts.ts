@@ -2,12 +2,14 @@ import type { OpenGeniText } from "@opengeni/react/messages";
 import { relativeTimeLabel } from "@opengeni/react/session-list-model";
 import {
   openGeniConsolePath,
+  parseOpenGeniLink,
   type AccessContext,
   type ArtifactCatalogItem,
   type ArtifactCatalogKind,
   type OpenGeniLinkTarget,
 } from "@opengeni/sdk";
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
+import { parseAppLink, workspacePagePath } from "@opengeni/sdk/app-links";
 import type { SFSymbol } from "sf-symbols-typescript";
 
 /*
@@ -183,6 +185,29 @@ export function viewerKeepsNavigation(
   } catch {
     return false;
   }
+}
+
+/**
+ * Where the app shows a workspace page the viewer's page navigates to (an
+ * app's "Open chat", a link to another Site or a file), so the web app never
+ * loads inside the viewer: chats and workspaces on the app's own screens,
+ * Sites and files in the viewer, any other workspace page on the web. These
+ * are the pages the web and desktop apps open in place (`workspacePagePath`).
+ * Null for anything else, which the viewer handles as before. `from` is the
+ * chat the viewer was opened from, kept for the viewer this opens.
+ */
+export function viewerLinkDestination(
+  baseUrl: string,
+  request: { url: string; isTopFrame?: boolean | undefined },
+  from?: string | undefined,
+): { kind: "app" } | { kind: "viewer"; path: string } | { kind: "web" } | null {
+  if (request.isTopFrame === false) return null;
+  const path = workspacePagePath(request.url, baseUrl);
+  if (!path) return null;
+  if (parseAppLink(request.url)) return { kind: "app" };
+  const target = parseOpenGeniLink(new URL(request.url).pathname);
+  const params = target ? viewerParamsForLink(target, "") : null;
+  return params ? { kind: "viewer", path: viewerPath({ ...params, from }) } : { kind: "web" };
 }
 
 /**

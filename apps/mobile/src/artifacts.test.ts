@@ -17,6 +17,7 @@ import {
   sitePreviewFilePrefix,
   viewerKeepsNavigation,
   viewerMode,
+  viewerLinkDestination,
   viewerParamsForLink,
   viewerPath,
 } from "./artifacts";
@@ -288,6 +289,43 @@ test("the viewer's page stays on the deployment; other addresses open outside", 
   expect(viewerKeepsNavigation(base, { url: "https://site.example", isTopFrame: false })).toBe(
     true,
   );
+});
+
+test("a workspace page never loads inside the viewer", () => {
+  const base = "https://app.opengeni.ai";
+  const chat = `${base}/workspaces/w1/sessions/s1`;
+  const top = (url: string) => viewerLinkDestination(base, { url, isTopFrame: true });
+  // Chats and workspaces open on the app's own screens.
+  expect(top(chat)).toEqual({ kind: "app" });
+  expect(top(`${base}/workspaces/w1`)).toEqual({ kind: "app" });
+  // Another Site or a file opens in a viewer, keeping the chat it came from.
+  const site = "0b6c2f0e-6a4f-4f53-9d3e-2a9b1c7d8e10";
+  expect(
+    viewerLinkDestination(
+      base,
+      { url: `${base}/workspaces/w1/artifacts/${site}`, isTopFrame: true },
+      "s0",
+    ),
+  ).toEqual({
+    kind: "viewer",
+    path: `/artifact/${site}?kind=site&workspaceId=w1&from=s0`,
+  });
+  expect(top(`${base}/workspaces/w1/artifacts/files/${site}`)).toEqual({
+    kind: "viewer",
+    path: `/artifact/${site}?kind=file&workspaceId=w1`,
+  });
+  // Any other workspace page opens on the web, never inside the viewer.
+  expect(top(`${base}/workspaces/w1/settings`)).toEqual({ kind: "web" });
+  // The viewer's own page, other app pages, other servers and the Site's frame stay as they were.
+  for (const request of [
+    { url: `${base}/native-view/workspaces/w1/sites/a1`, isTopFrame: true },
+    { url: `${base}/device?user_code=x`, isTopFrame: true },
+    { url: `${base}//evil.example/workspaces/w1/sessions/s1`, isTopFrame: true },
+    { url: "https://other.example/workspaces/w1/sessions/s1", isTopFrame: true },
+    { url: chat, isTopFrame: false },
+    { url: "about:blank", isTopFrame: true },
+  ])
+    expect(viewerLinkDestination(base, request)).toBeNull();
 });
 
 test("Share and Copy link use the web address", () => {
