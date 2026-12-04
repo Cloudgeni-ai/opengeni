@@ -47,6 +47,7 @@ const fixture = mountSpreadsheetUxFixture(root, {
         artifact: { id: "preview-artifact", modality: "spreadsheet" },
         replicaId: "preview-replica",
       } as OpenedEditableArtifact,
+      "xlsx",
       signal,
     ),
 });

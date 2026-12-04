@@ -56,6 +56,8 @@ export type EditableDocumentArtifactSurfaceProps = Omit<
   onCommit?: DocumentCommitHandler | undefined;
   /** Host-authenticated DOCX export; omitted for hosts without export support. */
   download?: EditableArtifactDownload | undefined;
+  /** Host-authenticated PDF export, offered beside DOCX; omitted where PDF isn't served. */
+  downloadPdf?: EditableArtifactDownload | undefined;
 };
 
 type DocumentProjectionState = {
@@ -94,6 +96,7 @@ function EditableDocumentArtifactSurfaceSession({
   onCommit,
   onCommandError,
   download,
+  downloadPdf,
   actions: actionsProp,
   ...surfaceProps
 }: EditableDocumentArtifactSurfaceProps) {
@@ -287,6 +290,7 @@ function EditableDocumentArtifactSurfaceSession({
         session={session}
         title={title}
         download={download}
+        pdf={downloadPdf}
         format="docx"
       />
     </>

@@ -2,6 +2,7 @@
 export { OpenGeniClient } from "./artifact-client";
 export {
   EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS,
+  EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS,
   EDITABLE_ARTIFACT_OFFICE_FORMAT,
   exportEditableArtifact,
 } from "./editable-artifact-export";

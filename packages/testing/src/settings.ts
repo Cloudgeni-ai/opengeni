@@ -197,6 +197,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     delegationSecret: "test-delegation-secret",
     // Tests model a complete deployment; the production defaults are false.
     artifactMaterializerDeployed: true,
+    artifactPdfConversionDeployed: false,
     eventTriggersEnabled: true,
     automationMaxChainDepth: 3,
     streamTokenSecret: undefined,
