@@ -8560,24 +8560,12 @@ async function prepareToolGatewayDefinitionsFromServers(
   });
   // Network listings run within the concurrency bound; ordered admission
   // happens afterwards, so a slow early server never blocks later listings.
-  const prefetchFailures: unknown[] = [];
-  try {
-    await boundedParallelMap(
-      preparedServers,
-      MCP_MAX_CONCURRENT_SERVER_OPERATIONS,
-      async ({ server }) => {
-        try {
-          return await server.prefetchTools();
-        } catch (error) {
-          prefetchFailures.push(error);
-          throw error;
-        }
-      },
-    );
-  } catch (error) {
-    attributeMcpSetupFailure(error, prefetchFailures);
-    throw error;
-  }
+  await boundedParallelMap(preparedServers, MCP_MAX_CONCURRENT_SERVER_OPERATIONS, ({ server }) =>
+    server.prefetchTools(),
+  );
+  // Every list failure seen before the first one is rethrown, so a failure of
+  // ours alongside a customer's stays ours (attributeMcpSetupFailure).
+  const listFailures: unknown[] = [];
   const perServerDefinitions = await boundedParallelMap(
     preparedServers,
     MCP_MAX_CONCURRENT_SERVER_OPERATIONS,
@@ -8605,7 +8593,10 @@ async function prepareToolGatewayDefinitionsFromServers(
               : {}),
           }
         : undefined;
-      const listed = await server.freezeTools();
+      const listed = await server.freezeTools().catch((error: unknown) => {
+        listFailures.push(error);
+        throw error;
+      });
       return listed.map((tool) => {
         const toolName = server.unprefixedToolName(tool.name);
         return {
@@ -8710,7 +8701,10 @@ async function prepareToolGatewayDefinitionsFromServers(
         };
       });
     },
-  );
+  ).catch((error: unknown) => {
+    attributeMcpSetupFailure(error, listFailures);
+    throw error;
+  });
   return { servers: preparedServers, definitions: perServerDefinitions.flat() };
 }
 

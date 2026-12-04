@@ -323,6 +323,67 @@ describe("MCP server origin", () => {
     }
   });
 
+  test("a customer's tool list and one of ours failing together in the catalog build stays ours", async () => {
+    const originalError = console.error;
+    const originalWarn = console.warn;
+    console.error = () => {};
+    console.warn = () => {};
+    const listFailing = (origin: "platform" | "customer", delayMs: number) =>
+      prefixed(
+        stubServer({
+          async listTools() {
+            await Bun.sleep(delayMs);
+            throw Object.assign(new Error(`${origin} tools/list failed`), { code: "ECONNRESET" });
+          },
+        }),
+        origin,
+      );
+    const build = async (servers: Array<{ id: string; server: MCPServer }>) => {
+      const prepared = await prepareAgentTools(
+        testSettings({
+          sandboxBackend: "none",
+          mcpServers: servers.map(({ id }) => ({
+            id,
+            url: `https://${id}.invalid/mcp`,
+            cacheToolsList: false,
+          })),
+        }),
+        servers.map(({ id }) => ({ kind: "mcp" as const, id })),
+        {
+          localMcpServers: servers,
+          accountId: "11111111-1111-4111-8111-111111111111",
+          workspaceId,
+          sessionId: "33333333-3333-4333-8333-333333333333",
+          turnId: "44444444-4444-4444-8444-444444444444",
+          attemptId: "55555555-5555-4555-8555-555555555555",
+          executionGeneration: 1,
+        },
+      ).then(
+        (value) => ({ value, error: undefined as unknown }),
+        (error: unknown) => ({ value: null, error }),
+      );
+      await prepared.value?.close();
+      return prepared.error;
+    };
+    try {
+      const joint = await build([
+        { id: "cust", server: listFailing("customer", 0) },
+        { id: "ours", server: listFailing("platform", 20) },
+      ]);
+      expect(joint).toBeInstanceOf(Error);
+      expect(isCustomerMcpServerFailure(joint)).toBe(false);
+      const onlyCustomer = await build([
+        { id: "cust", server: listFailing("customer", 0) },
+        { id: "ours", server: prefixed(stubServer()) },
+      ]);
+      expect(onlyCustomer).toBeInstanceOf(Error);
+      expect(isCustomerMcpServerFailure(onlyCustomer)).toBe(true);
+    } finally {
+      console.error = originalError;
+      console.warn = originalWarn;
+    }
+  });
+
   test("tool calls carry the server's origin; older constructions default to ours", async () => {
     const observations: ToolCallObservation[] = [];
     const lifecycle: LifecycleObservation[] = [];
