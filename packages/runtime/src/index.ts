@@ -32,13 +32,10 @@ export {
   type BackgroundCommandCompletion,
   type CommandCompletionSource,
 } from "./command-completion-delivery";
-import {
-  installRepeatedToolCallGuard,
-  repeatGuardedToolResolver,
-} from "./repeated-tool-call-guard";
+import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
+import { agentToolViewResolver } from "./agent-tool-view";
 import {
   commandCompletionModelCallFilter,
-  commandCompletionToolResolver,
   installCommandCompletionDelivery,
   type CommandCompletionDelivery,
 } from "./command-completion-delivery";
@@ -12238,11 +12235,8 @@ export async function restoreInterruptedRunState(
   }
   return await RunState.fromString(agent, serializedRunState, {
     clientToolSearchRehydration: "preserve_history",
-    resolveMissingFunctionTool: commandCompletionToolResolver(
-      agent,
-      // A call that awaited approval under a tool's former name runs that tool.
-      repeatGuardedToolResolver(agent, mcpToolResolverForAgent(agent, "bind")),
-    ),
+    // A call that awaited approval under a tool's former name runs that tool.
+    resolveMissingFunctionTool: missingToolResolverForAgent(agent, "bind"),
   });
 }
 
@@ -13252,10 +13246,7 @@ function lazyToolRunBindings(agent: Agent<any, any>): {
   const runtime = lazyToolRuntimeForAgent(agent);
   return {
     ...(runtime ? { toolNotFoundBehavior: "return_error_to_model" as const } : {}),
-    resolveMissingFunctionTool: commandCompletionToolResolver(
-      agent,
-      repeatGuardedToolResolver(agent, mcpToolResolverForAgent(agent)),
-    ),
+    resolveMissingFunctionTool: missingToolResolverForAgent(agent),
   };
 }
 
@@ -13479,6 +13470,25 @@ function renamedToolNotice(formerName: string, currentName: string) {
     execute: async () =>
       `Nothing ran: ${formerName} is this tool's former name. Call it as ${currentName}.`,
   });
+}
+
+/**
+ * The runner's missing-tool resolver. A bound tool runs like the agent's
+ * listed tools (agentToolView: repeat guard, result store, finished-command
+ * and setup-notice delivery). When this response's tool search already
+ * returned the tool, the call binds that same object, since the runner stops
+ * the turn when one tool name maps to two objects.
+ */
+function missingToolResolverForAgent(
+  agent: Agent<any, any>,
+  formerNames: "bind" | "explain" = "explain",
+) {
+  const lazyRuntime = lazyToolRuntimeForAgent(agent);
+  const resolve = agentToolViewResolver(agent, mcpToolResolverForAgent(agent, formerNames));
+  return async (input: { name: string; toolCall?: unknown }) => {
+    const tool = await resolve(input);
+    return tool && lazyRuntime ? lazyRuntime.issuedToolFor(tool) : tool;
+  };
 }
 
 /**
