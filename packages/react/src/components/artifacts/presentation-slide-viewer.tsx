@@ -107,6 +107,11 @@ export function PresentationSlideViewer({
 }) {
   const t = useOpenGeniText();
   const view = useMemo(() => presentationViewFromProjection(projection), [projection]);
+  // A slide's words for a screen reader, worked out once per deck.
+  const texts = useMemo(
+    () => new Map(projection.slides.map((slide) => [slide.id, slideText(slide)])),
+    [projection],
+  );
   const slides = view.presentation.slides.items;
   const slideSize = view.presentation.slideSize;
   const count = slides.length;
@@ -200,7 +205,7 @@ export function PresentationSlideViewer({
               className="shrink-0 overflow-hidden shadow-og-lg"
               style={{ width: box.width, height: box.height, backgroundColor: "#fff" }}
             >
-              <span className="sr-only">{slideText(projection.slides[index])}</span>
+              <span className="sr-only">{texts.get(slide.id) ?? ""}</span>
               {box.width > 0 && Math.abs(index - shown) <= PAINTED_NEIGHBOURS ? (
                 <PresentationSlideCanvas slide={slide} slideSize={slideSize} width={box.width} />
               ) : null}

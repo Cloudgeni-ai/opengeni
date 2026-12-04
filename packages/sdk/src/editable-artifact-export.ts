@@ -6,26 +6,27 @@ import type { EditableArtifactModality } from "./editable-artifacts/types";
 export const EDITABLE_ARTIFACT_EXPORT_FORMAT = {
   document: {
     format: "docx",
-    label: "DOCX",
-    noun: "document",
     mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   },
   spreadsheet: {
     format: "xlsx",
-    label: "XLSX",
-    noun: "workbook",
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   },
   presentation: {
     format: "pptx",
-    label: "PPTX",
-    noun: "presentation",
     mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   },
 } as const satisfies Record<
   EditableArtifactModality,
-  { format: EditableArtifactMaterializationFormat; label: string; noun: string; mimeType: string }
+  { format: EditableArtifactMaterializationFormat; mimeType: string }
 >;
+
+/* The words for the pinned version's name and a failure. */
+const EXPORT_WORDS: Record<EditableArtifactModality, { label: string; noun: string }> = {
+  document: { label: "DOCX", noun: "document" },
+  spreadsheet: { label: "XLSX", noun: "workbook" },
+  presentation: { label: "PPTX", noun: "presentation" },
+};
 
 export type EditableArtifactExportClient = Pick<
   OpenGeniClient,
@@ -73,15 +74,16 @@ export async function exportEditableArtifact(
   const newKey = options.newKey ?? (() => crypto.randomUUID());
   const wait = options.wait ?? delay;
   const now = options.now ?? Date.now;
-  const office =
-    EDITABLE_ARTIFACT_EXPORT_FORMAT[target.modality as EditableArtifactModality] ?? null;
-  if (!office) throw new Error("This artifact type cannot be downloaded.");
+  const modality = target.modality as EditableArtifactModality;
+  const office = EDITABLE_ARTIFACT_EXPORT_FORMAT[modality] ?? null;
+  const words = EXPORT_WORDS[modality];
+  if (!office || !words) throw new Error("This artifact type cannot be downloaded.");
   const { artifactId, replicaId } = target;
   throwIfAborted(signal);
   const version = await client.pinEditableArtifactVersion(
     workspaceId,
     artifactId,
-    { replicaId, idempotencyKey: newKey(), name: `${office.label} download` },
+    { replicaId, idempotencyKey: newKey(), name: `${words.label} download` },
     { signal },
   );
   throwIfAborted(signal);
@@ -105,7 +107,7 @@ export async function exportEditableArtifact(
       throw new Error("Export is taking too long. Try again.");
   }
   if (job.state !== "succeeded" || !job.result)
-    throw new Error(`Could not export this ${office.noun}.`);
+    throw new Error(`Could not export this ${words.noun}.`);
   const response = await client.downloadEditableArtifactMaterialization(
     workspaceId,
     artifactId,
