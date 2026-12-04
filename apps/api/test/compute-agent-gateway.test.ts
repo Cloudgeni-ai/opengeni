@@ -275,6 +275,8 @@ class FakeNats implements AgentLinkNats {
     headers?: Array<[string, string]>;
   }> = [];
   private next = 0;
+  /** Fail every subscribe, as nats.js does while its connection drains. */
+  subscribeThrows = false;
   /** NATS's own limit; production runs with the server's default, 1 MiB. */
   maxPayloadBytes = 1024;
   maxPayload(): number {
@@ -285,6 +287,7 @@ class FakeNats implements AgentLinkNats {
     _queue: string | undefined,
     deliver: (m: AgentLinkNatsMessage) => void,
   ) {
+    if (this.subscribeThrows) throw new Error("connection draining");
     const id = this.next++;
     this.subscriptions.set(id, { subject, deliver });
     return () => void this.subscriptions.delete(id);
@@ -392,6 +395,8 @@ class FakeSocket {
    * with the API's closeOnBackpressureLimit. */
   holding = false;
   held = 0;
+  /** The most Bun held at once. */
+  maxHeld = 0;
   static readonly BACKPRESSURE_LIMIT = 16 * 1024 * 1024;
   constructor(readonly data: ApiWebSocketConnection) {}
   send(bytes: Uint8Array): number {
@@ -404,6 +409,7 @@ class FakeSocket {
         return 0;
       }
       this.held += bytes.byteLength;
+      this.maxHeld = Math.max(this.maxHeld, this.held);
       this.frames.push(decodeGatewayFrame(bytes));
       return -1;
     }
@@ -416,6 +422,12 @@ class FakeSocket {
   /** The host reads everything held; Bun then says the socket drained. */
   read(): void {
     this.held = 0;
+    this.data.drain?.();
+  }
+  /** The host reads some of what is held; Bun says the socket drained, as
+   * it does after each partial flush. */
+  readSome(bytes: number): void {
+    this.held = Math.max(0, this.held - bytes);
     this.data.drain?.();
   }
   close(code?: number, reason?: string): void {
@@ -1305,6 +1317,47 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     expect(socket.frames.filter((frame) => frame.t === "msg" && frame.s === C.s)).toHaveLength(
       rounds * 160,
     );
+    expect(socket.closedWith).toBeNull();
+  });
+
+  test("a host that reads in small pieces never lets Bun hold near its limit", async () => {
+    const { socket, send, settle, nats } = await gatewayWithLink({
+      natsMaxPayload: 1024 * 1024,
+    });
+    send({ t: "open", ...A });
+    send({ t: "sub", s: A.s, sid: "a", subject: `${scopeA}.a` });
+    send({ t: "open", ...C });
+    send({ t: "sub", s: C.s, sid: "c", subject: `${scopeC}.c` });
+    await settle();
+    socket.holding = true;
+    for (let index = 0; index < 10; index += 1) {
+      nats.fanOut({ subject: `${scopeA}.a`, data: new Uint8Array(1024 * 1024) });
+      nats.fanOut({ subject: `${scopeC}.c`, data: new Uint8Array(1024 * 1024) });
+    }
+    // Bun flushes 128 KiB at a time and says it drained after each.
+    for (let index = 0; index < 400 && socket.held > 0; index += 1) socket.readSome(128 * 1024);
+    expect(socket.maxHeld).toBeLessThan(FakeSocket.BACKPRESSURE_LIMIT / 2);
+    expect(socket.frames.filter((frame) => frame.t === "msg")).toHaveLength(20);
+    expect(lost(socket.frames)).toEqual([]);
+    expect(socket.closedWith).toBeNull();
+  });
+
+  test("an open that fails unexpectedly ends only its session; its sandbox opens again", async () => {
+    const { socket, send, settle, store, nats } = await gatewayWithLink();
+    let openA!: () => void;
+    store.instanceGates.set(A.connection, new Promise<void>((resolve) => (openA = resolve)));
+    send({ t: "open", ...A });
+    send({ t: "sub", s: A.s, sid: "rpc", subject: `${scopeA}.rpc` });
+    // Applying the held subscription fails.
+    nats.subscribeThrows = true;
+    openA();
+    await settle();
+    nats.subscribeThrows = false;
+    expect(socket.frames.at(-1)).toMatchObject({ t: "closed", s: A.s, code: "lost" });
+    expect(store.calls).toContain(`release:${A.connection}`);
+    send({ t: "open", ...A, s: 20 });
+    await settle();
+    expect(socket.frames.at(-1)).toMatchObject({ t: "opened", s: 20 });
     expect(socket.closedWith).toBeNull();
   });
 

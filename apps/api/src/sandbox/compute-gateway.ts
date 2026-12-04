@@ -167,6 +167,12 @@ const MAX_OPENS_PER_SANDBOX = 4;
  * again. */
 const MAX_OPENING_FRAMES = 1024;
 const MAX_OPENING_BYTES = 4 * 1024 * 1024;
+/** Opens one link may have waiting, and what all its opening sessions may
+ * hold, so a host that opens many sandboxes at once cannot grow the
+ * gateway's memory without bound: one more open is refused `unavailable`,
+ * and a session whose frame would pass the link's hold ends as it opens. */
+const MAX_LINK_OPENINGS = 1024;
+const MAX_LINK_OPENING_BYTES = 64 * 1024 * 1024;
 /** What a frame costs in the queues beyond its payload or bytes. */
 const FRAME_OVERHEAD_BYTES = 64;
 /** The gateway writes to a link while Bun holds less than this for it, and
@@ -504,15 +510,16 @@ export class ComputeAgentGateway {
   /** Renew every open session's claim, refresh relay credentials, and keep
    * links alive. Runs every renew interval; never overlaps itself. */
   async tick(): Promise<void> {
-    if (this.ticking || this.closed) return;
+    if (this.closed) return;
+    const now = this.now();
+    // Even while the last tick's renewals wait on the store: a link's
+    // silence and its send queues must not wait on the database.
+    for (const link of this.links) link.keepAlive(now);
+    if (this.ticking) return;
     this.ticking = true;
     try {
-      const now = this.now();
       const sessions: Session[] = [];
-      for (const link of this.links) {
-        link.keepAlive(now);
-        sessions.push(...link.openSessions());
-      }
+      for (const link of this.links) sessions.push(...link.openSessions());
       await this.renewAll(sessions);
       let next = 0;
       const worker = async () => {
@@ -756,6 +763,8 @@ class AgentLink implements ApiWebSocketConnection {
   /** Sessions whose open is under way or waits, with what arrived for
    * them meanwhile. */
   private readonly opening = new Map<number, Opening>();
+  /** What all of `opening` holds. */
+  private openingBytes = 0;
   /** Opens, closes and releases waiting for each sandbox, by sandbox.
    * Claims are by agent: an agent that moves to another sandbox on the same
    * link does so with a later epoch, which supersedes its old claim, so the
@@ -919,6 +928,12 @@ class AgentLink implements ApiWebSocketConnection {
     if (this.terminal || !this.socket) return;
     this.backpressured = false;
     while (!this.backpressured && !this.terminal) {
+      // Bun says it drained after each partial flush too: send only while
+      // it holds little, and wait for its next word otherwise.
+      if (this.buffered() >= SEND_HIGH_WATER_BYTES) {
+        this.backpressured = true;
+        return;
+      }
       let bytes = this.linkOutbox.shift();
       if (bytes) this.linkOutboxBytes -= bytes.byteLength + FRAME_OVERHEAD_BYTES;
       else bytes = this.nextQueued();
@@ -1084,6 +1099,10 @@ class AgentLink implements ApiWebSocketConnection {
       this.refuse(frame.s, "unavailable", "too many opens wait for the sandbox");
       return;
     }
+    if (this.opening.size >= MAX_LINK_OPENINGS) {
+      this.refuse(frame.s, "unavailable", "too many opens wait on the link");
+      return;
+    }
     const overflowed = this.overflows.get(frame.sandbox);
     if (overflowed && this.gateway.nowMs() < overflowed.untilMs) {
       this.refuse(frame.s, "unavailable", "the sandbox's sessions keep exceeding their share");
@@ -1125,14 +1144,20 @@ class AgentLink implements ApiWebSocketConnection {
     // The host sends nothing for a session after its close.
     if (opening.closing || opening.overflowed) return;
     const cost = FRAME_OVERHEAD_BYTES + size;
-    if (opening.frames.length >= MAX_OPENING_FRAMES || opening.bytes + cost > MAX_OPENING_BYTES) {
+    if (
+      opening.frames.length >= MAX_OPENING_FRAMES ||
+      opening.bytes + cost > MAX_OPENING_BYTES ||
+      this.openingBytes + cost > MAX_LINK_OPENING_BYTES
+    ) {
       opening.overflowed = true;
+      this.openingBytes -= opening.bytes;
       opening.frames = [];
       opening.bytes = 0;
       return;
     }
     opening.frames.push(frame);
     opening.bytes += cost;
+    this.openingBytes += cost;
   }
 
   private schedule(sandbox: string, work: LaneWork): void {
@@ -1152,6 +1177,24 @@ class AgentLink implements ApiWebSocketConnection {
     void this.runLanes();
   }
 
+  /** Stop waiting for a session's open, and forget what it held. */
+  private dropOpening(s: number): void {
+    const opening = this.opening.get(s);
+    if (!opening) return;
+    this.openingBytes -= opening.bytes;
+    this.opening.delete(s);
+  }
+
+  /** A piece of lane work failed unexpectedly; the lane goes on. */
+  private laneFailed(work: LaneWork, error: unknown): void {
+    this.gateway.options.logger?.warn("compute gateway: a session's open or close failed", {
+      errorCode: "compute_link_lane_failed",
+      host: this.host,
+      work: work.t,
+      error: errorMessage(error),
+    });
+  }
+
   /** Do each lane's work in order, one piece at a time on the link, the
    * sandboxes taking turns. */
   private async runLanes(): Promise<void> {
@@ -1169,6 +1212,8 @@ class AgentLink implements ApiWebSocketConnection {
           if (work.t === "open") await this.openAndCatchUp(lane, work.frame);
           else if (work.t === "close") await this.close(work.s);
           else await this.release(work.claim);
+        } catch (error) {
+          this.laneFailed(work, error);
         } finally {
           lane.running = false;
         }
@@ -1186,14 +1231,34 @@ class AgentLink implements ApiWebSocketConnection {
     lane: Lane,
     frame: Extract<HostFrame, { t: "open" }>,
   ): Promise<void> {
+    let opening: Opening | undefined;
     try {
-      await this.open(frame);
-    } finally {
-      lane.opens -= 1;
+      try {
+        await this.open(frame);
+      } finally {
+        lane.opens -= 1;
+        opening = this.opening.get(frame.s);
+        this.dropOpening(frame.s);
+      }
+      await this.catchUp(frame.s, opening);
+    } catch (error) {
+      // The session must not stay half open: end it, or refuse it if it
+      // never opened (a host drops a refusal for a session it no longer
+      // has).
+      const session = this.sessions.get(frame.s);
+      if (session?.state === "open") {
+        this.end(session, "lost", "the gateway could not open the session");
+        await this.release(session.claim);
+      } else if (!session) {
+        this.refuse(frame.s, "unavailable");
+      }
+      throw error;
     }
-    const opening = this.opening.get(frame.s);
-    this.opening.delete(frame.s);
-    const session = this.sessions.get(frame.s);
+  }
+
+  /** Handle what arrived for a session while it opened. */
+  private async catchUp(s: number, opening: Opening | undefined): Promise<void> {
+    const session = this.sessions.get(s);
     if (!opening || !session || session.state !== "open") return;
     if (opening.closing) {
       // The host closed it meanwhile: what it sent before its close counts,
@@ -1614,6 +1679,7 @@ class AgentLink implements ApiWebSocketConnection {
     this.lanes.clear();
     this.ready.clear();
     this.opening.clear();
+    this.openingBytes = 0;
     for (const session of [...this.sessions.values()]) {
       if (session.state === "open") claims.push(session.claim);
       this.teardown(session);

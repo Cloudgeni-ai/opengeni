@@ -356,8 +356,9 @@ Until `opened`, the host keeps what the guest sends for the session.
   as they arrive; opens and closes take turns across sandboxes, one at a
   time per link, and at most 4 opens wait for each sandbox (one more is
   refused `unavailable`). What arrives for a session still opening waits
-  for it, up to 1024 frames and 4 MiB; past that the session is ended
-  `lost` as soon as it opens. When the host reads more slowly than the
+  for it, up to 1024 frames and 4 MiB (and 64 MiB and 1024 waiting opens
+  for the link); past that the session is ended `lost` as soon as it opens
+  (a `closed` may then come without its `opened`). When the host reads more slowly than the
   gateway sends, each session's messages and errors wait in its own queue
   and the queues take turns by bytes, each up to 16 MiB (or twice the
   largest frame, if more), 64 MiB for the link and 256 MiB for all of a
