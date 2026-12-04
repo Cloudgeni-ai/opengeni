@@ -55,6 +55,11 @@ export async function resolveAppActionTargets(
     onLookupError?: (error: unknown, parameter: string) => void;
     /** How long one lookup may take before the card asks without it. */
     timeoutMs?: number;
+    /**
+     * False reads only whether the target is there for this person, and its
+     * version: not the values an approval compares, some of them large.
+     */
+    values?: boolean;
   },
   args: unknown,
 ): Promise<AppActionTargets> {
@@ -102,6 +107,7 @@ export async function resolveAppActionTargets(
             id,
             segments,
             organization: segments[2] === "organizations",
+            values: scope.values !== false,
           }),
           new Promise<never>((_, reject) => {
             timer = setTimeout(
@@ -215,6 +221,8 @@ type LookupContext = {
   segments: readonly string[];
   /** The route lives under /v1/organizations/:organizationId. */
   organization: boolean;
+  /** Whether to read the values an update's approval compares; see `resolveAppActionTargets`. */
+  values: boolean;
 };
 type Lookup = (where: LookupContext) => Promise<AppActionTarget>;
 
@@ -669,19 +677,31 @@ const scheduledTaskLookup = workspaceRow(
         visibility: row.visibility === "private" ? "private" : "workspace",
         runMode: row.runMode,
         overlapPolicy: row.overlapPolicy,
-        ...scheduledTaskPrompt(row.agentConfig),
+        status: row.status,
+        ...scheduledTaskAgentValues(row.agentConfig),
       },
     },
   }),
 );
 
-/** A schedule's prompt, by the path its update request sets it at. */
-function scheduledTaskPrompt(agentConfig: unknown): Record<string, unknown> {
-  const prompt =
+/**
+ * A schedule's prompt, model and effort, by every path its update request
+ * sets them at: `prompt`, `agentConfig.*` and `agentConfigPatch.*`.
+ */
+function scheduledTaskAgentValues(agentConfig: unknown): Record<string, unknown> {
+  const config =
     agentConfig && typeof agentConfig === "object" && !Array.isArray(agentConfig)
-      ? (agentConfig as Record<string, unknown>).prompt
-      : undefined;
-  return typeof prompt === "string" ? { "agentConfig.prompt": prompt } : {};
+      ? (agentConfig as Record<string, unknown>)
+      : {};
+  const values: Record<string, unknown> = {};
+  if (typeof config.prompt === "string") values.prompt = config.prompt;
+  for (const name of ["prompt", "model", "reasoningEffort"]) {
+    const value = typeof config[name] === "string" ? config[name] : null;
+    if (name === "prompt" && value === null) continue;
+    values[`agentConfig.${name}`] = value;
+    values[`agentConfigPatch.${name}`] = value;
+  }
+  return values;
 }
 
 /**
@@ -1025,14 +1045,20 @@ const agentLookup = (kind: string): Lookup =>
       (
         await rawRows<AgentTargetRow>(
           db,
-          sql`select a.name, a.created_at, a.description, a.avatar, a.visibility,
-              a.organization_access, a.edit_access, a.memory_enabled, a.tool_permissions,
-              a.skills, a.version, r.instructions
-            from agents a
-            left join agent_revisions r on r.agent_id = a.id and r.revision = a.current_revision
-            where a.id = ${id}::uuid and a.workspace_id = ${workspaceId}::uuid
-              and (a.visibility = 'workspace' or a.owner_subject_id = ${where.subjectId})
-            limit 1`,
+          where.values
+            ? sql`select a.name, a.created_at, a.description, a.avatar, a.visibility,
+                a.organization_access, a.edit_access, a.memory_enabled, a.tool_permissions,
+                a.skills, a.version, r.instructions
+              from agents a
+              left join agent_revisions r on r.agent_id = a.id and r.revision = a.current_revision
+              where a.id = ${id}::uuid and a.workspace_id = ${workspaceId}::uuid
+                and (a.visibility = 'workspace' or a.owner_subject_id = ${where.subjectId})
+              limit 1`
+            : sql`select a.name, a.created_at, a.version
+              from agents a
+              where a.id = ${id}::uuid and a.workspace_id = ${workspaceId}::uuid
+                and (a.visibility = 'workspace' or a.owner_subject_id = ${where.subjectId})
+              limit 1`,
         )
       )[0],
     (row) => ({
@@ -1041,40 +1067,44 @@ const agentLookup = (kind: string): Lookup =>
       facts: facts(["Created", targetDay(row.created_at)]),
       // As its update request names them, so an approval shows what changes.
       current: {
-        values: {
-          name: row.name,
-          description: row.description ?? "",
-          avatar: row.avatar ?? null,
-          visibility:
-            row.visibility === "private"
-              ? "private"
-              : row.organization_access === true
-                ? "organization"
-                : "workspace",
-          editAccess: row.edit_access === "everyone" ? "everyone" : "creator_and_admins",
-          memoryEnabled: row.memory_enabled === true,
-          toolPermissions: Array.isArray(row.tool_permissions) ? row.tool_permissions : [],
-          skills: Array.isArray(row.skills) ? row.skills : [],
-          ...(typeof row.instructions === "string" ? { instructions: row.instructions } : {}),
-        },
+        values:
+          row.visibility === undefined
+            ? {}
+            : {
+                name: row.name,
+                description: row.description ?? "",
+                avatar: row.avatar ?? null,
+                visibility:
+                  row.visibility === "private"
+                    ? "private"
+                    : row.organization_access === true
+                      ? "organization"
+                      : "workspace",
+                editAccess: row.edit_access === "everyone" ? "everyone" : "creator_and_admins",
+                memoryEnabled: row.memory_enabled === true,
+                toolPermissions: Array.isArray(row.tool_permissions) ? row.tool_permissions : [],
+                skills: Array.isArray(row.skills) ? row.skills : [],
+                ...(typeof row.instructions === "string" ? { instructions: row.instructions } : {}),
+              },
         revision: String(row.version),
       },
     }),
   );
 
+/** The rest is absent when only presence and version were read. */
 type AgentTargetRow = {
   name: string;
   created_at: Date | string;
-  description: string | null;
-  avatar: unknown;
-  visibility: string;
-  organization_access: boolean | null;
-  edit_access: string | null;
-  memory_enabled: boolean | null;
-  tool_permissions: unknown;
-  skills: unknown;
   version: number | string;
-  instructions: string | null;
+  description?: string | null;
+  avatar?: unknown;
+  visibility?: string;
+  organization_access?: boolean | null;
+  edit_access?: string | null;
+  memory_enabled?: boolean | null;
+  tool_permissions?: unknown;
+  skills?: unknown;
+  instructions?: string | null;
 };
 
 /** An organization (Console) agent of the chat's own organization, for its admins. */

@@ -34782,6 +34782,8 @@
         "$.fields[]": "ref(ToolReviewField)",
         "$.id": "string!",
         "$.moreFields": "integer!",
+        "$.otherFields": "array?",
+        "$.otherFields[]": "string",
         "$.reason": "string!",
         "$.reasonCode": "ref(ToolReviewReasonCode)?",
         "$.revision": "string!",

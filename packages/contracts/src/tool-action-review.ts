@@ -367,6 +367,11 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
        */
       changes: z.array(ToolReviewChangeSchema).max(32).optional(),
       /**
+       * With `changes`: the other fields the update sets, by label, whose
+       * current value wasn't read, so they show only as sent.
+       */
+      otherFields: z.array(z.string().max(64)).max(16).optional(),
+      /**
        * The record changed after the version the call expects, so allowing it
        * fails its version check and the changes may not match what it replaces.
        */
@@ -410,6 +415,7 @@ export {
   toolReviewChangeSummary,
   toolReviewChangedSinceRequested,
   toolReviewChanges,
+  toolReviewOtherFields,
   type ToolReviewBefore,
   type ToolReviewChange,
 } from "./tool-review-changes";

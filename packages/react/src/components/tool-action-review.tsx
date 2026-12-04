@@ -362,7 +362,7 @@ function ReviewFacts({
                     </span>
                     <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
                   </button>
-                ) : CHANGE_COUNT.test(field.preview) && /\d/.test(field.preview) ? (
+                ) : countedChange(review, field) ? (
                   <ChangeCount text={field.preview} />
                 ) : (
                   <SecretRefText text={field.preview} />
@@ -386,6 +386,14 @@ function ReviewFacts({
 
 /** "+6 −2 lines", "+1 item", "−3 lines": how much a field's text changes. */
 const CHANGE_COUNT = /^(\+[\d,]+)?(?: ?(−[\d,]+))? (lines?|items?)$/u;
+
+/** A card line that counts one of the review's own text or list changes. */
+const countedChange = (review: ToolActionReview, field: { label: string; preview: string }) =>
+  CHANGE_COUNT.test(field.preview) &&
+  /\d/.test(field.preview) &&
+  (review.changes ?? []).some(
+    (change) => change.format !== "value" && change.label === field.label,
+  );
 
 /** A change count with its additions and removals in the diff's colours. */
 function ChangeCount({ text }: { text: string }) {
@@ -411,7 +419,9 @@ function ChangedSinceNotice() {
     >
       <CircleAlertIcon className="mt-[0.2em] size-4 shrink-0 text-og-warning" aria-hidden="true" />
       <p className="m-0 min-w-0">
-        <span className="font-medium text-og-fg">{t("toolActionReview.changedSinceRequested")}</span>
+        <span className="font-medium text-og-fg">
+          {t("toolActionReview.changedSinceRequested")}
+        </span>
         <span className="block text-og-fg-muted">
           {t("toolActionReview.changedSinceRequestedDetail")}
         </span>
@@ -457,15 +467,23 @@ export function DeclineButton({
   submitting,
   label,
   onClick,
+  primary = false,
 }: {
   busy: boolean;
   submitting: boolean;
   label?: string | undefined;
   onClick: () => void;
+  /** Leads the row, when declining is the expected answer. */
+  primary?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
   return (
-    <DecisionButton kind="secondary" disabled={busy} busy={submitting} onClick={onClick}>
+    <DecisionButton
+      kind={primary ? "primary" : "secondary"}
+      disabled={busy}
+      busy={submitting}
+      onClick={onClick}
+    >
       {submitting ? t("toolActionReview.declining") : (label ?? t("toolActionReview.decline"))}
     </DecisionButton>
   );
@@ -568,11 +586,12 @@ export function ToolActionReviewCard({
                 submitting={submitting === "reject"}
                 label={rejectLabel}
                 onClick={onReject!}
+                primary={Boolean(review.changedSinceRequested)}
               />
             ) : null}
             {canApprove ? (
               <DecisionButton
-                kind="primary"
+                kind={review.changedSinceRequested ? "secondary" : "primary"}
                 disabled={busy}
                 busy={submitting === "approve"}
                 onClick={onApprove}
@@ -639,7 +658,10 @@ export function ToolActionReviewDetails({
   const t = useOpenGeniText();
   // An update leads with what it changes; the values sent stay one tap away.
   const changes = initialPath === "" ? (review.changes ?? []) : [];
-  const [showSent, setShowSent] = useState(changes.length === 0);
+  const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
+  // Open while some fields it sets show only as sent, until the person toggles it.
+  const [sentToggled, setSentToggled] = useState<boolean | null>(null);
+  const showSent = sentToggled ?? (changes.length === 0 || otherFields.length > 0);
   const [path, setPath] = useState(initialPath);
   const [trail, setTrail] = useState<Array<{ path: string; label: string }>>([]);
   const [offset, setOffset] = useState(0);
@@ -742,15 +764,22 @@ export function ToolActionReviewDetails({
             <ChangedSinceNotice />
           ) : null}
           <ToolReviewChanges changes={changes} />
+          {otherFields.length > 0 ? (
+            <p className="m-0 text-og-sm text-og-fg-muted" data-og-review-other-fields="">
+              {t("toolActionReview.alsoSets", { fields: otherFields.join(", ") })}
+            </p>
+          ) : null}
           <div>
             <button
               type="button"
               aria-expanded={showSent}
-              onClick={() => setShowSent((value) => !value)}
+              onClick={() => setSentToggled(!showSent)}
               className={linkButton}
               data-og-review-sent-toggle=""
             >
-              {showSent ? t("toolActionReview.hideSentValues") : t("toolActionReview.showSentValues")}
+              {showSent
+                ? t("toolActionReview.hideSentValues")
+                : t("toolActionReview.showSentValues")}
               <ChevronRightIcon
                 className={cn("size-3.5 shrink-0 transition-transform", showSent && "rotate-90")}
                 aria-hidden="true"

@@ -4,6 +4,7 @@ import {
   toolReviewBeforeValues,
   toolReviewChangeFacts,
   toolReviewChanges,
+  toolReviewOtherFields,
   type ToolReviewBefore,
 } from "./tool-review-changes";
 import {
@@ -274,7 +275,9 @@ export type AppActionTarget = {
    * approval to show what changes, and its version then. A nested field is
    * named by its path ("agentConfig.prompt"). Absent where none were read.
    */
-  current?: { values: Readonly<Record<string, unknown>>; revision?: string | undefined } | undefined;
+  current?:
+    | { values: Readonly<Record<string, unknown>>; revision?: string | undefined }
+    | undefined;
 };
 
 /** Targets by the path parameter that names them ("connectionId", "workspaceId"). */
@@ -398,18 +401,27 @@ export function appActionTargetFacts(
     const label = targetLabel(target);
     if (!label || !title.includes(label)) add(target.kind, label ?? "Not found");
   }
+  // When the date it was made is all there is to say, it says nothing.
+  const known = facts.every((fact) => fact.label === "Created") ? [] : facts;
+  if (appActionChangeKind(args) !== "update") return known;
   // An update says what it changes ("Instructions: +6 lines") in place of
-  // the facts about what it is, which the question already names.
+  // the facts about what it is, which the question already names, and
+  // names every other field it sets, so nothing it does goes unsaid.
+  const body = callArguments(args)?.body;
   const before = appActionBefore(args, here, targets);
-  const changes = before ? toolReviewChanges(callArguments(args)?.body, before) : [];
+  const changes = before ? toolReviewChanges(body, before) : [];
+  const otherFields = toolReviewOtherFields(body, before);
+  const sets =
+    otherFields.length > 0
+      ? [{ label: changes.length > 0 ? "Also sets" : "Sets", value: otherFields.join(", ") }]
+      : [];
   if (changes.length > 0) {
     const others = facts.filter(
       (fact) => !(primary?.facts ?? []).some((own) => own.label === fact.label),
     );
-    return [...toolReviewChangeFacts(changes), ...others].slice(0, 12);
+    return [...toolReviewChangeFacts(changes), ...sets, ...others].slice(0, 12);
   }
-  // When the date it was made is all there is to say, it says nothing.
-  return facts.every((fact) => fact.label === "Created") ? [] : facts;
+  return [...sets, ...known].slice(0, 12);
 }
 
 /**

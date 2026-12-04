@@ -15,6 +15,7 @@ import {
   decodeReviewArguments,
   toolReviewChanges,
   toolReviewChangedSinceRequested,
+  toolReviewOtherFields,
 } from "@opengeni/contracts";
 import {
   appActionCallPathIds,
@@ -413,18 +414,28 @@ export async function getToolActionReview(
     accountOwner === viewerSubjectId &&
     request.reviewArguments !== null &&
     (await sessionSharedWithWorkspace(db, scope));
-  // What an update changes, against the values read when it was requested,
-  // and whether the record moved on since: read again while it still waits.
+  // What an update changes, against the values read when it was requested
+  // (as the person who asked), and whether the record moved on since. A
+  // viewer who can't see the record now isn't shown its values.
   const appAction = request.serverId === "opengeni" && request.toolName === "admin_action_call";
   const changeKind = appAction ? appActionChangeKind(parsed) : undefined;
-  const changes = appAction ? toolReviewChanges(parsed?.body, context?.before) : [];
-  const liveRevision =
-    waiting && changes.length > 0 && context?.before?.revision && viewerSubjectId
-      ? await currentAppActionRevision(db, scope, viewerSubjectId, parsed)
+  const computed = appAction ? toolReviewChanges(parsed?.body, context?.before) : [];
+  const live =
+    computed.length > 0 && viewerSubjectId
+      ? await appActionTargetForViewer(db, scope, viewerSubjectId, parsed)
       : undefined;
+  const visible = computed.length > 0 && (viewerSubjectId === undefined || live?.visible === true);
+  const checked = visible ? ToolActionReview.shape.changes.safeParse(computed) : undefined;
+  const changes = checked?.success ? (checked.data ?? []) : [];
+  const otherFields =
+    changes.length > 0 ? toolReviewOtherFields(parsed?.body, context?.before) : [];
   const changedSinceRequested =
     changes.length > 0 &&
-    toolReviewChangedSinceRequested(parsed?.body, context?.before, liveRevision);
+    toolReviewChangedSinceRequested(
+      parsed?.body,
+      context?.before,
+      waiting ? live?.revision : undefined,
+    );
   return ToolActionReview.parse({
     version: 1,
     id: request.approvalId,
@@ -466,6 +477,7 @@ export async function getToolActionReview(
       ? { accessNeeded: context.accessNeeded }
       : {}),
     ...(changes.length > 0 ? { changes } : {}),
+    ...(otherFields.length > 0 ? { otherFields } : {}),
     ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
     ...(changeKind ? { changeKind } : {}),
     detailsAvailable: args !== null,
@@ -473,15 +485,16 @@ export async function getToolActionReview(
 }
 
 /**
- * The version an app action's target has now, read as the viewer; undefined
- * when it can't be read, so nothing is claimed about it.
+ * Whether the viewer can see an app action's target now, and its version,
+ * read with their own access and without the values an approval compares;
+ * undefined when it can't be read, so nothing is shown or claimed.
  */
-async function currentAppActionRevision(
+async function appActionTargetForViewer(
   db: Database,
   scope: ReviewScope,
   viewerSubjectId: string,
   args: Record<string, unknown> | null,
-): Promise<string | undefined> {
+): Promise<{ visible: boolean; revision: string | undefined } | undefined> {
   const call = appActionCallPathIds(args, scope.workspaceId);
   const parameter = call ? appActionTargetParameter(call.entry) : undefined;
   if (!parameter) return undefined;
@@ -492,10 +505,13 @@ async function currentAppActionRevision(
       workspaceId: scope.workspaceId,
       subjectId: viewerSubjectId,
       timeoutMs: 1_500,
+      values: false,
     },
     args,
   ).catch(() => undefined);
-  return targets?.[parameter]?.current?.revision;
+  if (!targets) return undefined;
+  const target = targets[parameter];
+  return { visible: Boolean(target?.name), revision: target?.current?.revision };
 }
 
 /**
