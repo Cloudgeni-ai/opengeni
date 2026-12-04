@@ -129,6 +129,16 @@ describe("session group fill", () => {
     expect(plan([group("a", 3, false), group("b", 4, false)], {}, 10)).toEqual({});
   });
 
+  test("a held group keeps its fill and the spare rows move on to the next group", () => {
+    const held = (fill: number, hasMore: boolean) => ({
+      ...group("a", 40, hasMore),
+      maxFill: fill,
+    });
+    expect(plan([held(0, true), group("b", 30, true)], {}, 10)).toEqual({ b: 10 });
+    expect(plan([held(2, true), group("b", 30, true)], { a: 2 }, 10)).toEqual({ a: 2, b: 10 });
+    expect(plan([held(1, false), group("b", 30, true)], {}, 10)).toEqual({ a: 1, b: 9 });
+  });
+
   test("counts planned rows that are still loading against spare space", () => {
     // 12 rows are planned, 4 + 2 are rendered, so 10 are still on the way.
     expect(plan([group("a", 6, true)], { a: 12 }, 10)).toEqual({ a: 12 });

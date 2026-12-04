@@ -446,9 +446,7 @@ describe("session control surface architecture", () => {
     const list = await source("../../../packages/react/src/app/components/rail/session-list.tsx");
     // The window is the manual step plus a measured fill, and fill loads stay quiet.
     expect(list).toContain("baseCountForGroup(key) + fillCountForGroup(key)");
-    expect(list).toContain(
-      "planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink)",
-    );
+    expect(list).toContain("planSessionGroupFill(targets, counts, freeRows, shrink)");
     expect(list).toContain('list?.closest<HTMLElement>("[data-rail-scroll-viewport]")');
     // Fill counts sessions; only a restored window still loading reads past folded runs.
     expect(list).toContain("const deepScan = restored && target.loaded < target.base;");

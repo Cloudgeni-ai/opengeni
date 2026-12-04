@@ -20,8 +20,8 @@ export type SessionListLabels = {
   empty: string;
   loading: string;
   loadMore: string;
-  /** Shown in place of "Show more" after loading more chats failed. */
-  retry: string;
+  /** Shown in place of "Show more" after loading more chats failed. Defaults to "Retry". */
+  retry?: string | undefined;
   rename: string;
   archive: string;
   /** Shown for a few seconds after archiving, before the chat's name. */
@@ -323,7 +323,11 @@ export function SessionList({
               }
               className="w-full rounded-md px-2 py-1.5 text-left text-og-xs text-og-fg-muted hover:bg-og-surface-1 disabled:hover:bg-transparent"
             >
-              {growing ? labels.loading : growFailed ? labels.retry : labels.loadMore}
+              {growing
+                ? labels.loading
+                : growFailed
+                  ? (labels.retry ?? t("sessionList.retry"))
+                  : labels.loadMore}
             </button>
           </li>
         ) : null}

@@ -56,6 +56,8 @@ export type SessionGroupFillCandidate = {
   base: number;
   /** The server can return more rows for this group. */
   hasMore: boolean;
+  /** Most fill rows this group takes, for example after Show less; the rest moves on. */
+  maxFill?: number | undefined;
 };
 
 /**
@@ -79,7 +81,10 @@ export function planSessionGroupFill(
   const shown = new Map<string, number>();
   let pending = 0;
   for (const candidate of candidates) {
-    const fill = Math.max(0, current.get(candidate.key) ?? 0);
+    const fill = Math.max(
+      0,
+      Math.min(current.get(candidate.key) ?? 0, candidate.maxFill ?? Number.POSITIVE_INFINITY),
+    );
     const rendered = Math.max(0, Math.min(fill, candidate.loaded - candidate.base));
     shown.set(candidate.key, rendered);
     // An exhausted group can never render rows it does not have.
@@ -91,14 +96,23 @@ export function planSessionGroupFill(
     let available = freeRows - pending;
     for (const candidate of candidates) {
       const fill = next.get(candidate.key)!;
+      const room =
+        candidate.maxFill === undefined
+          ? Number.POSITIVE_INFINITY
+          : Math.max(0, candidate.maxFill - fill);
       if (candidate.hasMore) {
-        next.set(candidate.key, fill + available);
-        available = 0;
+        const given = Math.min(available, room);
+        next.set(candidate.key, fill + given);
+        available -= given;
         continue;
       }
       const hidden = Math.max(0, candidate.loaded - candidate.base - fill);
       if (hidden === 0) continue;
-      if (hidden <= available + 1) {
+      if (room < hidden) {
+        const given = Math.min(available, room);
+        next.set(candidate.key, fill + given);
+        available -= given;
+      } else if (hidden <= available + 1) {
         // Showing a group's last hidden rows also removes its "Show more"
         // control, which takes about one row of height.
         next.set(candidate.key, fill + hidden);

@@ -3336,8 +3336,9 @@ export function SessionList() {
         // Client-only groups (running/creator discovery), overlapping
         // discovery pages and folded runs can add no new row. One disclosure
         // action continues, in larger pages, until its display step is filled,
-        // the cursor ends or the scan bound is reached. The bound also caps
-        // what quiet refreshes re-read until runs fold on the server.
+        // the cursor ends or the scan bound is reached. Quiet refreshes re-read
+        // everything clicks loaded, so the bound is per click; folding runs on
+        // the server would remove that cost.
         while (
           reads.at(-1)!.page.nextCursor &&
           newlyLoadedCount() < minimumAdditional &&
@@ -3904,10 +3905,14 @@ export function SessionList() {
     const generation = fillGenerationRef.current;
     setGroupFill((current) => {
       const counts = current.generation === generation ? current.counts : new Map<string, number>();
-      const next = new Map(planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink));
-      if (fillHolds.current.generation === generation)
-        for (const [key, held] of fillHolds.current.counts)
-          if ((next.get(key) ?? 0) > held) next.set(key, held);
+      const holds = fillHolds.current.generation === generation ? fillHolds.current.counts : null;
+      // A held group keeps its fill; the spare rows go on to the next group.
+      const targets = holds?.size
+        ? fillTargetsRef.current.map((target) =>
+            holds.has(target.key) ? { ...target, maxFill: holds.get(target.key) } : target,
+          )
+        : fillTargetsRef.current;
+      const next = planSessionGroupFill(targets, counts, freeRows, shrink);
       return current.generation === generation && sameSessionGroupFill(counts, next)
         ? current
         : { generation, counts: next };
