@@ -233,19 +233,49 @@ export function viewerPath(params: {
   return `/artifact/${encodeURIComponent(params.id)}?${query.toString()}`;
 }
 
-/** Original-format download, by kind. Documents and presentations have no exporter yet. */
-export function downloadFormat(item: Pick<ArtifactCatalogItem, "kind" | "versionId">) {
+/** The Office format the web exports each editable kind as (its editor's Download). */
+export const OFFICE_FORMAT = {
+  document: "docx",
+  spreadsheet: "xlsx",
+  presentation: "pptx",
+} as const satisfies Record<EditableKind, string>;
+
+export type DownloadFormat = "html" | "original" | (typeof OFFICE_FORMAT)[EditableKind];
+
+/**
+ * Download format, by kind, as on the web: a Site's page as HTML, an image or
+ * file as itself, a document, spreadsheet or presentation as DOCX, XLSX or
+ * PPTX. Office export needs the deployment's exporter (`canExport`, the
+ * client configuration's `artifactExport`), as the web's Download does.
+ */
+export function downloadFormat(
+  item: Pick<ArtifactCatalogItem, "kind" | "versionId">,
+  canExport = true,
+): DownloadFormat | null {
   switch (item.kind) {
     case "site":
-      return item.versionId ? ("html" as const) : null;
+      return item.versionId ? "html" : null;
     case "image":
     case "file":
-      return "original" as const;
+      return "original";
+    case "document":
     case "spreadsheet":
-      return "xlsx" as const;
-    default:
-      return null;
+    case "presentation":
+      return canExport ? OFFICE_FORMAT[item.kind] : null;
   }
+}
+
+/** A file name from a title: no path characters, a sensible length, the extension once. */
+export function downloadFilename(title: string, extension: string): string {
+  const base = title
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/gu, " ")
+    .replace(/^[\s.]+/u, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 80);
+  const ext = extension.replace(/^\./u, "").toLowerCase();
+  if (!ext) return base || "download";
+  return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base || "download"}.${ext}`;
 }
 
 /**
@@ -293,6 +323,8 @@ export function artifactMenu(
     fromSessionId?: string | null | undefined;
     /** Pin state is known (it comes from the list, not every link). */
     pinKnown: boolean;
+    /** The deployment exports Office files (its client configuration's `artifactExport`). */
+    canExport?: boolean | undefined;
   },
 ): ArtifactMenuItem[] {
   const can = (permission: string) => {
@@ -324,7 +356,7 @@ export function artifactMenu(
       section: "open",
     });
   menu.push({ id: "copy-link", title: "Copy link", symbol: "link", section: "share" });
-  if (downloadFormat(item))
+  if (downloadFormat(item, options.canExport !== false))
     menu.push({
       id: "download",
       title: "Download",

@@ -6,6 +6,7 @@ import {
   artifactMenu,
   artifactWebUrl,
   deleteConfirmation,
+  downloadFilename,
   downloadFormat,
   editedLabel,
   emptyListWords,
@@ -53,13 +54,13 @@ test("the type chips match the web library", () => {
   ]);
 });
 
-test("a presentation's menu: Open chat, Pin, Copy link, then Delete… for a publisher", () => {
+test("a presentation's menu: Open chat, Pin, Copy link, Download, then Delete… for a publisher", () => {
   const menu = artifactMenu(item(), {
     accessContext: access(["artifacts:read", "artifacts:publish"]),
     workspaceId: "work",
     pinKnown: true,
   });
-  expect(ids(menu)).toEqual(["open-chat", "pin", "copy-link", "delete"]);
+  expect(ids(menu)).toEqual(["open-chat", "pin", "copy-link", "download", "delete"]);
   expect(menu.at(-1)).toMatchObject({ title: "Delete…", destructive: true, section: "danger" });
 });
 
@@ -70,7 +71,22 @@ test("a reader gets no Pin or Delete, and no Open chat back into the chat it cam
     fromSessionId: "s1",
     pinKnown: true,
   });
-  expect(ids(menu)).toEqual(["copy-link"]);
+  expect(ids(menu)).toEqual(["copy-link", "download"]);
+});
+
+test("documents, spreadsheets and presentations download only where the server exports, as on the web", () => {
+  const reader = { accessContext: access(["artifacts:read"]), workspaceId: "work", pinKnown: true };
+  for (const kind of ["document", "spreadsheet", "presentation"] as const) {
+    expect(ids(artifactMenu(item({ kind }), reader))).toContain("download");
+    expect(ids(artifactMenu(item({ kind }), { ...reader, canExport: true }))).toContain("download");
+    expect(ids(artifactMenu(item({ kind }), { ...reader, canExport: false }))).not.toContain(
+      "download",
+    );
+  }
+  // A file is itself: no exporter is involved.
+  expect(ids(artifactMenu(item({ kind: "file" }), { ...reader, canExport: false }))).toContain(
+    "download",
+  );
 });
 
 test("only passive files are drawn in place; markup opens outside", () => {
@@ -113,17 +129,31 @@ test("an archived artifact can't be pinned, duplicated or deleted again", () => 
     workspaceId: "work",
     pinKnown: true,
   });
-  expect(ids(menu)).toEqual(["open-chat", "copy-link"]);
+  expect(ids(menu)).toEqual(["open-chat", "copy-link", "download"]);
 });
 
-test("download is in the original format where there is one", () => {
+test("download is in the web's format for each kind", () => {
   expect(downloadFormat({ kind: "site", versionId: "v1" })).toBe("html");
   expect(downloadFormat({ kind: "site" })).toBeNull();
   expect(downloadFormat({ kind: "image" })).toBe("original");
   expect(downloadFormat({ kind: "file" })).toBe("original");
+  expect(downloadFormat({ kind: "document" })).toBe("docx");
   expect(downloadFormat({ kind: "spreadsheet" })).toBe("xlsx");
-  expect(downloadFormat({ kind: "document" })).toBeNull();
-  expect(downloadFormat({ kind: "presentation" })).toBeNull();
+  expect(downloadFormat({ kind: "presentation" })).toBe("pptx");
+  expect(downloadFormat({ kind: "presentation" }, false)).toBeNull();
+  expect(downloadFormat({ kind: "image" }, false)).toBe("original");
+});
+
+test("a download's file name is the title, safe to save, with its extension once", () => {
+  expect(downloadFilename("Q3 report", "docx")).toBe("Q3 report.docx");
+  expect(downloadFilename("Q3 report.PPTX", "pptx")).toBe("Q3 report.PPTX");
+  expect(downloadFilename("a/b:c*d", ".xlsx")).toBe("a b c d.xlsx");
+  expect(downloadFilename(". name", "docx")).toBe("name.docx");
+  expect(downloadFilename(". . foo", "html")).toBe("foo.html");
+  expect(downloadFilename("/.hidden", "txt")).toBe("hidden.txt");
+  expect(downloadFilename("...", "")).toBe("download");
+  expect(downloadFilename("", "pptx")).toBe("download.pptx");
+  expect(downloadFilename("x".repeat(200), "docx")).toBe(`${"x".repeat(80)}.docx`);
 });
 
 test("Delete asks with the web library's words", () => {

@@ -54,7 +54,7 @@ mock.module(workbenchModule, () => ({
   }: {
     document: { title: string; showHeader: boolean; download?: unknown };
     spreadsheet: { showHeader: boolean; download?: unknown };
-    presentation: { showHeader: boolean; download?: unknown };
+    presentation: { showHeader: boolean; download?: unknown; display?: string };
   }) => (
     <h1
       data-downloads={[document, spreadsheet, presentation]
@@ -63,6 +63,7 @@ mock.module(workbenchModule, () => ({
       data-document-header={String(document.showHeader)}
       data-spreadsheet-header={String(spreadsheet.showHeader)}
       data-presentation-header={String(presentation.showHeader)}
+      data-presentation-display={presentation.display ?? "editor"}
     >
       {document.title}
     </h1>
@@ -133,6 +134,10 @@ for (const kind of ["document", "spreadsheet", "presentation"]) {
             ]) {
               expect(workbench.getAttribute(attribute)).toBe(String(!embedded));
             }
+            // The phone app's viewer looks through a presentation slide by slide.
+            expect(workbench.getAttribute("data-presentation-display")).toBe(
+              embedded ? "slides" : "editor",
+            );
           }
           if (loadState === "error" && !embedded) {
             expect(container.textContent).toContain("Try again");

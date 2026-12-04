@@ -78,6 +78,9 @@ function EditableArtifactContent({
           context.accessContext,
         ])}
         showHeader={!embedded}
+        // Embedded is the phone app's viewer: a presentation is looked through
+        // one slide at a time there.
+        {...(embedded ? { presentationDisplay: "slides" as const } : {})}
         // No Download on a deployment that reports it cannot export: the
         // request would only pin a version and then be refused.
         downloadArtifact={

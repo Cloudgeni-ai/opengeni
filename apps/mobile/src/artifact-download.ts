@@ -8,39 +8,21 @@ import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import { Alert, Platform, Share } from "react-native";
 import { newReplicaId } from "@/artifact-library";
-import { downloadFormat } from "@/artifacts";
+import { exportEditableArtifact, type ExportClient } from "@/artifact-export";
+import { downloadFilename, downloadFormat, isEditableKind } from "@/artifacts";
 
 /*
- * Download in the original format: a Site's page as HTML, an image or file as
- * itself, a spreadsheet as XLSX (the web's exporter). iOS offers the share
- * sheet (Save to Files and the rest); Android asks for a folder to save into.
+ * Download in the web's format: a Site's page as HTML, an image or file as
+ * itself, a document, spreadsheet or presentation as DOCX, XLSX or PPTX (the
+ * web's exporter). iOS offers the share sheet (Save to Files and the rest);
+ * Android asks for a folder to save into.
  */
 
 export type DownloadClient = Pick<
   ChatClient<OpenGeniClient>,
-  | "getWorkspaceArtifactHtml"
-  | "createRetainedArtifactDownloadUrl"
-  | "getEditableArtifact"
-  | "pinEditableArtifactVersion"
-  | "createEditableArtifactMaterialization"
-  | "getEditableArtifactMaterialization"
-  | "downloadEditableArtifactMaterialization"
->;
-
-const EXPORT_DEADLINE_MS = 120_000;
-
-/** A file name from a title: no path characters, a sensible length, the extension once. */
-export function downloadFilename(title: string, extension: string): string {
-  const base = title
-    .replace(/[\\/:*?"<>|\u0000-\u001f]+/gu, " ")
-    .replace(/^[\s.]+/u, "")
-    .replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, 80);
-  const ext = extension.replace(/^\./u, "").toLowerCase();
-  if (!ext) return base || "download";
-  return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base || "download"}.${ext}`;
-}
+  "getWorkspaceArtifactHtml" | "createRetainedArtifactDownloadUrl"
+> &
+  ExportClient;
 
 const MIME_EXTENSION: Record<string, string> = {
   "image/png": "png",
@@ -88,42 +70,6 @@ async function hand(file: File, mimeType: string): Promise<void> {
   Alert.alert("Saved", file.name);
 }
 
-async function exportSpreadsheet(
-  client: DownloadClient,
-  workspaceId: string,
-  artifactId: string,
-): Promise<Uint8Array> {
-  const replicaId = newReplicaId();
-  await client.getEditableArtifact(workspaceId, artifactId, { replicaId });
-  const version = await client.pinEditableArtifactVersion(workspaceId, artifactId, {
-    replicaId,
-    idempotencyKey: Crypto.randomUUID(),
-    name: "XLSX download",
-  });
-  let job = await client.createEditableArtifactMaterialization(workspaceId, artifactId, {
-    replicaId,
-    idempotencyKey: Crypto.randomUUID(),
-    versionId: version.id,
-    format: "xlsx",
-  });
-  const deadline = Date.now() + EXPORT_DEADLINE_MS;
-  while (job.state === "pending" || job.state === "running") {
-    if (Date.now() >= deadline) throw new Error("Export is taking too long. Try again.");
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    job = await client.getEditableArtifactMaterialization(workspaceId, artifactId, job.id, {
-      replicaId,
-    });
-  }
-  if (job.state !== "succeeded" || !job.result) throw new Error("Couldn't export this workbook.");
-  const response = await client.downloadEditableArtifactMaterialization(
-    workspaceId,
-    artifactId,
-    job.id,
-    { replicaId },
-  );
-  return new Uint8Array(await response.arrayBuffer());
-}
-
 /** Download an artifact and hand it to the system. Throws with words to show. */
 export async function downloadArtifact(
   client: DownloadClient,
@@ -140,11 +86,16 @@ export async function downloadArtifact(
     await hand(file, "text/html");
     return;
   }
-  if (format === "xlsx") {
-    const bytes = await exportSpreadsheet(client, workspaceId, item.id);
-    const file = cacheFile(downloadFilename(item.title, "xlsx"));
-    file.write(bytes);
-    await hand(file, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  if (format && isEditableKind(item.kind)) {
+    const exported = await exportEditableArtifact(
+      client,
+      workspaceId,
+      { id: item.id, kind: item.kind },
+      { replicaId: newReplicaId(), newKey: () => Crypto.randomUUID() },
+    );
+    const file = cacheFile(downloadFilename(item.title, exported.extension));
+    file.write(exported.bytes);
+    await hand(file, exported.mimeType);
     return;
   }
   if (format === "original" && item.file) {

@@ -25,7 +25,12 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import { downloadArtifact } from "@/artifact-download";
-import { artifactChanged, cachedArtifact, loadArtifactItem } from "@/artifact-library";
+import {
+  artifactChanged,
+  cachedArtifact,
+  loadArtifactItem,
+  useHeldArtifact,
+} from "@/artifact-library";
 import {
   artifactMenu,
   artifactWebUrl,
@@ -71,7 +76,7 @@ function ArtifactViewer() {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const insets = useSafeAreaInsets();
-  const { client, account, accessContext, workspaceId: currentWorkspaceId } = useAccount();
+  const { client, account, accessContext, config, workspaceId: currentWorkspaceId } = useAccount();
   const params = useLocalSearchParams<{
     id: string;
     kind?: string;
@@ -85,7 +90,7 @@ function ArtifactViewer() {
   // A repeated query value arrives as a list; only a single page is used.
   const page = typeof params.page === "string" ? params.page : undefined;
   const kind = KINDS.find((each) => each === params.kind) ?? "file";
-  const [item, setItem] = useState<ArtifactCatalogItem | null>(() =>
+  const [item, setItem] = useHeldArtifact(client, () =>
     workspaceId ? cachedArtifact(client, workspaceId, kind, params.id) : null,
   );
   const [problem, setProblem] = useState<string | null>(null);
@@ -117,6 +122,7 @@ function ArtifactViewer() {
         workspaceId,
         fromSessionId: params.from ?? null,
         pinKnown: item.pinned !== undefined,
+        canExport: config?.artifactExport !== false,
       })
     : [];
 
@@ -199,7 +205,7 @@ function ArtifactViewer() {
         }
       }
     },
-    [client, item, url, workspaceId],
+    [client, item, setItem, url, workspaceId],
   );
   const runAction = useRef(run);
   runAction.current = run;
