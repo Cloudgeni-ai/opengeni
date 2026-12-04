@@ -687,7 +687,7 @@ test("the claim's grants and the owner-only policies that test them are in place
       and proname = any(${ROUTINES})
     order by 1`;
   // Runtime EXECUTE is kept and PUBLIC still has none.
-  expect(routines).toEqual(
+  expect([...routines]).toEqual(
     ROUTINES.map((name) => ({
       name,
       owner: shared.ownerRole,

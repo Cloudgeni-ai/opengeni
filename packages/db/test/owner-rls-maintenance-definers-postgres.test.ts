@@ -1163,7 +1163,7 @@ test("the Slack binding trigger and the browser hold listers see every tenant's 
       where c.relnamespace = ${SCHEMA}::regnamespace and c.relname = any(${artifactTables})
         and p.polname = 'editable_artifact_materializer_owner' and p.polcmd = 'r'
       order by 1`;
-    expect(policies).toEqual(
+    expect([...policies]).toEqual(
       [...artifactTables]
         .sort()
         .map((table) => ({ table, roles: [shared.ownerRole], expression: "true" })),
