@@ -39,6 +39,17 @@ export function pptxAttributeValue(value: string): string {
     .replace(/'/gu, "&apos;");
 }
 
+/**
+ * PptxGenJS escapes chart series names everywhere except a bubble chart's
+ * embedded workbook table, so there the XML-special characters become their
+ * full-width forms rather than markup.
+ */
+export function pptxBubbleSeriesName(name: string): string {
+  return name.replace(/[&<>"]/gu, (character) =>
+    String.fromCodePoint(character.codePointAt(0)! + 0xfee0),
+  );
+}
+
 export async function exportPresentationPptx(
   presentation: Presentation,
   options: PresentationPptxExportOptions = {},
@@ -450,7 +461,7 @@ function exportChartToPptx(
             values: chart.series.items[0]?.xValues ?? [],
           },
           ...chart.series.items.map((series) => ({
-            name: series.name,
+            name: chart.type === "bubble" ? pptxBubbleSeriesName(series.name) : series.name,
             values: series.values,
             sizes: series.bubbleSizes.length > 0 ? series.bubbleSizes : undefined,
           })),

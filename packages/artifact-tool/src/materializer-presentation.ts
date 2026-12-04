@@ -19,7 +19,11 @@ import {
 import { inflateBoundedZipEntry, parseBoundedZip, type BoundedZipFailure } from "./bounded-zip";
 import { NativePresentationSession } from "./native";
 import { SaxesParser } from "saxes";
-import { canonicalizeGeneratedPptx, pptxAttributeValue } from "./presentation-pptx";
+import {
+  canonicalizeGeneratedPptx,
+  pptxAttributeValue,
+  pptxBubbleSeriesName,
+} from "./presentation-pptx";
 import type { ArtifactKernelRuntime } from "./runtime";
 
 /**
@@ -505,15 +509,8 @@ function writeNode(slide: PptxSlideRuntime, placed: PlacedNode) {
     }
     case "chart": {
       const scatter = content.chartType === "scatter" || content.chartType === "bubble";
-      // PptxGenJS escapes series names everywhere except a bubble chart's
-      // workbook table, so there the XML-special characters become their
-      // full-width forms rather than markup.
       const seriesName = (name: string): string =>
-        content.chartType === "bubble"
-          ? name.replace(/[&<>"]/gu, (character) =>
-              String.fromCodePoint(character.codePointAt(0)! + 0xfee0),
-            )
-          : name;
+        content.chartType === "bubble" ? pptxBubbleSeriesName(name) : name;
       const data = scatter
         ? [
             { name: "X Values", values: [...(content.series[0]?.xValues ?? [])] },
