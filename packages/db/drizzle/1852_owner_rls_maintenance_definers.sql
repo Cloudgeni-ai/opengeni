@@ -71,7 +71,7 @@
 -- a caller's temporary table or view can never stand in for a table it names;
 -- a routine that had none (it used its caller's path) gets this schema, which
 -- every caller's path already resolved to, and the recovery backlog summary
--- and its wrapper pin the path they were created with FROM CURRENT. The video
+-- and its wrapper pin pg_catalog, this schema, opengeni_private. The video
 -- claimer's now names this schema rather than public. CREATE OR
 -- REPLACE FUNCTION takes no table lock; each attempt still waits at most
 -- 300 ms for any lock and a busy catalog is retried after a short random

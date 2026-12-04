@@ -824,20 +824,32 @@ test("the claim sees chats and files private to another subject", async () => {
   const { a, b } = await fixtures();
   const list = calls({ a, b });
   const hide = privately({ a, b });
-  // Without a claim, the owner itself sees none of them.
-  const seen = await rolledBack(async (tx) => {
-    await hide(tx);
-    await tx.unsafe(`set local role "${shared.ownerRole}"`);
-    return [
-      ...(await tx<{ sessions: number; files: number }[]>`
-        select
-          (select count(*)::int from sessions
-            where workspace_id = any(${[a.workspaceId, b.workspaceId]}::uuid[])) as sessions,
-          (select count(*)::int from files
-            where workspace_id = any(${[a.workspaceId, b.workspaceId]}::uuid[])) as files`),
-    ];
-  });
-  expect(seen).toEqual([{ sessions: 0, files: 0 }]);
+  // A claim that may read sessions and files, but holds no visibility
+  // capability, sees them all until they are private to someone else: the
+  // restrictive visibility policies are what hide them.
+  const seenBy = (prepare?: (tx: postgres.TransactionSql) => Promise<void>) =>
+    rolledBack(async (tx) => {
+      if (prepare) await prepare(tx);
+      await tx`reset role`;
+      await tx`insert into opengeni_private.maintenance_claim_grants (operation, capability)
+        values ('definer_rls_probe', ${`select:${SCHEMA}.sessions`}),
+          ('definer_rls_probe', ${`select:${SCHEMA}.files`})`;
+      await tx.unsafe(`set local role "${shared.ownerRole}"`);
+      await tx`select opengeni_private.maintenance_claim_open('definer_rls_probe')`;
+      const workspaces = [a.workspaceId, b.workspaceId];
+      return [
+        ...(await tx<{ sessions: number; files: number }[]>`
+          select
+            (select count(*)::int from sessions where workspace_id = any(${workspaces}::uuid[]))
+              as sessions,
+            (select count(*)::int from files where workspace_id = any(${workspaces}::uuid[]))
+              as files`),
+      ][0]!;
+    });
+  const open = await seenBy();
+  expect(open.sessions).toBeGreaterThan(0);
+  expect(open.files).toBeGreaterThan(0);
+  expect(await seenBy(hide)).toEqual({ sessions: 0, files: 0 });
   const ordinary = await underEachPosture(() => answers(list));
   const hidden = await underEachPosture(() => answers(list, hide));
   expect(hidden.nobypassrls).toEqual(hidden.bypassrls);

@@ -3646,6 +3646,7 @@ export type RuntimeDatabasePostureOptions = {
    * Only for checking a database migrated to an earlier point of the migration ledger, such as a
    * migration test's predecessor state. Contract tables named here may be absent because a later
    * migration creates them; when one is present it is checked like every other contract table.
+   * Target-schema tables are named alone, `opengeni_private` ones as `opengeni_private.<name>`.
    */
   tablesCreatedByLaterMigrations?: readonly string[];
   /**
@@ -7116,8 +7117,11 @@ export function evaluateRuntimeDatabasePosture(
     posture.privateTables.some((table) => MAINTENANCE_PROBE_TABLES.includes(table.name))
   ) {
     const owner = tableByName.get("workspaces")?.owner;
+    const notYetCreatedTables = new Set(options.tablesCreatedByLaterMigrations ?? []);
+    const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
     for (const name of MAINTENANCE_PRIVATE_TABLES) {
       const table = posture.privateTables.find((candidate) => candidate.name === name);
+      if (!table && notYetCreatedTables.has(`opengeni_private.${name}`)) continue;
       if (
         !table ||
         table.owner !== owner ||
@@ -7135,6 +7139,7 @@ export function evaluateRuntimeDatabasePosture(
     }
     for (const name of MAINTENANCE_PROBE_OWNER_ROUTINES) {
       const routine = posture.privateRoutines.find((candidate) => candidate.name === name);
+      if (!routine && notYetCreatedRoutines.has(name.slice(0, name.indexOf("(")))) continue;
       if (
         !routine ||
         routine.owner !== owner ||
