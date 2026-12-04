@@ -15,7 +15,9 @@
 -- still writes the folders inline as well, for binaries that read only
 -- `sessions.skills`; a later release stops that and moves existing rows to
 -- sets in batches. The foreign key is added NOT VALID: the column is new and
--- empty, and new writes are checked from now on. No rows are read or written.
+-- empty, and new writes are checked from now on. It is DEFERRABLE so that
+-- deleting a workspace, which removes its sessions and sets in one cascade,
+-- checks it once the cascade is done. No rows are read or written.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
@@ -65,5 +67,6 @@ END $$;
 ALTER TABLE sessions
   ADD COLUMN skill_set_digest text,
   ADD CONSTRAINT sessions_skill_set_fk FOREIGN KEY (workspace_id, skill_set_digest)
-    REFERENCES session_skill_sets(workspace_id, digest) NOT VALID;
+    REFERENCES session_skill_sets(workspace_id, digest)
+    DEFERRABLE INITIALLY IMMEDIATE NOT VALID;
 COMMENT ON COLUMN sessions.skill_set_digest IS 'The session_skill_sets row holding this session''s Skill folders; NULL: none, or still inline in skills.';
