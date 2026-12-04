@@ -17,7 +17,8 @@ import {
 
 import { inflateBoundedZipEntry, parseBoundedZip, type BoundedZipFailure } from "./bounded-zip";
 import { NativePresentationSession } from "./native";
-import { canonicalizeGeneratedPptx } from "./presentation-pptx";
+import { SaxesParser } from "saxes";
+import { canonicalizeGeneratedPptx, pptxAttributeValue } from "./presentation-pptx";
 import type { ArtifactKernelRuntime } from "./runtime";
 
 /**
@@ -170,24 +171,18 @@ export async function exportProjectedPresentationPptx(
   return await canonicalizeGeneratedPptx(output, { repairParagraphProperties: true });
 }
 
-/** Semantic hash of a PPTX package read back from its slide and notes XML. */
+/**
+ * Semantic hash of a PPTX package read back from its slide and notes XML.
+ * Every XML part, including those of embedded chart workbooks, must be
+ * well-formed, so stray markup fails the check instead of shipping.
+ */
 export async function pptxSemanticHash(bytes: Uint8Array): Promise<string> {
   const fail: BoundedZipFailure = (_kind, _message) => {
     throw new PresentationMaterializationError("unsupported_semantics");
   };
-  const entries = parseBoundedZip(bytes, PPTX_READ_LIMITS, fail);
-  const byName = new Map(entries.map((entry) => [entry.name, entry]));
-  const read = async (name: string): Promise<string> => {
-    const entry = byName.get(name);
-    if (!entry) return "";
-    const data = await inflateBoundedZipEntry(
-      bytes,
-      entry,
-      PPTX_READ_LIMITS.expandedEntryBytes,
-      fail,
-    );
-    return new TextDecoder("utf-8", { fatal: true }).decode(data);
-  };
+  const parts = await wellFormedXmlParts(bytes, fail, true);
+  const read = async (name: string): Promise<string> => parts.get(name) ?? "";
+  const entries = [...parts.keys()].map((name) => ({ name }));
   const slideNumbers = entries
     .map((entry) => /^ppt\/slides\/slide(\d+)\.xml$/u.exec(entry.name)?.[1])
     .filter((value): value is string => value !== undefined)
@@ -329,11 +324,20 @@ function writeNode(slide: PptxSlideRuntime, node: PresentationArtifactEditorScen
     }
     case "chart": {
       const scatter = content.chartType === "scatter" || content.chartType === "bubble";
+      // PptxGenJS escapes series names everywhere except a bubble chart's
+      // workbook table, so there the XML-special characters become their
+      // full-width forms rather than markup.
+      const seriesName = (name: string): string =>
+        content.chartType === "bubble"
+          ? name.replace(/[&<>"]/gu, (character) =>
+              String.fromCodePoint(character.codePointAt(0)! + 0xfee0),
+            )
+          : name;
       const data = scatter
         ? [
             { name: "X Values", values: [...(content.series[0]?.xValues ?? [])] },
             ...content.series.map((series) => ({
-              name: series.name,
+              name: seriesName(series.name),
               values: [...series.values],
               ...(series.bubbleSizes.length > 0 ? { sizes: [...series.bubbleSizes] } : {}),
             })),
@@ -393,13 +397,13 @@ function textRuns(text: PresentationArtifactRichText): PptxTextRun[] {
           align: paragraph.alignment,
           ...(style
             ? {
-                fontFace: style.fontFamily,
+                fontFace: pptxAttributeValue(style.fontFamily),
                 fontSize: roundTo((style.fontSizeCentipoints / 100) * POINTS_PER_CSS_PIXEL, 2),
                 color: hexColor(style.color),
                 bold: style.bold,
                 italic: style.italic,
                 ...(style.underline ? { underline: { style: "sng" } } : {}),
-                ...(style.language ? { lang: style.language } : {}),
+                ...(style.language ? { lang: pptxAttributeValue(style.language) } : {}),
               }
             : {}),
           ...(runIndex === paragraphRuns.length - 1 && !last ? { breakLine: true } : {}),
@@ -478,6 +482,63 @@ function decodeXmlText(value: string): string {
       return String.fromCodePoint(code);
     },
   );
+}
+
+const SEMANTIC_PART =
+  /^ppt\/(?:slides\/(?:_rels\/)?slide\d+\.xml(?:\.rels)?|notesSlides\/notesSlide\d+\.xml)$/u;
+
+/**
+ * Parses every `.xml` and `.rels` part with a strict XML parser and returns
+ * the slide, slide-relationship and notes parts the semantic hash reads.
+ * Embedded chart workbooks (`ppt/embeddings/*.xlsx`) are checked one level
+ * deep the same way.
+ */
+async function wellFormedXmlParts(
+  bytes: Uint8Array,
+  fail: BoundedZipFailure,
+  descend: boolean,
+): Promise<Map<string, string>> {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const kept = new Map<string, string>();
+  for (const entry of parseBoundedZip(bytes, PPTX_READ_LIMITS, fail)) {
+    const xml = /\.(?:xml|rels)$/u.test(entry.name);
+    const workbook = descend && /^ppt\/embeddings\/[^/]+\.xlsx$/u.test(entry.name);
+    if (!xml && !workbook) continue;
+    const data = await inflateBoundedZipEntry(
+      bytes,
+      entry,
+      PPTX_READ_LIMITS.expandedEntryBytes,
+      fail,
+    );
+    if (workbook) {
+      await wellFormedXmlParts(data, fail, false);
+      continue;
+    }
+    let text: string;
+    try {
+      text = decoder.decode(data);
+    } catch {
+      throw unsupported();
+    }
+    assertWellFormedXml(text);
+    if (descend && SEMANTIC_PART.test(entry.name)) kept.set(entry.name, text);
+  }
+  return kept;
+}
+
+function assertWellFormedXml(xml: string): void {
+  const parser = new SaxesParser({ xmlns: true });
+  parser.on("doctype", () => {
+    throw unsupported();
+  });
+  parser.on("error", () => {
+    throw unsupported();
+  });
+  try {
+    parser.write(xml).close();
+  } catch {
+    throw unsupported();
+  }
 }
 
 /** Removes code points XML 1.0 cannot carry, so the package stays openable. */

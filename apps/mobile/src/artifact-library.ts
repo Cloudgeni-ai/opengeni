@@ -152,6 +152,7 @@ export async function loadArtifactItem(
       status: artifact.lifecycle,
       ...(artifact.visibility ? { visibility: artifact.visibility } : {}),
       ...(artifact.ownedByViewer !== undefined ? { ownedByViewer: artifact.ownedByViewer } : {}),
+      ...(artifact.exportFormats ? { exportFormats: artifact.exportFormats } : {}),
     };
   }
   try {

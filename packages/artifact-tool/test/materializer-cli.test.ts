@@ -672,6 +672,34 @@ describe("compiled native artifact materializer: documents and presentations", (
     });
   }, 60_000);
 
+  test("keeps markup in font names and bubble series names out of the PPTX", async () => {
+    const injected = 'Arial"/><a:hlinkClick r:id="rId1"/><a:latin typeface="x';
+    const source = hostilePresentationFixture(injected);
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "presentation", "pptx"), source.snapshot),
+    );
+    expect(materialized.stderr).toBe("");
+    expect(materialized.exitCode).toBe(0);
+    const output = parseFrame(materialized.stdout);
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const slide = await zipEntryText(output.payload, "ppt/slides/slide1.xml");
+    expect(slide).not.toContain("<a:hlinkClick");
+    expect(slide).toContain('typeface="Arial&quot;/&gt;&lt;a:hlinkClick');
+    const workbook = await zipEntryBytes(
+      output.payload,
+      "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx",
+    );
+    const table = await zipEntryText(workbook, "xl/tables/table1.xml");
+    expect(table).toContain('name="R＆D ＂＜x＞＂"');
+    // The deck reads back with the font name intact.
+    const restored = await ReferencePresentationFile.importPptx(output.payload.slice().buffer);
+    expect(JSON.stringify(restored.slides.items[0]!.shapes.items[0]!.text.style)).toContain(
+      JSON.stringify(injected).slice(1, -1),
+    );
+  }, 60_000);
+
   test("rejects a format or codec that does not belong to the artifact type", async () => {
     const source = documentFixture();
     for (const override of [
@@ -903,6 +931,30 @@ function presentationFixture(): Fixture {
     } finally {
       session.dispose();
     }
+  } finally {
+    disposeArtifact(deck);
+  }
+}
+
+function hostilePresentationFixture(fontFamily: string): Fixture {
+  configureNativeFacade();
+  const deck = ProductionPresentation.create();
+  try {
+    const slide = deck.slides.add();
+    slide.shapes.add({
+      geometry: "textbox",
+      name: "Title",
+      text: "Hostile",
+      position: { left: 40, top: 30, width: 800, height: 80 },
+      textStyle: { fontSize: 40, fontFamily },
+    });
+    slide.charts.add("bubble", {
+      title: "Bubbles",
+      series: [{ name: 'R&D "<x>"', xValues: [1, 2], values: [3, 4], bubbleSizes: [5, 6] }],
+      position: { left: 40, top: 140, width: 400, height: 300 },
+    });
+    const diagnostics = getArtifactCompositeDiagnostics(deck);
+    return nativeFixture(diagnostics, 2);
   } finally {
     disposeArtifact(deck);
   }
@@ -1354,6 +1406,10 @@ function sha256(value: Uint8Array): `sha256:${string}` {
 }
 
 async function zipEntryText(archive: Uint8Array, name: string): Promise<string> {
+  return new TextDecoder().decode(await zipEntryBytes(archive, name));
+}
+
+async function zipEntryBytes(archive: Uint8Array, name: string): Promise<Uint8Array> {
   const limits = {
     entries: 1_000,
     compressedEntryBytes: 16 * 1024 * 1024,
@@ -1366,9 +1422,7 @@ async function zipEntryText(archive: Uint8Array, name: string): Promise<string> 
   };
   const entry = parseBoundedZip(archive, limits, fail).find((item) => item.name === name);
   if (!entry) throw new Error(`XLSX part missing: ${name}`);
-  return new TextDecoder().decode(
-    await inflateBoundedZipEntry(archive, entry, limits.expandedEntryBytes, fail),
-  );
+  return await inflateBoundedZipEntry(archive, entry, limits.expandedEntryBytes, fail);
 }
 
 function text(value: string): Uint8Array {

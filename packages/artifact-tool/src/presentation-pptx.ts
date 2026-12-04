@@ -24,6 +24,20 @@ export { importPresentationPptx } from "./presentation-pptx-import";
 
 const colorValue = presentationColorValue;
 
+/**
+ * PptxGenJS writes some option values (font faces, language tags) into XML
+ * attributes without escaping them; callers pass them through this first.
+ */
+export function pptxAttributeValue(value: string): string {
+  return value
+    .replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "")
+    .replace(/&/gu, "&amp;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;")
+    .replace(/"/gu, "&quot;")
+    .replace(/'/gu, "&apos;");
+}
+
 export async function exportPresentationPptx(
   presentation: Presentation,
   options: PresentationPptxExportOptions = {},
@@ -252,7 +266,7 @@ function exportShapeToPptx(
       ...box,
       margin: 0,
       breakLine: false,
-      fontFace: style.fontFamily ?? "Aptos",
+      fontFace: pptxAttributeValue(style.fontFamily ?? "Aptos"),
       fontSize: (style.fontSize ?? 18) * 0.75,
       bold: style.bold ?? false,
       italic: style.italic ?? false,
@@ -282,7 +296,9 @@ function exportTableToPptx(
         options: {
           fill: pptxFill(cell.fill),
           color: pptxColor(cell.text.style.color ?? table.textStyle.color ?? "slate-950"),
-          fontFace: cell.text.style.fontFamily ?? table.textStyle.fontFamily ?? "Aptos",
+          fontFace: pptxAttributeValue(
+            cell.text.style.fontFamily ?? table.textStyle.fontFamily ?? "Aptos",
+          ),
           fontSize: (cell.text.style.fontSize ?? table.textStyle.fontSize ?? 16) * 0.75,
           bold: cell.text.style.bold ?? table.textStyle.bold ?? false,
           italic: cell.text.style.italic ?? table.textStyle.italic ?? false,

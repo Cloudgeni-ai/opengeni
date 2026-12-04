@@ -234,24 +234,31 @@ export function viewerPath(params: {
 }
 
 /**
- * The Office files the server can make, by kind. Its stock exporter makes
- * spreadsheets only (core's `EDITABLE_ARTIFACT_EXPORT_FORMATS`); documents and
- * presentations get Download here once it exports DOCX and PPTX.
+ * The Office files to offer when the server doesn't say (`exportFormats` is
+ * absent, an older server): spreadsheets as XLSX only, as before. A server
+ * that reports `exportFormats` decides per artifact.
  */
 export const SERVED_EXPORT_FORMAT: Partial<Record<EditableKind, "xlsx" | "docx" | "pptx">> = {
   spreadsheet: "xlsx",
+};
+
+const OFFICE_FORMAT: Record<EditableKind, "xlsx" | "docx" | "pptx"> = {
+  document: "docx",
+  spreadsheet: "xlsx",
+  presentation: "pptx",
 };
 
 export type DownloadFormat = "html" | "original" | "xlsx" | "docx" | "pptx";
 
 /**
  * Download format, by kind: a Site's page as HTML, an image or file as itself,
- * a spreadsheet as XLSX. Office export needs the deployment's exporter
- * (`canExport`, the client configuration's `artifactExport`), as the web's
- * Download does, and only offers what it can make.
+ * an editable artifact as its Office file. Office export needs the
+ * deployment's exporter (`canExport`, the client configuration's
+ * `artifactExport`), as the web's Download does, and only offers what the
+ * server reports it can make for this artifact (`exportFormats`).
  */
 export function downloadFormat(
-  item: Pick<ArtifactCatalogItem, "kind" | "versionId">,
+  item: Pick<ArtifactCatalogItem, "kind" | "versionId" | "exportFormats">,
   canExport = true,
 ): DownloadFormat | null {
   switch (item.kind) {
@@ -262,8 +269,12 @@ export function downloadFormat(
       return "original";
     case "document":
     case "spreadsheet":
-    case "presentation":
-      return canExport ? (SERVED_EXPORT_FORMAT[item.kind] ?? null) : null;
+    case "presentation": {
+      if (!canExport) return null;
+      if (!item.exportFormats) return SERVED_EXPORT_FORMAT[item.kind] ?? null;
+      const office = OFFICE_FORMAT[item.kind];
+      return item.exportFormats.includes(office) ? office : null;
+    }
   }
 }
 
