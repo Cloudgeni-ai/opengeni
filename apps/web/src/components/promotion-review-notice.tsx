@@ -18,8 +18,9 @@ export function PromotionReviewNotice({
   if (!decision || decision === "eligible") return null;
   const review = decision === "held" || decision === "denied";
   const denied = decision === "denied";
+  const restriction = denied ? "agent restriction" : "Free credit restriction";
   const href = supportEmail
-    ? `mailto:${supportEmail}?subject=${encodeURIComponent("Request review of Free credit restriction")}&body=${encodeURIComponent(`Please review the Free credit restriction for my organization.\n\nOrganization reference: ${accountId}\n\nWhy I believe this may be a mistake:\n`)}`
+    ? `mailto:${supportEmail}?subject=${encodeURIComponent(`Request review of ${restriction}`)}&body=${encodeURIComponent(`Please review the ${restriction} for my organization.\n\nOrganization reference: ${accountId}\n\nWhy I believe this may be a mistake:\n`)}`
     : null;
   return (
     <Notice
