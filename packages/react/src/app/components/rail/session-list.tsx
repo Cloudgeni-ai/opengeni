@@ -4588,14 +4588,16 @@ export function SessionList() {
                             bucket.sessions,
                           )}
                           pagination={
-                            paginationGroup
-                              ? paginationForGroup(
-                                  paginationGroup,
-                                  nextCursor,
-                                  browseGroupBy === "creator",
-                                  bucket.sessions,
-                                )
-                              : undefined
+                            bucket === ungroupedBucket
+                              ? ungroupedPagination
+                              : paginationGroup
+                                ? paginationForGroup(
+                                    paginationGroup,
+                                    nextCursor,
+                                    browseGroupBy === "creator",
+                                    bucket.sessions,
+                                  )
+                                : undefined
                           }
                           localDeliveryAttention={localDeliveryAttention}
                           flat={flat}
@@ -4954,27 +4956,36 @@ function SessionGroupPaginationControl(
  * Show less lives in a context menu (right-click, control-click or a touch
  * long-press) on a group's Show more control and header, so the list keeps a
  * single visible control. The menu is offered only when collapsing hides rows.
+ * Props and ref from an outer `asChild` trigger (a tooltip) reach the child.
  */
-function ShowLessContextMenu(props: {
-  onShowLess?: (() => void) | undefined;
-  // A Show more still loading would reopen the window this collapses.
-  disabled?: boolean | undefined;
-  children: ReactElement;
-}) {
+const ShowLessContextMenu = /* @__PURE__ */ forwardRef<
+  HTMLElement,
+  Omit<ComponentPropsWithoutRef<typeof ContextMenuTrigger>, "asChild" | "disabled" | "children"> & {
+    onShowLess?: (() => void) | undefined;
+    // A Show more still loading would reopen the window this collapses.
+    disabled?: boolean | undefined;
+    children: ReactElement;
+  }
+>(function ShowLessContextMenu({ onShowLess, disabled, children, ...triggerProps }, ref) {
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild disabled={!props.onShowLess || Boolean(props.disabled)}>
-        {props.children}
+      <ContextMenuTrigger
+        {...triggerProps}
+        ref={ref}
+        asChild
+        disabled={!onShowLess || Boolean(disabled)}
+      >
+        {children}
       </ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onSelect={() => props.onShowLess?.()}>
+        <ContextMenuItem onSelect={() => onShowLess?.()}>
           <ChevronsDownUpIcon aria-hidden="true" />
           Show less
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );
-}
+});
 
 function sessionGroupSectionId(label: string, sectionId?: string) {
   return `session-group-${sectionId ?? label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
