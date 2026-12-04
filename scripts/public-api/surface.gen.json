@@ -34564,6 +34564,10 @@
         "$.approvedBy": "enum?=[\"\\\"account_owner\\\"\",\"\\\"you\\\"\"]",
         "$.availableActions": "array!",
         "$.availableActions[]": "enum=[\"\\\"approve\\\"\",\"\\\"reject\\\"\"]",
+        "$.changeKind": "enum?=[\"\\\"create\\\"\",\"\\\"delete\\\"\",\"\\\"update\\\"\"]",
+        "$.changedSinceRequested": "boolean?",
+        "$.changes": "array?",
+        "$.changes[]": "ref(ToolReviewChangeSchema)",
         "$.consequence": "string?",
         "$.createdAt": "string!",
         "$.detailsAvailable": "boolean!",
@@ -35389,6 +35393,19 @@
         "$.connector": "string!",
         "$.permission": "enum!=[\"\\\"ask\\\"\",\"\\\"block\\\"\"]",
         "$.tool": "string!"
+      }
+    },
+    "ToolReviewChangeSchema": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.after": "string! null",
+        "$.before": "string! null",
+        "$.format": "enum!=[\"\\\"list\\\"\",\"\\\"text\\\"\",\"\\\"value\\\"\"]",
+        "$.key": "string!",
+        "$.label": "string!"
       }
     },
     "ToolReviewDetailsPage": {
