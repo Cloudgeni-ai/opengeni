@@ -72,6 +72,7 @@ import {
   type SelfhostedSessionDeps,
 } from "../selfhosted/session";
 import {
+  ComputeControlError,
   ComputeControlClient,
   isComputeSandboxGone,
   isComputeTemplateGone,
@@ -800,7 +801,10 @@ export class ComputeSandboxSession extends SelfhostedSession {
     try {
       await this.computeDeps.control.restart(this.state.sandboxId);
     } catch (error) {
-      if (before) this.gate.reinstate(before.connectionInstanceId);
+      // A `503 unavailable` does not prove nothing was restarted: the
+      // connection stays retired until the record names another one.
+      const maybeRestarted = error instanceof ComputeControlError && error.kind === "unavailable";
+      if (before && !maybeRestarted) this.gate.reinstate(before.connectionInstanceId);
       throw error;
     }
   }

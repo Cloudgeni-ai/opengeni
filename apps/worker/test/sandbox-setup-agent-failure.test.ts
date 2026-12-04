@@ -220,6 +220,37 @@ describe("which rig setup steps a liveness failure lets the turn retry", () => {
     expect(sandboxSetupFailure(guard, failed)).toBe(failed);
   });
 
+  test("a script command that provably reached no agent stays replay safe", async () => {
+    const neverSent = controlError({
+      message: "the agent did not answer for 180s",
+      reason: "agent_offline",
+      agentOffline: true,
+      neverSent: true,
+    });
+    const guard = createSandboxSetupReplayGuard();
+    const { box } = boxFailing("script", neverSent);
+    const failed = await runOwnedSandboxSetup(rigAgent(), box as never, box as never, {
+      settings,
+      environment,
+      runRigSetupScript: guard.runRigSetupScript,
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(guard.replaySafe()).toBe(true);
+    expect(sandboxSetupFailure(guard, failed)).toBeInstanceOf(SandboxSetupAgentUnavailableError);
+    // One agent error in the graph that may have been delivered is enough.
+    const mixed = createSandboxSetupReplayGuard();
+    await mixed
+      .runRigSetupScript(async () => {
+        throw new Error("wrapped", {
+          cause: new AggregateError([neverSent, liveness["agent did not respond in time"]()]),
+        });
+      })
+      .catch(() => undefined);
+    expect(mixed.replaySafe()).toBe(false);
+  });
+
   test("a finished or reused rig setup keeps later setup steps replay safe", async () => {
     const guard = createSandboxSetupReplayGuard();
     expect(await guard.runRigSetupScript(async () => "done")).toBe("done");

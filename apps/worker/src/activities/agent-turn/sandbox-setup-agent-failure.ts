@@ -92,10 +92,18 @@ export function createSandboxSetupReplayGuard() {
   let rigScriptUnfinished = false;
   return {
     /** Runs the command that runs the rig's setup script, so the guard sees
-     * it start and finish (`runOwnedSandboxSetup`'s `runRigSetupScript`). */
+     * it start and finish (`runOwnedSandboxSetup`'s `runRigSetupScript`). A
+     * failure that proves the command never reached an agent leaves it
+     * replay safe. */
     runRigSetupScript: async <T>(run: () => Promise<T>): Promise<T> => {
       rigScriptUnfinished = true;
-      const result = await run();
+      let result: T;
+      try {
+        result = await run();
+      } catch (error) {
+        if (provesNeverSent(error)) rigScriptUnfinished = false;
+        throw error;
+      }
       rigScriptUnfinished = false;
       return result;
     },
@@ -103,6 +111,33 @@ export function createSandboxSetupReplayGuard() {
       return !rigScriptUnfinished;
     },
   };
+}
+
+/** Whether every agent error in the failure's cause graph says its request
+ * reached no agent (`neverSent`), and there is at least one. Anything else,
+ * or an unreadable graph, may have started the command. */
+function provesNeverSent(error: unknown): boolean {
+  const queue: unknown[] = [error];
+  const seen = new Set<object>();
+  let neverSent = false;
+  try {
+    for (let index = 0; index < queue.length; index += 1) {
+      if (seen.size >= 64) return false;
+      const node = queue[index];
+      if (!node || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      if (node instanceof SelfhostedControlError) {
+        if (!node.neverSent) return false;
+        neverSent = true;
+      }
+      const record = node as { cause?: unknown; error?: unknown; errors?: unknown };
+      queue.push(record.cause, record.error);
+      if (Array.isArray(record.errors)) queue.push(...record.errors);
+    }
+  } catch {
+    return false;
+  }
+  return neverSent;
 }
 
 export type SandboxSetupReplayGuard = ReturnType<typeof createSandboxSetupReplayGuard>;

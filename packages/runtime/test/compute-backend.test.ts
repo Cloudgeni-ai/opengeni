@@ -77,8 +77,9 @@ class FakeControlService {
     [];
   wakes = 0;
   restarts = 0;
-  /** Refuse every restart as unavailable (`503`). */
-  failRestarts = false;
+  /** Refuse every restart: as unavailable (`503`, which does not prove that
+   *  nothing was restarted) or as busy (`409`, nothing was). */
+  failRestarts: false | "unavailable" | "busy" = false;
   /** Answer the next N creates with this status before succeeding. */
   failCreates: number[] = [];
   /** Refuse the next create as invalid with this message. */
@@ -220,7 +221,9 @@ class FakeControlService {
         if (request.method === "POST" && parts[3] === "restart") {
           this.restarts += 1;
           if (this.failRestarts) {
-            return Response.json({ code: "unavailable", message: "host busy" }, { status: 503 });
+            return this.failRestarts === "unavailable"
+              ? Response.json({ code: "unavailable", message: "host busy" }, { status: 503 })
+              : Response.json({ code: "busy", message: "sandbox busy" }, { status: 409 });
           }
           this.onRestart(box);
           return Response.json(this.view(box));
@@ -2484,7 +2487,12 @@ describe("a box restarted because its agent stopped answering", () => {
   // agent was replaced before this command's outcome was known".
   async function restartedBox(
     recover: (machine: UnresponsiveComputeMachine) => Promise<UnresponsiveAgentRecovery>,
-    options: { unresponsiveRecoveryMs?: number; bootAfterMs?: number; wakeMoves?: boolean } = {},
+    options: {
+      unresponsiveRecoveryMs?: number;
+      bootAfterMs?: number;
+      wakeMoves?: boolean;
+      failRestarts?: "unavailable" | "busy";
+    } = {},
   ) {
     const { plane, client, control } = setup({
       controlTimeoutMs: 300,
@@ -2513,6 +2521,7 @@ describe("a box restarted because its agent stopped answering", () => {
     // The control service's wake hands the box to a host with room, where it
     // comes up on a new agent connection.
     if (options.wakeMoves) control.onWake = () => void plane.open(agentId);
+    if (options.failRestarts) control.failRestarts = options.failRestarts;
     const first = await session.exec({ cmd: "echo repair" }).then(
       () => undefined,
       (caught: unknown) => caught,
@@ -2557,15 +2566,21 @@ describe("a box restarted because its agent stopped answering", () => {
   }, 30_000);
 
   test("a restart that was refused keeps the box's connection in use", async () => {
-    const { plane, control, session, old } = await restartedBox(async (machine) => {
-      control.failRestarts = true;
-      try {
-        await machine.restartMachine();
-        return "restarted";
-      } catch {
-        return "restart_failed";
-      }
-    });
+    const { plane, control, session, old, first } = await restartedBox(
+      async (machine) => {
+        try {
+          await machine.restartMachine();
+          return "restarted";
+        } catch {
+          return "restart_failed";
+        }
+      },
+      { failRestarts: "busy" },
+    );
+    expect(control.restarts).toBeGreaterThanOrEqual(1);
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restart_failed",
+    );
     // Its agent answers again on the same connection.
     plane.heldInstances.clear();
     const wakes = control.wakes;
@@ -2574,6 +2589,29 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(control.wakes).toBe(wakes);
     expect(plane.natsSubjects.at(-1)).toContain(old);
+  }, 30_000);
+
+  test("a restart refused as unavailable may have happened, so its connection stays out of use", async () => {
+    const { plane, control, session, old, first } = await restartedBox(
+      async (machine) => {
+        try {
+          await machine.restartMachine();
+          return "restarted";
+        } catch {
+          return "host_unavailable";
+        }
+      },
+      { failRestarts: "unavailable" },
+    );
+    expect(control.restarts).toBeGreaterThanOrEqual(1);
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "host_unavailable",
+    );
+    // The box did restart after all: its new agent connects a little later.
+    setTimeout(() => plane.open(session.state.enrollmentId), 600);
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo after"))).toHaveLength(1);
+    expect(plane.natsSubjects.at(-1)).not.toContain(old);
   }, 30_000);
 
   test("a box the control service's wake moves to a host with room is not restarted", async () => {
