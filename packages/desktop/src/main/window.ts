@@ -19,7 +19,7 @@ import { parseComputerConnectLink } from "@opengeni/sdk/app-links";
 
 import type { DesktopAppConfig } from "./config";
 import { LOCAL_ORIGIN, localPageUrl } from "./local-pages";
-import { routeNewWindow, routePopupNavigation } from "./popup-routing";
+import { appPagePath, routeNewWindow, routePopupNavigation } from "./popup-routing";
 import { MainFrameLoad } from "./reachability";
 import { systemAudioUsable } from "./system-audio";
 import { grantsPermissionCheck, grantsPermissionRequest } from "./web-permissions";
@@ -362,7 +362,7 @@ export class MainWindow {
     // Transparent where the web app is, so macOS sidebar vibrancy shows through.
     if (process.platform === "darwin") view.setBackgroundColor("#00000000");
     const contents = view.webContents;
-    this.guardNavigation(contents, target.baseUrl);
+    this.guardNavigation(contents, target.baseUrl, (path) => this.navigate(target.id, path));
     const load = new MainFrameLoad();
     contents.on("did-navigate", (_event, url, httpResponseCode) => {
       load.navigated(url, httpResponseCode);
@@ -423,9 +423,15 @@ export class MainWindow {
   /**
    * Only the account's own server loads in its view; everything else opens in
    * the browser. A blank window the page reserves for a sign-in or connect
-   * flow is kept hidden until it navigates (see `popup-routing.ts`).
+   * flow is kept hidden until it navigates, and a new window for one of the
+   * account's workspace pages or chats opens it in this view instead
+   * (`openInApp`; see `popup-routing.ts`).
    */
-  private guardNavigation(contents: WebContents, baseUrl: string | null): void {
+  private guardNavigation(
+    contents: WebContents,
+    baseUrl: string | null,
+    openInApp?: (path: string) => void,
+  ): void {
     const stays = (url: string) =>
       baseUrl ? sameOrigin(url, baseUrl) : url.startsWith(`${LOCAL_ORIGIN}/`);
     contents.on("will-navigate", (event, url) => {
@@ -439,7 +445,8 @@ export class MainWindow {
       this.openOutside(url, baseUrl);
     });
     contents.setWindowOpenHandler(({ url }) => {
-      if (routeNewWindow(url, baseUrl) === "placeholder") {
+      const route = routeNewWindow(url, baseUrl, this.config.webPaths);
+      if (route === "placeholder") {
         return {
           action: "allow",
           overrideBrowserWindowOptions: {
@@ -452,6 +459,12 @@ export class MainWindow {
             ...(process.platform === "linux" ? { icon: this.config.appIconPath } : {}),
           },
         };
+      }
+      const path =
+        route === "app" && baseUrl ? appPagePath(url, baseUrl, this.config.webPaths) : null;
+      if (path && openInApp) {
+        openInApp(path);
+        return { action: "deny" };
       }
       this.openOutside(url, baseUrl);
       return { action: "deny" };

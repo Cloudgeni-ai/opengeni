@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
+import { openLinkFromApp } from "@/app-link-registry";
 import { downloadArtifact } from "@/artifact-download";
 import { artifactChanged, cachedArtifact, loadArtifactItem } from "@/artifact-library";
 import {
@@ -35,6 +36,7 @@ import {
   nativeViewPath,
   viewerKeepsNavigation,
   viewerMode,
+  viewerOpensInApp,
   viewerPath,
   type ArtifactMenuAction,
   type ArtifactMenuItem,
@@ -465,9 +467,16 @@ function WebPageView({
           allowsBackForwardNavigationGestures={false}
           setSupportMultipleWindows={false}
           onShouldStartLoadWithRequest={(request) => {
+            // A chat or workspace link opens on the app's own screen.
+            if (viewerOpensInApp(account.baseUrl, request)) {
+              openLinkFromApp(request.url);
+              return false;
+            }
             if (viewerKeepsNavigation(account.baseUrl, request)) return true;
-            // Only web and mail links leave for the system; a Site can't open other apps.
-            if (/^(https?|mailto):/iu.test(request.url)) void Linking.openURL(request.url);
+            // Only web and mail links leave; a Site can't open other apps. A
+            // link to another Opengeni server the app is signed in to opens in the app.
+            if (/^https?:/iu.test(request.url)) openLinkFromApp(request.url);
+            else if (/^mailto:/iu.test(request.url)) void Linking.openURL(request.url);
             return false;
           }}
           onLoadEnd={() => {

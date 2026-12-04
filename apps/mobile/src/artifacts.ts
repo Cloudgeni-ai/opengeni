@@ -8,6 +8,7 @@ import {
   type OpenGeniLinkTarget,
 } from "@opengeni/sdk";
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
+import { parseAppLink } from "@opengeni/sdk/app-links";
 import type { SFSymbol } from "sf-symbols-typescript";
 
 /*
@@ -183,6 +184,24 @@ export function viewerKeepsNavigation(
   } catch {
     return false;
   }
+}
+
+/**
+ * A link in the viewer's page to a chat or workspace on its own server (an
+ * app's "Open chat"): the app opens it on its own screen rather than showing
+ * the web page inside the viewer.
+ */
+export function viewerOpensInApp(
+  baseUrl: string,
+  request: { url: string; isTopFrame?: boolean | undefined },
+): boolean {
+  if (request.isTopFrame === false) return false;
+  try {
+    if (new URL(request.url).origin !== new URL(baseUrl).origin) return false;
+  } catch {
+    return false;
+  }
+  return parseAppLink(request.url) !== null;
 }
 
 /**

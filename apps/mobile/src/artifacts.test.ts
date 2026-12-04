@@ -16,6 +16,7 @@ import {
   sitePreviewFilePrefix,
   viewerKeepsNavigation,
   viewerMode,
+  viewerOpensInApp,
   viewerParamsForLink,
   viewerPath,
 } from "./artifacts";
@@ -256,6 +257,22 @@ test("the viewer's page stays on the deployment; other addresses open outside", 
   expect(viewerKeepsNavigation(base, { url: "https://site.example", isTopFrame: false })).toBe(
     true,
   );
+});
+
+test("an app's chat link opens on the app's own screen, not inside the viewer", () => {
+  const base = "https://app.opengeni.ai";
+  const chat = `${base}/workspaces/w1/sessions/s1`;
+  expect(viewerOpensInApp(base, { url: chat, isTopFrame: true })).toBe(true);
+  expect(viewerOpensInApp(base, { url: `${base}/workspaces/w1`, isTopFrame: true })).toBe(true);
+  // The viewer's own page, other app pages, other servers and the Site's frame stay as they were.
+  for (const request of [
+    { url: `${base}/native-view/workspaces/w1/sites/a1`, isTopFrame: true },
+    { url: `${base}/workspaces/w1/settings`, isTopFrame: true },
+    { url: "https://other.example/workspaces/w1/sessions/s1", isTopFrame: true },
+    { url: chat, isTopFrame: false },
+    { url: "about:blank", isTopFrame: true },
+  ])
+    expect(viewerOpensInApp(base, request)).toBe(false);
 });
 
 test("Share and Copy link use the web address", () => {

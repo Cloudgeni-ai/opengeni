@@ -67,6 +67,7 @@ import { useMathPlugins } from "./markdown-math-loader";
 import { useArtifactLinkTarget } from "./artifact-link-scope";
 import { LazyPart } from "./lazy-part";
 import { displayImageSrc } from "../lib/content-hosting";
+import { appChatLinkPath, useAppLinks } from "../lib/app-links";
 
 /**
  * The default renderer for chat message bodies in {@link MessageTimeline}.
@@ -364,6 +365,7 @@ const markdownComponents: Components = {
       useContext(MarkdownLinkContext);
     const linkClass = inline ? INLINE_MARKDOWN_LINK_CLASS : MARKDOWN_LINK_CLASS;
     const inherited = useOpenGeniLinkResolver();
+    const appLinks = useAppLinks();
     const { [STANDALONE_LINK_ATTRIBUTE]: standaloneMarker, ...props } =
       linkProps as typeof linkProps & Record<typeof STANDALONE_LINK_ATTRIBUTE, unknown>;
     const parsed = parseOpenGeniLink(href);
@@ -500,6 +502,36 @@ const markdownComponents: Components = {
         >
           {children} {t("markdown.linkUnavailable")}
         </span>
+      );
+    }
+    // A link to one of this app's chats opens in place, like the app's own
+    // links; modified clicks keep the browser's (or desktop shell's) handling.
+    const appPath =
+      appLinks && typeof window !== "undefined" ? appChatLinkPath(safeHref, window.location) : null;
+    if (appPath) {
+      return (
+        <a
+          className={linkClass}
+          target="_blank"
+          rel="noreferrer noopener"
+          href={safeHref}
+          {...props}
+          onClick={(event) => {
+            if (
+              event.defaultPrevented ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            appLinks?.open(appPath);
+          }}
+        >
+          {children}
+        </a>
       );
     }
     return (

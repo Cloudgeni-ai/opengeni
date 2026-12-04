@@ -13,8 +13,10 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { resolveSiteClientScript } from "@opengeni/sdk/site-document";
 import { resolveSiteUiStylesheet } from "@opengeni/sdk/site-ui";
 import { HTML_FRAME_HOST_SANDBOX } from "@opengeni/contracts/html-frame-host";
+import { appLinkPath, useAppLinks } from "../../lib/app-links";
 import { useContentHosting } from "../../lib/content-hosting";
 import { htmlFrameHostSrc, useHtmlFrameHost } from "./html-frame-host";
+import { injectSiteAppLinks, isSiteAppLinkMessage } from "./site-app-links";
 
 export {
   SiteBridgeDocumentLease,
@@ -87,12 +89,22 @@ export type PublishedHtmlArtifactFrameProps = {
 /** Host handlers for Site tools and the Site HTTP channel (see `@opengeni/sdk/site-bridge-host`). */
 export type PublishedHtmlArtifactToolBridge = SiteBridgeToolHandlers;
 
-export function publishedHtmlArtifactDocument(html: string, toolBridgeEnabled: boolean): string {
+/**
+ * The document the frame renders. With `appOrigin` (the page configures app
+ * links), the Site's links to that origin's pages open in place (see
+ * `site-app-links.ts`).
+ */
+export function publishedHtmlArtifactDocument(
+  html: string,
+  toolBridgeEnabled: boolean,
+  appOrigin?: string | null,
+): string {
   // The opt-in Opengeni look (`/__opengeni/ui.css`) is inlined, so it is there
   // on the first paint.
   const styled = resolveSiteUiStylesheet(html);
-  if (!toolBridgeEnabled) return styled;
-  return injectSiteBridgeBootstrap(resolveSiteClientScript(styled));
+  const linked = appOrigin ? injectSiteAppLinks(styled, appOrigin) : styled;
+  if (!toolBridgeEnabled) return linked;
+  return injectSiteBridgeBootstrap(resolveSiteClientScript(linked));
 }
 
 const SITE_ROOT: OpenGeniSiteLocationValue = { path: "/", search: "", hash: "" };
@@ -171,7 +183,24 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   // something over it: tools/Site HTTP, or the viewer.
   const toolBridgeEnabled = props.toolBridge !== undefined || props.viewer !== undefined;
   const frameHostSrc = htmlFrameHostSrc(useContentHosting().htmlFrameHost);
-  const documentHtml = publishedHtmlArtifactDocument(props.html, toolBridgeEnabled);
+  const appLinks = useAppLinks();
+  const appOrigin = appLinks && typeof window !== "undefined" ? window.location.origin : null;
+  const documentHtml = publishedHtmlArtifactDocument(props.html, toolBridgeEnabled, appOrigin);
+  // A link the Site's document posted (see `site-app-links.ts`): open the
+  // app's page in place, only for this frame and only from the person's click.
+  useEffect(() => {
+    if (!appLinks) return;
+    const receive = (event: MessageEvent) => {
+      if (event.source !== frameRef.current?.contentWindow || !isSiteAppLinkMessage(event.data))
+        return;
+      const activation = (navigator as { userActivation?: { isActive: boolean } }).userActivation;
+      if (activation && !activation.isActive) return;
+      const path = appLinkPath(event.data.href, window.location);
+      if (path) appLinks.open(path);
+    };
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [appLinks]);
   const documentLoaded = () => {
     frameRef.current?.contentWindow?.postMessage(
       { type: "opengeni.preview.theme", theme: themeRef.current },

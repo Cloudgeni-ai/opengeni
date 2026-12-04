@@ -10,12 +10,20 @@
  * placeholder and routes its first real destination: the account's own pages
  * show as an app window, anything else opens in the browser and the
  * placeholder closes. The flow's server-side completion is unaffected.
+ *
+ * A link to one of the account's own workspace pages or chats (a chat link in
+ * an agent's reply or an app, a command menu result) is not a new window
+ * either: it opens in the app's window, as the web app's own links do there.
  */
+
+import { parseAppLink, type AppWebPaths } from "@opengeni/sdk/app-links";
 
 /** What to do with a page's request for a new window. */
 export type NewWindowRoute =
   /** A blank window the page fills in by script: keep it, hidden, until it navigates. */
   | "placeholder"
+  /** One of the account's workspace pages or chats: show it in the app's window. */
+  | "app"
   /** A destination already known: open it in the browser. */
   | "browser";
 
@@ -41,8 +49,28 @@ function sameOrigin(url: string, baseUrl: string): boolean {
 }
 
 /** Only an account's web app may hold placeholders; the local pages never need them. */
-export function routeNewWindow(url: string, baseUrl: string | null): NewWindowRoute {
-  return baseUrl && isBlank(url) ? "placeholder" : "browser";
+export function routeNewWindow(
+  url: string,
+  baseUrl: string | null,
+  paths?: AppWebPaths,
+): NewWindowRoute {
+  if (!baseUrl) return "browser";
+  if (isBlank(url)) return "placeholder";
+  return appPagePath(url, baseUrl, paths) ? "app" : "browser";
+}
+
+/**
+ * The path of a workspace page or chat on the account's own server, or null
+ * for anything else: other servers, and pages outside a workspace (sign-in
+ * hand-offs such as passkey confirmation belong in the browser).
+ */
+export function appPagePath(url: string, baseUrl: string, paths?: AppWebPaths): string | null {
+  if (!sameOrigin(url, baseUrl)) return null;
+  const parsed = new URL(url);
+  if (parsed.username || parsed.password) return null;
+  const link = parseAppLink(parsed.toString(), { ...(paths ? { paths } : {}), anyPage: true });
+  if (!link || (!link.workspaceId && !link.sessionId)) return null;
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
 export function routePopupNavigation(url: string, baseUrl: string): PopupNavigationRoute {
