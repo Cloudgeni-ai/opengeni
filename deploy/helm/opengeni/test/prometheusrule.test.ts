@@ -298,6 +298,15 @@ describe("turn-capacity Prometheus alerts", () => {
         ],
       ],
       [
+        "OpenGeniCustomerMcpConnectFailureRatioHigh",
+        [
+          "opengeni_mcp_lifecycle_operations_total",
+          'origin="customer"',
+          'phase="connect"',
+          'outcome!~"refused_by_policy|auth_needed"',
+        ],
+      ],
+      [
         "OpenGeniMcpCloseFailed",
         ["opengeni_mcp_lifecycle_operations_total", 'phase="close"', 'outcome="failed"'],
       ],

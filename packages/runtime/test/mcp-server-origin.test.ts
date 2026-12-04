@@ -26,6 +26,8 @@ async function strictConnect(options: {
   id: string;
   url: string;
   origin?: "customer";
+  connectionRef?: { providerDomain: string; kind: "oauth2" };
+  optional?: boolean;
   settings?: Parameters<typeof testSettings>[0];
 }): Promise<{ error: unknown; lifecycle: LifecycleObservation[] }> {
   const lifecycle: LifecycleObservation[] = [];
@@ -50,13 +52,19 @@ async function strictConnect(options: {
             url: options.url,
             cacheToolsList: false,
             ...(options.origin ? { origin: options.origin } : {}),
+            ...(options.connectionRef ? { connectionRef: options.connectionRef } : {}),
           },
         ],
       }),
-      [{ kind: "mcp", id: options.id }],
+      [{ kind: "mcp", id: options.id, ...(options.optional ? { optional: true } : {}) }],
       {
         workspaceId,
         credentialSubjectId: "subject-a",
+        resolveCredential: async () => ({
+          status: "ok",
+          connectionId: crypto.randomUUID(),
+          headers: { Authorization: "Bearer test-only" },
+        }),
         mcpFetchImpl: async () => {
           throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
         },
@@ -162,6 +170,20 @@ describe("MCP server origin", () => {
     expect(error).toBeInstanceOf(Error);
     expect(isCustomerMcpServerFailure(error)).toBe(false);
     expect(lifecycle.map(({ origin }) => origin)).toEqual(["platform"]);
+  });
+
+  test("a customer's server reached through our connection broker stays ours", async () => {
+    // A broker, credential or egress fault on that path is ours to fix.
+    const { lifecycle } = await strictConnect({
+      id: "acme",
+      url: "https://1.1.1.1/mcp",
+      origin: "customer",
+      connectionRef: { providerDomain: "1.1.1.1", kind: "oauth2" },
+      optional: true,
+    });
+    expect(lifecycle.map(({ outcome, origin }) => ({ outcome, origin }))).toEqual([
+      { outcome: "failed", origin: "platform" },
+    ]);
   });
 
   test("a customer's required server failing its setup tool list is marked as theirs", async () => {

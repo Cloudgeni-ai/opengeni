@@ -591,14 +591,16 @@ are the customer's is the MCP `origin` label below.
 `opengeni_mcp_tool_calls_total` and `opengeni_mcp_tool_call_duration_seconds`
 carry a closed `origin` label (`MCP_SERVER_ORIGINS` in
 `packages/runtime/src/metrics.ts`): `customer` for a remote server a customer
-attached (a session's API `mcpServers`, or a workspace, organization or plugin
-connector), and `platform` for everything else: Opengeni's own first-party
-servers, in-process connector bridges and API integrations, Codex Apps, and
-servers the deployment configures in `OPENGENI_MCP_SERVERS`. The tag is set
-where a customer's server enters a run's settings (`origin: "customer"`); the
-runtime keeps first-party servers, bridges and Codex Apps `platform` whatever
-the config says. It is attribution only and never changes retries, copy,
-approvals or access.
+attached by its URL (a session's API `mcpServers`, or a workspace,
+organization or plugin connector) without our connection broker in its path,
+and `platform` for everything else: Opengeni's own first-party servers,
+in-process connector bridges and API integrations, Codex Apps, any server
+reached through our connection broker (`connectionRef`, where a broker,
+credential or egress fault is ours), and servers the deployment configures in
+`OPENGENI_MCP_SERVERS`. The tag is set where a customer's server enters a
+run's settings (`origin: "customer"`); the runtime keeps first-party servers,
+bridges, brokered servers and Codex Apps `platform` whatever the config says.
+It is attribution only and never changes retries, copy, approvals or access.
 
 `OpenGeniMcpStrictConnectFailed` (critical), `OpenGeniMcpBestEffortConnectFailureRatio`
 and `OpenGeniMcpToolFailureRatio` select `origin!="customer"`, so series from

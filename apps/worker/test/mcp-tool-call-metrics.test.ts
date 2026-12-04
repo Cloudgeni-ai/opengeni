@@ -7,7 +7,10 @@ import {
   MCP_TOOL_CALL_OUTCOMES,
 } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
-import { runtimeMetricsHooksForObservability } from "../src/observability-metrics";
+import {
+  initializeWorkerOutcomeMetrics,
+  runtimeMetricsHooksForObservability,
+} from "../src/observability-metrics";
 
 test("every model and MCP call exports measured spans under the physical attempt", async () => {
   const bodies: any[] = [];
@@ -149,4 +152,26 @@ test("MCP metrics label who runs the server with a closed two-value origin", asy
     [...metrics.matchAll(/opengeni_mcp_[a-z_]+\{[^}]*origin="([^"]*)"/g)].map((match) => match[1]),
   );
   expect([...origins].sort()).toEqual(["customer", "platform"]);
+});
+
+test("connect and close series exist at zero per origin from worker start", async () => {
+  // Otherwise the first failure on a fresh worker starts a new series at 1,
+  // which increase() never counts, and an alert misses it.
+  const observability = createObservability(testSettings(), { component: "worker" });
+  initializeWorkerOutcomeMetrics(observability);
+  const metrics = await observability.prometheusMetrics();
+  for (const origin of ["platform", "customer"])
+    for (const policy of MCP_LIFECYCLE_POLICIES) {
+      for (const outcome of MCP_LIFECYCLE_OUTCOMES)
+        expect(metrics).toMatch(
+          new RegExp(
+            `opengeni_mcp_lifecycle_operations_total\\{(?=[^}]*phase="connect")(?=[^}]*policy="${policy}")(?=[^}]*outcome="${outcome}")(?=[^}]*origin="${origin}")[^}]*\\} 0\\b`,
+          ),
+        );
+      expect(metrics).toMatch(
+        new RegExp(
+          `opengeni_mcp_lifecycle_operations_total\\{(?=[^}]*phase="close")(?=[^}]*policy="${policy}")(?=[^}]*outcome="failed")(?=[^}]*origin="${origin}")[^}]*\\} 0\\b`,
+        ),
+      );
+    }
 });

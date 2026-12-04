@@ -49,6 +49,9 @@ import {
   type OpenSandboxKubernetesInventory,
 } from "./opensandbox-kubernetes-inventory";
 import {
+  MCP_LIFECYCLE_OUTCOMES,
+  MCP_LIFECYCLE_POLICIES,
+  MCP_SERVER_ORIGINS,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
   type ModelPreparationMeasurement,
   REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES,
@@ -409,8 +412,7 @@ export function runtimeMetricsHooksForObservability(
     onMcpLifecycle: ({ phase, policy, outcome, durationSeconds, origin }) => {
       const safeOrigin = mcpServerOriginLabel(origin);
       observability.incrementCounter({
-        name: "opengeni_mcp_lifecycle_operations_total",
-        help: "Total physical MCP lifecycle operations by bounded phase, policy, outcome, and server origin (platform or customer).",
+        ...MCP_LIFECYCLE_OPERATIONS_METRIC,
         labels: { phase, policy, outcome, origin: safeOrigin },
       });
       observability.observeHistogram({
@@ -592,7 +594,32 @@ const UNPAID_SANDBOX_FLEET_CHECKS_METRIC = {
   help: "Sandbox reaper passes by the unpaid fleet's state (normal, fleet pressure engaged, or today's unpaid box time exhausted).",
 } as const;
 
+const MCP_LIFECYCLE_OPERATIONS_METRIC = {
+  name: "opengeni_mcp_lifecycle_operations_total",
+  help: "Total physical MCP lifecycle operations by bounded phase, policy, outcome, and server origin (platform or customer).",
+} as const;
+
 export function initializeWorkerOutcomeMetrics(observability: Observability): void {
+  // Every connect/close series alerts read exists from start, per origin, so
+  // the first failure on a fresh worker is an increase, not a new series.
+  for (const origin of MCP_SERVER_ORIGINS) {
+    for (const policy of MCP_LIFECYCLE_POLICIES) {
+      for (const outcome of MCP_LIFECYCLE_OUTCOMES) {
+        observability.incrementCounter({
+          ...MCP_LIFECYCLE_OPERATIONS_METRIC,
+          labels: { phase: "connect", policy, outcome, origin },
+          amount: 0,
+        });
+      }
+      for (const outcome of ["completed", "failed"] as const) {
+        observability.incrementCounter({
+          ...MCP_LIFECYCLE_OPERATIONS_METRIC,
+          labels: { phase: "close", policy, outcome, origin },
+          amount: 0,
+        });
+      }
+    }
+  }
   for (const outcome of TURN_OUTCOMES) {
     observability.incrementCounter({
       name: "opengeni_turns_total",

@@ -59,10 +59,11 @@ export const MCP_LIFECYCLE_POLICIES = ["strict", "best_effort"] as const;
 /**
  * Who runs an MCP server, for operational attribution only (never an
  * authorization decision). `platform`: Opengeni's own first-party servers,
- * in-process bridges and local servers, and servers the deployment operator
- * configured. `customer`: a remote server a customer attached (a session's API
- * `mcpServers`, a workspace, organization or plugin connector) that Opengeni
- * does not run, so its outages are not Opengeni's. Anything unknown counts as
+ * in-process bridges and local servers, servers reached through our connection
+ * broker, and servers the deployment operator configured. `customer`: a remote
+ * server a customer attached by its URL (a session's API `mcpServers`, a
+ * workspace, organization or plugin connector) without our connection broker
+ * in its path, so its outages are not Opengeni's. Anything unknown counts as
  * `platform`, so our own alerts never go blind.
  */
 export const MCP_SERVER_ORIGINS = ["platform", "customer"] as const;

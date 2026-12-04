@@ -9905,22 +9905,28 @@ function markCustomerMcpServerFailure(...errors: unknown[]): void {
  * every member does, so a failure of one of our own servers stays ours.
  */
 export function isCustomerMcpServerFailure(error: unknown): boolean {
-  return customerMcpServerFailureAt(error, 0);
+  return customerMcpServerFailureAt(error, 0, { nodes: 0 });
 }
 
-function customerMcpServerFailureAt(error: unknown, depth: number): boolean {
+function customerMcpServerFailureAt(
+  error: unknown,
+  depth: number,
+  budget: { nodes: number },
+): boolean {
   if (!error || typeof error !== "object" || depth > MCP_TRANSPORT_ERROR_MAX_DEPTH) return false;
+  // One node budget for the whole walk, like inspectMcpTransportError.
+  budget.nodes += 1;
+  if (budget.nodes > MCP_TRANSPORT_ERROR_MAX_NODES) return false;
   if (customerMcpServerFailures.has(error)) return true;
   try {
     if (error instanceof AggregateError) {
       const members = Array.isArray(error.errors) ? error.errors : [];
       return (
         members.length > 0 &&
-        members.length <= MCP_TRANSPORT_ERROR_MAX_NODES &&
-        members.every((member) => customerMcpServerFailureAt(member, depth + 1))
+        members.every((member) => customerMcpServerFailureAt(member, depth + 1, budget))
       );
     }
-    return customerMcpServerFailureAt((error as { cause?: unknown }).cause, depth + 1);
+    return customerMcpServerFailureAt((error as { cause?: unknown }).cause, depth + 1, budget);
   } catch {
     // Hostile getters cannot move a failure off our own books.
     return false;
@@ -9930,7 +9936,9 @@ function customerMcpServerFailureAt(error: unknown, depth: number): boolean {
 /**
  * Who runs this server, for metrics and failure attribution only. Our own
  * first-party servers, in-process connector bridges and Codex Apps are ours
- * whatever the config says; otherwise only a server the customer attached
+ * whatever the config says. So is any server reached through our connection
+ * broker (`connectionRef`): a broker, credential or egress fault there is
+ * ours to fix. Otherwise only a server the customer attached by its URL
  * (tagged `origin: "customer"` where it enters settings) is the customer's.
  */
 function mcpServerOriginFor(
@@ -9938,7 +9946,8 @@ function mcpServerOriginFor(
   firstParty: boolean,
   bridge: boolean,
 ): McpServerOrigin {
-  if (firstParty || bridge || isCodexAppsMcpServer(config)) return "platform";
+  if (firstParty || bridge || config.connectionRef || isCodexAppsMcpServer(config))
+    return "platform";
   return config.origin === "customer" ? "customer" : "platform";
 }
 

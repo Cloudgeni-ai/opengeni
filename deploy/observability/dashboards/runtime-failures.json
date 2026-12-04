@@ -505,7 +505,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (origin, phase, policy, outcome) (increase(opengeni_mcp_lifecycle_operations_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__range]))",
+          "expr": "sum by (origin, phase, policy, outcome) (label_replace(increase(opengeni_mcp_lifecycle_operations_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__range]), \"origin\", \"platform\", \"origin\", \"\"))",
           "legendFormat": "{{origin}} · {{phase}} · {{policy}} · {{outcome}}",
           "editorMode": "code",
           "range": true
@@ -527,7 +527,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (origin, outcome) (increase(opengeni_mcp_tool_calls_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__range]))",
+          "expr": "sum by (origin, outcome) (label_replace(increase(opengeni_mcp_tool_calls_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__range]), \"origin\", \"platform\", \"origin\", \"\"))",
           "legendFormat": "{{origin}} · {{outcome}}",
           "editorMode": "code",
           "range": true
@@ -549,15 +549,15 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(opengeni_mcp_tool_call_duration_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__rate_interval])))",
-          "legendFormat": "{{outcome}} p95",
+          "expr": "histogram_quantile(0.95, sum by (le, origin, outcome) (label_replace(rate(opengeni_mcp_tool_call_duration_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__rate_interval]), \"origin\", \"platform\", \"origin\", \"\")))",
+          "legendFormat": "{{origin}} · {{outcome}} p95",
           "editorMode": "code",
           "range": true
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le, tool) (rate(opengeni_mcp_tool_call_duration_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__rate_interval])))",
-          "legendFormat": "tool {{tool}} p95",
+          "expr": "histogram_quantile(0.95, sum by (le, origin, tool) (label_replace(rate(opengeni_mcp_tool_call_duration_seconds_bucket{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__rate_interval]), \"origin\", \"platform\", \"origin\", \"\")))",
+          "legendFormat": "{{origin}} · tool {{tool}} p95",
           "editorMode": "code",
           "range": true
         }

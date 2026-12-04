@@ -146,6 +146,7 @@ test("a customer's own required server failing warns instead of paging; ours sti
   const names = [
     "OpenGeniMcpStrictConnectFailed",
     "OpenGeniCustomerMcpStrictConnectFailed",
+    "OpenGeniCustomerMcpConnectFailureRatioHigh",
     "OpenGeniMcpBestEffortConnectFailureRatio",
     "OpenGeniMcpToolFailureRatio",
   ];
@@ -156,8 +157,10 @@ test("a customer's own required server failing warns instead of paging; ours sti
   const rule = (name: string) => rules.find((candidate: any) => candidate.alert === name);
   const strict = rule("OpenGeniMcpStrictConnectFailed");
   const customer = rule("OpenGeniCustomerMcpStrictConnectFailed");
+  const customerRatio = rule("OpenGeniCustomerMcpConnectFailureRatioHigh");
   expect(strict.labels.severity).toBe("critical");
   expect(customer.labels.severity).toBe("warning");
+  expect(customerRatio.labels.severity).toBe("warning");
   const scope = { namespace: "fixture", release: "fixture", environment: "production" };
   const scopeLabels = 'namespace="fixture",release="fixture",environment="production"';
   const originLabel = (origin: string | undefined) =>
@@ -188,6 +191,8 @@ test("a customer's own required server failing warns instead of paging; ours sti
       input_series: [
         connect("customer", "strict", "failed", 2),
         connect("platform", "strict", "completed", 10),
+        // Other customers' servers are healthy: one server down is theirs.
+        connect("customer", "strict", "completed", 20),
         // Customer connectors and tools failing do not move our ratios either.
         connect("customer", "best_effort", "failed", 10),
         connect("platform", "best_effort", "completed", 10),
@@ -197,8 +202,25 @@ test("a customer's own required server failing warns instead of paging; ours sti
       alert_rule_test: [
         silent(strict),
         firing(customer, 30),
+        silent(customerRatio),
         silent(rule("OpenGeniMcpBestEffortConnectFailureRatio")),
         silent(rule("OpenGeniMcpToolFailureRatio")),
+      ],
+    },
+    {
+      // A fault of ours that only shows on customers' servers (egress, DNS,
+      // the MCP client) still raises a warning.
+      name: "most customer servers failing at once warns as possibly ours",
+      interval: "1m",
+      input_series: [
+        connect("customer", "best_effort", "failed", 8),
+        connect("customer", "best_effort", "completed", 2),
+        connect("platform", "best_effort", "completed", 10),
+      ],
+      alert_rule_test: [
+        silent(strict),
+        silent(rule("OpenGeniMcpBestEffortConnectFailureRatio")),
+        firing(customerRatio, 0.8),
       ],
     },
     {
