@@ -531,6 +531,7 @@ async function appActionTargetForViewer(
       subjectId: viewerSubjectId,
       timeoutMs: 1_500,
       values: false,
+      only: parameter,
     },
     args,
   ).catch(() => undefined);
