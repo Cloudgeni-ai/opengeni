@@ -242,9 +242,10 @@ export function toolReviewChangeSummary(change: ToolReviewChange): string {
     ...(removed > 0 ? [`−${plural(removed, one, many)}`] : []),
   ];
   if (parts.length === 0) return "Changed";
-  // "+6 −2 lines": the unit once, after the last count.
+  // "+6 −2 lines", "+1 −1 lines": the unit once, after the last count, and
+  // plural, since it counts both.
   return parts.length === 2
-    ? `+${added.toLocaleString("en-US")} −${plural(removed, one, many)}`
+    ? `+${added.toLocaleString("en-US")} −${removed.toLocaleString("en-US")} ${many}`
     : parts[0]!;
 }
 
