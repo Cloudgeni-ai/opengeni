@@ -307,9 +307,11 @@ test("an automation row reveals its older runs four at a time, named by when the
   // Its time is its name, so it shows no second, relative time.
   expect(await reviewer.locator("span.tabular-nums").count()).toBeGreaterThan(0);
   expect(await firstRun.locator("span.tabular-nums").count()).toBe(0);
-  // Forty-nine runs were read on expansion; the thirteenth step reads the rest.
   // Nothing to collapse at the first step; then Show less goes back to it.
   await olderRuns(4).click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await reviewer.click({ button: "right" });
   expect(await showLessItem().count()).toBe(0);
   await page.keyboard.press("Escape");
   await olderRuns(4).click();
@@ -317,6 +319,7 @@ test("an automation row reveals its older runs four at a time, named by when the
   await olderRuns(4).click({ button: "right" });
   await showLessItem().click();
   await waitForRows("Default", 4 + 4);
+  // Forty-nine runs were read on expansion; the thirteenth step reads the rest.
   for (let shown = 4; shown < 48; shown += 4) {
     await olderRuns(4).click();
     await waitForRows("Default", 4 + shown + 4);
@@ -340,6 +343,11 @@ test("an automation row reveals its older runs four at a time, named by when the
   expect(reads[0]!.options).toMatchObject({ parentSessionId: null, limit: 50 });
   expect(reads[0]!.options.scheduledRuns).toBeUndefined();
   await capture("automation-runs-older-runs");
+  // With every run shown the control is gone; the automation row's menu still
+  // offers Show less.
+  await reviewer.click({ button: "right" });
+  await showLessItem().click();
+  await waitForRows("Default", 4 + 4);
 }, 60_000);
 
 test("against a server without run folding, Show more still reveals four new rows", async () => {
