@@ -243,6 +243,47 @@ test("disclosure follows four-row cursors through the final partial step", async
   );
 }, 30_000);
 
+test("Show more reveals four new rows when the next chats are folded automation runs", async () => {
+  await page.goto(`${url}?scenario=automation-runs`);
+  // 140 runs of two automations fold into two rows; the person's chats are older.
+  await waitForRows("Default", 2);
+  const before = (await listCalls()).length;
+  await showMore("Default").click();
+  await waitForRows("Default", 6);
+  expect(await rows(group("Default")).nth(2).textContent()).toContain("Research conversation 1");
+  // Folded pages are read in larger steps, not one four-run request at a time.
+  const reads = (await listCalls()).slice(before);
+  expect(reads.length).toBeLessThanOrEqual(4);
+  expect(reads.slice(1).every((call) => call.options.limit === 50)).toBe(true);
+  await showMore("Default").click();
+  await waitForRows("Default", 10);
+  await capture("automation-runs-expanded");
+
+  await group("Default").getByRole("button", { name: "Show less in Default" }).click();
+  await waitForRows("Default", 4);
+  await showMore("Default").click();
+  await waitForRows("Default", 8);
+}, 30_000);
+
+test("Show less collapses a project the person expanded, also once every row is shown", async () => {
+  await openActive();
+  const less = group("Website redesign").getByRole("button", {
+    name: "Show less in Website redesign",
+  });
+  expect(await less.count()).toBe(0);
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  expect(await showMore("Website redesign").count()).toBe(0);
+  await less.click();
+  await waitForRows("Website redesign", 4);
+  expect(await less.count()).toBe(0);
+  // The loaded rows come back at once, without another read.
+  const before = (await listCalls()).length;
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  expect((await listCalls()).length).toBe(before);
+}, 30_000);
+
 test("keyboard navigation follows only rendered rows and exhaustion restores folder focus", async () => {
   await openActive();
   const defaultRows = rows(group("Default"));
