@@ -6793,6 +6793,7 @@ export const englishMessages = {
     "It was edited after the agent read it, so allowing this won't apply. Ask the agent to try again.",
   "toolActionReview.changeKind.create": "New",
   "toolActionReview.changeKind.delete": "Removes",
+  "toolActionReview.changesTo": "changes to",
   "toolActionReview.blocked": "Blocked",
   "toolActionReview.cancelled": "Cancelled",
   "toolActionReview.couldnTLoadTheseDetails": "Couldn't load these details.",
@@ -6814,6 +6815,7 @@ export const englishMessages = {
   "toolActionReview.n1MoreValue": "1 more value",
   "toolActionReview.next": "Next",
   "toolActionReview.no": "No",
+  "toolActionReview.none": "None",
   "toolActionReview.noItems": "No items",
   "toolActionReview.noLongerValid": "No longer valid",
   "toolActionReview.openLabel": "Open {label}",
@@ -6851,8 +6853,6 @@ export const englishMessages = {
   "toolActionReview.viewAllLocalestringNoun": "View all {localeString} {noun}",
   "toolActionReview.viewLabelPreview": "View {label}: {preview}",
   "toolActionReview.viewTheNoun": "View the {noun}",
-  "toolActionReview.whatChanges":
-    "What changes, compared with now. Passwords and keys stay hidden.",
   "toolActionReview.yes": "Yes",
   "toolActionReview.yourPermissionSettingsBlockThis": "Your permission settings block this action.",
   "usage.allowanceCopy.anOrganizationAdminCanRaise":

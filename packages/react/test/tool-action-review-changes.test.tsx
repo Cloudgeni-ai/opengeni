@@ -136,9 +136,14 @@ test("Details shows a line diff with unchanged lines folded, the sent values one
   expect(changes!.textContent).toContain("Fix what is broken, not the symptom.");
   expect(changes!.textContent).not.toContain("Rule 3.");
   expect(changes!.textContent).toMatch(/unchanged lines/);
-  // The short value reads as old and new.
-  expect(changes!.textContent).toContain("Off");
-  expect(changes!.textContent).toContain("On");
+  // The short value reads on one row, the old value struck through.
+  const row = changes!.querySelector("[data-og-review-value-change]")!;
+  expect(row.querySelector("dt")!.textContent).toBe("Memory");
+  expect(row.querySelector("del")!.textContent).toBe("Off");
+  expect(row.querySelector("dd")!.textContent).toContain("On");
+  // No line diff for it, and no subtitle restating what the diff shows.
+  expect(changes!.querySelectorAll("[data-og-review-value-change]")).toHaveLength(1);
+  expect(container.textContent).not.toContain("compared with now");
   // The raw values are hidden until asked for.
   expect(container.textContent).not.toContain("Expected version");
   const toggle = container.querySelector<HTMLButtonElement>("[data-og-review-sent-toggle]")!;
@@ -194,4 +199,16 @@ test("Details names the fields it also sets and shows their sent values from the
   await act(async () => toggle.click());
   await flush();
   expect(container.textContent).not.toContain("Expected version");
+});
+
+test("a list's unchanged items fold even when only one is left", async () => {
+  const { buildDiffRows } = await import("../src/ui/diff-view");
+  const lines = [
+    { kind: "removed" as const, text: "Update deal: Ask" },
+    { kind: "added" as const, text: "Update deal: Allow" },
+    { kind: "context" as const, text: "Delete deal: Allow" },
+  ];
+  expect(buildDiffRows(lines, 0).at(-1)).toMatchObject({ type: "collapsed" });
+  // With context asked for, one line isn't worth a fold.
+  expect(buildDiffRows(lines, 2).at(-1)).toMatchObject({ type: "line" });
 });

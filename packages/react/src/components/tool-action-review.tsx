@@ -435,30 +435,54 @@ function ChangedSinceNotice() {
 
 type ReviewChange = NonNullable<ToolActionReview["changes"]>[number];
 
-/** A short value's change as two lines: what it is now, then what it becomes. */
-const valueLines = (change: ReviewChange) => [
-  ...(change.before !== null ? [{ kind: "removed" as const, text: change.before }] : []),
-  ...(change.after !== null ? [{ kind: "added" as const, text: change.after }] : []),
-];
-
 /**
- * What an update changes, one field at a time: long text and lists as a line
- * diff with unchanged runs folded, short values as old and new lines.
+ * What an update changes, one field at a time: short values on one row each,
+ * "Memory  On → Off" with the old value struck through, as the card words
+ * them; long text as a line diff and lists with their unchanged items folded.
  */
 export function ToolReviewChanges({ changes }: { changes: readonly ReviewChange[] }) {
+  const t = useOpenGeniText();
+  const values = changes.filter((change) => change.format === "value");
+  const diffs = changes.filter((change) => change.format !== "value");
   return (
     <div className="flex min-w-0 flex-col gap-3" data-og-review-changes="">
-      {changes.map((change) => (
+      {values.length > 0 ? (
+        <dl className="m-0 divide-y divide-og-border border-y border-og-border">
+          {values.map((change) => (
+            <div
+              key={change.key}
+              className="flex min-w-0 items-baseline gap-x-4 py-3 text-og-sm"
+              data-og-review-value-change=""
+            >
+              <dt className="m-0 w-32 shrink-0 break-words text-og-fg-muted">{change.label}</dt>
+              <dd className="m-0 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                {change.before !== null ? (
+                  <>
+                    <del className="text-og-fg-muted line-through">{change.before}</del>
+                    <span className="mx-1 text-og-fg-muted" aria-hidden="true">
+                      →
+                    </span>
+                    <span className="sr-only"> {t("toolActionReview.changesTo")} </span>
+                  </>
+                ) : null}
+                <span className="font-medium text-og-fg">
+                  {change.after ?? t("toolActionReview.none")}
+                </span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {diffs.map((change) => (
         <DiffView
           key={change.key}
           title={change.label}
-          lines={change.format === "value" ? valueLines(change) : undefined}
           before={change.before ?? ""}
           after={change.after ?? ""}
           format={change.format === "text" ? "markdown" : "text"}
-          hideStats={change.format === "value"}
           size="sm"
-          context={2}
+          // A list's unchanged items stay folded; text keeps lines around each change.
+          context={change.format === "list" ? 0 : 2}
         />
       ))}
     </div>
@@ -756,11 +780,11 @@ export function ToolActionReviewDetails({
       {review.accountLabel ? (
         <p className="m-0 mt-1 text-og-sm text-og-fg-muted">{review.accountLabel}</p>
       ) : null}
-      <p className="m-0 mt-2 text-og-xs text-og-fg-subtle">
-        {changes.length > 0
-          ? t("toolActionReview.whatChanges")
-          : t("toolActionReview.theExactValuesSavedFor")}
-      </p>
+      {changes.length > 0 ? null : (
+        <p className="m-0 mt-2 text-og-xs text-og-fg-subtle">
+          {t("toolActionReview.theExactValuesSavedFor")}
+        </p>
+      )}
       {changes.length > 0 ? (
         <div className="mt-4 flex min-w-0 flex-col gap-4">
           {review.status === "pending" && review.changedSinceRequested ? (

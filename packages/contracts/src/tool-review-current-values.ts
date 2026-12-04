@@ -55,6 +55,14 @@ export type ToolReviewCurrentValueRead = {
   merge?: readonly string[];
   /** The call writes the whole record: each field in `fields` it leaves out is cleared. */
   replacesAll?: boolean;
+  /**
+   * The words the service shows for a field's coded values, before and
+   * after ({ priority: { "1": "Urgent", "2": "High" } }); a value without
+   * one reads as it is.
+   */
+  labels?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Where the record's name is (a dot path), so the question can name what it updates. */
+  name?: string;
   /** In-process declarations only: results the sent values alone don't show. */
   derive?: (
     record: Record<string, unknown>,
@@ -79,6 +87,8 @@ export type ToolReviewReadPlan = {
 export type ToolReviewCurrentValues = {
   before: ToolReviewBefore;
   after?: ToolReviewAfter;
+  /** The record's name, when the read declares where it is. */
+  subject?: string;
 };
 
 /** What one approval saves of current values, before and after together, at most. */
@@ -90,6 +100,8 @@ export const TOOL_REVIEW_READ_RESULT_MAX_BYTES = 1_048_576;
 
 const plainObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+const lastStep = (path: string) => path.slice(path.lastIndexOf(".") + 1);
 
 const NAME = /^[A-Za-z_$][\w$-]{0,127}$/;
 const PATH = /^[A-Za-z_$][\w$-]{0,127}(?:\.[A-Za-z_$][\w$-]{0,127}){0,5}$/;
@@ -143,6 +155,21 @@ export function parseToolReviewCurrentValueRead(
     Array.isArray(value.merge) && value.merge.every((name) => typeof name === "string")
       ? (value.merge as string[]).filter((name) => NAME.test(name)).slice(0, 32)
       : undefined;
+  if (value.name !== undefined && !path(value.name)) return undefined;
+  let labels: Record<string, Record<string, string>> | undefined;
+  if (value.labels !== undefined) {
+    if (!plainObject(value.labels)) return undefined;
+    labels = {};
+    for (const [name, words] of Object.entries(value.labels).slice(0, 32)) {
+      if (!NAME.test(name) || !plainObject(words)) return undefined;
+      const field: Record<string, string> = {};
+      for (const [code, word] of Object.entries(words).slice(0, 64)) {
+        if (code.length > 64 || typeof word !== "string" || word.length > 128) return undefined;
+        field[code] = word;
+      }
+      labels[name] = field;
+    }
+  }
   return {
     tool: value.tool,
     arguments: args,
@@ -151,6 +178,8 @@ export function parseToolReviewCurrentValueRead(
     ...(value.revision !== undefined ? { revision: value.revision as string } : {}),
     ...(merge && merge.length > 0 ? { merge } : {}),
     ...(value.replacesAll === true ? { replacesAll: true } : {}),
+    ...(labels ? { labels } : {}),
+    ...(value.name !== undefined ? { name: value.name as string } : {}),
   };
 }
 
@@ -264,6 +293,24 @@ export function toolReviewCurrentValues(
   if (names.length > 0) replaces = [...names, ...(replaces ?? [])].slice(0, 32);
   for (const key of Object.keys(afterValues))
     if (!Object.hasOwn(values, key)) delete afterValues[key];
+  // Coded values in the service's own words, on both sides.
+  for (const [key, words] of Object.entries(read.labels ?? {})) {
+    const word = (value: unknown) =>
+      (typeof value === "string" || typeof value === "number") &&
+      Object.hasOwn(words, String(value))
+        ? words[String(value)]
+        : undefined;
+    if (!Object.hasOwn(values, key)) continue;
+    const now = word(values[key]);
+    if (now !== undefined) values[key] = now;
+    if (Object.hasOwn(afterValues, key)) {
+      const next = word(afterValues[key]);
+      if (next !== undefined) afterValues[key] = next;
+    } else {
+      const next = word(sent[key]);
+      if (next !== undefined) afterValues[key] = next;
+    }
+  }
   // Saved with the approval: names it can hold, within one budget.
   let budget = TOOL_REVIEW_CURRENT_VALUES_MAX_BYTES;
   for (const key of Object.keys(values)) {
@@ -279,6 +326,12 @@ export function toolReviewCurrentValues(
     Object.keys(values).some((name) => name.startsWith(`${key}.`)),
   );
   const revision = read.revision ? valueAtPath(record, read.revision) : undefined;
+  const named = read.name ? valueAtPath(record, read.name) : undefined;
+  const subject =
+    (typeof named === "string" || typeof named === "number") &&
+    !secretFieldName(lastStep(read.name!))
+      ? String(named).replace(/\s+/g, " ").trim()
+      : "";
   return {
     before: {
       values,
@@ -287,6 +340,7 @@ export function toolReviewCurrentValues(
         ? { revision: String(revision) }
         : {}),
     },
+    ...(subject && subject.length <= 80 ? { subject } : {}),
     ...(Object.keys(afterValues).length > 0 || (replaces?.length ?? 0) > 0 || mergedRead.length > 0
       ? {
           after: {
@@ -498,6 +552,11 @@ const LINEAR_SAVE_ISSUE: ToolReviewCurrentValueRead = {
     state: "status",
     milestone: "projectMilestone",
   },
+  // As Linear names them.
+  labels: {
+    priority: { "0": "No priority", "1": "Urgent", "2": "High", "3": "Medium", "4": "Low" },
+  },
+  name: "id",
   derive: (record, sent) => {
     const before: Record<string, unknown> = {};
     const after: Record<string, unknown> = {};
@@ -566,6 +625,7 @@ export const GMAIL_UPDATE_DRAFT_READ: ToolReviewCurrentValueRead = {
     htmlBody: "htmlBody",
   },
   replacesAll: true,
+  name: "subject",
 };
 
 /** Google Calendar's update_event, read with get_event: fields left out stay. */
@@ -576,6 +636,7 @@ export const GOOGLE_CALENDAR_UPDATE_EVENT_READ: ToolReviewCurrentValueRead = {
     calendarId: { from: "calendarId", optional: true },
   },
   at: "event",
+  name: "title",
   derive: (record, sent) => {
     if (sent.addAttendees === undefined && sent.removeAttendees === undefined) return undefined;
     const add = stringList(sent.addAttendees);

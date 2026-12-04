@@ -38,7 +38,7 @@ export async function readToolReviewCurrentValues(input: {
     signal: AbortSignal,
   ) => Promise<unknown>;
   timeoutMs?: number;
-}): Promise<Pick<ToolReviewContext, "before" | "after">> {
+}): Promise<Pick<ToolReviewContext, "before" | "after"> & { subject?: string }> {
   const { plan, options } = input;
   // A read must be another tool: the update itself is never run to read.
   if (!plan || !options?.readAllowed) return {};
@@ -61,7 +61,11 @@ export async function readToolReviewCurrentValues(input: {
     if (result === undefined) return {};
     const values = toolReviewCurrentValues(plan, toolResultJson(result));
     return values
-      ? { before: values.before, ...(values.after ? { after: values.after } : {}) }
+      ? {
+          before: values.before,
+          ...(values.after ? { after: values.after } : {}),
+          ...(values.subject ? { subject: values.subject } : {}),
+        }
       : {};
   } catch {
     return {};

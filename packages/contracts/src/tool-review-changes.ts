@@ -77,7 +77,7 @@ const CHANGE_LABELS: Readonly<Record<string, string>> = {
   "agentConfigPatch.prompt": "Prompt",
   layout: "Sidebar",
   navigation: "Navigation",
-  appsPlacement: "Where apps show",
+  appsPlacement: "Apps",
   sessionsShowApps: "Apps in the Sessions list",
   hiddenNavEntries: "Hidden menu entries",
   navOrder: "Menu order",
@@ -95,8 +95,8 @@ const CODED_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> =
   defaultPermission: { allow: "Allow", ask: "Ask", block: "Block" },
   status: { active: "Active", paused: "Paused", archived: "Archived" },
   appsPlacement: {
-    sessions: "In the Sessions list",
-    section: "In their own section",
+    sessions: "In Sessions",
+    section: "Own section",
     hidden: "Hidden",
   },
   runMode: {

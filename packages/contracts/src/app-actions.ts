@@ -9,6 +9,7 @@ import {
   type ToolReviewAfter,
   type ToolReviewBefore,
 } from "./tool-review-changes";
+import { toolReviewFieldLabel } from "./tool-review-presentation";
 import {
   presentedAppActionId,
   SESSION_EVENT_PRESENTED_APP_ACTIONS,
@@ -659,9 +660,10 @@ function targetAction(
 }
 
 /**
- * "Let send_message run without asking", from a tool approval change: the
- * tools it names (only plain tool names, at most three, else a count) and the
- * approval it sets, or the default for tools without their own approval.
+ * "Let Send message run without asking", from a tool approval change: the
+ * tools it names as people read them (only plain tool names, at most three,
+ * else a count) and the approval it sets, or the default for tools without
+ * their own approval.
  */
 function toolApprovalQuestion(body: Record<string, unknown> | null, owner: string): string {
   const label = { allow: "Allow", ask: "Ask", block: "Block" } as const;
@@ -677,7 +679,10 @@ function toolApprovalQuestion(body: Record<string, unknown> | null, owner: strin
     names.length <= 3 &&
     names.every((name) => typeof name === "string" && PLAIN_TOOL_NAME.test(name));
   const tools = plain
-    ? names.join(names.length === 2 ? " and " : ", ").replace(/, ([^,]*)$/, ", and $1")
+    ? names
+        .map((name) => toolReviewFieldLabel(name))
+        .join(names.length === 2 ? " and " : ", ")
+        .replace(/, ([^,]*)$/, ", and $1")
     : `${names.length} tool${names.length === 1 ? "" : "s"}`;
   switch (permission) {
     case "allow":

@@ -11469,12 +11469,20 @@ export class PrefixedMcpServer implements MCPServer {
           }),
       }),
     ]);
-    const title = this.displayTitles.get(toolName);
+    const { subject, ...values } = current;
+    // What it updates, by name, once the read found it.
+    const connector = this.accountLabel?.connector;
+    const named = subject ? (/\s/.test(subject) ? `“${subject}”` : subject) : undefined;
+    const title = named
+      ? connector
+        ? `Update ${named} in ${connector}`
+        : `Update ${named}`
+      : this.displayTitles.get(toolName);
     return {
       ...(title ? { title } : {}),
       ...(this.apiOperations.has(toolName) ? { kind: "api" as const } : {}),
       // Values the bridge read itself win over a paired read.
-      ...(extra.before ? {} : current),
+      ...(extra.before ? {} : values),
       ...extra,
     };
   }

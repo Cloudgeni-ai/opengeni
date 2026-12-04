@@ -100,7 +100,9 @@ export function buildDiffRows(lines: readonly DiffLine[], context = 3): DiffRow[
       const atEnd = end === lines.length;
       const keepBefore = atStart ? 0 : context;
       const keepAfter = atEnd ? 0 : context;
-      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + 1) {
+      // With no context asked for, even one unchanged line folds.
+      const least = context === 0 ? 0 : 1;
+      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + least) {
         for (const each of run.slice(0, keepBefore)) rows.push({ type: "line", line: each });
         rows.push({
           type: "collapsed",

@@ -32,6 +32,7 @@ const declaration = {
   tool: "get_page",
   arguments: { pageId: { from: "pageId" } },
   at: "page",
+  name: "title",
 };
 
 type Behaviour = "ok" | "fail" | "hang";
@@ -126,6 +127,8 @@ test("an update's declared paired read fills its approval's current values", asy
     const args = { pageId: "p1", title: "New title" };
     expect(await tool.needsApproval(new RunContext(), args, "update-call")).toBe(true);
     expect(prepareCalls[0]?.reviewContext?.before).toEqual({ values: { title: "Old title" } });
+    // The question names what it updates, as the read found it.
+    expect(prepareCalls[0]?.reviewContext?.title).toBe("Update “Old title”");
     // One read, with the update's own id; the update itself never ran.
     expect(calls).toEqual(['get_page:{"pageId":"p1"}']);
     // The read was checked as a call of get_page would be, on its own id: on
@@ -250,7 +253,7 @@ test("a slow read is abandoned at the timeout; nothing throws", async () => {
   expect(executed).toBe(0);
   expect(
     await readToolReviewCurrentValues({ ...base, options: { readAllowed: async () => true } }),
-  ).toEqual({ before: { values: { title: "Old" } } });
+  ).toEqual({ before: { values: { title: "Old" } }, subject: "Old" });
 });
 
 test("a bridge declares its paired read with a method", async () => {

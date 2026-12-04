@@ -116,8 +116,8 @@ test("sidebar options read as they are in effect, only those the change sets", (
       key: "navigation",
       label: "Navigation",
       format: "list",
-      before: "Where apps show: In the Sessions list",
-      after: "Where apps show: In their own section",
+      before: "Apps: In Sessions",
+      after: "Apps: Own section",
     },
   ]);
 });
@@ -216,8 +216,8 @@ test("the personal sidebar reads as lines before and after its changes", () => {
     before: "Engineering\nEngineering › Board\nPinned apps",
     after: "Engineering\nPinned apps\nDocs\nOps",
   });
-  expect(changes[1]!.before).toContain("In the Sessions list");
-  expect(changes[1]!.after).toContain("In their own section");
+  expect(changes[1]!.before).toContain("Apps: In Sessions");
+  expect(changes[1]!.after).toContain("Apps: Own section");
   // The list of changes is what the lines show; it isn't named again.
   expect(otherFields).toEqual([]);
   expect(toolReviewChangedSinceRequested(args.body, read?.before)).toBe(false);
@@ -483,11 +483,13 @@ test("Linear's save_issue applies its description patch and label changes", () =
   const values = toolReviewCurrentValues(plan, json)!;
   const changes = toolReviewChanges(plan.sent, values.before, values.after);
   expect(changes.map((change) => [change.key, change.before, change.after])).toEqual([
-    ["priority", "3", "1"],
+    ["priority", "Medium", "Urgent"],
     ["state", "Todo", "In Progress"],
     ["description", "Steps\nTODO", "Steps\nDone"],
     ["labels", "Feature", "Feature\nBug"],
   ]);
+  // It names the issue it updates.
+  expect(values.subject).toBe("OPE-749");
   expect(toolReviewOtherFields(plan.sent, values.before, values.after)).toEqual([]);
   // A patch that wouldn't apply shows nothing for it.
   const ambiguous = [{ op: "replace", old_string: "a", new_string: "b" }];
@@ -520,6 +522,25 @@ test("a tool's _meta declaration is plain data, checked", () => {
     undefined,
   );
   expect(parseToolReviewCurrentValueRead("get")).toBe(undefined);
+  // The service's words for coded values, and where the record's name is.
+  const worded = parseToolReviewCurrentValueRead({
+    tool: "get_ticket",
+    arguments: { id: { from: "id" } },
+    labels: { priority: { "1": "Urgent", "2": "High" } },
+    name: "key",
+  })!;
+  expect(worded.labels).toEqual({ priority: { "1": "Urgent", "2": "High" } });
+  const ticket = toolReviewReadPlan(worded, { id: "T-1", priority: 1 })!;
+  const read = toolReviewCurrentValues(ticket, { key: "T-1", priority: 2 })!;
+  expect(read.subject).toBe("T-1");
+  expect(toolReviewChanges(ticket.sent, read.before, read.after)).toMatchObject([
+    { key: "priority", before: "High", after: "Urgent" },
+  ]);
+  const unworded = { tool: "get", arguments: {}, labels: { priority: { "1": 1 } } };
+  expect(parseToolReviewCurrentValueRead(unworded)).toBe(undefined);
+  expect(parseToolReviewCurrentValueRead({ tool: "get", arguments: {}, name: "a..b" })).toBe(
+    undefined,
+  );
 });
 
 test("secrets never leave the read", () => {
