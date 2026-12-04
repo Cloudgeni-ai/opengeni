@@ -42,10 +42,12 @@ not start this organization-wide scan; embedding hosts own background jobs.
 - Organizations are sampled in turns (see below), so samples can be many minutes
   apart, while a runaway stays unusual only until it becomes the week's busiest
   hour (about an hour and a half). Each sample therefore judges every hour that
-  ended since the previous sample (at most six hours back), and the hour ending
+  ended since the previous sample (at most an hour back), and the hour ending
   now, each against the busiest hour of the seven days before it. The notice
-  reports the latest unusual one: `lastHourSpendMicros` is that hour and
-  `baselineHourlySpendMicros` the busiest hour before it.
+  reports the latest unusual one: `lastHourSpendMicros` is that hour, which
+  ended within the hour before the notice, and `baselineHourlySpendMicros` the
+  busiest hour before it. The email says "Spent in one hour" and lists the top
+  spending of the last two hours, which hold that hour.
 - Unusual spend sends once per sustained incident. It must recover below the rule
   and at least 24 hours must pass since the last notice before another can send.
   A new incident that is still unusual when the cooldown ends is reported then.

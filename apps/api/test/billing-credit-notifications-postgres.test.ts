@@ -282,7 +282,7 @@ test("a delivered email names the organization, host and a long workspace cut on
   expect(sent[0]!.subject).toBe("[staging.app.test] Unusual credit spending in Pronta");
   // 79 whole characters ("Team " is five), then the ellipsis.
   expect(sent[0]!.text).toContain(
-    `Top spending in the last hour:\n- Team ${family.repeat(74)}…: $12.00`,
+    `Top spending in the last 2 hours:\n- Team ${family.repeat(74)}…: $12.00`,
   );
   expect(sent[0]!.html).toContain(`&amp;workspace=${workspaceId}"`);
 });

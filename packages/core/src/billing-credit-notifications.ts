@@ -95,7 +95,7 @@ export function billingCreditEmail(input: {
       `${input.kind === "topup_success" ? "Credits added" : input.kind === "topup_failed" ? "Requested credits" : "Amount"}: ${dollars(input.details.amountMicros)}.`,
     );
   if (input.details.lastHourSpendMicros !== undefined)
-    lines.push(`Spent in the last hour: ${dollars(input.details.lastHourSpendMicros)}.`);
+    lines.push(`Spent in one hour: ${dollars(input.details.lastHourSpendMicros)}.`);
   if (input.kind === "unusual_spend" && input.details.baselineHourlySpendMicros !== undefined)
     lines.push(
       `Busiest hour in the previous 7 days: ${dollars(input.details.baselineHourlySpendMicros)}.`,

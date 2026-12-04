@@ -736,7 +736,7 @@ test("first claim names the organization and its window's top workspaces without
     return context!;
   };
   await ledger(a.accountId, 100_000_000, "grant", 48);
-  await spend(a.accountId, prod, -4_000_000, 3); // outside the one-hour window
+  await spend(a.accountId, prod, -4_000_000, 3); // outside the two-hour breakdown window
   await spend(a.accountId, prod, -20_000_000, 0, "credit_refund"); // not spend
   await spend(a.accountId, dev, -14_000_000, 0);
   await spend(a.accountId, dev, -5_000_000, 0);
@@ -760,7 +760,7 @@ test("first claim names the organization and its window's top workspaces without
   const context = await claimContext(a.accountId);
   expect(context.organizationName).toBe("Pronta");
   expect(context.spend).toEqual({
-    windowHours: 1,
+    windowHours: 2,
     workspaces: [
       { kind: "workspace", workspaceId: dev, name: "Dev <b>", spendMicros: 19_000_000 },
       // A member's personal workspace is grouped without its name.

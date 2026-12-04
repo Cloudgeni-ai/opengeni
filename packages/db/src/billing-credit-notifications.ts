@@ -29,11 +29,12 @@ const notSpend = () =>
     sql`,`,
   );
 
-/** Spend window shown with a notice: the detector's hour for unusual spend, a
- * day for balance notices. Other kinds show no breakdown. */
+/** Spend window shown with a notice: for unusual spend the two hours that hold
+ * the reported hour (it ended within the hour before the notice), a day for
+ * balance notices. Other kinds show no breakdown. */
 export const BILLING_CREDIT_SPEND_WINDOW_HOURS: Partial<
   Record<BillingCreditNotificationKind, number>
-> = { unusual_spend: 1, low_balance: 24, exhausted: 24 };
+> = { unusual_spend: 2, low_balance: 24, exhausted: 24 };
 
 export type BillingCreditSpendWorkspace = {
   /** A shared organization workspace, all members' personal workspaces, or
@@ -104,8 +105,10 @@ export const UNUSUAL_SPEND_MIN_HOUR_MICROS = 20_000_000;
 export const UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE = 2;
 /** Ledger history the comparison needs before it can say anything. */
 export const UNUSUAL_SPEND_MIN_HISTORY_HOURS = 24;
-/** How far back a late sample looks for unusual hours it didn't see end. */
-export const UNUSUAL_SPEND_MAX_LOOKBACK_HOURS = 6;
+/** How far back a late sample looks for unusual hours it didn't see end. One
+ * hour covers today's sampling turns and keeps the reported hour within the
+ * notice's two-hour spend breakdown. */
+export const UNUSUAL_SPEND_MAX_LOOKBACK_HOURS = 1;
 
 export function unusualCreditSpend(input: {
   historyHours: number;
