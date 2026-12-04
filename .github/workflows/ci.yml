@@ -1987,7 +1987,7 @@ jobs:
             fi
             archive="$BAKE_ARCHIVE_DIR/$arch/agent-$arch.tar"
             if [ ! -f "$archive" ]; then
-              echo "::error::the unsigned $arch bake from this run is missing or expired; $rerun"
+              echo "::error::the unsigned $arch bake from this run is missing or expired, or its download step above failed; if that download failed, re-run failed jobs, otherwise $rerun"
               exit 1
             fi
             actual="$(sha256sum "$archive" | cut -d' ' -f1)"
@@ -2657,9 +2657,10 @@ jobs:
   canary-image-provenance:
     name: Attest reusable canary images
     needs: [plan, sandbox-image, relay-image, desktop-image]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.sandbox-image.result == 'success' || needs.relay-image.result == 'success' || needs.desktop-image.result == 'success') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Canary admission and runtime publication wait for the whole run.
+    timeout-minutes: 5
     continue-on-error: true
     permissions:
       contents: read

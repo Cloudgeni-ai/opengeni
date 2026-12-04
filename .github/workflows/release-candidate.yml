@@ -443,7 +443,6 @@ jobs:
         id: attest-main-promotion
         if: ${{ steps.main-reuse.outcome == 'success' && (steps.main-reuse.outputs.sandbox == 'true' || steps.main-reuse.outputs.relay == 'true' || steps.main-reuse.outputs.desktop == 'true') }}
         continue-on-error: true
-        timeout-minutes: 10
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: evidence/release-candidate-reuse.json

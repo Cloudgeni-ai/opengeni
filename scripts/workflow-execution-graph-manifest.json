@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "31699ddf2267bf01cee2a5d1303059c0dfdeedd79ec41932b74d2e1ccb1dbf3a"
+      "sha256": "7d37f38e31ffca1464f4b30ff3cc29ec21c486799dd9ef0c3d3eeedee45bc094"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "1bbe6115a4b89ee4418f362f2ab2fa9d6657525e5d7aa529520e0bf8d852c6c9"
+      "sha256": "4988fe981be6bc16470637b8071aff874faa45e3c1795b6291b4e9ee19f3a732"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -825,7 +825,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "api-image",
       "step": "Stage verified unsigned canary agent bakes",
-      "sha256": "35a709f27fedc4c05f6de9a539335938b2e538c9cb22f82842a04511d7957bb7"
+      "sha256": "3d8c85a2352cc0a2f4efea29cb79a165c7d252ca922fd92e4fcf7b11f537f392"
     },
     {
       "workflow": ".github/workflows/ci.yml",

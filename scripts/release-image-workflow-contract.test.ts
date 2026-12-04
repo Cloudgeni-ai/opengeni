@@ -1076,7 +1076,7 @@ describe("release image workflow contract", () => {
     };
     const provenanceJob = ciParsed.jobs["canary-image-provenance"];
     expect(provenanceJob?.if).toBe(
-      "${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+      "${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.sandbox-image.result == 'success' || needs.relay-image.result == 'success' || needs.desktop-image.result == 'success') }}",
     );
     expect(provenanceJob?.needs).toEqual(["plan", "sandbox-image", "relay-image", "desktop-image"]);
     expect(provenanceJob?.permissions).toEqual({
@@ -1087,6 +1087,8 @@ describe("release image workflow contract", () => {
     // Canary and artifact runtime publication need a green main run; a failed
     // attestation must only cost the reuse, never main CI.
     expect(provenanceJob?.["continue-on-error"]).toBe(true);
+    // The whole run (and so canary admission) waits for it: keep it short.
+    expect((provenanceJob as { "timeout-minutes"?: number })?.["timeout-minutes"]).toBe(5);
     expect(
       (provenanceJob?.steps ?? []).map((step) => [
         step.uses,
@@ -1612,7 +1614,9 @@ describe("release image workflow contract", () => {
       writeFileSync(script, stage!.run!);
       // One archive per arch; `link` makes the checksum a symlink instead of
       // a regular file, with otherwise identical names.
-      const stageWith = (options: { link?: boolean; missing?: boolean } = {}) => {
+      const stageWith = (
+        options: { link?: boolean; missing?: boolean; tampered?: boolean } = {},
+      ) => {
         const work = mkdtempSync(join(dir, "run-"));
         const bakes = join(work, "bakes");
         mkdirSync(join(work, "agent/install/baked"), { recursive: true });
@@ -1635,6 +1639,8 @@ describe("release image workflow contract", () => {
           const digest = createHash("sha256").update(readFileSync(archive)).digest("hex");
           env[`BAKE_SHA256_${arch.toUpperCase()}`] = digest;
           if (options.missing && arch === "aarch64") rmSync(archive);
+          // Replaced after api-agent-bake reported its digest.
+          if (options.tampered && arch === "x86_64") writeFileSync(archive, "tampered");
         }
         return spawnSync("bash", ["-e", "-o", "pipefail", script], {
           cwd: work,
@@ -1654,8 +1660,11 @@ describe("release image workflow contract", () => {
       );
       const missing = stageWith({ missing: true });
       expect(missing.status).not.toBe(0);
+      const tampered = stageWith({ tampered: true });
+      expect(tampered.status).not.toBe(0);
+      expect(tampered.stdout).toContain("refusing to sign it");
       expect(missing.stdout).toContain(
-        "the unsigned aarch64 bake from this run is missing or expired; re-run all jobs",
+        "the unsigned aarch64 bake from this run is missing or expired, or its download step above failed; if that download failed, re-run failed jobs, otherwise re-run all jobs",
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
