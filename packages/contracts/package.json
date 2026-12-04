@@ -342,6 +342,14 @@
       "types": "./src/tool-review-presentation.ts",
       "default": "./src/tool-review-presentation.ts"
     },
+    "./text-diff": {
+      "types": "./src/text-diff.ts",
+      "default": "./src/text-diff.ts"
+    },
+    "./target-wording": {
+      "types": "./src/target-wording.ts",
+      "default": "./src/target-wording.ts"
+    },
     "./app-actions": {
       "types": "./src/app-actions.ts",
       "default": "./src/app-actions.ts"
