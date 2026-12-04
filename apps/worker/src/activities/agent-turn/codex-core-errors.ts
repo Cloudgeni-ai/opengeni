@@ -290,11 +290,11 @@ export function subscriptionCoreAccountRefusedFailure(
   );
 }
 
-/** A plan refusal on every usable candidate is not a capacity reset. */
 /**
  * Placement found no usable account whose plan includes the model. Unlike a
- * refusal from a leased account, it repeats on every later placement until a
- * person changes the model or accounts. The class is in-process only.
+ * refusal from a leased account, it is not a capacity reset and repeats on
+ * every later placement until a person changes the model or accounts. The
+ * class is in-process only.
  */
 export class SubscriptionCoreCodexPlanBlockedError extends SubscriptionCoreCodexTurnError {
   constructor(readonly modelId: string) {

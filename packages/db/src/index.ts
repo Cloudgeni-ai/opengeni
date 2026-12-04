@@ -93770,9 +93770,10 @@ export async function applySessionTurnSettlement(
       // wake revision, and the arming below only touches an active goal, so
       // this settlement never schedules another continuation.
       // A failure pause applies only while the goal still points at this turn
-      // as its latest continuation. Resuming, replacing, re-stating or clearing
-      // the goal mid-turn resets that pointer, so a stale refusal never pauses
-      // a goal the person has acted on since.
+      // as its latest continuation. Resuming, setting the goal again or
+      // clearing it mid-turn resets that pointer, so a stale refusal never
+      // pauses a goal the person has acted on since. Editing only the objective
+      // keeps the pointer: the model refusal repeats regardless of objective.
       const failurePause =
         input.goalContinuationFailurePause &&
         input.turnStatus === "failed" &&
