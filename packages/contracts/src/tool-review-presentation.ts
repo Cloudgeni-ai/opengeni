@@ -348,16 +348,15 @@ export function toolReviewFields(
   const rows: { key: string; value: unknown; path: string; label: string; nested?: true }[] = [];
   // An argument naming the record that the title already names ("Update
   // ENG-123 in Linear") would only repeat it; Details still shows it.
+  // Only the title the runtime words from that argument counts, never one a
+  // server words itself.
   const title = context?.title;
-  const namedInTitle = (key: string, value: unknown) =>
-    title !== undefined &&
-    (context?.after?.replaces ?? []).includes(key) &&
-    typeof value === "string" &&
-    value.length >= 2 &&
-    value.length <= 128 &&
-    new RegExp(
-      `(^|[\\s"“'(])${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[\\s"”')?,.:])`,
-    ).test(title);
+  const namedInTitle = (key: string, value: unknown) => {
+    if (title === undefined || typeof value !== "string" || value.length > 128) return false;
+    if (!(context?.after?.replaces ?? []).includes(key)) return false;
+    const named = /\s/.test(value) ? `“${value}”` : value;
+    return title === `Update ${named}` || title.startsWith(`Update ${named} in `);
+  };
   entries.forEach(([key, value], index) => {
     if (namedInTitle(key, value)) return;
     const path = fieldPointer(key, index);

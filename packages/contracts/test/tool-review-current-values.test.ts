@@ -752,4 +752,9 @@ test("the card leaves out the record id its title already names", () => {
   expect(
     toolReviewFields({ id: "ABC-12" }, { ...context, after: { values: {} } }, "save_issue").fields,
   ).toHaveLength(1);
+  // A title a server words itself never hides an argument.
+  expect(
+    toolReviewFields({ id: "ABC-12" }, { ...context, title: "Close ABC-12 now" }, "save_issue")
+      .fields,
+  ).toHaveLength(1);
 });
