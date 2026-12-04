@@ -9,6 +9,8 @@ import {
 } from "../src/sandbox/selfhosted/control-rpc";
 import {
   AGENT_LINK_LOST_HEADER,
+  AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
   ControlReplyRecovery,
 } from "../src/sandbox/selfhosted/control-replay";
 import { decideSelfhostedRetry } from "../src/sandbox/selfhosted/retry-policy";
@@ -784,5 +786,145 @@ describe("a reply that answers a different request", () => {
     expect(next.error).toBeUndefined();
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]!.startsWith(`${subject}.replay.`)).toBe(true);
+  });
+});
+
+describe("a request whose host has no room to wake its sandbox", () => {
+  /** The host's own answer to a request that asked to be told: it never
+   *  handed this copy to the agent. */
+  const full = (resent = false) => ({
+    data: new Uint8Array(0),
+    headers: { get: (name: string) => (name === AGENT_UNANSWERED_HEADER ? "full" : "") },
+    ...(resent ? { resent: true } : {}),
+  });
+  type Opts = { timeout: number; resendOn?: string; headers?: Record<string, string> };
+
+  test("asks to be told only when it can wake the sandbox elsewhere", async () => {
+    for (const hooked of [true, false]) {
+      const asked: boolean[] = [];
+      const rpc = new NatsControlRpc(
+        async () => ({
+          supportsHeaders: true,
+          async request(_target: string, payload: Uint8Array, opts: Opts) {
+            asked.push(opts.headers?.[ANSWER_IF_FULL_HEADER] === "1");
+            if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+            return { data: answer(payload) };
+          },
+        }),
+        hooked ? { onNoResponders: async () => true } : {},
+      );
+      expect((await rpc.request(subject, mutation, { timeoutMs: 100 })).error).toBeUndefined();
+      // The probe and the delivery both ask, or neither does.
+      expect(asked).toEqual([hooked, hooked]);
+    }
+  });
+
+  test("wakes the sandbox at once and sends the same delivery again", async () => {
+    const deliveries: string[] = [];
+    const wakes: string[] = [];
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          deliveries.push(target);
+          // Its host is full; once woken elsewhere, the agent answers.
+          return wakes.length === 0 ? full() : { data: result };
+        },
+      }),
+      {
+        onNoResponders: async (target) => {
+          wakes.push(target);
+          return true;
+        },
+      },
+    );
+    const startedAt = Date.now();
+    const response = await rpc.request(subject, mutation, { timeoutMs: 180_000 });
+    expect(response.error).toBeUndefined();
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(wakes).toEqual([subject]);
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries[1]).toBe(deliveries[0]);
+  });
+
+  test("that stays full for the whole window was never sent, and is not waited for again", async () => {
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(_target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          return full();
+        },
+      }),
+      { recoveryMs: 300, onNoResponders: async () => true },
+    );
+    const response = await rpc.request(subject, mutation, { timeoutMs: 1 });
+    expect(response.error?.detail[RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY]).toBe("1");
+    expect(agentErrorToControlError(response.error!, mutation.requestId).neverSent).toBe(true);
+  });
+
+  test("answered for a resent copy keeps an earlier copy's unknown outcome", async () => {
+    let deliveries = 0;
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(_target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          deliveries += 1;
+          // The first copy may have reached the agent before the transport
+          // sent it again; the host's answer speaks only for the last copy.
+          return full(deliveries === 1);
+        },
+      }),
+      { recoveryMs: 300, onNoResponders: async () => true },
+    );
+    const response = await rpc.request(subject, mutation, { timeoutMs: 1 });
+    expect(response.error?.code).toBe(timeoutAgentError().code);
+    expect(agentErrorToControlError(response.error!, mutation.requestId).neverSent).toBe(false);
+  });
+
+  test("whose connection was replaced while it moved was never sent", async () => {
+    let replaced = false;
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(_target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          return full();
+        },
+      }),
+      {
+        // The wake moves the sandbox, and it comes back as a new agent process.
+        onNoResponders: async () => {
+          replaced = true;
+          return true;
+        },
+      },
+    );
+    const response = await rpc.request(subject, mutation, {
+      timeoutMs: 30_000,
+      connectionCurrent: async () => !replaced,
+    });
+    expect(response.error).toEqual(connectionReplacedAgentError(true));
+  });
+
+  test("asks a host that stays full less and less often", async () => {
+    let deliveries = 0;
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(_target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          deliveries += 1;
+          return full();
+        },
+      }),
+      { recoveryMs: 3_000, onNoResponders: async () => true },
+    );
+    await rpc.request(subject, mutation, { timeoutMs: 1 });
+    // 250, 500, 1000 and 2000 ms apart, not every 250 ms.
+    expect(deliveries).toBeGreaterThanOrEqual(3);
+    expect(deliveries).toBeLessThanOrEqual(5);
   });
 });

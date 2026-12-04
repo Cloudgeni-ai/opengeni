@@ -41,6 +41,16 @@
 //!   never owed: if the sandbox goes to sleep before its agent answers, the
 //!   host answers it then. Only the host says so: the header is dropped
 //!   from what an agent publishes.
+//! - A request that asks to be told when its sandbox cannot be woken
+//!   ([`ANSWER_IF_FULL_HEADER`]) waits on the host while the host does not
+//!   say its sandbox runs, and is not sent into the sleeping guest's
+//!   stream; what arrives for its subscription after it waits behind it,
+//!   so a subscription's messages keep their order. Once the host says the
+//!   sandbox runs, all of it goes to the agent. When the host has no room
+//!   to wake the sandbox ([`Input::Full`]), the host answers each such
+//!   request waiting for it itself, at once ([`Unanswered::Full`]), drops
+//!   it, and sends on what waited behind it: one answered so never reached
+//!   the agent, and its sender wakes the sandbox through the fleet.
 //! - Subscriptions a reconnected agent did not take up within
 //!   [`Settings::grace_ms`] end, and so do those of a connection that
 //!   ended while others of its agent stay, each counted from when it was
@@ -56,12 +66,12 @@
 mod conns;
 mod frames;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use bytes::Bytes;
 use compute_protocol::link::{
-    AgentLink, Busy, GatewayFrame, Headers, HostFrame, NO_WAKE_HEADER, Relay, Running,
-    UNANSWERED_HEADER, Unanswered, has_header, may_publish,
+    ANSWER_IF_FULL_HEADER, AgentLink, Busy, GatewayFrame, Headers, HostFrame, NO_WAKE_HEADER,
+    Relay, Running, UNANSWERED_HEADER, Unanswered, has_header, may_publish,
 };
 
 use crate::nats::{ClientOp, ServerOp};
@@ -181,6 +191,10 @@ pub enum Input {
     /// now, if anything, for its gateway to tell apart from its agent
     /// failing.
     Busy { sandbox: String, busy: Option<Busy> },
+    /// The host had no room to wake the sandbox: each request waiting for
+    /// it that asked to be told ([`ANSWER_IF_FULL_HEADER`]) is answered and
+    /// dropped.
+    Full { sandbox: String },
     /// Time passed.
     Tick,
 }
@@ -342,6 +356,15 @@ impl Queued {
         self.reply.is_some() && has_header(self.headers.as_ref(), NO_WAKE_HEADER)
     }
 
+    /// Whether it is a request that asked to be told when its sandbox
+    /// cannot be woken ([`ANSWER_IF_FULL_HEADER`]). A no-wake request never
+    /// wakes anything, so it is never one.
+    fn answers_if_full(&self) -> bool {
+        self.reply.is_some()
+            && has_header(self.headers.as_ref(), ANSWER_IF_FULL_HEADER)
+            && !self.quiet()
+    }
+
     /// What keeping it costs: every byte it holds, plus [`OP_OVERHEAD`].
     fn cost(&self) -> usize {
         OP_OVERHEAD
@@ -411,6 +434,49 @@ impl Waiting {
 
     fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Whether a message for `sid` waits.
+    fn holds(&self, sid: u32) -> bool {
+        self.messages.iter().any(|queued| queued.sid == sid)
+    }
+
+    /// Takes, in order, those `send` lets go, stopping for each
+    /// subscription at the first it keeps, so what is taken keeps the
+    /// order of its subscription.
+    fn release(&mut self, send: impl Fn(&Queued) -> bool) -> Vec<Queued> {
+        let mut kept_sids = HashSet::new();
+        let mut taken = Vec::new();
+        let mut kept = VecDeque::new();
+        for queued in std::mem::take(&mut self.messages) {
+            if !kept_sids.contains(&queued.sid) && send(&queued) {
+                self.bytes -= queued.cost();
+                taken.push(queued);
+            } else {
+                kept_sids.insert(queued.sid);
+                kept.push_back(queued);
+            }
+        }
+        self.messages = kept;
+        if !taken.is_empty() {
+            self.dropping = false;
+        }
+        taken
+    }
+
+    /// Takes, in order, every request that asked to be told when its
+    /// sandbox cannot be woken.
+    fn take_answering_if_full(&mut self) -> Vec<Queued> {
+        let (taken, rest): (VecDeque<Queued>, VecDeque<Queued>) =
+            std::mem::take(&mut self.messages)
+                .into_iter()
+                .partition(Queued::answers_if_full);
+        self.messages = rest;
+        if !taken.is_empty() {
+            self.bytes -= taken.iter().map(Queued::cost).sum::<usize>();
+            self.dropping = false;
+        }
+        taken.into()
     }
 }
 
@@ -519,6 +585,7 @@ impl Core {
             Input::LinkDown { link } => self.link_down(now, link),
             Input::Running { sandbox, running } => self.running(now, &sandbox, running),
             Input::Busy { sandbox, busy } => self.busy(&sandbox, busy),
+            Input::Full { sandbox } => self.full(now, &sandbox),
             Input::Tick => self.tick(now),
         }
     }
@@ -864,6 +931,9 @@ impl Core {
             self.save(id);
             self.answer_quiet(now, id);
             self.owed(now, id);
+        } else {
+            // What waited for it to run goes to its agent now.
+            self.send_waiting(now, id);
         }
     }
 
@@ -1119,10 +1189,71 @@ impl Core {
         }
     }
 
-    /// The host answers a no-wake request itself, on the sandbox's open
-    /// session: an empty reply marked [`UNANSWERED_HEADER`]. With no open
-    /// session there is no one to tell; its gateway tells the requester
-    /// when that session ended.
+    /// Whether a message for sandbox `id`'s agent waits on the host rather
+    /// than going to its agent now: no connection holds its subscription,
+    /// or, while the host does not say the sandbox runs, it is a request
+    /// that asked to be told if it cannot be woken, or one waits for the
+    /// same subscription before it, which it may not overtake.
+    fn waits(sandbox: &Sandbox, queued: &Queued) -> bool {
+        let held = sandbox
+            .subs
+            .get(&queued.sid)
+            .is_some_and(|sub| sub.guest.is_some());
+        !held
+            || (sandbox.running != Some(Running::Awake) && queued.answers_if_full())
+            || sandbox.waiting.holds(queued.sid)
+    }
+
+    /// Sends sandbox `id`'s agent what waited only for the host to say it
+    /// runs, or for a request before it that went, in order for each
+    /// subscription.
+    fn send_waiting(&mut self, now: u64, id: &str) {
+        let Some(sandbox) = self.sandboxes.get_mut(id) else {
+            return;
+        };
+        if !matches!(sandbox.session, Session::Open { .. }) {
+            return;
+        }
+        let awake = sandbox.running == Some(Running::Awake);
+        let subs = &sandbox.subs;
+        let ready = sandbox.waiting.release(|queued| {
+            subs.get(&queued.sid).is_some_and(|sub| sub.guest.is_some())
+                && (awake || !queued.answers_if_full())
+        });
+        for queued in ready {
+            self.deliver(now, id, queued);
+        }
+    }
+
+    /// The host had no room to wake sandbox `id`: it answers each request
+    /// waiting for it that asked to be told, at once, and drops it, so none
+    /// of them ever reaches the agent; its sender wakes the sandbox through
+    /// the fleet and sends it again. What waited behind them goes on.
+    fn full(&mut self, now: u64, id: &str) {
+        let Some(sandbox) = self.sandboxes.get_mut(id) else {
+            return;
+        };
+        let refused = sandbox.waiting.take_answering_if_full();
+        if refused.is_empty() {
+            return;
+        }
+        tracing::info!(
+            sandbox = id,
+            requests = refused.len(),
+            "no room to wake a sandbox: its requests are told so at once"
+        );
+        for queued in refused {
+            if let Some(reply) = queued.reply {
+                self.unanswered(id, reply, Unanswered::Full);
+            }
+        }
+        self.send_waiting(now, id);
+    }
+
+    /// The host answers a request itself, on the sandbox's open session: an
+    /// empty reply marked [`UNANSWERED_HEADER`]. With no open session there
+    /// is no one to tell; its gateway tells the requester when that session
+    /// ended.
     fn unanswered(&mut self, id: &str, reply: String, why: Unanswered) {
         let Some(sandbox) = self.sandboxes.get(id) else {
             return;

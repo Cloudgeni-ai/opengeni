@@ -7,7 +7,8 @@ use bytes::Bytes;
 use compute_link::core::{CONNECTION_NAME, ConnId, Core, Effect, Input, LinkId, Settings};
 use compute_link::nats::{ClientOp, Connect, Publish, ServerOp};
 use compute_protocol::link::{
-    AgentLink, Busy, GatewayFrame, HostFrame, NO_WAKE_HEADER, Relay, Running, UNANSWERED_HEADER,
+    ANSWER_IF_FULL_HEADER, AgentLink, Busy, GatewayFrame, HostFrame, NO_WAKE_HEADER, Relay,
+    Running, UNANSWERED_HEADER,
 };
 
 const SANDBOX: &str = "sb";
@@ -1337,4 +1338,179 @@ fn a_gone_agent_ends_its_session_and_the_next_agent_opens_another() {
         Vec::<Bytes>::new(),
         "what waited for the old agent never reaches the new one"
     );
+}
+
+/// Sends a request for the host's `sid` of session `s` that asks to be told
+/// when its sandbox cannot be woken, alone or as a no-wake request too.
+fn send_told(core: &mut Core, now: u64, (s, sid): (u32, u32), reply: &str, payload: Bytes) {
+    send_headed(core, now, (s, sid), reply, false, payload);
+}
+
+fn send_headed(
+    core: &mut Core,
+    now: u64,
+    (s, sid): (u32, u32),
+    reply: &str,
+    quiet: bool,
+    payload: Bytes,
+) {
+    // The agent link's headers match however they are spelled.
+    let mut headers = vec![(ANSWER_IF_FULL_HEADER.to_lowercase(), "1".to_owned())];
+    if quiet {
+        headers.push((NO_WAKE_HEADER.into(), "1".into()));
+    }
+    core.on(
+        now,
+        Input::Gateway {
+            link: LINK,
+            frame: GatewayFrame::Msg {
+                s,
+                sid,
+                subject: format!("{}.rpc", scope()),
+                reply: Some(reply.into()),
+                headers: Some(headers),
+            },
+            payload,
+        },
+    );
+}
+
+/// The host had no room to wake the sandbox.
+fn full(core: &mut Core, now: u64) {
+    core.on(
+        now,
+        Input::Full {
+            sandbox: SANDBOX.into(),
+        },
+    );
+}
+
+/// A sandbox whose agent holds `rpc` (the host's sid 1) on connection 1
+/// while the host says it sleeps, as a paused VM's agent does: what is
+/// sent to it goes into its stream and reaches it once it runs.
+fn sleeping_with_agent() -> (Core, u32) {
+    let mut core = core(Settings::default());
+    connect(&mut core, 0, 1);
+    let s = open(&mut core, 0);
+    sub(&mut core, 0, 1, "rpc", "1");
+    told(&mut core, 0, Running::Asleep);
+    core.take();
+    (core, s)
+}
+
+/// A request that asks to be told waits on the host while its sandbox
+/// sleeps, instead of going into the sleeping guest's stream, and wakes it.
+/// When the host has no room to wake it, the host answers it `full` at
+/// once and drops it: the agent never gets it, even once the sandbox runs.
+/// What waited behind it goes on to the agent as before.
+#[test]
+fn a_request_that_asks_is_told_at_once_when_its_sandbox_has_no_room_to_wake() {
+    let (mut core, s) = sleeping_with_agent();
+    send_told(&mut core, 1, (s, 1), "_INBOX.1", Bytes::from_static(b"r1"));
+    let effects = core.take();
+    assert_eq!(wakes(&effects), 1, "it still wakes its sandbox");
+    assert_eq!(delivered(&effects, 1), Vec::<Bytes>::new(), "it waits");
+    // A message for the same subscription waits behind it.
+    send(&mut core, 2, (s, 1), None, Bytes::from_static(b"m2"));
+    assert_eq!(delivered(&core.take(), 1), Vec::<Bytes>::new());
+    full(&mut core, 3);
+    let effects = core.take();
+    assert_eq!(unanswered(&effects), [pair("_INBOX.1", "full")]);
+    assert_eq!(delivered(&effects, 1), ["m2"], "what waited behind goes on");
+    assert_eq!(wakes(&effects), 0);
+    // Never delivered later, and told once only.
+    told(&mut core, 4, Running::Awake);
+    full(&mut core, 5);
+    let effects = core.take();
+    assert_eq!(delivered(&effects, 1), Vec::<Bytes>::new());
+    assert_eq!(unanswered(&effects), Vec::<(String, String)>::new());
+    assert_eq!(core.deadline(), None, "nothing waits");
+}
+
+/// A request that asks to be told reaches its agent once the host says its
+/// sandbox runs, in order with what was sent after it, and is then owed an
+/// answer like any request: a refusal after that does not answer it.
+#[test]
+fn a_request_that_asks_reaches_its_agent_in_order_once_its_sandbox_runs() {
+    let (mut core, s) = sleeping_with_agent();
+    send_told(&mut core, 1, (s, 1), "_INBOX.1", Bytes::from_static(b"r1"));
+    send(
+        &mut core,
+        2,
+        (s, 1),
+        Some("_INBOX.2"),
+        Bytes::from_static(b"r2"),
+    );
+    assert_eq!(delivered(&core.take(), 1), Vec::<Bytes>::new());
+    told(&mut core, 3, Running::Awake);
+    assert_eq!(delivered(&core.take(), 1), ["r1", "r2"]);
+    // Delivered while it runs, at once.
+    send_told(&mut core, 4, (s, 1), "_INBOX.3", Bytes::from_static(b"r3"));
+    assert_eq!(delivered(&core.take(), 1), ["r3"]);
+    // The sandbox sleeps owing answers and cannot wake: the host woke it
+    // for them, but they reached the agent, so it does not answer them.
+    told(&mut core, 5, Running::Asleep);
+    assert_eq!(wakes(&core.take()), 1);
+    full(&mut core, 6);
+    assert_eq!(unanswered(&core.take()), Vec::<(String, String)>::new());
+}
+
+/// A request that does not ask is held as before: it goes into the
+/// sleeping guest's stream at once, and a refusal never answers it.
+#[test]
+fn a_request_that_does_not_ask_is_held_as_before() {
+    let (mut core, s) = sleeping_with_agent();
+    send(
+        &mut core,
+        1,
+        (s, 1),
+        Some("_INBOX.1"),
+        Bytes::from_static(b"r1"),
+    );
+    let effects = core.take();
+    assert_eq!(wakes(&effects), 1);
+    assert_eq!(delivered(&effects, 1), ["r1"]);
+    full(&mut core, 2);
+    let effects = core.take();
+    assert_eq!(unanswered(&effects), Vec::<(String, String)>::new());
+    assert_eq!(delivered(&effects, 1), Vec::<Bytes>::new());
+}
+
+/// A request that asks, waiting for an agent that does not hold its
+/// subscription now (its VM is booting, say), is told too when the host has
+/// no room to wake the sandbox, and never reaches the agent that subscribes
+/// later.
+#[test]
+fn a_request_that_asks_and_waits_for_its_agent_is_told_too() {
+    let (mut core, s) = asleep(Settings::default());
+    told(&mut core, 0, Running::Asleep);
+    core.take();
+    send_told(&mut core, 1, (s, 1), "_INBOX.1", Bytes::from_static(b"r1"));
+    assert_eq!(wakes(&core.take()), 1);
+    full(&mut core, 2);
+    assert_eq!(unanswered(&core.take()), [pair("_INBOX.1", "full")]);
+    told(&mut core, 3, Running::Awake);
+    connect(&mut core, 3, 2);
+    sub(&mut core, 3, 2, "rpc", "1");
+    assert_eq!(delivered(&core.take(), 2), Vec::<Bytes>::new());
+}
+
+/// A no-wake request that also asks is a no-wake request: it never wakes
+/// its sandbox and is answered `asleep` while it sleeps.
+#[test]
+fn a_no_wake_request_that_asks_is_still_a_no_wake_request() {
+    let (mut core, s) = sleeping_with_agent();
+    send_headed(
+        &mut core,
+        1,
+        (s, 1),
+        "_INBOX.1",
+        true,
+        Bytes::from_static(b"q"),
+    );
+    let effects = core.take();
+    assert_eq!(wakes(&effects), 0);
+    assert_eq!(unanswered(&effects), [pair("_INBOX.1", "asleep")]);
+    full(&mut core, 2);
+    assert_eq!(unanswered(&core.take()), Vec::<(String, String)>::new());
 }

@@ -421,6 +421,17 @@ What the host does, exactly (`compute-link`, its `core` module):
   when it next runs. Past 1024 such requests unanswered at once, one more
   is answered `busy`. The host drops that header from what an agent
   publishes, so only the host says it.
+- **A request may ask to be told when its host is full.** A request with
+  the `Opengeni-Answer-If-Full` header (any value) wakes its sandbox like
+  any other, but while the host does not say the sandbox runs, it waits on
+  the host instead of in the sleeping guest's stream (later messages for
+  the same subscription wait behind it, so their order holds). When the
+  sandbox runs or its session opens, they go on in order. When the host
+  has no room to wake the sandbox, it answers each such request at once
+  with an empty reply marked `Opengeni-Agent-Unanswered: full` and drops
+  it, so the agent never gets it. A no-wake request that also has the
+  header stays a no-wake request. A request without it is held as before,
+  and an older host ignores it (ADR 46).
 - **Subscriptions not taken up within 10 s end.** After the agent
   reconnects, the host unsubscribes those it did not subscribe to again;
   after one of its connections ends while others stay, those it held end
@@ -443,6 +454,15 @@ Opengeni's compute backend then calls `POST /v1/sandboxes/{id}/wake`,
 and retries the request under its replay identity until the agent answers
 or the request's deadline passes; an operation whose agent came back on
 another connection is admitted again on that one.
+
+A request answered `full` takes the same path: it never reached the agent,
+so Opengeni calls wake, which moves the sandbox to a host with room
+(ADR 38), and sends the same delivery again, waiting longer between
+resends a host keeps answering `full` (up to 2 s). Opengeni asks for that
+answer only on requests it would wake and resend this way. A `full` answer
+to a delivery the transport had already sent once before (after a
+reconnect) does not speak for that earlier copy, so its outcome stays
+unknown.
 
 A no-wake request is never retried that way. "No responders", the host's
 `Opengeni-Agent-Unanswered` reply and a timeout all mean the same to its

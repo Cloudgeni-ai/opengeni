@@ -932,6 +932,13 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 free,
             } => {
                 tracing::warn!(%id, %resource, needed, free, "wake refused: host full");
+                // Requests on its agent link that asked to be told hear it
+                // now, rather than waiting for a wake that does not come:
+                // their senders wake it through the fleet, which moves it
+                // to a host with room.
+                if let Some(hub) = &self.link {
+                    hub.full(&id.to_string());
+                }
                 // Those waiting give up their holds when answered, so the
                 // refusal ends unless something else keeps it held.
                 if let Some(slot) = self.slots.get_mut(&id.0) {

@@ -36,14 +36,33 @@ pub const NO_WAKE_HEADER: &str = "Opengeni-No-Wake";
 /// already has as many unanswered as the host keeps). A request its agent
 /// got may still take effect when it next runs. The host drops this header
 /// from what an agent publishes, so only the host says it.
+///
+/// It also marks the host's answer to an [`ANSWER_IF_FULL_HEADER`] request
+/// whose sandbox it had no room to wake: [`Unanswered::Full`]. That request
+/// never reached the agent and never will.
 pub const UNANSWERED_HEADER: &str = "Opengeni-Agent-Unanswered";
 
-/// Why the host answered a [`NO_WAKE_HEADER`] request itself.
+/// A request header, with any value: when the host has no room to wake the
+/// request's sandbox, it answers the request itself, at once, with an empty
+/// reply marked [`UNANSWERED_HEADER`] `full`, rather than holding it until
+/// the sandbox runs. While the host does not say the sandbox runs, such a
+/// request waits on the host and is not sent into the sleeping guest's
+/// stream, so one answered `full` never reached the agent and never will:
+/// its sender may send it again, as after "no responders". A sender that
+/// sends it wakes the sandbox through the fleet, which places it on a host
+/// with room when its own has none (ADR 38), and sends the request again.
+/// A request without it is held as before, so older senders see no change.
+pub const ANSWER_IF_FULL_HEADER: &str = "Opengeni-Answer-If-Full";
+
+/// Why the host answered a request itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unanswered {
     Asleep,
     Away,
     Busy,
+    /// The host had no room to wake the sandbox of an
+    /// [`ANSWER_IF_FULL_HEADER`] request, which it never delivered.
+    Full,
 }
 
 impl Unanswered {
@@ -54,6 +73,7 @@ impl Unanswered {
             Self::Asleep => "asleep",
             Self::Away => "away",
             Self::Busy => "busy",
+            Self::Full => "full",
         }
     }
 }

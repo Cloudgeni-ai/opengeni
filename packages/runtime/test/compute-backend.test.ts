@@ -48,7 +48,11 @@ import {
   AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY,
   RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY,
 } from "../src/sandbox/selfhosted/control-rpc";
-import { NO_WAKE_HEADER } from "../src/sandbox/selfhosted/control-replay";
+import {
+  AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
+  NO_WAKE_HEADER,
+} from "../src/sandbox/selfhosted/control-replay";
 import { selfhostedFaultContext } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
 import { Manifest } from "@openai/agents/sandbox";
@@ -326,6 +330,10 @@ class FakeAgentPlane implements ComputeAgentPlane {
   /** Instances whose host still takes requests but whose agent is gone: a
    * request there is held and never answered, so it times out. */
   readonly heldInstances = new Set<string>();
+  /** Instances whose sandbox sleeps on a host with no room to wake it. The
+   * host answers a request that asks to be told at once, "full"; it holds
+   * any other until it times out, as a host did before. */
+  readonly fullInstances = new Set<string>();
   /** The agent's Hello advertised transactional file writes, and whether
    * they also accept machine-addressed (epoch 0) transactions. */
   transactional = false;
@@ -382,7 +390,14 @@ class FakeAgentPlane implements ComputeAgentPlane {
           noWake: opts.headers?.[NO_WAKE_HEADER] === "1",
         });
         const base = subject.split(".replay.")[0]!;
-        if (this.heldInstances.has(base.split(".")[4] ?? "")) {
+        const full = this.fullInstances.has(base.split(".")[4] ?? "");
+        if (full && opts.headers?.[ANSWER_IF_FULL_HEADER] === "1") {
+          return {
+            data: new Uint8Array(0),
+            headers: { get: (name: string) => (name === AGENT_UNANSWERED_HEADER ? "full" : "") },
+          };
+        }
+        if (full || this.heldInstances.has(base.split(".")[4] ?? "")) {
           await Bun.sleep(opts.timeout);
           throw Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" });
         }
@@ -1330,6 +1345,40 @@ describe("compute sandbox client", () => {
     expect(control.wakes).toBe(1);
     expect(Date.now() - started).toBeLessThan(3_000);
   });
+
+  // The live case (staging, 2026-12-04): a host with no memory left refused
+  // to wake a sleeping sandbox and said nothing, so its next command waited
+  // out its whole start allowance. Asked to be told, the host answers at
+  // once, and the control service wakes the sandbox on a host with room.
+  for (const moved of ["kept its agent", "restarted its agent"] as const) {
+    test(`a command for a sandbox whose host is full runs at once on another host that ${moved}`, async () => {
+      const { control, plane, client } = setup();
+      plane.natsTransport = true;
+      const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+      expect((await session.exec({ cmd: "echo hi" })).exitCode).toBe(0);
+      const instance = plane.sessions.get(session.state.enrollmentId)!;
+      plane.fullInstances.add(instance);
+      control.onWake = () => {
+        plane.fullInstances.delete(instance);
+        if (moved === "restarted its agent") plane.open(session.state.enrollmentId);
+      };
+      const before = plane.natsRequests.length;
+      const startedAt = Date.now();
+      const outcome = await Promise.race([
+        session.exec({ cmd: "echo moved" }).then(
+          (result) => result.exitCode,
+          (caught: unknown) => caught,
+        ),
+        Bun.sleep(10_000).then(() => "still waiting" as const),
+      ]);
+      expect(outcome).toBe(0);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+      expect(control.wakes).toBe(1);
+      expect(plane.natsRequests.slice(before).some((request) => request.op === "opStart")).toBe(
+        true,
+      );
+    }, 30_000);
+  }
 
   test("a sandbox with no open session is woken before the operation is sent", async () => {
     const { control, plane, client } = setup();
