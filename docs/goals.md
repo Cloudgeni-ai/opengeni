@@ -497,7 +497,7 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
 - Provider backpressure persists a capacity waiter. It blocks goal
   materialization until authoritative allocator re-evaluation records recovery;
   no model polling or synthetic human message is used.
-- Failed automatic continuations. Every `turn.failed` payload records
+- Failed automatic continuations. Every `turn.failed` a turn settlement writes records
   `recoveryHint` (`turnFailureRecoveryHint` in `@opengeni/contracts`), stamped
   by the turn settlement: `user` when the failure stopped the session, when
   its producer said so, or when it carries the long-standing
@@ -511,7 +511,9 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   and an exhausted lease-busy chain. A capacity failure whose wait reason
   needs action (a disabled or ineligible pinned account, a model not allowed)
   carries `recoveryHint: "user"`, even with a reset time. The worker also
-  stamps `failureOrigin`.
+  stamps `failureOrigin`. Failures the database writes without a settlement
+  (a pre-claim or retired turn, exhausted worker re-dispatch) carry neither;
+  they fail the chat, so its goal reads as paused through the projection.
   - When an automatic continuation (a goal-owned turn) fails with `user`, its
     settlement pauses the goal in the same commit (`goal.paused`,
     `actor: "system"`, reason `continuation_failed`) instead of arming another
