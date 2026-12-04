@@ -349,7 +349,6 @@ describe("turn-capacity Prometheus alerts", () => {
           "sum by (method, route, status)",
           "[1d] offset 30m",
           'route=~"/v1/[m]cp"',
-          'route!="/v1/auth/sign-in/email"',
         ],
       ],
       [

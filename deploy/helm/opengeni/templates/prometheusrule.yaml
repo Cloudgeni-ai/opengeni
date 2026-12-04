@@ -770,8 +770,8 @@ spec:
         # character class so the unscoped-route source guard does not read it
         # as a client default.
         # Email sign-in refusals (401/403 on POST /v1/auth/sign-in/email) are
-        # wrong passwords and blocked sign-in bots: abuse protection working,
-        # not a product failure. Every rejection selector leaves that route out;
+        # wrong passwords and blocked sign-in bots, which are expected, not a
+        # product failure. Every rejection selector leaves that route out;
         # other auth routes stay in.
         - alert: OpenGeniApiRouteRejectionsAbnormal
           expr: |
@@ -810,7 +810,7 @@ spec:
             headline: 'An API route is suddenly refusing users'
             user_impact: 'People using this part of the product are being told they cannot do it (permission, conflict or validation refusal), usually with an unhelpful error or a silent failure.'
             next_step: 'Open "Capabilities, browser & handoffs" in Grafana for the route, then read the API logs for that route: rejectionReason names the missing permission or the rule that refused, rejectionFingerprint groups identical refusals, and rejectionTargetKey tells many targets (a bulk script) from one (a retry loop).'
-            description: 'Fires when a route''s actionable 401/403/409/422 rate over 30 minutes is at least 20 requests and more than 3x its own previous-day rate (or the route never refused before), or when actionable 403/409/422 are over half of the route''s traffic for an hour with at least 10 refusals. Excludes typed agent_attempt_caller_stale denials after an attempt ends, unauthenticated organization MCP endpoint discovery and email sign-in refusals (POST /v1/auth/sign-in/email: wrong passwords and blocked sign-in bots, which abuse protection handles); all other routes and reasons, including unclassified, remain actionable. Raw request and rejection counters still include every refusal. Resolve a rejectionFingerprint to its source text with scripts/resolve-rejection-fingerprint.ts.'
+            description: 'Fires when a route''s actionable 401/403/409/422 rate over 30 minutes is at least 20 requests and more than 3x its own previous-day rate (or the route never refused before), or when actionable 403/409/422 are over half of the route''s traffic for an hour with at least 10 refusals. Excludes typed agent_attempt_caller_stale denials after an attempt ends, unauthenticated organization MCP endpoint discovery and email sign-in refusals (POST /v1/auth/sign-in/email: wrong passwords and blocked sign-in bots, which are expected); all other routes and reasons, including unclassified, remain actionable. Raw request and rejection counters still include every refusal. Resolve a rejectionFingerprint to its source text with scripts/resolve-rejection-fingerprint.ts.'
             action: 'Decide whether the refusal is a product bug (missing grant, UI offering an action the user cannot take, client retry loop) or abuse; fix the grant or the client rather than muting the alert.'
         # Browser/Computer sign-in handoff: the human could not join the live
         # session the agent handed them. This is the 2026-10-05 Personal
