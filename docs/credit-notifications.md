@@ -45,7 +45,7 @@ not start this organization-wide scan; embedding hosts own background jobs.
 - Organization owners (and API keys granted `billing:manage`) can turn the
   unusual-spend alert off per organization, like the low-balance threshold;
   admins see it but can't change it (`unusual_spend_alerts_enabled`, migration
-  `1717_billing_unusual_spend_alert_switch.sql`). It is on by default, including
+  `1724_billing_unusual_spend_alert_switch.sql`). It is on by default, including
   for organizations whose settings row predates the switch. While it is off no
   `unusual_spend` notice is created and the hour is not read; low-balance,
   exhausted, top-up and cap notices are unaffected. Turning it back on during an
