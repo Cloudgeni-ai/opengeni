@@ -450,8 +450,10 @@ describe("session control surface architecture", () => {
       "planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink)",
     );
     expect(list).toContain('list?.closest<HTMLElement>("[data-rail-scroll-viewport]")');
+    // Fill counts sessions; only a restored window still loading reads past folded runs.
+    expect(list).toContain("const deepScan = restored && target.loaded < target.base;");
     expect(list).toContain(
-      "void loadMoreInGroup(target.group, false, visible - target.loaded, false);",
+      "void loadMoreInGroup(target.group, false, visible - target.loaded, false, deepScan);",
     );
   });
 

@@ -3983,8 +3983,10 @@ export function SessionList() {
       const request = `${pageGeneration}:${target.loaded}:${visible}`;
       if (fillRequests.current.get(target.key) === request) continue;
       fillRequests.current.set(target.key, request);
-      // A restored window is one the person opened, so it reads past folded runs.
-      void loadMoreInGroup(target.group, false, visible - target.loaded, false, restored);
+      // A restored window is one the person opened: until its rows are back
+      // it reads past folded runs. Later layout-only growth stays shallow.
+      const deepScan = restored && target.loaded < target.base;
+      void loadMoreInGroup(target.group, false, visible - target.loaded, false, deepScan);
     }
   }, [fillCountForGroup, fillSignature, loadMoreInGroup, pageGeneration]);
 
