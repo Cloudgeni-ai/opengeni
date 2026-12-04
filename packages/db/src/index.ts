@@ -17107,7 +17107,7 @@ export async function claimSlackInteractionDelivery(
  * Whether any Slack thread waits for its chat's answer (migration 1711). The
  * delivery pump claims every second while one does: an answer becomes due when
  * the chat writes an event, which sends no queue hint. Null when the check is
- * unavailable (not yet granted, or a database before 1711).
+ * unavailable (a database before 1711, or before 1715 grants it).
  */
 export async function slackInteractionDeliveryOpen(db: Database): Promise<boolean | null> {
   try {

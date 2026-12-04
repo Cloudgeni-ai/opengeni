@@ -127,8 +127,8 @@ export const QUEUE_EARLIEST_DUE_QUEUES = [
  * Relative, like a hint's `in`, so replica clock skew doesn't matter. A pump
  * reads it when its listener (re)connects, as the hints that announced those
  * times may have been sent while it wasn't listening. Null when nothing is
- * due later, and while the runtime can't execute the reader yet (it is
- * withheld for one release; checked first, so no call errors on the server)
+ * due later, when the runtime can't execute the reader (a database before
+ * migration 1715 grants it; checked first, so no call errors on the server)
  * or the query fails: the pump's idle cap then covers it.
  */
 export async function queueEarliestDueInMs(
