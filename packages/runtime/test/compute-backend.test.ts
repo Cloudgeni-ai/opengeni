@@ -332,7 +332,7 @@ class FakeAgentPlane implements ComputeAgentPlane {
   readonly natsSubjects: string[] = [];
   /** Every request sent over that connection: its op and whether it asked
    * the host not to wake the box. */
-  readonly natsRequests: Array<{ op: string | undefined; noWake: boolean }> = [];
+  readonly natsRequests: Array<{ op: string | undefined; noWake: boolean; cmd?: string }> = [];
   /** Instances whose host still takes requests but whose agent is gone: a
    * request there is held and never answered, so it times out. */
   readonly heldInstances = new Set<string>();
@@ -387,9 +387,12 @@ class FakeAgentPlane implements ComputeAgentPlane {
       supportsHeaders: true,
       request: async (subject, payload, opts) => {
         this.natsSubjects.push(subject);
+        const sent = ControlRequest.decode(payload).op;
+        const started = sent?.$case === "opStart" ? sent.opStart.op : undefined;
         this.natsRequests.push({
-          op: ControlRequest.decode(payload).op?.$case,
+          op: sent?.$case,
           noWake: opts.headers?.[NO_WAKE_HEADER] === "1",
+          ...(started?.$case === "exec" ? { cmd: started.exec.command.join(" ") } : {}),
         });
         const base = subject.split(".replay.")[0]!;
         if (this.heldInstances.has(base.split(".")[4] ?? "")) {
@@ -2611,6 +2614,37 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(plane.natsSubjects.at(-1)).toContain(old);
   }, 30_000);
 
+  test("a refused restart whose box was ended anyway starts nothing on the ended agent", async () => {
+    const { plane, control, session, old } = await restartedBox(
+      async (machine) => {
+        try {
+          await machine.restartMachine();
+          return "restarted";
+        } catch {
+          return "restart_failed";
+        }
+      },
+      { failRestarts: "busy" },
+    );
+    expect(control.restarts).toBe(1);
+    // An earlier pass of the restart had ended the old agent after all: the
+    // record still names it, and the box comes back on a new agent.
+    const sentBefore = plane.natsRequests.length;
+    setTimeout(() => plane.open(session.state.enrollmentId), 600);
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo after"))).toHaveLength(1);
+    expect(plane.natsSubjects.at(-1)).not.toContain(old);
+    // Its old connection was only pinged; the command started on the new one.
+    const sent = plane.natsRequests.slice(sentBefore).map((request, index) => ({
+      ...request,
+      toOld: plane.natsSubjects[sentBefore + index]!.includes(old),
+    }));
+    expect(sent.some((request) => request.toOld && request.op === "ping")).toBe(true);
+    const starts = sent.filter((request) => request.cmd?.includes("echo after"));
+    expect(starts.length).toBeGreaterThan(0);
+    expect(starts.every((request) => !request.toOld)).toBe(true);
+  }, 30_000);
+
   test("a restart refused as unavailable may have happened, so its connection stays out of use", async () => {
     const { plane, control, session, old, first } = await restartedBox(
       async (machine) => {
@@ -2649,7 +2683,7 @@ describe("a box restarted because its agent stopped answering", () => {
     );
     // It came back on a new agent: booted afresh, so its programs ended.
     expect(woken).toBe("restarted");
-    expect(control.wakes).toBeGreaterThanOrEqual(1);
+    expect(control.wakes).toBe(1);
     expect(control.restarts).toBe(0);
     expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
       "restarted",
@@ -2701,22 +2735,105 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(calls).toEqual([{ timeoutMs: 70_000, maxAttempts: 1 }]);
   }, 10_000);
 
-  test("an operation never gets an unanswering connection while a recovery outlasts its wait", async () => {
+  test("an operation waits for a recovery under way however long it takes, and never gets the connection it retires", async () => {
+    let current = "hung";
+    let wakes = 0;
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          wakes += 1;
+          return { waited_us: 10, generation: 1, host: "h1" };
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: current }) as ComputeAgentConnection,
+      probe: async (connection) => connection.connectionInstanceId !== "hung",
+      readyTimeoutMs: 200,
+    });
+    let settled = false;
+    void gate.recoverUnresponsiveOnce(async () => {
+      // Outlasts the ready bound, then restarts the box: its agent comes back
+      // on a new connection.
+      await Bun.sleep(600);
+      gate.retire("hung");
+      current = "new";
+      settled = true;
+      return "restarted";
+    });
+    const admitted = await gate.admit();
+    expect(settled).toBe(true);
+    expect(admitted.connectionInstanceId).toBe("new");
+    // The recovery owns waking the box: the waiting operation woke nothing.
+    expect(wakes).toBe(0);
+  }, 10_000);
+
+  test("after an unclear restart failure, the connection is used again only once its agent answers after a grace", async () => {
+    let clock = 0;
+    let answers = false;
     const gate = new ComputeWakeGate({
       control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
       sandboxId: "box",
       enrollmentId: "agent",
       resolveConnection: async () =>
-        ({ workspaceId: WORKSPACE, connectionInstanceId: "hung" }) as ComputeAgentConnection,
-      probe: async () => false,
-      readyTimeoutMs: 200,
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "same" }) as ComputeAgentConnection,
+      probe: async () => answers,
+      readyTimeoutMs: 120_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
     });
-    void gate.recoverUnresponsiveOnce(async () => await new Promise<never>(() => {}));
-    const admitted = await gate.admit().then(
+    const retirement = gate.retire("same");
+    gate.verifyBeforeUse(retirement, 30_000);
+    // The restart was not made after all: the same agent answers. It is not
+    // used until the grace passed, within which a restart made ends it.
+    answers = true;
+    const admitted = await gate.admit();
+    expect(admitted.connectionInstanceId).toBe("same");
+    expect(clock).toBeGreaterThanOrEqual(30_000);
+    expect(gate.retiredInstance()).toBeNull();
+    // A connection whose agent never answers is never used again.
+    answers = false;
+    clock = 0;
+    gate.verifyBeforeUse(gate.retire("same"), 30_000);
+    const refused = await gate.admit().then(
       (connection) => connection,
       (error: unknown) => error,
     );
-    expect(admitted).toBeInstanceOf(SelfhostedControlError);
+    expect(refused).toBeInstanceOf(SelfhostedControlError);
+  }, 10_000);
+
+  test("a wake already in flight is joined, not sent again", async () => {
+    let clock = 0;
+    let calls = 0;
+    let finish: () => void = () => {};
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          calls += 1;
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return { waited_us: 10, generation: 1, host: "h1" };
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () => null,
+      probe: async () => false,
+      readyTimeoutMs: 1_000,
+      now: () => clock,
+    });
+    const first = gate.wake();
+    // Past the throttle interval while the first wake is still in flight.
+    clock += 60_000;
+    const second = gate.wake();
+    expect(calls).toBe(1);
+    finish();
+    await Promise.all([first, second]);
+    expect(calls).toBe(1);
   }, 10_000);
 
   test("a never-delivered request to a connection a restart ended is not sent there again", async () => {
