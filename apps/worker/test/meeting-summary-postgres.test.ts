@@ -822,7 +822,7 @@ describe("built-in meeting summary", () => {
     expect(authority).toEqual({ version: 2, personal: [] });
   }, 180_000);
 
-  test("in a shared workspace an Only me meeting's notes use only the account the owner turned on there", async () => {
+  test("SUB-ELIG-05: in a shared workspace an Only me meeting's notes use only the account the owner turned on there", async () => {
     if (!realDb) return;
     serveCodex();
     const scope = await workspace({ subscription: true });
