@@ -3,7 +3,6 @@ import {
   ErrorCode,
   headers as natsHeaders,
   NatsError,
-  type Msg,
   type MsgHdrs,
   type NatsConnection,
   type Subscription,
