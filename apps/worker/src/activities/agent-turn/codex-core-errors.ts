@@ -49,9 +49,11 @@ export type SubscriptionCoreCodexFailurePayload = {
   refusals?: number;
   maxRefusals?: number;
   /**
-   * Set when the failure may recover without a person (`turnFailureRecoveryHint`):
-   * the next placement decides afresh, so an automatic goal continuation keeps
-   * its paced retries instead of pausing. Absent means a person must act.
+   * How an automatic goal continuation recovers (`turnFailureRecoveryHint`):
+   * `automatic` when the next placement decides afresh (paced retries that
+   * count toward the backstop), `wait` when the turn only waited (paced
+   * retries that don't count), `user` when a person must act (the goal
+   * pauses). Absent falls back to the payload's `recovery`/`resetsAt`.
    */
   recoveryHint?: "user" | "automatic" | "wait";
   /** Combined model/provider changes and refusals, not a refusal count. */

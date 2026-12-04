@@ -9828,7 +9828,7 @@ export function projectGoalStoppedBySessionFailure<
 
 /**
  * Whether a failure stopped this goal's chat, so goal Resume cannot continue
- * it: only a message (or Continue) revives the chat. Covers an active goal
+ * it: only a message (or Retry) revives the chat. Covers an active goal
  * (read as paused) and one its failed continuation paused.
  */
 export function goalStoppedWithFailedChat(
