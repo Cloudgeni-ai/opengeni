@@ -14,10 +14,10 @@ import { onForgetArtifactPreviews } from "@/site-preview-store";
 
 /*
  * Download in the web's format: a Site's page as HTML, an image or file as
- * itself, a document, spreadsheet or presentation as DOCX, XLSX or PPTX (the
- * web's exporter). iOS offers the share sheet (Save to Files and the rest);
- * Android asks for a folder to save into. The file is made in the app's cache
- * and removed once handed over; sign-out empties that folder too.
+ * itself, a spreadsheet as XLSX (the web's exporter). iOS offers the share
+ * sheet (Save to Files and the rest); Android asks for a folder to save into.
+ * Each download gets its own folder in the app's cache, removed once handed
+ * over; sign-out empties the downloads folder too.
  */
 
 export type DownloadClient = Pick<
@@ -58,22 +58,22 @@ onForgetArtifactPreviews(() => {
   }
 });
 
+/** A file in a folder of its own, so a cancelled download still finishing never touches the next one's file. */
 function cacheFile(name: string): File {
-  const folder = downloadFolder();
-  if (!folder.exists) folder.create({ intermediates: true, idempotent: true });
-  const file = new File(folder, name);
-  if (file.exists) file.delete();
-  return file;
+  const folder = new Directory(downloadFolder(), Crypto.randomUUID());
+  folder.create({ intermediates: true, idempotent: true });
+  return new File(folder, name);
 }
 
-/** Hand the file to the system, unless the download was cancelled meanwhile; then remove it. */
+/** Hand the file to the system, unless the download was cancelled meanwhile; then remove its folder. */
 async function hand(file: File, mimeType: string, signal: AbortSignal | undefined): Promise<void> {
   try {
     if (signal?.aborted) return;
     await handOver(file, mimeType);
   } finally {
     try {
-      if (file.exists) file.delete();
+      const folder = file.parentDirectory;
+      if (folder.exists) folder.delete();
     } catch {
       // Best effort: the cache folder is emptied on sign-out.
     }
