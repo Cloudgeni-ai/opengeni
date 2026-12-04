@@ -46,8 +46,8 @@ sends the cancellation from the API at once, so the process ends without
 waiting for the next maintenance pass; the claim delivers it when that
 attempt fails. The claim may wake the sandbox for it during the first 15
 minutes after the stop was requested (`CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS`),
-measured on the database clock, and after that only while the sandbox's lease
-has a holder, so it runs anyway. A working agent answers the first waking
+aged by the database's clock, and never after that, even while the sandbox
+has a holder: a held sandbox may still nap. A working agent answers the first waking
 delivery, and a few retries cover a wake refused while its host is full or the
 sandbox moves. Otherwise the claim sends the cancellation without waking
 (`Opengeni-No-Wake`), with its usual back-off: a running sandbox's agent
@@ -82,8 +82,8 @@ connection, because that agent retains nothing.
 
 Every request Opengeni sends on its own behalf (the release itself, the
 collection of output an inventory answer kept, the reconciler's recovery
-query, and its delivery of a stop past the wake window above to a sandbox
-without a holder) is a no-wake request (`Opengeni-No-Wake: 1`). The host
+query, and its delivery of a stop past the wake window above) is a no-wake
+request (`Opengeni-No-Wake: 1`). The host
 delivers it only
 while the sandbox runs and its agent holds the link, and otherwise answers
 `Opengeni-Agent-Unanswered` itself, so housekeeping never wakes a sandbox. An
