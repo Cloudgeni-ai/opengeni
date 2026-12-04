@@ -93,15 +93,17 @@ export function createSandboxSetupReplayGuard() {
   return {
     /** Runs the command that runs the rig's setup script, so the guard sees
      * it start and finish (`runOwnedSandboxSetup`'s `runRigSetupScript`). A
-     * failure that proves the command never reached an agent leaves it
-     * replay safe. */
+     * failure that proves the script never ran (the command reached no agent,
+     * or the machine could not start it) leaves it replay safe. */
     runRigSetupScript: async <T>(run: () => Promise<T>): Promise<T> => {
       rigScriptUnfinished = true;
       let result: T;
       try {
         result = await run();
       } catch (error) {
-        if (provesNeverSent(error)) rigScriptUnfinished = false;
+        if (provesNeverSent(error) || isSandboxProcessStartFailure(error)) {
+          rigScriptUnfinished = false;
+        }
         throw error;
       }
       rigScriptUnfinished = false;
@@ -708,8 +710,11 @@ export async function recoverUnresponsiveComputeAgent(
   }
   // A box asleep on a host with no room for it never wakes for a request
   // alone: only the control service's wake moves it to a host with room
-  // (compute ADR 38). Once its agent answers, no restart is needed.
-  if (machine.wakeAgent && (await machine.wakeAgent().catch(() => false))) return "answering";
+  // (compute ADR 38). Once its agent answers, no restart is needed; a box
+  // the wake booted afresh reads as restarted (its programs ended), though
+  // the turn's one restart is not used.
+  const woken = machine.wakeAgent ? await machine.wakeAgent().catch(() => null) : null;
+  if (woken) return woken;
   let restarts: { started: number; completed: number };
   try {
     restarts = await recovery.restartsThisTurn();

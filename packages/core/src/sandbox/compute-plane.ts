@@ -7,6 +7,7 @@ import {
   createSandboxEnrollment,
   getEnrollment,
   getLiveEnrollmentConnection,
+  releaseEnrollmentConnection,
   revokeSandboxEnrollment,
   type Database,
   type EnrollmentRecord,
@@ -108,6 +109,9 @@ export function createComputeAgentPlane(deps: { db: Database; bus: EventBus }): 
     },
     revokeEnrollment: async (input) => {
       await revokeSandboxEnrollment(db, input);
+    },
+    releaseConnection: async (input) => {
+      await releaseEnrollmentConnection(db, { ...input, reason: "sandbox_restarted" });
     },
   };
 }

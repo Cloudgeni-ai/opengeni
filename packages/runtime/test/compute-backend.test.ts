@@ -76,6 +76,8 @@ class FakeControlService {
   readonly requests: Array<{ method: string; path: string; body: unknown; apiKey: string | null }> =
     [];
   wakes = 0;
+  /** How long each wake took its host (µs): under a second, the box was running. */
+  wakeWaitedUs = 10;
   restarts = 0;
   /** Refuse every restart: as unavailable (`503`, which does not prove that
    *  nothing was restarted) or as busy (`409`, nothing was). */
@@ -231,7 +233,7 @@ class FakeControlService {
         if (request.method === "POST" && parts[3] === "wake") {
           this.wakes += 1;
           this.onWake(box);
-          return Response.json({ waited_us: 10, generation: 1, host: "h1" });
+          return Response.json({ waited_us: this.wakeWaitedUs, generation: 1, host: "h1" });
         }
         if (request.method === "GET") return Response.json(this.view(box));
         if (request.method === "DELETE") {
@@ -553,6 +555,19 @@ class FakeAgentPlane implements ComputeAgentPlane {
   async revokeEnrollment(input: { workspaceId: string; enrollmentId: string }): Promise<void> {
     this.revoked.push(input.enrollmentId);
     this.sessions.delete(input.enrollmentId);
+  }
+
+  /** Connection records ended after a restart, as `enrollment:instance`. */
+  readonly released: string[] = [];
+
+  async releaseConnection(input: {
+    enrollmentId: string;
+    connectionInstanceId: string;
+  }): Promise<void> {
+    this.released.push(`${input.enrollmentId}:${input.connectionInstanceId}`);
+    if (this.sessions.get(input.enrollmentId) === input.connectionInstanceId) {
+      this.sessions.delete(input.enrollmentId);
+    }
   }
 
   /** enrollment id -> when it was created (tests may backdate it). */
@@ -2492,6 +2507,7 @@ describe("a box restarted because its agent stopped answering", () => {
       bootAfterMs?: number;
       wakeMoves?: boolean;
       failRestarts?: "unavailable" | "busy";
+      wakeWaitedUs?: number;
     } = {},
   ) {
     const { plane, client, control } = setup({
@@ -2522,6 +2538,7 @@ describe("a box restarted because its agent stopped answering", () => {
     // comes up on a new agent connection.
     if (options.wakeMoves) control.onWake = () => void plane.open(agentId);
     if (options.failRestarts) control.failRestarts = options.failRestarts;
+    if (options.wakeWaitedUs !== undefined) control.wakeWaitedUs = options.wakeWaitedUs;
     const first = await session.exec({ cmd: "echo repair" }).then(
       () => undefined,
       (caught: unknown) => caught,
@@ -2538,6 +2555,8 @@ describe("a box restarted because its agent stopped answering", () => {
       "restarted",
     );
     expect(control.restarts).toBe(1);
+    // Its record is ended too, so every process waits for the new agent.
+    expect(plane.released).toEqual([`${session.state.enrollmentId}:${old}`]);
     const result = await session.exec({ cmd: "echo probe" });
     expect(result.exitCode).toBe(0);
     expect(plane.execs.filter((exec) => exec.cmd.includes("echo probe"))).toHaveLength(1);
@@ -2577,7 +2596,8 @@ describe("a box restarted because its agent stopped answering", () => {
       },
       { failRestarts: "busy" },
     );
-    expect(control.restarts).toBeGreaterThanOrEqual(1);
+    expect(control.restarts).toBe(1);
+    expect(plane.released).toEqual([]);
     expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
       "restart_failed",
     );
@@ -2603,7 +2623,9 @@ describe("a box restarted because its agent stopped answering", () => {
       },
       { failRestarts: "unavailable" },
     );
-    expect(control.restarts).toBeGreaterThanOrEqual(1);
+    // Never retried: a second restart could end the agent the first brought.
+    expect(control.restarts).toBe(1);
+    expect(plane.released).toEqual([]);
     expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
       "host_unavailable",
     );
@@ -2615,55 +2637,114 @@ describe("a box restarted because its agent stopped answering", () => {
   }, 30_000);
 
   test("a box the control service's wake moves to a host with room is not restarted", async () => {
-    let woken: boolean | undefined;
+    let woken: "answering" | "restarted" | null | undefined;
     const { plane, control, session, old, first } = await restartedBox(
       async (machine) => {
         woken = await machine.wakeAgent!();
-        if (woken) return "answering";
+        if (woken) return woken;
         await machine.restartMachine();
         return "restarted";
       },
-      { wakeMoves: true },
+      { wakeMoves: true, wakeWaitedUs: 3_000_000 },
     );
-    expect(woken).toBe(true);
+    // It came back on a new agent: booted afresh, so its programs ended.
+    expect(woken).toBe("restarted");
     expect(control.wakes).toBeGreaterThanOrEqual(1);
     expect(control.restarts).toBe(0);
     expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
-      "answering",
+      "restarted",
     );
     expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
     expect(plane.natsSubjects.at(-1)).not.toContain(old);
   }, 30_000);
 
-  test("a wake or ping the box's host holds counts against the wake's bound", async () => {
-    // Staging E2E: on a running box whose agent hangs, the ping after the
-    // wake was held for the request's whole timeout, so the restart came two
-    // minutes late.
-    const never = () => new Promise<never>(() => {});
-    const connection = {
-      workspaceId: WORKSPACE,
-      connectionInstanceId: "hung",
-    } as unknown as ComputeAgentConnection;
-    for (const held of ["wake", "ping"] as const) {
-      let wakes = 0;
-      const gate = new ComputeWakeGate({
-        control: {
-          wake: async () => {
-            wakes += 1;
-            return held === "wake" ? await never() : ({} as never);
-          },
-        },
-        sandboxId: "box",
-        enrollmentId: "agent",
-        resolveConnection: async () => connection,
-        probe: async () => await never(),
-        readyTimeoutMs: 60_000,
-      });
+  test("a box the wake found running with its agent hung is restarted after a short wait", async () => {
+    let woken: "answering" | "restarted" | null | undefined;
+    const { control, session, first } = await restartedBox(async (machine) => {
       const startedAt = Date.now();
-      expect(await gate.wakeAndAnswer(300)).toBe(false);
-      expect(Date.now() - startedAt).toBeLessThan(2_000);
-      expect(wakes).toBe(1);
-    }
+      woken = await machine.wakeAgent!();
+      expect(Date.now() - startedAt).toBeLessThan(12_000);
+      if (woken) return woken;
+      await machine.restartMachine();
+      return "restarted";
+    });
+    expect(woken).toBeNull();
+    expect(control.restarts).toBe(1);
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restarted",
+    );
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+  }, 30_000);
+
+  test("the wake of an unresponsive box is one bounded call, and a held ping does not outlast it", async () => {
+    // Staging E2E: on a running box whose agent hangs, a ping after the wake
+    // was held for minutes, so the restart came late.
+    const never = () => new Promise<never>(() => {});
+    const calls: unknown[] = [];
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async (_id: string, options?: unknown) => {
+          calls.push(options);
+          return { waited_us: 10, generation: 1, host: "h1" };
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "hung" }) as ComputeAgentConnection,
+      probe: async () => await never(),
+      readyTimeoutMs: 300,
+    });
+    const startedAt = Date.now();
+    expect(await gate.wakeUnresponsive()).toBeNull();
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(calls).toEqual([{ timeoutMs: 70_000, maxAttempts: 1 }]);
+  }, 10_000);
+
+  test("an operation never gets an unanswering connection while a recovery outlasts its wait", async () => {
+    const gate = new ComputeWakeGate({
+      control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "hung" }) as ComputeAgentConnection,
+      probe: async () => false,
+      readyTimeoutMs: 200,
+    });
+    void gate.recoverUnresponsiveOnce(async () => await new Promise<never>(() => {}));
+    const admitted = await gate.admit().then(
+      (connection) => connection,
+      (error: unknown) => error,
+    );
+    expect(admitted).toBeInstanceOf(SelfhostedControlError);
+  }, 10_000);
+
+  test("a never-delivered request to a connection a restart ended is not sent there again", async () => {
+    let sends = 0;
+    const gate = new ComputeWakeGate({
+      control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "ended" }) as ComputeAgentConnection,
+      probe: async () => false,
+      readyTimeoutMs: 2_000,
+    });
+    gate.retire("ended");
+    const waking = new ComputeWakingControlRpc(
+      {
+        request: async (_subject, req) => {
+          sends += 1;
+          return offlineControlResponse(req.requestId, true);
+        },
+      },
+      gate,
+      "agent",
+    );
+    const subject = `agent.${WORKSPACE}.agent.connection.ended.rpc`;
+    const answer = await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 });
+    expect(answer.error?.code).toBe(ErrorCode.ERROR_CODE_AGENT_OFFLINE);
+    expect(sends).toBe(1);
   }, 10_000);
 });
 

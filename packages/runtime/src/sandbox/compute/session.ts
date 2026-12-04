@@ -78,6 +78,7 @@ import {
   isComputeTemplateGone,
   type ComputeCreateRequest,
   type ComputeSandboxView,
+  type ComputeWokenView,
 } from "./control";
 import { COMPUTE_METADATA, UNSEEN_CREATE_SETTLE_MS } from "./orphans";
 import type { ComputeAgentConnection, ComputeAgentPlane } from "./plane";
@@ -149,31 +150,62 @@ export type ComputeTurnDeps = Pick<
 export type UnresponsiveComputeMachine = {
   /** Whether the box's agent answers one ping now, without waking it. */
   agentAnswers(): Promise<boolean>;
-  /** Ask the control service to wake the box now and wait a short while
-   *  until its agent answers. A box asleep on a host with no room for it
-   *  never wakes for a request alone; the control service moves it to a host
-   *  with room (compute ADR 38). True once its agent answers. */
-  wakeAgent?(): Promise<boolean>;
+  /** Ask the control service to wake the box now, and wait until its agent
+   *  answers: a box asleep on a host with no room for it never wakes for a
+   *  request alone, and the control service moves it to a host with room
+   *  (compute ADR 38). `answering` once its agent answers; `restarted` when
+   *  the wake booted the box afresh, so its programs ended as in a restart;
+   *  null when it does not answer in time (a box the wake found running has
+   *  a hung agent, and gets only a short while). */
+  wakeAgent?(): Promise<"answering" | "restarted" | null>;
   /** Boot the box afresh from its disk (files kept, programs ended). */
   restartMachine(): Promise<void>;
 };
 
 /** How long a command whose box's agent stopped answering waits for the
- *  box's recovery (a check, a restart) before it fails; the recovery goes on. */
+ *  box's recovery (a check, a wake, a restart) before it fails; the recovery
+ *  goes on. */
 export const UNRESPONSIVE_RECOVERY_MS = 60_000;
 
 /** How long one box recovery at most holds later ones back. */
 const UNRESPONSIVE_RECOVERY_HOLD_MS = 10 * 60_000;
 
-/** How long an unresponsive box's agent gets to answer once the control
- *  service has woken the box, before the box is restarted instead. */
-const UNRESPONSIVE_WAKE_ANSWER_MS = 20_000;
+/** How long the control service gets for one wake of an unresponsive box.
+ *  It answers once the box runs, or after its own bound (`wake_within`, 60 s
+ *  by default) when no host has room. One attempt: a wake it gave up on is
+ *  not asked again, and the box is restarted instead. */
+const UNRESPONSIVE_WAKE_MS = 70_000;
+
+/** A wake that took its host less than this (µs) found the box running: a
+ *  ping that went unanswered there means its agent hangs. */
+const RUNNING_BOX_WAKE_US = 1_000_000;
+
+/** How long the agent of a box the wake found running gets to answer before
+ *  the box is restarted. A woken or moved box gets the whole ready bound. */
+const RUNNING_BOX_ANSWER_MS = 10_000;
+
+/** How long one ping of the agent may hold a wait for it. */
+const PROBE_BOUND_MS = 10_000;
 
 /** How long at most a connection a restart ended is kept out of use while
  *  its record still names it. A restart forgets the box's memory, so the
  *  agent behind it never answers again; the bound only keeps a gate whose
  *  box never came back from refusing it forever. */
 const RETIRED_CONNECTION_MS = 10 * 60_000;
+
+/** A refusal that proves the control service restarted nothing. Any other
+ *  failure (`503 unavailable`, a lost answer, a transport error) may follow a
+ *  restart that was made. */
+function restartRefused(error: unknown): boolean {
+  return (
+    error instanceof ComputeControlError &&
+    (error.kind === "busy" ||
+      error.kind === "invalid" ||
+      error.kind === "not_found" ||
+      error.kind === "unauthorized" ||
+      error.kind === "no_capacity")
+  );
+}
 
 /** `work`'s result, or undefined once `ms` passed first. */
 async function withinMs<T>(ms: number, work: () => Promise<T>): Promise<T | undefined> {
@@ -214,6 +246,9 @@ function isNoResponder(response: ControlResponse): boolean {
   );
 }
 
+/** One `ComputeWakeGate.retire`, undone only by its own `reinstate`. */
+export type ComputeConnectionRetirement = { readonly instanceId: string; readonly untilMs: number };
+
 export interface ComputeWakeGateDeps {
   control: Pick<ComputeControlClient, "wake">;
   sandboxId: string;
@@ -240,7 +275,7 @@ export class ComputeWakeGate {
   private unresponsiveRecovery: Promise<UnresponsiveAgentRecovery> | null = null;
   /** The connection whose agent this gate's restart ended, while the
    *  connection record may still name it (until the new agent connects). */
-  private retired: { instanceId: string; untilMs: number } | null = null;
+  private retired: ComputeConnectionRetirement | null = null;
   private lastWakeAtMs = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -260,11 +295,15 @@ export class ComputeWakeGate {
   }
 
   /** The agent's live connection, recovering the sandbox when none is open.
-   *  An operation never starts on a box whose recovery is under way (it
-   *  waits for it, within the ready bound), nor on a connection whose agent
-   *  a restart ended: it waits for the agent the box comes back with. */
+   *  An operation never starts on a box whose recovery is under way, nor on
+   *  a connection whose agent a restart ended: it waits for the recovery
+   *  (within the ready bound), then for the agent the box comes back with. A
+   *  recovery that outlasts the wait leaves only an agent that answers a
+   *  ping. */
   async admit(): Promise<ComputeAgentConnection> {
-    await this.unresponsiveRecoverySettled();
+    if (this.unresponsiveRecovery && !(await this.unresponsiveRecoverySettled())) {
+      return await this.recover();
+    }
     const connection = await this.deps.resolveConnection();
     if (connection && !this.isRetired(connection)) return connection;
     return await this.recover();
@@ -274,13 +313,26 @@ export class ComputeWakeGate {
    *  the box is ending the agent behind it, and anything sent to it would
    *  be lost with an unknown outcome. Admissions wait for the box's next
    *  agent instead. */
-  retire(instanceId: string): void {
-    this.retired = { instanceId, untilMs: this.now() + RETIRED_CONNECTION_MS };
+  retire(instanceId: string): ComputeConnectionRetirement {
+    const retirement = { instanceId, untilMs: this.now() + RETIRED_CONNECTION_MS };
+    this.retired = retirement;
+    return retirement;
   }
 
-  /** Undo `retire` after a restart that was not made. */
-  reinstate(instanceId: string): void {
-    if (this.retired?.instanceId === instanceId) this.retired = null;
+  /** Undo exactly this `retire` after a restart that was not made. */
+  reinstate(retirement: ComputeConnectionRetirement): void {
+    if (this.retired === retirement) this.retired = null;
+  }
+
+  /** The connection a restart ended, while it is kept out of use. */
+  retiredInstance(): string | null {
+    const retired = this.retired;
+    if (!retired) return null;
+    if (this.now() >= retired.untilMs) {
+      this.retired = null;
+      return null;
+    }
+    return retired.instanceId;
   }
 
   /** Whether `connection` is the one a restart ended. Once the record names
@@ -296,13 +348,17 @@ export class ComputeWakeGate {
   }
 
   /** Wait, within the ready bound, for a recovery of the box's unresponsive
-   *  agent under way (a check, a wake, a restart) to settle. */
-  private async unresponsiveRecoverySettled(): Promise<void> {
+   *  agent under way (a check, a wake, a restart) to settle. False when it
+   *  is still under way. */
+  private async unresponsiveRecoverySettled(): Promise<boolean> {
     const recovering = this.unresponsiveRecovery;
-    if (!recovering) return;
-    await withinMs(this.deps.readyTimeoutMs, async () => {
-      await recovering.catch(() => undefined);
-    });
+    if (!recovering) return true;
+    return (
+      (await withinMs(this.deps.readyTimeoutMs, async () => {
+        await recovering.catch(() => undefined);
+        return true;
+      })) ?? false
+    );
   }
 
   /** Wake the sandbox through the control service and wait until its agent answers. */
@@ -327,21 +383,44 @@ export class ComputeWakeGate {
     }
   }
 
-  /** Ask the control service to wake the sandbox now, however recently it
-   *  was asked, and wait at most `answerWithinMs` in all until its agent
-   *  answers. True once it answers. The wake and the pings count against the
-   *  bound: a running box whose agent hangs can hold either for the request's
-   *  whole timeout, and the caller restarts the box instead. */
-  async wakeAndAnswer(answerWithinMs: number): Promise<boolean> {
-    const deadline = this.now() + answerWithinMs;
-    this.lastWakeAtMs = Number.NEGATIVE_INFINITY;
-    const answered = (async () => {
-      await this.wake();
-      await this.waitForAgent(deadline);
-      return true;
-    })();
-    answered.catch(() => undefined);
-    return (await withinMs(answerWithinMs, async () => await answered).catch(() => false)) ?? false;
+  /** One wake of a box whose agent stopped answering (see
+   *  `UnresponsiveComputeMachine.wakeAgent`): a single control call within
+   *  `UNRESPONSIVE_WAKE_MS`, then a wait for an answering agent, short when
+   *  the wake found the box running. Every step is bounded, so the caller
+   *  restarts the box in time when nothing answers. */
+  async wakeUnresponsive(): Promise<"answering" | "restarted" | null> {
+    const before = (await this.current().catch(() => null))?.connectionInstanceId ?? null;
+    this.lastWakeAtMs = this.now();
+    let woken: ComputeWokenView | undefined;
+    try {
+      woken = await withinMs(
+        UNRESPONSIVE_WAKE_MS + 5_000,
+        async () =>
+          await this.deps.control.wake(this.deps.sandboxId, {
+            timeoutMs: UNRESPONSIVE_WAKE_MS,
+            maxAttempts: 1,
+          }),
+      );
+    } catch {
+      return null;
+    }
+    if (!woken) return null;
+    const wasRunning = typeof woken.waited_us === "number" && woken.waited_us < RUNNING_BOX_WAKE_US;
+    const windowMs = Math.min(
+      wasRunning ? RUNNING_BOX_ANSWER_MS : this.deps.readyTimeoutMs,
+      this.deps.readyTimeoutMs,
+    );
+    const deadline = this.now() + windowMs;
+    const connection = await withinMs(
+      windowMs,
+      async () => await this.waitForAgent(deadline),
+    ).catch(() => undefined);
+    if (!connection) return null;
+    // A box the wake booted (moved or started from its disk) came back with a
+    // new agent: its programs ended, as in a restart.
+    return !wasRunning && before !== null && connection.connectionInstanceId !== before
+      ? "restarted"
+      : "answering";
   }
 
   /** Runs `recover` for the box's agent that stopped answering, one at a
@@ -384,7 +463,11 @@ export class ComputeWakeGate {
       if (
         connection &&
         !this.isRetired(connection) &&
-        (await this.deps.probe(connection).catch(() => false))
+        ((await withinMs(
+          Math.max(1, Math.min(PROBE_BOUND_MS, deadline - this.now())),
+          async () => await this.deps.probe(connection),
+        ).catch(() => false)) ??
+          false)
       ) {
         return connection;
       }
@@ -437,8 +520,10 @@ export class ComputeWakingControlRpc implements ControlRpc {
     let delayMs = 200;
     while (isNoResponder(response) && this.now() < deadline) {
       // A request bound to a connection that is no longer the agent's live one
-      // never wakes the sandbox: its agent is gone, and the session admits the
-      // operation again on the live connection.
+      // (or whose agent a restart ended) never wakes the sandbox: its agent is
+      // gone, and the session admits the operation again on the live one.
+      const retired = this.gate.retiredInstance();
+      if (retired && subject.includes(`.connection.${retired}.`)) return response;
       const live = await this.gate.current().catch(() => null);
       if (
         live &&
@@ -772,10 +857,7 @@ export class ComputeSandboxSession extends SelfhostedSession {
       async () =>
         await recover({
           agentAnswers: async () => await this.agentAnswers(),
-          wakeAgent: async () =>
-            await this.gate
-              .wakeAndAnswer(Math.min(UNRESPONSIVE_WAKE_ANSWER_MS, this.gate.readyTimeoutMs))
-              .catch(() => false),
+          wakeAgent: async () => await this.gate.wakeUnresponsive().catch(() => null),
           restartMachine: async () => await this.restartMachine(),
         }),
     );
@@ -794,18 +876,28 @@ export class ComputeSandboxSession extends SelfhostedSession {
    * wakes it on a new agent connection. The connection recorded before the
    * restart is retired first: its agent ends with the restart, and until the
    * new agent connects its record still names it, so an operation admitted
-   * meanwhile would be lost there with an unknown outcome. */
+   * meanwhile would be lost there with an unknown outcome. Once the restart
+   * is made, that record is ended too, so every process (not only the
+   * sessions sharing this gate) waits for the new agent. A refused restart
+   * puts the connection back in use; an unclear failure keeps it retired. */
   async restartMachine(): Promise<void> {
     const before = await this.gate.current().catch(() => null);
-    if (before) this.gate.retire(before.connectionInstanceId);
+    const retirement = before ? this.gate.retire(before.connectionInstanceId) : null;
     try {
       await this.computeDeps.control.restart(this.state.sandboxId);
     } catch (error) {
-      // A `503 unavailable` does not prove nothing was restarted: the
-      // connection stays retired until the record names another one.
-      const maybeRestarted = error instanceof ComputeControlError && error.kind === "unavailable";
-      if (before && !maybeRestarted) this.gate.reinstate(before.connectionInstanceId);
+      if (retirement && restartRefused(error)) this.gate.reinstate(retirement);
       throw error;
+    }
+    if (before) {
+      await this.computeDeps.plane
+        .releaseConnection?.({
+          accountId: this.state.accountId,
+          workspaceId: this.state.workspaceId,
+          enrollmentId: this.state.enrollmentId,
+          connectionInstanceId: before.connectionInstanceId,
+        })
+        .catch(() => undefined);
     }
   }
 

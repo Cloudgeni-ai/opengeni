@@ -76,7 +76,7 @@ describe("a compute box whose agent stopped answering a command", () => {
       ...machine,
       wakeAgent: async () => {
         wakes += 1;
-        return true;
+        return "answering" as const;
       },
     };
     expect(await recoverUnresponsiveComputeAgent(wakeable, recovery)).toBe("answering");
@@ -85,8 +85,16 @@ describe("a compute box whose agent stopped answering a command", () => {
     expect(events).toEqual([]);
   });
 
+  test("a box the wake booted afresh reads as restarted, without using the turn's restart", async () => {
+    const { machine, recovery, events, restarts } = turn();
+    const booted = { ...machine, wakeAgent: async () => "restarted" as const };
+    expect(await recoverUnresponsiveComputeAgent(booted, recovery)).toBe("restarted");
+    expect(restarts()).toBe(0);
+    expect(events).toEqual([]);
+  });
+
   test("is restarted once when waking it does not bring its agent back", async () => {
-    for (const wakeAgent of [async () => false, async () => Promise.reject(new Error("down"))]) {
+    for (const wakeAgent of [async () => null, async () => Promise.reject(new Error("down"))]) {
       const { machine, recovery, events, restarts } = turn();
       expect(await recoverUnresponsiveComputeAgent({ ...machine, wakeAgent }, recovery)).toBe(
         "restarted",
@@ -106,7 +114,7 @@ describe("a compute box whose agent stopped answering a command", () => {
       ...machine,
       wakeAgent: async () => {
         wakes += 1;
-        return true;
+        return "answering" as const;
       },
     };
     const busy = { ...recovery, hostBusy: async () => true };
