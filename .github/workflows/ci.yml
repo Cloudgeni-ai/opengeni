@@ -2642,6 +2642,42 @@ jobs:
           resolved="$(docker buildx imagetools inspect "ghcr.io/cloudgeni-ai/opengeni-desktop:canary-sha-${GITHUB_SHA}" --format '{{.Manifest.Digest}}')"
           [ "$resolved" = "$DIGEST" ]
 
+  # A release candidate promotes these exact-main-SHA canary images instead of
+  # rebuilding them only with this provenance: signed by this workflow for a
+  # push to main at this exact SHA (scripts/release/plan-main-image-reuse.ts).
+  # Nothing waits on this job and its failure never fails main CI (canary and
+  # runtime publication need a green run); without it the candidate rebuilds.
+  canary-image-provenance:
+    name: Attest reusable canary images
+    needs: [plan, sandbox-image, relay-image, desktop-image]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      attestations: write # store the provenance with this repository
+      id-token: write # sign it as this workflow on main
+    steps:
+      - name: Attest sandbox canary image
+        if: ${{ needs.sandbox-image.result == 'success' && needs.sandbox-image.outputs.sandbox_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-sandbox
+          subject-digest: ${{ needs.sandbox-image.outputs.sandbox_digest }}
+      - name: Attest relay canary image
+        if: ${{ needs.relay-image.result == 'success' && needs.relay-image.outputs.relay_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-relay
+          subject-digest: ${{ needs.relay-image.outputs.relay_digest }}
+      - name: Attest desktop canary image
+        if: ${{ needs.desktop-image.result == 'success' && needs.desktop-image.outputs.desktop_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-desktop
+          subject-digest: ${{ needs.desktop-image.outputs.desktop_digest }}
+
   images:
     name: Workload image builds
     needs:
