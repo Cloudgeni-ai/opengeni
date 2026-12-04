@@ -403,7 +403,7 @@ describe("the owner-only routines' predicates (0735)", () => {
     "opengeni_private.record_subscription_core_owned_connection_quota(text, uuid, uuid, text, uuid, bigint, bigint, jsonb, timestamp with time zone)":
       "dadb5ac909e2986a96f665f317f3c41f576e3b38c2b2ca4216162d12ffd86b2f",
     "opengeni_private.subscription_core_acceptance_authority_v2(text, uuid, uuid, uuid, text)":
-      "06894ee0ef6a79aa8a1cb78f0cae4b6d98b88aa96b3660794f57fcd877893d11",
+      "ff908125d3316c6ff0927cefa05727bc48e4e08191d18d102d1d21acc2ef7c02",
     "opengeni_subscription_internal.subscription_core_connection_target(text, uuid, uuid, uuid, uuid, uuid, text, bigint)":
       "99f67769b704d8b94aca68c24ff526f7c103ac983680b133b97850059fd16ca4",
   };

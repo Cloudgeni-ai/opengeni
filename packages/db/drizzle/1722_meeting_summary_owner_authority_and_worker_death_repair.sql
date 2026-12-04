@@ -85,6 +85,17 @@ CREATE OR REPLACE FUNCTION opengeni_private.subscription_core_acceptance_authori
       THEN RETURN empty_v2; END IF;
       shared_workspace := get_workspace_kind(p_account_id, p_workspace_id) = 'shared';
 
+      -- An Only me meeting summary: the meeting-summary service started this
+      -- chat for its owner, whose meeting it is (proved when it was created),
+      -- and its turn runs for them. Its acceptance for the owner is the
+      -- owner's own, like their first message in the chat, including the
+      -- account they turned on in a shared workspace.
+      owners_meeting_summary := coalesce(private_session, false)
+        AND owner_subject = p_accepting_subject_id
+        AND creator_kind = 'service' AND creator_subject = 'meeting-summary'
+        AND summary_role = 'meeting_summary'
+        AND (request_subject IS NULL OR request_subject = 'meeting-summary');
+
       -- In a shared workspace, a signed-in person's own account is reachable
       -- only through a restricted entry for this session and one connection:
       -- their explicit choice in a shared chat, or else the account they
@@ -93,7 +104,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.subscription_core_acceptance_authori
       -- below, which already serves it.
       IF shared_workspace
         AND p_accepting_subject_id LIKE 'user:%%'
-        AND request_subject IS NOT DISTINCT FROM p_accepting_subject_id
+        AND (request_subject IS NOT DISTINCT FROM p_accepting_subject_id
+          OR owners_meeting_summary)
         AND (private_session IS FALSE OR owner_subject = p_accepting_subject_id)
         AND coalesce((subscription_effective_settings(p_account_id, p_workspace_id)
           #>> '{values,personalConnectionsAllowed}')::boolean, false)
@@ -204,15 +216,6 @@ CREATE OR REPLACE FUNCTION opengeni_private.subscription_core_acceptance_authori
       END IF;
 
       IF owner_subject IS DISTINCT FROM p_accepting_subject_id THEN RETURN empty_v2; END IF;
-
-      -- An Only me meeting summary: the meeting-summary service started this
-      -- chat for its owner, whose meeting it is (proved when it was created),
-      -- and its turn runs for them. Its acceptance for the owner is the
-      -- owner's own, like their first message in the chat.
-      owners_meeting_summary := coalesce(private_session, false)
-        AND creator_kind = 'service' AND creator_subject = 'meeting-summary'
-        AND summary_role = 'meeting_summary'
-        AND (request_subject IS NULL OR request_subject = 'meeting-summary');
 
       IF owners_meeting_summary THEN
         NULL;

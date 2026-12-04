@@ -34,6 +34,7 @@ import {
   setScheduledTaskEvents,
   updateWorkspaceSettings,
   withSessionRlsActorContext,
+  issueSelfUserResourceGrant,
   withBillingOriginOverride,
   type DbClient,
   type SessionCreateInput,
@@ -344,6 +345,23 @@ async function workspace(options: { subscription: boolean; personal?: boolean })
     const connectionId = await connectCodexOf(owner, membership!.personal);
     return { connectionId, membershipId: membership!.id };
   }
+  /** The owner turns on one of their own accounts for their turns here. */
+  async function turnOnOwn(connectionId: string) {
+    const [connection] = await shared!.admin<{ authority_id: string }[]>`
+      select authority_id::text from subscription_connections where id = ${connectionId}::uuid`;
+    await withSessionRlsActorContext({ subjectId: owner }, () =>
+      issueSelfUserResourceGrant(client.db, {
+        accountId,
+        workspaceId,
+        subjectId: owner,
+        authorityId: connection!.authority_id,
+        resourceKind: "subscription_connection",
+        mode: "always",
+        context: "workspace_shared",
+        workspaceSharedAcknowledged: true,
+      }),
+    );
+  }
   /** A colleague in the same organization and workspace connects their own. */
   async function connectColleagueCodex() {
     const colleague = `user:colleague-${crypto.randomUUID()}`;
@@ -365,6 +383,7 @@ async function workspace(options: { subscription: boolean; personal?: boolean })
     actor,
     grant,
     connectOwnCodex,
+    turnOnOwn,
     connectColleagueCodex,
     meeting,
     rerun,
@@ -795,6 +814,50 @@ describe("built-in meeting summary", () => {
     serveCodex();
     const scope = await workspace({ subscription: true });
     await scope.connectOwnCodex();
+    const input = await scope.meeting("workspace");
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    const { human, authority } = await firstTurnAuthority(started.sessionId);
+    expect(human).toBeNull();
+    expect(authority).toEqual({ version: 2, personal: [] });
+  }, 180_000);
+
+  test("in a shared workspace an Only me meeting's notes use only the account the owner turned on there", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    await scope.connectOwnCodex();
+    const turnedOn = await scope.connectOwnCodex();
+    await scope.turnOnOwn(turnedOn.connectionId);
+    const input = await scope.meeting("private");
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    // Exactly the owner's own message in that chat: the one account they
+    // turned on for their own turns in this workspace, never their others.
+    const { human, authority } = await firstTurnAuthority(started.sessionId);
+    expect(human).toBe(scope.owner);
+    expect(authority).toEqual({
+      version: 2,
+      personal: [
+        {
+          provider: "codex",
+          ownerMembershipId: turnedOn.membershipId,
+          authorityGeneration: expect.any(Number),
+          sharedSessionChoice: {
+            sessionId: started.sessionId,
+            connectionId: turnedOn.connectionId,
+          },
+        },
+      ],
+    });
+  }, 180_000);
+
+  test("a shared meeting's notes never use the account its owner turned on either", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    const own = await scope.connectOwnCodex();
+    await scope.turnOnOwn(own.connectionId);
     const input = await scope.meeting("workspace");
     const started = await startMeetingSummary(services(), input);
     if (!started.started) throw new Error(started.reason);

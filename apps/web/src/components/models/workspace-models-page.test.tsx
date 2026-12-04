@@ -1109,14 +1109,14 @@ describe("Codex rows", () => {
 });
 
 describe("Models list", () => {
-  test("the Voice section says its models are only used in voice chat", async () => {
+  test("the Voice section says voice models are only used in voice chat", async () => {
     const voiceDescription = (container: HTMLElement) =>
       [...container.querySelectorAll("h2")].find((h) => h.textContent === "Voice")?.parentElement
         ?.parentElement?.textContent ?? "";
     const shared = await render();
     try {
       expect(voiceDescription(shared.container)).toContain(
-        "These models are only used in voice chat.",
+        "Voice models are only used in voice chat. Choose how each one sounds and listens",
       );
     } finally {
       await cleanup(shared);
@@ -1125,7 +1125,7 @@ describe("Models list", () => {
     const personal = await render();
     try {
       expect(voiceDescription(personal.container)).toContain(
-        "These models are only used in voice chat.",
+        "Voice models are only used in voice chat.",
       );
     } finally {
       await cleanup(personal);

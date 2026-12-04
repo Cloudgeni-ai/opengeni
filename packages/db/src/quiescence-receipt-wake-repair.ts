@@ -134,7 +134,11 @@ async function repairCandidate(
         )
         .for("update")
         .limit(1);
-      const [eligible] = await rawRows<{ eligible: boolean; receipt_missing: boolean }>(
+      const [eligible] = await rawRows<{
+        eligible: boolean;
+        receipt_missing: boolean;
+        worker_death: boolean;
+      }>(
         tx as unknown as Database,
         sql`
         select exists (
@@ -181,22 +185,31 @@ async function repairCandidate(
             and (wake.wake_revision > wake.delivered_revision
               or wake.updated_at >= now() - make_interval(secs => ${QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS}))
         ) as eligible,
-        coalesce((
-          select attempt.quiesced_at is null from session_turn_attempts attempt
+        coalesce(latest.receipt_missing, false) as receipt_missing,
+        coalesce(latest.worker_death, false) as worker_death
+        from (select 1) one
+        left join lateral (
+          select attempt.quiesced_at is null as receipt_missing,
+            attempt.outcome = 'lease_lost_recoverable' as worker_death
+          from session_turn_attempts attempt
           where attempt.workspace_id = ${candidate.workspaceId}
             and attempt.session_id = ${candidate.sessionId}
             and attempt.turn_id = ${session.activeTurnId}
           order by attempt.execution_generation desc, attempt.updated_at desc, attempt.id desc
           limit 1
-        ), false) as receipt_missing`,
+        ) latest on true`,
       );
       if (!eligible?.eligible) return false;
-      // Missing receipts must still be reconciled under Pause. A durable
-      // receipt, however, permits execution only through ordinary admission;
-      // do not wake intentionally paused or independently blocked work. A
-      // paused stale `recovering` projection still needs its DB-only park.
+      // An interrupted attempt's missing receipt must still be reconciled
+      // under Pause. A durable receipt, however, permits execution only
+      // through ordinary admission; do not wake intentionally paused or
+      // independently blocked work. A paused stale `recovering` projection
+      // still needs its DB-only park. A worker death without a receipt is
+      // woken only when the peek routes it somewhere: to its reconciliation
+      // (open requests, or Pause) or to admission. Otherwise it waits on a
+      // blocker whose own clearing wakes it.
       if (
-        !eligible.receipt_missing &&
+        (!eligible.receipt_missing || eligible.worker_death) &&
         !ACTIONABLE_RECOVERY_PEEK_KINDS.has(
           (
             await peekSessionWork(

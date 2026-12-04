@@ -510,6 +510,38 @@ describe("missing quiescence-receipt wake repair", () => {
     );
   });
 
+  test("a worker death waiting on its own blocker is not woken again and again", async () => {
+    // The blocker's own clearing wakes it; a repair wake would do nothing.
+    const died = await strandedRecovery({
+      closedSecondsAgo: 300,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    const waiting = async () => ({ kind: "sandbox-lifecycle-wait" });
+    expect(await discovered(died.sessionId)).toBe(true);
+    let cursor = null;
+    do {
+      const lap = await repairMissingQuiescenceReceiptWakesWith(waiting, client.db, 100, cursor);
+      expect(lap.failed).toBe(0);
+      cursor = lap.cursor;
+    } while (cursor);
+    expect((await wakeOf(died.sessionId)).pending).toBe(false);
+
+    // An interrupted attempt's missing receipt is still reconciled whatever
+    // the peek says.
+    const interrupted = await strandedRecovery({
+      closedSecondsAgo: 300,
+      wakeDeliveredSecondsAgo: 1_200,
+    });
+    cursor = null;
+    do {
+      const lap = await repairMissingQuiescenceReceiptWakesWith(waiting, client.db, 100, cursor);
+      expect(lap.failed).toBe(0);
+      cursor = lap.cursor;
+    } while (cursor);
+    expect((await wakeOf(interrupted.sessionId)).pending).toBe(true);
+  });
+
   test("Pause-parked turns leave discovery and return after Resume", async () => {
     const parked = await parkedUnderPause();
     expect(await discovered(parked.sessionId)).toBe(false);

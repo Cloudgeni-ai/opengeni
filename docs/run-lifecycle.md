@@ -1754,9 +1754,15 @@ closed and nothing woke the session again: it showed `recovering` forever,
 also after Pause. Now the repair wakes it after the close grace; the
 reconciliation settles the request, writes the attempt's receipt like a
 worker-shutdown one, and then admits the same turn again, or under Pause
-parks the session idle (`paused_recovery_settled`) for Resume. Existing
-stranded sessions are found the same way after deploy. The backlog gauges
-above still count only `interrupted_recoverable` closures.
+parks the session idle (`paused_recovery_settled`) for Resume. Without a
+receipt, a worker death is woken only when the peek routes it to that
+reconciliation or to admission; one waiting on its own blocker is woken by
+that blocker's clearing. A late worker whose fenced activity drains after
+the heartbeat timeout may also write its own attempt's receipt, the same
+drain-backed receipt an interrupted attempt writes. Existing stranded
+sessions are found the same way after deploy, so an unpaused one resumes
+its turn as after any worker restart. The backlog gauges above still count
+only `interrupted_recoverable` closures.
 
 Historical retirement is an explicit operator operation, never a reaper age
 heuristic. Supply `MigrationRuntimeOptions.interruptedTurnRetirement` or a private
