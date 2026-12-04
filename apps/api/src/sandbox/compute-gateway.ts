@@ -147,10 +147,31 @@ const MAX_SUBSCRIPTIONS_PER_SESSION = 1024;
 /** Unanswered requests one session remembers. A request past it is not
  * forwarded: its requester is told the link was lost and delivers it again. */
 const MAX_UNANSWERED_REQUESTS_PER_SESSION = 4096;
-/** Frames waiting behind an open or a close on one link; a host that floods
- * past this is cut off (it dials again and reopens its sessions). */
-const MAX_PENDING_FRAMES = 4096;
-const MAX_PENDING_BYTES = 64 * 1024 * 1024;
+/** Opens one sandbox may have waiting on a link, the one under way
+ * included. A host opens a sandbox's session again only after closing the
+ * last one, so it has one or two here; one more is refused `unavailable`,
+ * which its host tries again after a back-off. */
+const MAX_OPENS_PER_SANDBOX = 4;
+/** What one session's frames may hold while its own open is under way. A
+ * host keeps a session's traffic until `opened`, so little arrives here; a
+ * session past it is ended as soon as it opens, and its host opens it
+ * again. */
+const MAX_OPENING_FRAMES = 1024;
+const MAX_OPENING_BYTES = 4 * 1024 * 1024;
+/** What a frame costs in the queues beyond its payload or bytes. */
+const FRAME_OVERHEAD_BYTES = 64;
+/** The gateway writes to a link while Bun holds less than this for it, and
+ * queues the rest per session. Bun closes a socket that holds more than
+ * its backpressure limit (16 MiB, apps/api/src/index.ts); this plus the
+ * largest frame stays under it. */
+const SEND_HIGH_WATER_BYTES = 4 * 1024 * 1024;
+/** What one session may have queued for its host, at least two of the
+ * largest frames; a session past it ends (`lost`) and its host opens it
+ * again, as a NATS server cuts off a slow consumer. */
+const SESSION_SEND_QUEUE_BYTES = 16 * 1024 * 1024;
+/** What all of a link's sessions may have queued, at least four sessions'
+ * worth; past it the session with the most queued ends. */
+const LINK_SEND_QUEUE_BYTES = 64 * 1024 * 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const CASELESS_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -192,7 +213,48 @@ type Session = {
   reportedHandingOff: boolean;
   committedHandingOff: boolean;
   powerSyncing: boolean;
+  /** Frames for the host that wait for the link to take them (see
+   * AgentLink.send), created on first use, and what they cost. */
+  outbox: FrameQueue<Uint8Array> | null;
+  outboxBytes: number;
+  /** Whether the session is on its link's turn order for sending. */
+  sending: boolean;
+  /** Whether the session was ended for exceeding its share. */
+  overflowed: boolean;
 };
+
+/** A first-in first-out queue whose take is O(1). */
+class FrameQueue<T> {
+  private items: Array<T | undefined> = [];
+  private head = 0;
+
+  get length(): number {
+    return this.items.length - this.head;
+  }
+
+  push(item: T): void {
+    this.items.push(item);
+  }
+
+  shift(): T | undefined {
+    if (this.head >= this.items.length) return undefined;
+    const item = this.items[this.head];
+    this.items[this.head++] = undefined;
+    if (this.head === this.items.length) {
+      this.items = [];
+      this.head = 0;
+    } else if (this.head >= 1024 && this.head * 2 >= this.items.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+    return item;
+  }
+
+  clear(): void {
+    this.items = [];
+    this.head = 0;
+  }
+}
 
 function agentKey(claim: ComputeAgentLinkClaim): string {
   return `${claim.workspaceId}/${claim.agentId}`;
@@ -210,6 +272,10 @@ export class ComputeAgentGateway {
   private ticking = false;
   private closed = false;
   readonly maxPayload: number;
+  /** What one session, and all of a link's sessions, may have queued for
+   * their host (see AgentLink.send). */
+  readonly sessionSendQueueBytes: number;
+  readonly linkSendQueueBytes: number;
   readonly timings: {
     renewIntervalMs: number;
     pingIntervalMs: number;
@@ -228,6 +294,11 @@ export class ComputeAgentGateway {
         options.maxWebSocketMessageBytes - FRAME_HEADER_ALLOWANCE,
       ),
     );
+    this.sessionSendQueueBytes = Math.max(
+      SESSION_SEND_QUEUE_BYTES,
+      2 * (this.maxPayload + FRAME_HEADER_ALLOWANCE + FRAME_OVERHEAD_BYTES),
+    );
+    this.linkSendQueueBytes = Math.max(LINK_SEND_QUEUE_BYTES, 4 * this.sessionSendQueueBytes);
     this.timings = {
       renewIntervalMs: options.renewIntervalMs ?? RENEW_INTERVAL_MS,
       pingIntervalMs: options.pingIntervalMs ?? PING_INTERVAL_MS,
@@ -553,7 +624,7 @@ export class ComputeAgentGateway {
     const relay = await this.mintRelay(session.claim);
     if (!this.authorized(session)) return;
     session.relayExpiresAtMs = relay.expires_at_ms;
-    session.link.send({ t: "relay", s: session.s, ...relay });
+    session.link.send({ t: "relay", s: session.s, ...relay }, session);
   }
 
   /** @internal */
@@ -594,11 +665,25 @@ function refusedMessage(code: RefusedCode): string {
 }
 
 /**
- * One host's link: its sessions, keyed by the host's session number. Its
- * frames are handled strictly in order: an `open` or a `close` finishes
- * (claim taken or released) before the next frame is looked at, so a host
- * that closes an agent's old session and opens its new one, in that order,
- * is never refused as a duplicate of itself.
+ * One host's link: its sessions, keyed by the host's session number. One
+ * sandbox's guest must never cost the others their sessions, so the link
+ * keeps flow control per session:
+ *
+ * - A frame for an open session is handled as it arrives; nothing waits
+ *   behind another session's open or close.
+ * - Opens and closes wait in their sandbox's lane, handled in order there
+ *   (claim taken or released) and one at a time on the link, taking turns
+ *   between sandboxes, so a host that closes an agent's old session and
+ *   opens its new one, in that order, is never refused as a duplicate of
+ *   itself. A sandbox has a bounded number of opens waiting; one more is
+ *   refused `unavailable`.
+ * - A frame for a session whose open is under way waits for that open, in
+ *   the session's own bounded queue.
+ * - What the gateway sends goes to the socket while Bun holds little for
+ *   it; past that each session's frames wait in its own queue, sent in
+ *   turns as the socket drains. A session whose queue outgrows its share
+ *   ends (`lost`) and its host opens it again; the link and its other
+ *   sessions go on.
  */
 class AgentLink implements ApiWebSocketConnection {
   private socket: ApiWebSocketLike | null = null;
@@ -606,9 +691,21 @@ class AgentLink implements ApiWebSocketConnection {
   private terminal = false;
   private lastHeardMs: number;
   private lastPingMs: number;
-  private readonly pending: HostFrame[] = [];
-  private pendingBytes = 0;
-  private draining = false;
+  /** Sessions whose open is under way or waits, with what arrived for
+   * them meanwhile. */
+  private readonly opening = new Map<number, Opening>();
+  /** Opens, closes and releases waiting for each sandbox, by sandbox. */
+  private readonly lanes = new Map<string, Lane>();
+  /** Sandboxes whose lane has work and whose turn it is next. */
+  private readonly ready = new FrameQueue<string>();
+  private laneRunning = false;
+  /** Whether Bun holds enough for the link that frames wait in queues. */
+  private backpressured = false;
+  /** Frames for no open session (`refused`) waiting for the socket. */
+  private readonly linkOutbox = new FrameQueue<Uint8Array>();
+  /** Sessions with frames waiting, in turn order. */
+  private readonly sendTurns = new FrameQueue<Session>();
+  private queuedBytes = 0;
 
   constructor(
     private readonly gateway: ComputeAgentGateway,
@@ -651,16 +748,28 @@ class AgentLink implements ApiWebSocketConnection {
       return;
     }
     if (frame.t === "pub") {
-      // The payload is a view of the socket's buffer; keep a copy past this call.
+      // The payload is a view of the socket's buffer, and the NATS client
+      // keeps it past this call: copy it.
       frame = { ...frame, payload: new Uint8Array(frame.payload) };
-      this.pendingBytes += frame.payload.byteLength;
     }
-    this.pending.push(frame);
-    if (this.pending.length > MAX_PENDING_FRAMES || this.pendingBytes > MAX_PENDING_BYTES) {
-      this.shutdown(CLOSE_PROTOCOL, "too many frames pending");
-      return;
+    switch (frame.t) {
+      case "open":
+        this.queueOpen(frame);
+        return;
+      case "close":
+        this.queueClose(frame.s);
+        return;
+      default: {
+        const opening = this.opening.get(frame.s);
+        if (opening) {
+          this.hold(opening, frame);
+          return;
+        }
+        const session = this.sessions.get(frame.s);
+        // A frame for a session the gateway ended crossed its `closed`.
+        if (session && this.gateway.authorized(session)) this.apply(session, frame);
+      }
     }
-    void this.drain();
   }
 
   transportClosed(): void {
@@ -687,56 +796,271 @@ class AgentLink implements ApiWebSocketConnection {
       this.lastPingMs = now;
       this.socket.ping?.();
     }
+    // Bun says when it drained; should that word go missing, the queues
+    // still move on each tick.
+    if (this.backpressured && this.buffered() < SEND_HIGH_WATER_BYTES) this.drain();
   }
 
   openSessions(): Session[] {
     return [...this.sessions.values()].filter((session) => session.state === "open");
   }
 
-  send(frame: GatewayFrame): void {
+  /** Send `frame` to the host: at once while Bun holds little for the link,
+   * otherwise after what waits, in `session`'s queue (the link's own, for a
+   * frame of no session). A session whose `msg` and `error` frames outgrow
+   * its share of the queues ends. */
+  send(frame: GatewayFrame, session?: Session): void {
     if (this.terminal || !this.socket) return;
-    // 0 means Bun dropped the message: the link can no longer be trusted to
-    // carry its sessions' traffic in order.
-    if (this.socket.send(encodeFrame(frame), false) === 0) {
-      this.shutdown(1011, "link overloaded");
+    const bytes = encodeFrame(frame);
+    if (!this.backpressured) {
+      this.write(bytes);
+      return;
     }
+    if (!session) {
+      this.linkOutbox.push(bytes);
+      return;
+    }
+    this.enqueue(session, bytes, frame.t === "msg" || frame.t === "error");
+  }
+
+  /** Bun can take more for the link: send what waits, in turns. */
+  drain(): void {
+    if (this.terminal || !this.socket) return;
+    this.backpressured = false;
+    while (!this.backpressured && !this.terminal) {
+      const bytes = this.linkOutbox.shift() ?? this.nextQueued();
+      if (!bytes) return;
+      this.write(bytes);
+    }
+  }
+
+  private write(bytes: Uint8Array): void {
+    const sent = this.socket!.send(bytes, false);
+    // 0 means Bun dropped the message: the link can no longer be trusted to
+    // carry its sessions' traffic in order. The queues keep Bun far from
+    // its limit, so this is not expected.
+    if (sent === 0) {
+      this.shutdown(1011, "link overloaded");
+      return;
+    }
+    // Below 0 Bun holds some of it; past the high water the rest waits here.
+    if (sent < 0 && this.buffered() >= SEND_HIGH_WATER_BYTES) this.backpressured = true;
+  }
+
+  private buffered(): number {
+    return this.socket?.getBufferedAmount?.() ?? this.socket?.bufferedAmount ?? 0;
+  }
+
+  private enqueue(session: Session, bytes: Uint8Array, counted: boolean): void {
+    const cost = bytes.byteLength + FRAME_OVERHEAD_BYTES;
+    if (counted) {
+      if (session.outboxBytes + cost > this.gateway.sessionSendQueueBytes) {
+        this.overflow(session);
+        return;
+      }
+      while (this.queuedBytes + cost > this.gateway.linkSendQueueBytes) {
+        const hog = this.largestQueue();
+        this.overflow(hog ?? session);
+        if (!hog || hog === session) return;
+      }
+    }
+    session.outbox ??= new FrameQueue();
+    session.outbox.push(bytes);
+    session.outboxBytes += cost;
+    this.queuedBytes += cost;
+    if (!session.sending) {
+      session.sending = true;
+      this.sendTurns.push(session);
+    }
+  }
+
+  /** The open session with the most queued. */
+  private largestQueue(): Session | undefined {
+    let largest: Session | undefined;
+    for (const session of this.sessions.values()) {
+      if (session.outboxBytes > (largest?.outboxBytes ?? 0)) largest = session;
+    }
+    return largest;
+  }
+
+  /** The next session's next frame, in turns. */
+  private nextQueued(): Uint8Array | undefined {
+    for (;;) {
+      const session = this.sendTurns.shift();
+      if (!session) return undefined;
+      const bytes = session.outbox?.shift();
+      if (!bytes) {
+        session.sending = false;
+        continue;
+      }
+      const cost = bytes.byteLength + FRAME_OVERHEAD_BYTES;
+      session.outboxBytes -= cost;
+      this.queuedBytes -= cost;
+      if (session.outbox!.length > 0) this.sendTurns.push(session);
+      else session.sending = false;
+      return bytes;
+    }
+  }
+
+  /** Drop what waits for `session`'s host. */
+  private dropQueued(session: Session): void {
+    if (!session.outbox) return;
+    this.queuedBytes -= session.outboxBytes;
+    session.outboxBytes = 0;
+    session.outbox.clear();
+  }
+
+  /** `session` outgrew its share of what waits for the host: it ends, and
+   * its host opens it again. Its requesters are told the link was lost. */
+  private overflow(session: Session): void {
+    if (session.state === "ended") return;
+    session.overflowed = true;
+    this.gateway.options.logger?.warn(
+      "compute gateway: a session's host did not take its messages fast enough",
+      {
+        errorCode: "compute_link_session_overflow",
+        host: this.host,
+        sandboxId: session.sandboxId,
+        agentId: session.claim.agentId,
+        queuedBytes: session.outboxBytes,
+      },
+    );
+    this.end(session, "lost", "the host did not take the session's messages fast enough");
   }
 
   /** End a session from the gateway's side, telling the host why. */
   end(session: Session, code: ClosedCode, message: string): void {
     if (session.state === "ended") return;
     this.teardown(session);
-    this.send({ t: "closed", s: session.s, code, message });
+    this.send({ t: "closed", s: session.s, code, message }, session);
   }
 
-  /** Handle pending frames in order; only `open` and `close` wait. */
-  private async drain(): Promise<void> {
-    if (this.draining) return;
-    this.draining = true;
+  private queueOpen(frame: Extract<HostFrame, { t: "open" }>): void {
+    if (this.sessions.has(frame.s) || this.opening.has(frame.s)) {
+      this.shutdown(CLOSE_PROTOCOL, "session number reused");
+      return;
+    }
+    if ((this.lanes.get(frame.sandbox)?.opens ?? 0) >= MAX_OPENS_PER_SANDBOX) {
+      this.refuse(frame.s, "unavailable", "too many opens wait for the sandbox");
+      return;
+    }
+    this.opening.set(frame.s, {
+      sandbox: frame.sandbox,
+      frames: [],
+      bytes: 0,
+      overflowed: false,
+      closing: false,
+    });
+    this.schedule(frame.sandbox, { t: "open", frame });
+  }
+
+  private queueClose(s: number): void {
+    const opening = this.opening.get(s);
+    if (opening) {
+      // Closed once its open finishes, after what arrived for it before.
+      if (opening.closing) return;
+      opening.closing = true;
+      this.schedule(opening.sandbox, { t: "close", s });
+      return;
+    }
+    const session = this.sessions.get(s);
+    if (!session || session.state !== "open") return;
+    // Nothing is forwarded for it from now on; its claim is released in its
+    // sandbox's lane, before that sandbox's next open.
+    this.teardown(session);
+    this.schedule(session.sandboxId, { t: "release", claim: session.claim });
+  }
+
+  /** Keep a frame that arrived for a session whose open is under way. */
+  private hold(opening: Opening, frame: Exclude<HostFrame, { t: "open" | "close" }>): void {
+    // The host sends nothing for a session after its close.
+    if (opening.closing || opening.overflowed) return;
+    const cost = FRAME_OVERHEAD_BYTES + (frame.t === "pub" ? frame.payload.byteLength : 0);
+    if (opening.frames.length >= MAX_OPENING_FRAMES || opening.bytes + cost > MAX_OPENING_BYTES) {
+      opening.overflowed = true;
+      opening.frames = [];
+      opening.bytes = 0;
+      return;
+    }
+    opening.frames.push(frame);
+    opening.bytes += cost;
+  }
+
+  private schedule(sandbox: string, work: LaneWork): void {
+    let lane = this.lanes.get(sandbox);
+    if (!lane) {
+      lane = { work: [], opens: 0, running: false };
+      this.lanes.set(sandbox, lane);
+    }
+    if (work.t === "open") lane.opens += 1;
+    lane.work.push(work);
+    if (lane.work.length === 1 && !lane.running) this.ready.push(sandbox);
+    void this.runLanes();
+  }
+
+  /** Do each lane's work in order, one piece at a time on the link, the
+   * sandboxes taking turns. */
+  private async runLanes(): Promise<void> {
+    if (this.laneRunning) return;
+    this.laneRunning = true;
     try {
-      while (!this.terminal && this.pending.length > 0) {
-        const frame = this.pending.shift()!;
-        if (frame.t === "pub") this.pendingBytes -= frame.payload.byteLength;
-        if (frame.t === "open") {
-          await this.open(frame);
-        } else if (frame.t === "close") {
-          await this.close(frame.s);
-        } else {
-          const session = this.sessions.get(frame.s);
-          // A frame for a session the gateway ended crossed its `closed`.
-          if (session && this.gateway.authorized(session)) this.apply(session, frame);
+      while (!this.terminal) {
+        const sandbox = this.ready.shift();
+        if (sandbox === undefined) return;
+        const lane = this.lanes.get(sandbox);
+        const work = lane?.work.shift();
+        if (!lane || !work) continue;
+        lane.running = true;
+        try {
+          if (work.t === "open") await this.openAndCatchUp(lane, work.frame);
+          else if (work.t === "close") await this.close(work.s);
+          else await this.release(work.claim);
+        } finally {
+          lane.running = false;
         }
+        if (this.terminal) return;
+        if (lane.work.length > 0) this.ready.push(sandbox);
+        else this.lanes.delete(sandbox);
       }
     } finally {
-      this.draining = false;
+      this.laneRunning = false;
+    }
+  }
+
+  /** Open a session, then handle what arrived for it meanwhile. */
+  private async openAndCatchUp(
+    lane: Lane,
+    frame: Extract<HostFrame, { t: "open" }>,
+  ): Promise<void> {
+    try {
+      await this.open(frame);
+    } finally {
+      lane.opens -= 1;
+    }
+    const opening = this.opening.get(frame.s);
+    this.opening.delete(frame.s);
+    const session = this.sessions.get(frame.s);
+    if (!opening || !session || session.state !== "open") return;
+    if (opening.overflowed) {
+      this.gateway.options.logger?.warn(
+        "compute gateway: a host sent too much for a session before it opened",
+        {
+          errorCode: "compute_link_session_opening_overflow",
+          host: this.host,
+          sandboxId: session.sandboxId,
+          agentId: session.claim.agentId,
+        },
+      );
+      this.end(session, "lost", "too much arrived for the session before it opened");
+      return;
+    }
+    for (const held of opening.frames) {
+      if (!this.gateway.authorized(session)) return;
+      this.apply(session, held);
     }
   }
 
   private async open(frame: Extract<HostFrame, { t: "open" }>): Promise<void> {
-    if (this.sessions.has(frame.s)) {
-      this.shutdown(CLOSE_PROTOCOL, "session number reused");
-      return;
-    }
     let ticket: ComputeTicketClaims;
     try {
       ticket = await this.gateway.options.verifier.verifyTicket(frame.ticket, {
@@ -808,6 +1132,10 @@ class AgentLink implements ApiWebSocketConnection {
       reportedHandingOff: false,
       committedHandingOff: false,
       powerSyncing: false,
+      outbox: null,
+      outboxBytes: 0,
+      sending: false,
+      overflowed: false,
     };
     if (!this.gateway.adopt(session)) {
       // A later epoch opened the agent here while this open was in flight.
@@ -823,11 +1151,12 @@ class AgentLink implements ApiWebSocketConnection {
       epoch: claim.epoch,
       superseded: result.superseded,
     });
-    this.send({ t: "opened", s: session.s, scope: session.scope, relay });
+    this.send({ t: "opened", s: session.s, scope: session.scope, relay }, session);
   }
 
-  /** The host ended a session: drop it and release its claim before the
-   * link's next frame, so the agent's next instance can open at once. */
+  /** The host ended a session whose open was under way when it said so:
+   * drop it and release its claim before its sandbox's next open, so the
+   * agent's next instance can open at once. */
   private async close(s: number): Promise<void> {
     const session = this.sessions.get(s);
     if (!session || session.state !== "open") return;
@@ -864,25 +1193,31 @@ class AgentLink implements ApiWebSocketConnection {
           !maySubscribe(scope, frame.subject) ||
           (frame.queue !== undefined && !QUEUE_GROUP.test(frame.queue))
         ) {
-          this.send({
-            t: "error",
-            s: session.s,
-            code: "permission",
-            message: `Permissions Violation for Subscription to "${frame.subject}"`,
-            sid: frame.sid,
-          });
+          this.send(
+            {
+              t: "error",
+              s: session.s,
+              code: "permission",
+              message: `Permissions Violation for Subscription to "${frame.subject}"`,
+              sid: frame.sid,
+            },
+            session,
+          );
           return;
         }
         const key = String(frame.sid);
         const existing = session.subscriptions.get(key);
         if (!existing && session.subscriptions.size >= MAX_SUBSCRIPTIONS_PER_SESSION) {
-          this.send({
-            t: "error",
-            s: session.s,
-            code: "too_large",
-            message: "too many subscriptions",
-            sid: frame.sid,
-          });
+          this.send(
+            {
+              t: "error",
+              s: session.s,
+              code: "too_large",
+              message: "too many subscriptions",
+              sid: frame.sid,
+            },
+            session,
+          );
           return;
         }
         existing?.unsubscribe();
@@ -938,15 +1273,18 @@ class AgentLink implements ApiWebSocketConnection {
               // session, and its teardown must tell this requester too.
               session.unanswered.add(message.reply);
             }
-            this.send({
-              t: "msg",
-              s: session.s,
-              sid,
-              subject: message.subject,
-              ...(message.reply ? { reply: message.reply } : {}),
-              ...(message.headers ? { headers: message.headers } : {}),
-              payload: message.data,
-            });
+            this.send(
+              {
+                t: "msg",
+                s: session.s,
+                sid,
+                subject: message.subject,
+                ...(message.reply ? { reply: message.reply } : {}),
+                ...(message.headers ? { headers: message.headers } : {}),
+                payload: message.data,
+              },
+              session,
+            );
           },
         );
         session.subscriptions.set(key, { sid, unsubscribe });
@@ -960,24 +1298,30 @@ class AgentLink implements ApiWebSocketConnection {
       }
       case "pub": {
         if (frame.payload.byteLength > this.gateway.maxPayload) {
-          this.send({
-            t: "error",
-            s: session.s,
-            code: "too_large",
-            message: "Maximum Payload Violation",
-          });
+          this.send(
+            {
+              t: "error",
+              s: session.s,
+              code: "too_large",
+              message: "Maximum Payload Violation",
+            },
+            session,
+          );
           return;
         }
         if (
           !mayPublish(scope, frame.subject, session.unanswered) ||
           (frame.reply !== undefined && !mayReplyTo(scope, frame.reply))
         ) {
-          this.send({
-            t: "error",
-            s: session.s,
-            code: "permission",
-            message: `Permissions Violation for Publish to "${frame.subject}"`,
-          });
+          this.send(
+            {
+              t: "error",
+              s: session.s,
+              code: "permission",
+              message: `Permissions Violation for Publish to "${frame.subject}"`,
+            },
+            session,
+          );
           return;
         }
         session.unanswered.delete(frame.subject);
@@ -1010,6 +1354,9 @@ class AgentLink implements ApiWebSocketConnection {
     session.state = "ended";
     for (const subscription of session.subscriptions.values()) subscription.unsubscribe();
     session.subscriptions.clear();
+    // What waited for the host is not sent: an ended session's requests
+    // are told below, and its host drops the rest.
+    this.dropQueued(session);
     // The agent can no longer answer these through this session. Tell each
     // requester at once, from whichever replica held the link: a replayable
     // request is delivered again, to wherever the agent is now.
@@ -1035,14 +1382,47 @@ class AgentLink implements ApiWebSocketConnection {
   /** The link ended: drop its sessions and release their claims, so a host
    * that dials again (here or at another replica) gets back in at once. */
   private endAll(): void {
-    this.pending.length = 0;
-    this.pendingBytes = 0;
     const claims: ComputeAgentLinkClaim[] = [];
+    // Claims the host already closed and that wait in a lane for release.
+    for (const lane of this.lanes.values()) {
+      for (const work of lane.work) if (work.t === "release") claims.push(work.claim);
+    }
+    this.lanes.clear();
+    this.ready.clear();
+    this.opening.clear();
     for (const session of [...this.sessions.values()]) {
       if (session.state === "open") claims.push(session.claim);
       this.teardown(session);
     }
+    this.linkOutbox.clear();
+    this.sendTurns.clear();
+    this.queuedBytes = 0;
     this.gateway.unregister(this);
     for (const claim of claims) void this.release(claim);
   }
 }
+
+/** A session whose open waits or is under way: its sandbox, and what
+ * arrived for it meanwhile, applied once it opens. */
+type Opening = {
+  sandbox: string;
+  frames: Array<Exclude<HostFrame, { t: "open" | "close" }>>;
+  bytes: number;
+  /** More arrived than a session may hold: it ends once it opens. */
+  overflowed: boolean;
+  /** The host closed it: its close waits in the lane behind the open. */
+  closing: boolean;
+};
+
+type LaneWork =
+  | { t: "open"; frame: Extract<HostFrame, { t: "open" }> }
+  | { t: "close"; s: number }
+  | { t: "release"; claim: ComputeAgentLinkClaim };
+
+/** One sandbox's opens, closes and releases, in the order they came. */
+type Lane = {
+  work: LaneWork[];
+  /** Opens waiting or under way. */
+  opens: number;
+  running: boolean;
+};
