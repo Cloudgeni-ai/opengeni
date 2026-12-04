@@ -79,8 +79,7 @@ function diffSequence<T>(
     while (i < midA.length) out.push({ kind: "removed", value: midA[i++]! });
     while (j < midB.length) out.push({ kind: "added", value: midB[j++]! });
   }
-  for (let index = endA; index < a.length; index += 1)
-    out.push({ kind: "same", value: a[index]! });
+  for (let index = endA; index < a.length; index += 1) out.push({ kind: "same", value: a[index]! });
   return out;
 }
 

@@ -155,8 +155,11 @@ export function withAppActionConfirmation(
     const card = await pending;
     if (card) {
       // The card's own facts and values only: none when it has none.
-      const { targetFacts: _earlier, before: _earlierBefore, ...context } =
-        call.reviewContext ?? {};
+      const {
+        targetFacts: _earlier,
+        before: _earlierBefore,
+        ...context
+      } = call.reviewContext ?? {};
       return {
         ...call,
         approvalMode: "session_mcp",
@@ -183,7 +186,10 @@ export function withAppActionConfirmation(
       chat.targets && authority.subjectId
         ? await chat.targets(args, { subjectId: authority.subjectId }).catch(() => undefined)
         : undefined;
-    const before = appActionBefore(args, chat, targets);
+    const read = appActionBefore(args, chat, targets);
+    // Who it was read as sees it again without another read; anyone else
+    // only while they can see the record.
+    const before = read && authority.subjectId ? { ...read, subjectId: authority.subjectId } : read;
     return {
       title: confirmationTitle(args, chat, targets),
       targetFacts: appActionTargetFacts(args, chat, targets),

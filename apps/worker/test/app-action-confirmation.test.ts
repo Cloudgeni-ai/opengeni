@@ -459,7 +459,12 @@ test("an agent update's card says what changes and saves the values it changes f
   // No lone "Created": the card says how the instructions change.
   expect(context.targetFacts).toEqual([{ label: "Instructions", value: "+1 line" }]);
   // Only what the call sets, never the rest of the agent.
-  expect(context.before).toEqual({ values: { instructions }, revision: "3" });
+  // Read as the person the chat acts for, who sees it again as it was.
+  expect(context.before).toEqual({
+    values: { instructions },
+    revision: "3",
+    subjectId: "user:bendik",
+  });
   // A resumed attempt asks with the same saved card, values included.
   expect(cards.get("call-1")).toMatchObject({ before: { revision: "3" } });
 });

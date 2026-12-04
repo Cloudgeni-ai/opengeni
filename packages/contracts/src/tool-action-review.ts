@@ -105,6 +105,8 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
         .object({
           values: z.record(primitives.string, z.unknown()),
           revision: z.string().max(64).optional(),
+          /** Who it was read as: they see it again without another read. */
+          subjectId: z.string().max(256).optional(),
         })
         .strict()
         .optional(),
@@ -410,6 +412,7 @@ export const ToolReviewDetailsPage = /* @__PURE__ */ defineSchema(() =>
 export type ToolReviewDetailsPage = z.infer<typeof ToolReviewDetailsPage>;
 
 export {
+  TOOL_REVIEW_CHANGED,
   toolReviewBeforeValues,
   toolReviewChangeFacts,
   toolReviewChangeSummary,
