@@ -1,5 +1,3 @@
-import { openGeniConsolePath, parseOpenGeniLink } from "@opengeni/sdk";
-import { OPENGENI_WEB_PATHS } from "@opengeni/sdk/app-links";
 import { useSyncExternalStore } from "react";
 
 /**
@@ -38,65 +36,4 @@ function subscribe(listener: () => void): () => void {
 
 export function useAppLinks(): AppLinksConfig | null {
   return useSyncExternalStore(subscribe, appLinks, appLinks);
-}
-
-/** Paths on the app's origin that are not pages: its API and the Sites gateway's own. */
-const NOT_A_PAGE = /^\/(?:api|_og)(?:\/|$)/iu;
-/** The workspace of the page showing the link (also the phone app's views of it). */
-const PAGE_WORKSPACE = /^\/(?:native-view\/)?workspaces\/([^/?#]+)/u;
-
-/**
- * The path a link opens in this app, or null when it isn't one of its pages:
- * an absolute address on the page's origin (never the API), or a chat or
- * meeting reference (`session:<id>`, `meeting:<id>`), which belongs to the
- * workspace of the page showing it. Relative addresses are the linking
- * content's own and never count.
- */
-export function appLinkPath(
-  href: string,
-  page: { origin: string; pathname: string },
-): string | null {
-  const value = href.trim();
-  if (/^(?:session|meeting):/iu.test(value)) {
-    const target = parseOpenGeniLink(value);
-    if (target?.kind !== "session" && target?.kind !== "meeting") return null;
-    const workspaceId = target.workspaceId ?? pageWorkspace(page.pathname);
-    return workspaceId ? openGeniConsolePath(target, workspaceId) : null;
-  }
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  if (url.origin !== page.origin || url.username || url.password) return null;
-  if (NOT_A_PAGE.test(url.pathname)) return null;
-  return `${url.pathname}${url.search}${url.hash}`;
-}
-
-function pageWorkspace(pathname: string): string | null {
-  const segment = PAGE_WORKSPACE.exec(pathname)?.[1];
-  if (!segment) return null;
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * {@link appLinkPath} for a chat or a workspace's home only, the pages an
- * agent links in its replies. Other pages (an artifact, which the chat's
- * dock opens itself) are left to their own handling.
- */
-export function appChatLinkPath(
-  href: string,
-  page: { origin: string; pathname: string },
-): string | null {
-  if (/^(?:session|meeting):/iu.test(href.trim())) return null;
-  const path = appLinkPath(href, page);
-  if (!path) return null;
-  const url = new URL(path, page.origin);
-  return OPENGENI_WEB_PATHS.match(url.pathname, url.search) ? path : null;
 }

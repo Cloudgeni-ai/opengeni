@@ -3,12 +3,13 @@
  * opaque-origin frame, so its links would open the app's pages in a new
  * browser tab, or in the browser from the desktop app. When the page
  * configures app links (`configureAppLinks`), the host puts this script at
- * the top of the Site's document: an ordinary click on a link to the app's
- * own origin, a `session:`/`meeting:` link, or the Site calling
- * `window.open` with one, is posted to the host page instead, which checks it
- * and opens the page in place. Every other link, and a ⌘/Ctrl/Shift/middle
- * click, keeps the browser's own handling. Relative links are the Site's own
- * pages (see `@opengeni/sdk/site`) and are never taken.
+ * the top of the Site's document: an ordinary click on a link to a workspace
+ * page or chat on the app's own origin, a `session:`/`meeting:` link, or the
+ * Site calling `window.open` with one, is posted to the host page instead,
+ * which checks it again (`appLinkPath`) and opens the page in place. Every
+ * other link, and a ⌘/Ctrl/Shift/middle click, keeps the browser's own
+ * handling. Relative links are the Site's own pages (see `@opengeni/sdk/site`)
+ * and are never taken.
  */
 export const SITE_APP_LINK_MESSAGE = "opengeni.site.open-link";
 export const SITE_APP_LINK_VERSION = 1;
@@ -50,14 +51,15 @@ export function siteAppLinksScript(appOrigin: string): string | null {
     `const value=String(raw).trim();`,
     `if(/^(session|meeting):/i.test(value))return value;`,
     `let url;try{url=new URL(value);}catch{return null;}`,
-    `if(url.origin!==O||url.username||url.password||/^\\/(api|_og)(\\/|$)/i.test(url.pathname))return null;`,
+    // Workspace pages and chats only, as the host's workspacePagePath.
+    `if(url.origin!==O||url.username||url.password||!/^\\/(workspaces\\/[A-Za-z0-9][\\w-]*(\\/|$)|sessions\\/[A-Za-z0-9][\\w-]*\\/?$)/.test(url.pathname))return null;`,
     `return url.href;};`,
     `const send=(href)=>{try{P.postMessage({type:T,version:V,href},O);}catch{}};`,
     // While the click bubbles, so the Site's own handlers run first and keep it with preventDefault.
     `addEventListener("click",(event)=>{`,
     `if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;`,
-    `const target=event.target;`,
-    `const anchor=target&&typeof target.closest==="function"?target.closest("a[href],area[href]"):null;`,
+    // composedPath also finds a link inside a shadow root.
+    `const anchor=event.composedPath().find((node)=>node instanceof Element&&node.matches("a[href],area[href]"));`,
     `if(!anchor||anchor.hasAttribute("download"))return;`,
     `const href=link(anchor.getAttribute("href")||"");`,
     `if(href===null)return;`,

@@ -36,7 +36,7 @@ import {
   nativeViewPath,
   viewerKeepsNavigation,
   viewerMode,
-  viewerOpensInApp,
+  viewerLinkDestination,
   viewerPath,
   type ArtifactMenuAction,
   type ArtifactMenuItem,
@@ -467,8 +467,14 @@ function WebPageView({
           allowsBackForwardNavigationGestures={false}
           setSupportMultipleWindows={false}
           onShouldStartLoadWithRequest={(request) => {
-            // A chat or workspace link opens on the app's own screen.
-            if (viewerOpensInApp(account.baseUrl, request)) {
+            // A workspace page never loads inside the viewer: a chat opens on
+            // the app's own screen, a Site or file in a viewer.
+            const destination = viewerLinkDestination(account.baseUrl, request);
+            if (destination?.kind === "viewer") {
+              router.push(viewerPath({ ...destination.params, from: params.from }));
+              return false;
+            }
+            if (destination) {
               openLinkFromApp(request.url);
               return false;
             }

@@ -13,7 +13,8 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { resolveSiteClientScript } from "@opengeni/sdk/site-document";
 import { resolveSiteUiStylesheet } from "@opengeni/sdk/site-ui";
 import { HTML_FRAME_HOST_SANDBOX } from "@opengeni/contracts/html-frame-host";
-import { appLinkPath, useAppLinks } from "../../lib/app-links";
+import { appLinkPath } from "../../lib/app-link-path";
+import { useAppLinks } from "../../lib/app-links";
 import { useContentHosting } from "../../lib/content-hosting";
 import { htmlFrameHostSrc, useHtmlFrameHost } from "./html-frame-host";
 import { injectSiteAppLinks, isSiteAppLinkMessage } from "./site-app-links";
@@ -187,16 +188,23 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   const appOrigin = appLinks && typeof window !== "undefined" ? window.location.origin : null;
   const documentHtml = publishedHtmlArtifactDocument(props.html, toolBridgeEnabled, appOrigin);
   // A link the Site's document posted (see `site-app-links.ts`): open the
-  // app's page in place, only for this frame and only from the person's click.
+  // app's page in place, only for this frame and only from the person's click
+  // in it. The page's user activation alone is not enough (typing in the
+  // composer sets it too), so the frame must also hold the focus a click in it
+  // gives it; it gives the focus back, so the next link needs another click.
   useEffect(() => {
     if (!appLinks) return;
     const receive = (event: MessageEvent) => {
-      if (event.source !== frameRef.current?.contentWindow || !isSiteAppLinkMessage(event.data))
+      const frame = frameRef.current;
+      if (!frame || event.source !== frame.contentWindow || !isSiteAppLinkMessage(event.data))
         return;
+      if (document.activeElement !== frame) return;
       const activation = (navigator as { userActivation?: { isActive: boolean } }).userActivation;
       if (activation && !activation.isActive) return;
       const path = appLinkPath(event.data.href, window.location);
-      if (path) appLinks.open(path);
+      if (!path) return;
+      frame.blur();
+      appLinks.open(path);
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);

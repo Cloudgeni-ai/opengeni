@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { appPagePath, routeNewWindow, routePopupNavigation } from "../src/main/popup-routing";
+import { workspacePagePath } from "@opengeni/sdk/app-links";
+import { routeNewWindow, routePopupNavigation } from "../src/main/popup-routing";
 
 const base = "https://app.example.com";
 
@@ -22,7 +23,7 @@ describe("windows a web app opens", () => {
   test("the account's own chats and workspace pages open in the app's window", () => {
     const chat = `${base}/workspaces/ws1/sessions/s1?at=4#end`;
     expect(routeNewWindow(chat, base)).toBe("app");
-    expect(appPagePath(chat, base)).toBe("/workspaces/ws1/sessions/s1?at=4#end");
+    expect(workspacePagePath(chat, base)).toBe("/workspaces/ws1/sessions/s1?at=4#end");
     expect(routeNewWindow(`${base}/workspaces/ws1/artifacts/a1`, base)).toBe("app");
     expect(routeNewWindow(`${base}/sessions/s1`, base)).toBe("app");
     // Another server's chat, or the local pages, still open in the browser.
@@ -37,7 +38,7 @@ describe("windows a web app opens", () => {
     // Passkey confirmation and similar hand-offs are meant for the browser.
     for (const path of ["/confirm-passkey?x=1", "/api/v1/files/f1", "/settings/security", "/"])
       expect(routeNewWindow(`${base}${path}`, base)).toBe("browser");
-    expect(appPagePath("https://user:pw@app.example.com/workspaces/ws1", base)).toBeNull();
+    expect(workspacePagePath("https://user:pw@app.example.com/workspaces/ws1", base)).toBeNull();
   });
 });
 

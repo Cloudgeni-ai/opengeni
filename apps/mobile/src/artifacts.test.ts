@@ -16,7 +16,7 @@ import {
   sitePreviewFilePrefix,
   viewerKeepsNavigation,
   viewerMode,
-  viewerOpensInApp,
+  viewerLinkDestination,
   viewerParamsForLink,
   viewerPath,
 } from "./artifacts";
@@ -259,20 +259,35 @@ test("the viewer's page stays on the deployment; other addresses open outside", 
   );
 });
 
-test("an app's chat link opens on the app's own screen, not inside the viewer", () => {
+test("a workspace page never loads inside the viewer", () => {
   const base = "https://app.opengeni.ai";
   const chat = `${base}/workspaces/w1/sessions/s1`;
-  expect(viewerOpensInApp(base, { url: chat, isTopFrame: true })).toBe(true);
-  expect(viewerOpensInApp(base, { url: `${base}/workspaces/w1`, isTopFrame: true })).toBe(true);
+  const top = (url: string) => viewerLinkDestination(base, { url, isTopFrame: true });
+  // Chats and workspaces open on the app's own screens.
+  expect(top(chat)).toEqual({ kind: "app" });
+  expect(top(`${base}/workspaces/w1`)).toEqual({ kind: "app" });
+  // Another Site or a file opens in a viewer.
+  const site = "0b6c2f0e-6a4f-4f53-9d3e-2a9b1c7d8e10";
+  expect(top(`${base}/workspaces/w1/artifacts/${site}`)).toEqual({
+    kind: "viewer",
+    params: { id: site, kind: "site", workspaceId: "w1" },
+  });
+  expect(top(`${base}/workspaces/w1/artifacts/files/${site}`)).toEqual({
+    kind: "viewer",
+    params: { id: site, kind: "file", workspaceId: "w1" },
+  });
+  // Any other workspace page opens on the web, never inside the viewer.
+  expect(top(`${base}/workspaces/w1/settings`)).toEqual({ kind: "web" });
   // The viewer's own page, other app pages, other servers and the Site's frame stay as they were.
   for (const request of [
     { url: `${base}/native-view/workspaces/w1/sites/a1`, isTopFrame: true },
-    { url: `${base}/workspaces/w1/settings`, isTopFrame: true },
+    { url: `${base}/device?user_code=x`, isTopFrame: true },
+    { url: `${base}//evil.example/workspaces/w1/sessions/s1`, isTopFrame: true },
     { url: "https://other.example/workspaces/w1/sessions/s1", isTopFrame: true },
     { url: chat, isTopFrame: false },
     { url: "about:blank", isTopFrame: true },
   ])
-    expect(viewerOpensInApp(base, request)).toBe(false);
+    expect(viewerLinkDestination(base, request)).toBeNull();
 });
 
 test("Share and Copy link use the web address", () => {

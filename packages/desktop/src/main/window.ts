@@ -15,11 +15,11 @@ import {
   type WebContents,
 } from "electron";
 
-import { parseComputerConnectLink } from "@opengeni/sdk/app-links";
+import { parseComputerConnectLink, workspacePagePath } from "@opengeni/sdk/app-links";
 
 import type { DesktopAppConfig } from "./config";
 import { LOCAL_ORIGIN, localPageUrl } from "./local-pages";
-import { appPagePath, routeNewWindow, routePopupNavigation } from "./popup-routing";
+import { routeNewWindow, routePopupNavigation } from "./popup-routing";
 import { MainFrameLoad } from "./reachability";
 import { systemAudioUsable } from "./system-audio";
 import { grantsPermissionCheck, grantsPermissionRequest } from "./web-permissions";
@@ -461,7 +461,7 @@ export class MainWindow {
         };
       }
       const path =
-        route === "app" && baseUrl ? appPagePath(url, baseUrl, this.config.webPaths) : null;
+        route === "app" && baseUrl ? workspacePagePath(url, baseUrl, this.config.webPaths) : null;
       if (path && openInApp) {
         openInApp(path);
         return { action: "deny" };

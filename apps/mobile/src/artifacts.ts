@@ -2,13 +2,14 @@ import type { OpenGeniText } from "@opengeni/react/messages";
 import { relativeTimeLabel } from "@opengeni/react/session-list-model";
 import {
   openGeniConsolePath,
+  parseOpenGeniLink,
   type AccessContext,
   type ArtifactCatalogItem,
   type ArtifactCatalogKind,
   type OpenGeniLinkTarget,
 } from "@opengeni/sdk";
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
-import { parseAppLink } from "@opengeni/sdk/app-links";
+import { parseAppLink, workspacePagePath } from "@opengeni/sdk/app-links";
 import type { SFSymbol } from "sf-symbols-typescript";
 
 /*
@@ -187,21 +188,28 @@ export function viewerKeepsNavigation(
 }
 
 /**
- * A link in the viewer's page to a chat or workspace on its own server (an
- * app's "Open chat"): the app opens it on its own screen rather than showing
- * the web page inside the viewer.
+ * Where the app shows a workspace page the viewer's page navigates to (an
+ * app's "Open chat", a link to another Site or a file), so the web app never
+ * loads inside the viewer: chats and workspaces on the app's own screens,
+ * Sites and files in the viewer, any other workspace page on the web. These
+ * are the pages the web and desktop apps open in place (`workspacePagePath`).
+ * Null for anything else, which the viewer handles as before.
  */
-export function viewerOpensInApp(
+export function viewerLinkDestination(
   baseUrl: string,
   request: { url: string; isTopFrame?: boolean | undefined },
-): boolean {
-  if (request.isTopFrame === false) return false;
-  try {
-    if (new URL(request.url).origin !== new URL(baseUrl).origin) return false;
-  } catch {
-    return false;
-  }
-  return parseAppLink(request.url) !== null;
+):
+  | { kind: "app" }
+  | { kind: "viewer"; params: NonNullable<ReturnType<typeof viewerParamsForLink>> }
+  | { kind: "web" }
+  | null {
+  if (request.isTopFrame === false) return null;
+  const path = workspacePagePath(request.url, baseUrl);
+  if (!path) return null;
+  if (parseAppLink(request.url)) return { kind: "app" };
+  const target = parseOpenGeniLink(new URL(request.url).pathname);
+  const params = target ? viewerParamsForLink(target, "") : null;
+  return params ? { kind: "viewer", params } : { kind: "web" };
 }
 
 /**

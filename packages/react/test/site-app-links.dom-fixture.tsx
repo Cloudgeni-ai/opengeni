@@ -69,13 +69,17 @@ function clickLink(
   return taken.get(event) === true;
 }
 
-test("the host opens a posted app link in place, only from its own frame", async () => {
+test("the host opens a posted app link in place, only from its own frame after a click in it", async () => {
   const opened: string[] = [];
   configureAppLinks({ open: (path) => opened.push(path) });
   const view = await renderComponent(
-    <PublishedHtmlArtifactFrame html="<!doctype html><main>Site</main>" title="Agent work" />,
+    <>
+      <textarea aria-label="Composer" />
+      <PublishedHtmlArtifactFrame html="<!doctype html><main>Site</main>" title="Agent work" />
+    </>,
   );
   const frame = view.container.querySelector("iframe")!;
+  const composer = view.container.querySelector("textarea")!;
   expect(frame.getAttribute("srcdoc")).toContain(SITE_APP_LINK_MESSAGE);
   const post = (href: string, source: unknown) =>
     act(() => {
@@ -86,12 +90,32 @@ test("the host opens a posted app link in place, only from its own frame", async
         }),
       );
     });
-  await post(`${window.location.origin}/workspaces/${ws}/sessions/${chat}`, {});
+  const appUrl = `${window.location.origin}/workspaces/${ws}/sessions/${chat}`;
+  // The person is typing in the composer, not clicking in the Site: nothing opens.
+  composer.focus();
+  await post(appUrl, frame.contentWindow);
+  expect(opened).toEqual([]);
+  // A click in the Site gives it focus.
+  frame.focus();
+  expect(document.activeElement).toBe(frame);
+  await post(appUrl, {});
   await post("https://other.example/workspaces/x", frame.contentWindow);
   await post(`${window.location.origin}/api/v1/x`, frame.contentWindow);
+  await post(`${window.location.origin}/confirm-passkey`, frame.contentWindow);
   expect(opened).toEqual([]);
-  await post(`${window.location.origin}/workspaces/${ws}/sessions/${chat}`, frame.contentWindow);
+  // The page's user activation has expired: nothing opens.
+  const activation = { isActive: false };
+  Object.defineProperty(navigator, "userActivation", { value: activation, configurable: true });
+  await post(appUrl, frame.contentWindow);
+  expect(opened).toEqual([]);
+  activation.isActive = true;
+  await post(appUrl, frame.contentWindow);
   expect(opened).toEqual([`/workspaces/${ws}/sessions/${chat}`]);
+  // The frame gave its focus back: the next link needs another click in it.
+  expect(document.activeElement).not.toBe(frame);
+  await post(appUrl, frame.contentWindow);
+  expect(opened).toHaveLength(1);
+  delete (navigator as { userActivation?: unknown }).userActivation;
   await view.unmount();
 });
 
@@ -158,6 +182,8 @@ test("a Site posts a plain click on a link to the app's own pages to the host", 
   for (const tookIt of [
     clickLink("https://github.com/Cloudgeni-ai/opengeni/pull/1"),
     clickLink(`${window.location.origin}/api/v1/files/x`),
+    clickLink(`${window.location.origin}/settings/security`),
+    clickLink(`${window.location.origin}//evil.example/x`),
     clickLink("/about"),
     clickLink(appUrl, { metaKey: true }),
     clickLink(appUrl, { ctrlKey: true }),

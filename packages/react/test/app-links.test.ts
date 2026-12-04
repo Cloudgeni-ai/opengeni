@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appChatLinkPath, appLinkPath } from "../src/lib/app-links";
+import { appLinkPath } from "../src/lib/app-link-path";
 import {
   injectSiteAppLinks,
   isSiteAppLinkMessage,
@@ -16,14 +16,17 @@ const page = {
   pathname: `/workspaces/${ws}/artifacts/3e4ba680-762c-4508-9dd6-c9ffa5af63d7`,
 };
 
-test("an app's link to one of this app's pages opens that path", () => {
+test("an app's link to one of this app's workspace pages or chats opens that path", () => {
   expect(appLinkPath(`${origin}/workspaces/${ws}/sessions/${chat}`, page)).toBe(
     `/workspaces/${ws}/sessions/${chat}`,
   );
   expect(appLinkPath(`${origin}/workspaces/${ws}/sessions/${chat}?at=12#end`, page)).toBe(
     `/workspaces/${ws}/sessions/${chat}?at=12#end`,
   );
-  expect(appLinkPath(`${origin}/settings/security`, page)).toBe("/settings/security");
+  expect(appLinkPath(`${origin}/workspaces/${ws}/artifacts/${chat}`, page)).toBe(
+    `/workspaces/${ws}/artifacts/${chat}`,
+  );
+  expect(appLinkPath(`${origin}/sessions/${chat}`, page)).toBe(`/sessions/${chat}`);
 });
 
 test("chat and meeting references open in the workspace showing the app", () => {
@@ -36,31 +39,34 @@ test("chat and meeting references open in the workspace showing the app", () => 
   expect(appLinkPath("session:not-an-id", page)).toBeNull();
 });
 
-test("other servers, the API, relative and non-web addresses are never app pages", () => {
+test("other servers, pages outside a workspace, relative and non-web addresses never open in place", () => {
   for (const href of [
     `https://other.example/workspaces/${ws}/sessions/${chat}`,
     `https://app.example.evil.test/workspaces/${ws}`,
     `http://app.example/workspaces/${ws}`,
     `https://user:pw@app.example/workspaces/${ws}`,
     `${origin}/api/v1/workspaces/${ws}/files/x`,
+    `${origin}/%61pi/v1/workspaces/${ws}`,
     `${origin}/_og/html-frame`,
+    // Sign-in, consent and passkey hand-offs, and account pages.
+    `${origin}/confirm-passkey?x=1`,
+    `${origin}/device?user_code=ABCD`,
+    `${origin}/site-auth/authorize?client=x`,
+    `${origin}/native-sign-in`,
+    `${origin}/console-sign-in`,
+    `${origin}/account-auth/x`,
+    `${origin}/reset-password?token=x`,
+    `${origin}/settings/security`,
+    `${origin}/workspaces/${ws}/%2e%2e/%2e%2e/confirm-passkey`,
+    // Paths a browser reads as another host.
+    `${origin}//evil.example/x`,
+    `${origin}/\\evil.example/x`,
     `/workspaces/${ws}/sessions/${chat}`,
     "javascript:alert(1)",
     `artifact:${chat}`,
     "",
   ])
     expect(appLinkPath(href, page)).toBeNull();
-});
-
-test("a chat link in agent text opens in place; other app pages keep their own handling", () => {
-  expect(appChatLinkPath(`${origin}/workspaces/${ws}/sessions/${chat}`, page)).toBe(
-    `/workspaces/${ws}/sessions/${chat}`,
-  );
-  expect(appChatLinkPath(`${origin}/workspaces/${ws}`, page)).toBe(`/workspaces/${ws}`);
-  // The chat's dock opens artifact links itself; references resolve through the link resolvers.
-  expect(appChatLinkPath(`${origin}/workspaces/${ws}/artifacts/${chat}`, page)).toBeNull();
-  expect(appChatLinkPath(`session:${chat}`, page)).toBeNull();
-  expect(appChatLinkPath(`https://other.example/workspaces/${ws}`, page)).toBeNull();
 });
 
 test("the Site link script names only the host's own web origin", () => {
