@@ -8563,9 +8563,11 @@ async function prepareToolGatewayDefinitionsFromServers(
   await boundedParallelMap(preparedServers, MCP_MAX_CONCURRENT_SERVER_OPERATIONS, ({ server }) =>
     server.prefetchTools(),
   );
-  // Every list failure seen before the first one is rethrown, so a failure of
-  // ours alongside a customer's stays ours (attributeMcpSetupFailure).
+  // A failure of ours alongside a customer's stays ours: the rethrown list
+  // failure counts as a customer's only when every server of ours listed
+  // (the map stops scheduling after the first failure).
   const listFailures: unknown[] = [];
+  const listed = new Set<PrefixedMcpServer>();
   const perServerDefinitions = await boundedParallelMap(
     preparedServers,
     MCP_MAX_CONCURRENT_SERVER_OPERATIONS,
@@ -8593,11 +8595,12 @@ async function prepareToolGatewayDefinitionsFromServers(
               : {}),
           }
         : undefined;
-      const listed = await server.freezeTools().catch((error: unknown) => {
+      const tools = await server.freezeTools().catch((error: unknown) => {
         listFailures.push(error);
         throw error;
       });
-      return listed.map((tool) => {
+      listed.add(server);
+      return tools.map((tool) => {
         const toolName = server.unprefixedToolName(tool.name);
         return {
           identity: { serverId: server.registryId, toolName },
@@ -8702,7 +8705,13 @@ async function prepareToolGatewayDefinitionsFromServers(
       });
     },
   ).catch((error: unknown) => {
-    attributeMcpSetupFailure(error, listFailures);
+    attributeMcpSetupFailure(
+      error,
+      listFailures,
+      preparedServers.some(
+        ({ server }) => server.serverOrigin !== "customer" && !listed.has(server),
+      ),
+    );
     throw error;
   });
   return { servers: preparedServers, definitions: perServerDefinitions.flat() };

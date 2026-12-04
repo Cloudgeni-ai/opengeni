@@ -378,6 +378,18 @@ describe("MCP server origin", () => {
       ]);
       expect(onlyCustomer).toBeInstanceOf(Error);
       expect(isCustomerMcpServerFailure(onlyCustomer)).toBe(true);
+      // More servers than run at once: ours never lists after the first
+      // failure, so its own failure is unseen and the turn stays ours.
+      const beyondConcurrency = await build([
+        { id: "cust", server: listFailing("customer", 0) },
+        ...Array.from({ length: 8 }, (_, index) => ({
+          id: `healthy${index}`,
+          server: prefixed(stubServer(), "customer"),
+        })),
+        { id: "ours", server: listFailing("platform", 0) },
+      ]);
+      expect(beyondConcurrency).toBeInstanceOf(Error);
+      expect(isCustomerMcpServerFailure(beyondConcurrency)).toBe(false);
     } finally {
       console.error = originalError;
       console.warn = originalWarn;
