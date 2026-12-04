@@ -476,6 +476,7 @@ import {
 } from "./routes/session-history-imports";
 import { registerSocialRoutes } from "./routes/social";
 import { registerWorkspaceRoutes } from "./routes/workspaces";
+import { registerPersonalInstructionRoutes } from "./routes/personal-instructions";
 import { registerUsageAllowanceRoutes } from "./routes/usage-allowances";
 import { registerWorkspaceInstructionPolicyRoutes } from "./routes/workspace-instruction-policies";
 import { registerWorkspaceLearningRoutes } from "./routes/workspace-learning";
@@ -541,6 +542,7 @@ import {
   requireAiProcessingConsent,
 } from "./routes/ai-processing-consent";
 import { registerAccountDeletionRoutes } from "./routes/account-deletion";
+import { registerAppearanceRoutes } from "./routes/appearance";
 import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
@@ -1454,6 +1456,7 @@ export function createAppComposition(
   registerManagedPasskeyRoutes(app, routeDeps, { newSignupsGate: managedAuthNewSignupsGate });
   registerNativeAppAuthRoutes(app, routeDeps);
   registerAiProcessingConsentRoutes(app, routeDeps);
+  registerAppearanceRoutes(app, routeDeps);
   registerAccountDeletionRoutes(app, routeDeps);
   registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {
@@ -2996,6 +2999,7 @@ export function createAppComposition(
   registerDesktopDistributionRoutes(app, routeDeps);
   registerInteractionResourceRoutes(app, routeDeps);
   registerWorkspaceRoutes(app, routeDeps);
+  registerPersonalInstructionRoutes(app, routeDeps);
   registerUsageAllowanceRoutes(app, routeDeps);
   registerOfficeWorkbookRoutes(app, routeDeps);
   registerInsightsRoutes(app, routeDeps);

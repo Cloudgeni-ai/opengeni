@@ -7,7 +7,7 @@ import {
 import type { ArtifactCatalogItem, ArtifactCatalogKind } from "@opengeni/sdk";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
-import { Stack, router, useLocalSearchParams } from "expo-router";
+import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -26,7 +26,13 @@ import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import { openLinkFromApp } from "@/app-link-registry";
 import { downloadArtifact } from "@/artifact-download";
-import { artifactChanged, cachedArtifact, loadArtifactItem } from "@/artifact-library";
+import { useDownloadSlot } from "@/download-slot";
+import {
+  artifactChanged,
+  cachedArtifact,
+  loadArtifactItem,
+  useHeldArtifact,
+} from "@/artifact-library";
 import {
   artifactMenu,
   artifactWebUrl,
@@ -73,7 +79,7 @@ function ArtifactViewer() {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const insets = useSafeAreaInsets();
-  const { client, account, accessContext, workspaceId: currentWorkspaceId } = useAccount();
+  const { client, account, accessContext, config, workspaceId: currentWorkspaceId } = useAccount();
   const params = useLocalSearchParams<{
     id: string;
     kind?: string;
@@ -87,13 +93,16 @@ function ArtifactViewer() {
   // A repeated query value arrives as a list; only a single page is used.
   const page = typeof params.page === "string" ? params.page : undefined;
   const kind = KINDS.find((each) => each === params.kind) ?? "file";
-  const [item, setItem] = useState<ArtifactCatalogItem | null>(() =>
+  const [item, setItem] = useHeldArtifact(client, () =>
     workspaceId ? cachedArtifact(client, workspaceId, kind, params.id) : null,
   );
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [webFileMissing, setWebFileMissing] = useState(false);
+  /* One download at a time, stopped when the screen loses focus (Open chat
+     keeps it mounted under the chat), closes or the account changes. */
+  const { busy, start: startDownload, cancel: cancelDownload } = useDownloadSlot(client);
+  useFocusEffect(useCallback(() => cancelDownload, [cancelDownload]));
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -119,6 +128,7 @@ function ArtifactViewer() {
         workspaceId,
         fromSessionId: params.from ?? null,
         pinKnown: item.pinned !== undefined,
+        canExport: config?.artifactExport !== false,
       })
     : [];
 
@@ -173,12 +183,7 @@ function ArtifactViewer() {
           }
           return;
         case "download":
-          setBusy(true);
-          try {
-            await downloadArtifact(client, workspaceId, item);
-          } finally {
-            setBusy(false);
-          }
+          await startDownload((signal) => downloadArtifact(client, workspaceId, item, signal));
           return;
         case "delete": {
           const words = deleteConfirmation(item);
@@ -201,7 +206,7 @@ function ArtifactViewer() {
         }
       }
     },
-    [client, item, url, workspaceId],
+    [client, item, setItem, startDownload, url, workspaceId],
   );
   const runAction = useRef(run);
   runAction.current = run;

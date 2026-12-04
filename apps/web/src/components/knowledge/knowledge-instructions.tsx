@@ -15,7 +15,7 @@ import {
   ScrollTextIcon,
   SparklesIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@opengeni/react/ui/button";
@@ -207,6 +207,8 @@ export interface InstructionsTabProps {
   onOpenInstructions: () => void;
   onOpenIdentity: () => void;
   onGoToLibrary: () => void;
+  /** Above the list: the Workspace / Personal switch, where it applies. */
+  header?: ReactNode;
 }
 
 /**
@@ -221,6 +223,7 @@ export function InstructionsTab({
   onOpenInstructions,
   onOpenIdentity,
   onGoToLibrary,
+  header,
 }: InstructionsTabProps) {
   const { client } = useAppContext();
   const identity = useCompanyProfileInventory(client, workspaceId);
@@ -230,6 +233,7 @@ export function InstructionsTab({
 
   return (
     <div className="flex min-w-0 flex-col gap-4 pt-6">
+      {header}
       <RowList label="Always applied to every agent" columns={INSTRUCTION_COLUMNS} flush>
         <AgentIdentityRow workspaceId={workspaceId} />
         <ListRow

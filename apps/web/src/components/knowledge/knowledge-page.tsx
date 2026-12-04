@@ -43,6 +43,13 @@ import {
   useWorkspaceInstructions,
 } from "./knowledge-instructions";
 import {
+  PersonalInstructionsEditPage,
+  PersonalInstructionsHistoryPage,
+  PersonalInstructionsTabBody,
+  usePersonalInstructions,
+} from "./personal-instructions-pages";
+import { InstructionsScopeSwitch } from "./personal-instructions-panel";
+import {
   AGENT_LEARNING_TITLE,
   learningSummary,
   reviewEmptyLine,
@@ -178,6 +185,10 @@ export function KnowledgePage({
   });
   const shared = useLearningDefaults(workspaceId, "workspace");
   const instructions = useWorkspaceInstructions(workspaceId);
+  // A Personal workspace is already the person's own: no Personal switch.
+  const personalInstructions = usePersonalInstructions(workspaceId, !personal);
+  const showPersonalInstructions = !personal && search.instructions === "personal";
+  const backToPersonalInstructions = () => nav.showTab("instructions", { personal: true });
   const archive = useArchiveKnowledge(workspaceId, changed);
 
   const createScope: KnowledgeEntryScope =
@@ -347,6 +358,23 @@ export function KnowledgePage({
           personal={personal}
           instructions={instructions}
           onClose={() => nav.openPage("instructions", { view: "instructions" })}
+        />
+      );
+    }
+    if (search.page === "edit-personal-instructions" && !personal) {
+      return (
+        <PersonalInstructionsEditPage
+          state={personalInstructions}
+          onClose={backToPersonalInstructions}
+        />
+      );
+    }
+    if (search.page === "personal-instructions-history" && !personal) {
+      return (
+        <PersonalInstructionsHistoryPage
+          workspaceId={workspaceId}
+          state={personalInstructions}
+          onClose={backToPersonalInstructions}
         />
       );
     }
@@ -551,17 +579,52 @@ export function KnowledgePage({
           />
         </LineTabsContent>
         <LineTabsContent value="instructions">
-          <InstructionsTab
-            workspaceId={workspaceId}
-            workspaceName={workspaceName}
-            personal={personal}
-            instructions={instructions}
-            onOpenInstructions={withScroll(() =>
-              nav.openPage("instructions", { view: "instructions" }),
-            )}
-            onOpenIdentity={withScroll(() => nav.openPage("identity", { view: "instructions" }))}
-            onGoToLibrary={() => nav.showTab("library")}
-          />
+          {showPersonalInstructions ? (
+            <div className="flex min-w-0 flex-col gap-4 pt-6">
+              <InstructionsScopeSwitch
+                value="personal"
+                onValueChange={(scope) =>
+                  nav.showTab("instructions", { replace: true, personal: scope === "personal" })
+                }
+              />
+              <PersonalInstructionsTabBody
+                state={personalInstructions}
+                onEdit={withScroll(() =>
+                  nav.openPage("edit-personal-instructions", { view: "instructions" }),
+                )}
+                onOpenHistory={withScroll(() =>
+                  nav.openPage("personal-instructions-history", { view: "instructions" }),
+                )}
+              />
+            </div>
+          ) : (
+            <InstructionsTab
+              {...(personal
+                ? {}
+                : {
+                    header: (
+                      <InstructionsScopeSwitch
+                        value="workspace"
+                        onValueChange={(scope) =>
+                          nav.showTab("instructions", {
+                            replace: true,
+                            personal: scope === "personal",
+                          })
+                        }
+                      />
+                    ),
+                  })}
+              workspaceId={workspaceId}
+              workspaceName={workspaceName}
+              personal={personal}
+              instructions={instructions}
+              onOpenInstructions={withScroll(() =>
+                nav.openPage("instructions", { view: "instructions" }),
+              )}
+              onOpenIdentity={withScroll(() => nav.openPage("identity", { view: "instructions" }))}
+              onGoToLibrary={() => nav.showTab("library")}
+            />
+          )}
         </LineTabsContent>
         {showReview ? (
           <LineTabsContent value="review" className="pt-6">

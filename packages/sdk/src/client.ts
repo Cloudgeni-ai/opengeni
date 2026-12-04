@@ -2,6 +2,8 @@ import { version as sdkVersion } from "../package.json";
 import type {
   AiProcessingConsentResponse,
   GrantAiProcessingConsentRequest,
+  AppearanceResponse,
+  UpdateAppearanceRequest,
   AccountDeletionPreview,
   StartAccountDeletionRequest,
   StartAccountDeletionResponse,
@@ -724,6 +726,7 @@ import type {
   ListOrganizationInvitationsPageResponse,
   ListOrganizationAdministrationMembersResponse,
   ListOrganizationMemberNamesResponse,
+  ListOrganizationProductUsersResponse,
   AcceptOrganizationInvitationRequest,
   AcceptOrganizationInvitationResponse,
   AcceptOrganizationRecoveryCustodyRequest,
@@ -944,6 +947,9 @@ import type {
   UpdateWorkspaceRequest,
   UpdateWorkspaceSettingsRequest,
   MemberDefaultExecutionTarget,
+  PersonalInstructionChange,
+  PersonalInstructionHistory,
+  PersonalInstructions,
   WorkspaceDefaultExecutionTarget,
   SetWorkspaceDefaultRigRequest,
   FileUploadData,
@@ -1630,6 +1636,15 @@ export class OpenGeniClient {
 
   withdrawAiProcessingConsent(): Promise<AiProcessingConsentResponse> {
     return this.requestJson("DELETE", "/v1/me/ai-processing-consent");
+  }
+
+  /** The signed-in person's own appearance, the same on every device. */
+  getAppearance(): Promise<AppearanceResponse> {
+    return this.requestJson("GET", "/v1/me/appearance");
+  }
+
+  updateAppearance(request: UpdateAppearanceRequest): Promise<AppearanceResponse> {
+    return this.requestJson("PUT", "/v1/me/appearance", request);
   }
 
   constructor(options: OpenGeniClientOptions) {
@@ -7540,6 +7555,26 @@ export class OpenGeniClient {
     return await this.listOrganizationAdministrationMembers(organizationId);
   }
 
+  /**
+   * The end users an embedding product manages through the API (`asUser`),
+   * which the member list leaves out: one page by source and then name.
+   * Owners and admins only.
+   */
+  async listOrganizationProductUsers(
+    organizationId: string,
+    query: { q?: string; cursor?: string; limit?: number } = {},
+  ): Promise<ListOrganizationProductUsersResponse> {
+    const params = new URLSearchParams();
+    if (query.q?.trim()) params.set("q", query.q.trim());
+    if (query.cursor) params.set("cursor", query.cursor);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const search = params.toString();
+    return await this.requestJson<ListOrganizationProductUsersResponse>(
+      "GET",
+      `/v1/organizations/${organizationId}/product-users${search ? `?${search}` : ""}`,
+    );
+  }
+
   /** Who is in the organization, by name only; any member may read it. */
   async listOrganizationMemberNames(
     organizationId: string,
@@ -10230,6 +10265,55 @@ export class OpenGeniClient {
       "PUT",
       `/v1/workspaces/${workspaceId}/my-default-execution-target`,
       { target },
+    );
+  }
+
+  /** The caller's own personal instructions in the workspace. */
+  async getPersonalInstructions(workspaceId: string): Promise<PersonalInstructions> {
+    return await this.requestJson<PersonalInstructions>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions`,
+    );
+  }
+
+  /** Saves the caller's personal instructions; 409 when they changed since `expectedVersion`. */
+  async savePersonalInstructions(
+    workspaceId: string,
+    request: { content: string; expectedVersion: number },
+  ): Promise<PersonalInstructions> {
+    return await this.requestJson<PersonalInstructions>(
+      "PUT",
+      `/v1/workspaces/${workspaceId}/personal-instructions`,
+      request,
+    );
+  }
+
+  async listPersonalInstructionHistory(workspaceId: string): Promise<PersonalInstructionHistory> {
+    return await this.requestJson<PersonalInstructionHistory>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions/history`,
+    );
+  }
+
+  async getPersonalInstructionChange(
+    workspaceId: string,
+    revisionId: string,
+  ): Promise<PersonalInstructionChange> {
+    return await this.requestJson<PersonalInstructionChange>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions/changes/${encodeURIComponent(revisionId)}`,
+    );
+  }
+
+  /** Undo an applied change while it is current, or apply or dismiss an agent suggestion. */
+  async decidePersonalInstructionChange(
+    workspaceId: string,
+    revisionId: string,
+    action: "undo" | "apply" | "dismiss",
+  ): Promise<PersonalInstructionChange> {
+    return await this.requestJson<PersonalInstructionChange>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/personal-instructions/changes/${encodeURIComponent(revisionId)}/${action}`,
     );
   }
 

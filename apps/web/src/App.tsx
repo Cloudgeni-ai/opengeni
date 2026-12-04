@@ -2234,7 +2234,7 @@ function NativeEditableArtifactView() {
   const params = nativeEditableArtifactViewRoute.useParams();
   return (
     <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
-      <LazyEditableArtifactRoute {...params} embedded />
+      <LazyEditableArtifactRoute {...params} embedded presentationDisplay="slides" />
     </div>
   );
 }

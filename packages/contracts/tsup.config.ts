@@ -8,6 +8,8 @@ export default defineConfig({
     "src/app-assets.ts",
     "src/html-frame-host.ts",
     "src/sidebar-layout.ts",
+    "src/appearance.ts",
+    "src/appearance-settings.ts",
     "src/modal-native-proof-v2.ts",
     "src/allowance-refusal.ts",
     "src/billing-credit-notifications.ts",

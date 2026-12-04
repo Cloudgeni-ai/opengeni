@@ -282,6 +282,9 @@ export const englishMessages = {
   "artifacts.presentationEditor.viewOnly": "View only",
   "artifacts.presentationEditor.zoomIn": "Zoom in",
   "artifacts.presentationEditor.zoomOut": "Zoom out",
+  "artifacts.presentationSlideViewer.carousel": "carousel",
+  "artifacts.presentationSlideViewer.slide": "slide",
+  "artifacts.presentationSlideViewer.slideOfCount": "Slide {index} of {count}",
   "artifacts.readOnlySubtitle": "{subtitle} · Read only",
   "artifacts.siteView.vRevision": "v{revision}",
   "artifacts.spreadsheetCommandQueue.messageLengthChangesNotSaved":
@@ -5082,6 +5085,8 @@ export const englishMessages = {
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
   "sessionChrome.noAgentDetails": "No agent details.",
+  "sessionChrome.noConnectedPlanIncludesThisGoalModel":
+    "No connected account's plan includes this goal's model. Choose another model or account, then resume.",
   "sessionChrome.noprogressstreakStalled": "{noProgressStreak} stalled",
   "sessionChrome.notConfirmed": "Not confirmed",
   "sessionChrome.notConfirmedCheckTheQueue": "Not confirmed. Check the queue before retrying.",
@@ -5118,6 +5123,8 @@ export const englishMessages = {
   "sessionChrome.pausedReasonManually": "manually",
   /** The selected model is unavailable. */
   "sessionChrome.pausedReasonModel": "model",
+  /** No usable model account's plan includes the goal's model. */
+  "sessionChrome.pausedReasonPlan": "plan",
   /** A model policy blocks the selected model. */
   "sessionChrome.pausedReasonPolicy": "policy",
   "sessionChrome.pausedSuffix": "Paused · {suffix}",
@@ -5279,6 +5286,7 @@ export const englishMessages = {
   "sessionList.newChat": "New chat",
   "sessionList.noChatsYet": "No chats yet",
   "sessionList.rename": "Rename",
+  "sessionList.retry": "Retry",
   "sessionList.save": "Save",
   "sessionList.showMore": "Show more",
   "sessionList.undo": "Undo",

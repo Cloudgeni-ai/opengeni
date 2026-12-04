@@ -51,6 +51,8 @@ export {
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
 export * from "./session-target";
+export * from "./session-prompt-persona";
+export * from "./personal-instructions";
 export * from "./session-resource-removal";
 export * from "./session-repository-attach";
 import { admitRequestedRepositories } from "./session-resource-removal";
@@ -360,7 +362,7 @@ export {
   withSubscriptionCorePlacementWorld,
   type SubscriptionCoreCodexRefreshResult,
 } from "./subscription-core-codex-bindings";
-import type { GoalAdmissionPausedReason } from "@opengeni/contracts";
+import type { MODEL_PLAN_GOAL_PAUSED_REASON, GoalAdmissionPausedReason } from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
@@ -510,6 +512,11 @@ import {
   workspaceGovernanceContextItem,
   WORKSPACE_FILESYSTEM_CONTEXT_PREFIX,
   readWorkspaceFilesystemContext,
+  PERSONAL_INSTRUCTIONS_CONTEXT_PREFIX,
+  PERSONAL_INSTRUCTIONS_NONE,
+  personalInstructionsContextBody,
+  personalInstructionsContextItem,
+  readPersonalInstructionsContext,
   workspaceFilesystemContextItem,
   AGENT_INSTRUCTIONS_CONTEXT_PREFIX,
   agentInstructionsContextItem,
@@ -1546,6 +1553,7 @@ export * from "./vaults";
 export * from "./persistence-errors";
 export * from "./runtime-posture";
 export * from "./ai-processing-consent";
+export * from "./appearance-preferences";
 export * from "./entra-sso";
 export * from "./capability-integrations";
 export * from "./integration-bindings";
@@ -17107,7 +17115,9 @@ export async function claimSlackInteractionDelivery(
  * Whether any Slack thread waits for its chat's answer (migration 1711). The
  * delivery pump claims every second while one does: an answer becomes due when
  * the chat writes an event, which sends no queue hint. Null when the check is
- * unavailable (a database before 1711, or before 1715 grants it).
+ * unavailable (a database before 1711, or before 1715 grants it, or a
+ * read-only transaction under a migration owner without BYPASSRLS, where the
+ * check writes its capability; see migration 1721).
  */
 export async function slackInteractionDeliveryOpen(db: Database): Promise<boolean | null> {
   try {
@@ -17117,7 +17127,7 @@ export async function slackInteractionDeliveryOpen(db: Database): Promise<boolea
     return rows[0]?.open ?? null;
   } catch (error) {
     const code = databaseErrorCode(error);
-    if (code === "42883" || code === "42501") return null;
+    if (code === "42883" || code === "42501" || code === "25006") return null;
     throw error;
   }
 }
@@ -46256,6 +46266,14 @@ const WORKSPACE_FILESYSTEM_CHANNEL: SessionContextChannel = {
   item: workspaceFilesystemContextItem,
 };
 
+const PERSONAL_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
+  label: "Personal instructions",
+  metadataKey: "opengeniPersonalInstructionsHistoryId",
+  contentPrefix: PERSONAL_INSTRUCTIONS_CONTEXT_PREFIX,
+  read: readPersonalInstructionsContext,
+  item: personalInstructionsContextItem,
+};
+
 const AGENT_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
   label: "Agent instructions",
   metadataKey: "opengeniAgentInstructionsHistoryId",
@@ -46361,6 +46379,35 @@ export async function ensureSessionWorkspaceGovernance(
 }
 
 /**
+ * Persist the personal instructions of the person this turn works for, once
+ * per logical turn, as a history item before the turn that first sees a new
+ * value (an edit, or another person starting a turn in a shared chat).
+ * Retries reuse the turn snapshot. With none, nothing is written unless an
+ * earlier block must be replaced. Returns the model-visible text, or null.
+ */
+export async function ensureSessionPersonalInstructions(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    expectedExecutionGeneration: number;
+    expectedAttemptId: string;
+    content: string | null;
+  },
+): Promise<string | null> {
+  const { content, ...scope } = input;
+  const body = personalInstructionsContextBody(content);
+  const visible = await ensureSessionContextSnapshot(
+    db,
+    { ...scope, text: body, omitWhenAbsent: body === PERSONAL_INSTRUCTIONS_NONE },
+    PERSONAL_INSTRUCTIONS_CHANNEL,
+  );
+  return visible === null || visible === PERSONAL_INSTRUCTIONS_NONE ? null : visible;
+}
+
+/**
  * Persist the active workspace's filesystem layout once per logical turn, as
  * a history item before the turn that first sees a new layout (for example
  * after the session moved to another machine). Retries reuse the turn
@@ -46388,12 +46435,13 @@ export async function ensureSessionWorkspaceFilesystem(
 }
 
 /**
- * The skill catalog, workspace governance and workspace filesystem layout of
- * one turn, frozen under a single attempt fence. Each result is what
- * `ensureSessionSkillCatalog`, `ensureSessionWorkspaceGovernance` and
+ * The skill catalog, workspace governance, personal instructions and
+ * workspace filesystem layout of one turn, frozen under a single attempt
+ * fence. Each result is what `ensureSessionSkillCatalog`,
+ * `ensureSessionWorkspaceGovernance`, `ensureSessionPersonalInstructions` and
  * `ensureSessionWorkspaceFilesystem` return when called in that order, with
  * the same history items and turn metadata, in one transaction instead of
- * three.
+ * four. Personal instructions come after governance, which wins on conflict.
  */
 export async function ensureSessionTurnContextSnapshots(
   db: Database,
@@ -46402,14 +46450,20 @@ export async function ensureSessionTurnContextSnapshots(
     /** As `ensureSessionSkillCatalog`'s `omitWhenEmpty`. */
     omitEmptyCatalog?: boolean;
     governance: string | null;
+    /** As `ensureSessionPersonalInstructions`'s `content`; omitted means none. */
+    personalInstructions?: string | null;
     layout: string | null;
   },
-): Promise<{ skillCatalog: string; governance: string | null; layout: string | null }> {
-  const { catalog, omitEmptyCatalog, governance, layout, ...scope } = input;
-  const [skillCatalog, visibleGovernance, visibleLayout] = await ensureSessionContextSnapshots(
-    db,
-    scope,
-    [
+): Promise<{
+  skillCatalog: string;
+  governance: string | null;
+  personalInstructions: string | null;
+  layout: string | null;
+}> {
+  const { catalog, omitEmptyCatalog, governance, personalInstructions, layout, ...scope } = input;
+  const personalBody = personalInstructionsContextBody(personalInstructions ?? null);
+  const [skillCatalog, visibleGovernance, visiblePersonal, visibleLayout] =
+    await ensureSessionContextSnapshots(db, scope, [
       {
         channel: SKILL_CATALOG_CHANNEL,
         input: { text: catalog, ...(omitEmptyCatalog ? { omitWhenAbsent: true } : {}) },
@@ -46421,9 +46475,15 @@ export async function ensureSessionTurnContextSnapshots(
           omitWhenAbsent: governance === null,
         },
       },
+      {
+        channel: PERSONAL_INSTRUCTIONS_CHANNEL,
+        input: {
+          text: personalBody,
+          omitWhenAbsent: personalBody === PERSONAL_INSTRUCTIONS_NONE,
+        },
+      },
       { channel: WORKSPACE_FILESYSTEM_CHANNEL, input: { text: layout } },
-    ],
-  );
+    ]);
   return {
     skillCatalog: skillCatalog ?? "",
     governance:
@@ -46432,6 +46492,12 @@ export async function ensureSessionTurnContextSnapshots(
       visibleGovernance === WORKSPACE_GOVERNANCE_NONE
         ? null
         : visibleGovernance,
+    personalInstructions:
+      visiblePersonal === null ||
+      visiblePersonal === undefined ||
+      visiblePersonal === PERSONAL_INSTRUCTIONS_NONE
+        ? null
+        : visiblePersonal,
     layout: visibleLayout ?? null,
   };
 }
@@ -92540,6 +92606,18 @@ export type ApplySessionTurnSettlementInput = {
    * limit (`session_usage_limit`).
    */
   allowanceGoalPause?: { rationale: string; reason?: "allowance" | "session_usage_limit" };
+  /**
+   * Pause the active goal atomically with a failed automatic goal continuation
+   * (a turn whose source is `goal`) whose failure would repeat on every later
+   * continuation until a person acts, such as a definitive model account
+   * refusal. No further continuation is armed for it. It applies only while
+   * the goal's latest continuation is still this turn. Any other turn,
+   * including a person's own message, ignores this and settles as before.
+   */
+  goalContinuationFailurePause?: {
+    rationale: string;
+    reason: typeof MODEL_PLAN_GOAL_PAUSED_REASON;
+  };
   events: AppendEventInput[];
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
@@ -93752,14 +93830,37 @@ export async function applySessionTurnSettlement(
               },
             }
           : null;
-      let allowanceGoalEvent: AppendEventInput | null = null;
-      if (input.allowanceGoalPause && input.turnStatus === "completed") {
+      // A recoverable stop (allowance, task usage limit) on a completed turn,
+      // or a repeating failure of an automatic goal continuation, pauses the
+      // active goal in this same commit. The pause also observes the pending
+      // wake revision, and the arming below only touches an active goal, so
+      // this settlement never schedules another continuation.
+      // A failure pause applies only while the goal still points at this turn
+      // as its latest continuation. Resuming, setting the goal again or
+      // clearing it mid-turn resets that pointer, so a stale refusal never
+      // pauses a goal the person has acted on since. Editing only the objective
+      // keeps the pointer: the model refusal repeats regardless of objective.
+      const failurePause =
+        input.goalContinuationFailurePause &&
+        input.turnStatus === "failed" &&
+        turn.source === "goal"
+          ? input.goalContinuationFailurePause
+          : null;
+      const goalPause =
+        input.allowanceGoalPause && input.turnStatus === "completed"
+          ? {
+              reason: input.allowanceGoalPause.reason ?? "allowance",
+              rationale: input.allowanceGoalPause.rationale,
+            }
+          : failurePause;
+      let goalPauseEvent: AppendEventInput | null = null;
+      if (goalPause) {
         const [pausedGoal] = await tx
           .update(schema.sessionGoals)
           .set({
             status: "paused",
-            pausedReason: input.allowanceGoalPause.reason ?? "allowance",
-            rationale: input.allowanceGoalPause.rationale,
+            pausedReason: goalPause.reason,
+            rationale: goalPause.rationale,
             continuationObservedRevision: sql`${schema.sessionGoals.continuationWakeRevision}`,
             version: sql`${schema.sessionGoals.version} + 1`,
             updatedAt: now,
@@ -93769,6 +93870,9 @@ export async function applySessionTurnSettlement(
               eq(schema.sessionGoals.workspaceId, workspaceId),
               eq(schema.sessionGoals.sessionId, input.sessionId),
               eq(schema.sessionGoals.status, "active"),
+              ...(failurePause
+                ? [eq(schema.sessionGoals.lastContinuationTurnId, input.turnId)]
+                : []),
             ),
           )
           .returning({
@@ -93777,13 +93881,13 @@ export async function applySessionTurnSettlement(
             noProgressStreak: schema.sessionGoals.noProgressStreak,
           });
         if (pausedGoal) {
-          allowanceGoalEvent = {
+          goalPauseEvent = {
             type: "goal.paused",
             payload: {
               goalId: pausedGoal.id,
               actor: "system",
-              reason: input.allowanceGoalPause.reason ?? "allowance",
-              rationale: input.allowanceGoalPause.rationale,
+              reason: goalPause.reason,
+              rationale: goalPause.rationale,
               autoContinuations: pausedGoal.autoContinuations,
               noProgressStreak: pausedGoal.noProgressStreak,
             },
@@ -93799,7 +93903,7 @@ export async function applySessionTurnSettlement(
         ...(consumedChildResultEvent ? [consumedChildResultEvent] : []),
         ...inputEvents,
         ...(interactionRefusalEvent ? [interactionRefusalEvent] : []),
-        ...(allowanceGoalEvent ? [allowanceGoalEvent] : []),
+        ...(goalPauseEvent ? [goalPauseEvent] : []),
       ];
       const values = settlementEvents.map((event) => {
         const payload =

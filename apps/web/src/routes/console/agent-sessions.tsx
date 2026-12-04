@@ -113,7 +113,7 @@ export function AgentSessions({
                 disabled={page.loadingMore}
                 onClick={() => void page.loadMore()}
               >
-                Show more
+                {page.loadingMore ? "Loading…" : "Show more"}
               </Button>
             </div>
           ) : null}

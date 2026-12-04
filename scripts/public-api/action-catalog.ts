@@ -70,6 +70,10 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     pattern: /^\/v1\/me\/account-deletion$/,
     reason: "the person must request deletion in their own signed-in browser or native app",
   },
+  {
+    pattern: /^\/v1\/me\/appearance$/,
+    reason: "the person's own look, changed in their signed-in settings",
+  },
   { pattern: /^\/v1\/identity(\/|$)/, reason: "sign-in methods and account recovery" },
   {
     pattern: /^\/v1\/organizations\/:organizationId\/identity\//,
@@ -166,6 +170,14 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
     reason: "it is the web app's confirmation step for redeeming a usage-limit reset",
     agentAlternative:
       "Redeem the reset with its reset-credits/redeem action, in one call: the person's approval of that call is the confirmation.",
+  },
+  {
+    pattern:
+      /^PUT \/v1\/workspaces\/:workspaceId\/personal-instructions$|^POST \/v1\/workspaces\/:workspaceId\/personal-instructions\/changes\/:revisionId\/:action$/,
+    reason:
+      "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    agentAlternative:
+      'Use instruction_policy_save with target "personal"; it follows the Instructions learning mode.',
   },
 ];
 

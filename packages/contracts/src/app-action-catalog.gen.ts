@@ -1741,6 +1741,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "decidePersonalInstructionChange",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
+    "request": [],
+    "response": [
+      "PersonalInstructionChange"
+    ],
+    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
+    "permission": "sessions:create"
+  },
+  {
     "id": "declineAgentCall",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/agent-calls/:callId/decline",
@@ -4614,6 +4626,26 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getPersonalInstructionChange",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId",
+    "request": [],
+    "response": [
+      "PersonalInstructionChange"
+    ],
+    "permission": "workspace:read"
+  },
+  {
+    "id": "getPersonalInstructions",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions",
+    "request": [],
+    "response": [
+      "PersonalInstructions"
+    ],
+    "permission": "workspace:read"
+  },
+  {
     "id": "getPreferenceRegistry",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/preferences/:preferenceId",
@@ -6741,6 +6773,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "browserOnly": "it acts on the person's own account across organizations (creating an organization, listing their memberships or invitations, accepting an invitation), and an agent works in one organization"
   },
   {
+    "id": "listOrganizationProductUsers",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/product-users",
+    "request": [
+      "ListOrganizationProductUsersQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "q"
+    ],
+    "response": [
+      "ListOrganizationProductUsersResponse"
+    ]
+  },
+  {
     "id": "listOrganizationProviderCustomModels",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models",
@@ -6882,6 +6930,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "GitHubRepositoryBranchesResponse"
     ],
     "permission": "connections:read"
+  },
+  {
+    "id": "listPersonalInstructionHistory",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/history",
+    "request": [],
+    "response": [
+      "PersonalInstructionHistory"
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listPreferenceRegistry",
@@ -10064,6 +10122,20 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "NewSessionDraft"
     ],
+    "permission": "sessions:create"
+  },
+  {
+    "id": "savePersonalInstructions",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions",
+    "request": [
+      "PersonalInstructionsSaveRequest"
+    ],
+    "response": [
+      "PersonalInstructions"
+    ],
+    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
     "permission": "sessions:create"
   },
   {

@@ -338,7 +338,11 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "workspaces",
   ],
   "nango_connections_in_use_v1(text[])": ["connections"],
-  "slack_interaction_delivery_open_v1()": ["slack_interactions"],
+  "slack_interaction_delivery_open_v1()": [
+    "slack_interactions",
+    "sessions",
+    "opengeni_private.maintenance_claim_capabilities",
+  ],
   "queue_earliest_due_v1(text)": [
     "workspace_webhook_deliveries",
     "organization_webhook_deliveries",
@@ -2425,6 +2429,9 @@ export const FORCE_RLS_TABLES = [
   "personal_github_repository_selection_heads",
   "personal_github_repository_selection_operations",
   "personal_github_repository_selections",
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
+  "personal_instruction_heads",
+  "personal_instruction_revisions",
   "personal_resource_once_consumption_receipts",
   "plan_credit_periods",
   "pr_review_app_registrations",
@@ -2664,6 +2671,7 @@ export const FORCE_RLS_TABLES = [
   "turn_personal_resource_snapshots",
   "turn_timing_profiles",
   "usage_events",
+  "user_appearance_preferences",
   "vault_field_versions",
   "vault_item_fields",
   "vault_item_name_aliases",
@@ -2894,6 +2902,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "organization_tool_servers",
   "organization_webhook_deliveries",
   "organization_webhooks",
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
+  "personal_instruction_heads",
+  "personal_instruction_revisions",
   "pr_review_app_registrations",
   "pr_review_managed_github_routes",
   "pr_review_repository_bindings",
@@ -3296,6 +3307,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   // 1557_sticky_tool_data_marks: when a manager last reset a target.
   "site_tool_data_resets",
   "slack_user_link_access_requests",
+  // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
+  "user_appearance_preferences",
   "workspace_interaction_revisions",
 ] as const;
 
