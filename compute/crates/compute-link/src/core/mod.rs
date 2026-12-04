@@ -445,6 +445,9 @@ impl Waiting {
     /// subscription at the first it keeps, so what is taken keeps the
     /// order of its subscription.
     fn release(&mut self, send: impl Fn(&Queued) -> bool) -> Vec<Queued> {
+        if self.messages.is_empty() {
+            return Vec::new();
+        }
         let mut kept_sids = HashSet::new();
         let mut taken = Vec::new();
         let mut kept = VecDeque::new();
@@ -467,6 +470,9 @@ impl Waiting {
     /// Takes, in order, every request that asked to be told when its
     /// sandbox cannot be woken.
     fn take_answering_if_full(&mut self) -> Vec<Queued> {
+        if !self.messages.iter().any(Queued::answers_if_full) {
+            return Vec::new();
+        }
         let (taken, rest): (VecDeque<Queued>, VecDeque<Queued>) =
             std::mem::take(&mut self.messages)
                 .into_iter()

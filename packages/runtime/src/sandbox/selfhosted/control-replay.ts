@@ -417,9 +417,11 @@ export class ControlReplyRecovery {
         // never-sent mutation and mint another delivery after the journal expires.
         if ((error as { code?: string }).code !== "503") uncertain ??= error;
         // A host that keeps answering "full" is asked less often while its
-        // sandbox is moved, rather than four times a second.
+        // sandbox is moved, rather than four times a second, but never so
+        // late that the window's last try is skipped.
         if ((error as { hostFull?: unknown }).hostFull === true) {
-          delayMs = fullDelayMs;
+          const leftMs = deadline - performance.now() - this.retryDelayMs;
+          delayMs = Math.max(this.retryDelayMs, Math.min(fullDelayMs, leftMs));
           fullDelayMs = Math.min(HOST_FULL_MAX_DELAY_MS, fullDelayMs * 2);
         } else {
           fullDelayMs = this.retryDelayMs;
