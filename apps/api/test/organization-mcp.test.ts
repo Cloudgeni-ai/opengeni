@@ -293,7 +293,7 @@ describe("organization MCP action catalog", () => {
         "POST /v1/workspaces/:workspaceId/codex/accounts/:accountId/reset-credits/prepare",
         // A person's own instructions: agents change them under the Instructions learning mode.
         "PUT /v1/workspaces/:workspaceId/personal-instructions",
-        "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action{undo|apply|dismiss}",
+        "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
       ].sort(),
     );
     // Every rule still names a real action.

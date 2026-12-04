@@ -169,7 +169,7 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
   },
   {
     pattern:
-      /^PUT \/v1\/workspaces\/:workspaceId\/personal-instructions$|^POST \/v1\/workspaces\/:workspaceId\/personal-instructions\/changes\/:revisionId\/:action\{undo\|apply\|dismiss\}$/,
+      /^PUT \/v1\/workspaces\/:workspaceId\/personal-instructions$|^POST \/v1\/workspaces\/:workspaceId\/personal-instructions\/changes\/:revisionId\/:action$/,
     reason:
       "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
     agentAlternative:

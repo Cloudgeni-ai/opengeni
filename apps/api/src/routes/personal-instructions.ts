@@ -53,6 +53,11 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
     if (!UUID.test(id)) throw new HTTPException(404, { message: "Change not found" });
     return id;
   }
+  function changeAction(c: Context): "undo" | "apply" | "dismiss" {
+    const action = c.req.param("action");
+    if (action === "undo" || action === "apply" || action === "dismiss") return action;
+    throw new HTTPException(404, { message: "Not found" });
+  }
   async function mapErrors<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
@@ -110,7 +115,7 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
   });
 
   app.post(
-    "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action{undo|apply|dismiss}",
+    "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
     async (c) => {
       const grant = await requireAccessGrant(
         c,
@@ -120,7 +125,7 @@ export function registerPersonalInstructionRoutes(app: Hono, deps: ApiRouteDeps)
       );
       const key = personChanging(c, grant);
       const id = revisionId(c);
-      const action = c.req.param("action") as "undo" | "apply" | "dismiss";
+      const action = changeAction(c);
       const change = await mapErrors(() =>
         action === "undo"
           ? undoPersonalInstructionChange(deps.db, { ...key, revisionId: id })

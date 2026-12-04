@@ -1743,7 +1743,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
   {
     "id": "decidePersonalInstructionChange",
     "method": "POST",
-    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action{undo|apply|dismiss}",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
     "request": [],
     "response": [
       "PersonalInstructionChange"
