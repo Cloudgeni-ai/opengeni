@@ -144,6 +144,7 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
                   )
                 )
                   return false;
+                if (appIds === null) return true;
                 const viewer = await siteViewerForGrant(deps.db, freshGrant);
                 return viewer.subjectId
                   ? await anyVisibleBadgeApp(deps.db, {

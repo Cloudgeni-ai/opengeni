@@ -339,7 +339,7 @@ test("a draft change reaches the author promptly, as one hint per burst, without
   }
 });
 
-function badgeFixture(visible: (ids: string[]) => boolean) {
+function badgeFixture(visible: (ids: string[]) => boolean, minIntervalMs = 0) {
   let listener: ((event: SessionListNotification) => void) | undefined;
   const source: SessionListChangeSource = {
     subscribe(fn) {
@@ -352,20 +352,26 @@ function badgeFixture(visible: (ids: string[]) => boolean) {
     async close() {},
   };
   const frames: unknown[] = [];
-  const checks: string[][] = [];
+  const frameTimes: number[] = [];
+  const checks: Array<string[] | null> = [];
   const stop = subscribeSessionListHints({
     source,
     workspaceId: "workspace",
     subjectId: "viewer",
     intervalMs: 60_000,
     badgeFlushDelayMs: 5,
+    badgeMinIntervalMs: minIntervalMs,
+    badgeJitterMs: 0,
     authorizeIds: async (ids) => ids,
     authorizeBadgeApps: async (ids) => {
       checks.push(ids);
-      return visible(ids);
+      return ids !== null && visible(ids);
     },
     write: async (hint) => {
-      if ((hint as { type?: string }).type === "workspace.apps.badges.changed") frames.push(hint);
+      if ((hint as { type?: string }).type === "workspace.apps.badges.changed") {
+        frames.push(hint);
+        frameTimes.push(Date.now());
+      }
     },
     fail: () => undefined,
   });
@@ -381,7 +387,7 @@ function badgeFixture(visible: (ids: string[]) => boolean) {
         appBadges: appId,
       },
     });
-  return { frames, checks, stop, badge };
+  return { frames, frameTimes, checks, stop, badge };
 }
 
 test("app badge changes coalesce into one hint for a viewer who sees the app", async () => {
@@ -402,6 +408,18 @@ test("app badge changes coalesce into one hint for a viewer who sees the app", a
   // Their own open or mute on another device does.
   f.badge("visible", "viewer");
   await waitFor(() => f.frames.length === 2);
+  f.stop();
+});
+
+test("app badge hints to one viewer keep their minimum interval", async () => {
+  const f = badgeFixture(() => true, 150);
+  f.badge("visible");
+  await waitFor(() => f.frames.length === 1);
+  f.badge("visible");
+  f.badge("visible");
+  await waitFor(() => f.frames.length === 2);
+  expect(f.frameTimes[1]! - f.frameTimes[0]!).toBeGreaterThanOrEqual(140);
+  expect(f.checks).toEqual([["visible"], ["visible"]]);
   f.stop();
 });
 

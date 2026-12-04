@@ -1,8 +1,8 @@
 // App sidebar badges: one read of the person's badges per workspace, shared
 // by every app row. It reads again on the live "badges changed" hint, when
 // the live stream reconnects, when an app is opened, on focus, and every
-// minute as a fallback. A server without app badges answers 404 once, and
-// nothing reads again.
+// minute as a fallback. A server without app badges answers 404; reads then
+// pause for a few minutes (a rolling deploy may still be under way).
 import type { AppBadge, AppBadgesResponse } from "@opengeni/sdk";
 import { useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 
@@ -27,6 +27,8 @@ type AppBadgesClient = {
 export const APP_BADGES_POLL_MS = 60_000;
 /** An open app marks itself seen at most this often while it gets changes. */
 const MARK_SEEN_MIN_MS = 10_000;
+/** After a 404 (a server without app badges), reads pause this long. */
+const UNSUPPORTED_RETRY_MS = 5 * 60_000;
 
 type Snapshot = ReadonlyMap<string, AppBadge>;
 const EMPTY: Snapshot = new Map();
@@ -38,11 +40,19 @@ export class AppBadgesStore {
   private again = false;
   private loadedAt: number | null = null;
   private supported = true;
+  private pausedUntil = 0;
   private active = true;
   private holders = 0;
   private stopPolling: (() => void) | null = null;
   private revision: number | undefined;
   private seenAt = new Map<string, number>();
+  private seenTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readsStarted = 0;
+  /**
+   * Mutes this client set: kept over reads that started before the server
+   * had them (`staleThrough`, the last such read; Infinity while unsaved).
+   */
+  private muteOverrides = new Map<string, { muted: boolean; staleThrough: number }>();
 
   constructor(
     private readonly client: AppBadgesClient,
@@ -67,24 +77,28 @@ export class AppBadgesStore {
 
   /** Read now; a read asked for while one runs follows it, as data may have changed since it began. */
   refresh = (): Promise<void> => {
-    if (!this.active || !this.supported) return Promise.resolve();
+    if (!this.active || !this.supported || Date.now() < this.pausedUntil) return Promise.resolve();
     if (this.inFlight) {
       this.again = true;
       return this.inFlight;
     }
+    const readId = ++this.readsStarted;
     const read = this.client.listAppBadges!(this.workspaceId)
       .then((data) => {
         if (!this.active || !Array.isArray(data?.badges)) return;
         this.loadedAt = Date.now();
-        this.set(new Map(data.badges.map((badge) => [badge.appId, badge])));
+        const next = new Map(data.badges.map((badge) => [badge.appId, badge]));
+        for (const [appId, override] of this.muteOverrides) {
+          const badge = next.get(appId);
+          if (readId > override.staleThrough) this.muteOverrides.delete(appId);
+          else if (badge) next.set(appId, { ...badge, muted: override.muted });
+        }
+        this.set(next);
       })
       .catch((error: unknown) => {
-        // A server without app badges: keep none and stop asking.
-        if ((error as { status?: unknown } | null)?.status === 404) {
-          this.supported = false;
-          this.stopPolling?.();
-          this.stopPolling = null;
-        }
+        // A server without app badges: keep none and ask again later.
+        if ((error as { status?: unknown } | null)?.status === 404)
+          this.pausedUntil = Date.now() + UNSUPPORTED_RETRY_MS;
         // Otherwise keep the last badges; the next hint or poll reads again.
       })
       .finally(() => {
@@ -142,10 +156,13 @@ export class AppBadgesStore {
     const update = this.client.updateSiteSidebarState;
     const current = this.badges.get(appId);
     if (typeof update !== "function" || !current) return;
+    this.muteOverrides.set(appId, { muted, staleThrough: Number.POSITIVE_INFINITY });
     this.set(new Map(this.badges).set(appId, { ...current, muted }));
     try {
       await update.call(this.client, this.workspaceId, appId, { badgeMuted: muted });
+      this.muteOverrides.set(appId, { muted, staleThrough: this.readsStarted });
     } catch (error) {
+      this.muteOverrides.delete(appId);
       const latest = this.badges.get(appId);
       if (latest) this.set(new Map(this.badges).set(appId, { ...latest, muted: !muted }));
       throw error;
@@ -154,13 +171,24 @@ export class AppBadgesStore {
 
   /**
    * The open app changed while the person looks at it: record the open
-   * again, so its dot is not waiting when they leave.
+   * again, so its dot is not waiting when they leave. Within the minimum
+   * interval, one call follows at its end.
    */
   markSeen(appId: string) {
     const record = this.client.recordSiteOpened;
     if (typeof record !== "function" || document.visibilityState === "hidden") return;
-    const last = this.seenAt.get(appId) ?? 0;
-    if (Date.now() - last < MARK_SEEN_MIN_MS) return;
+    const wait = (this.seenAt.get(appId) ?? 0) + MARK_SEEN_MIN_MS - Date.now();
+    if (wait > 0) {
+      if (!this.seenTimers.has(appId))
+        this.seenTimers.set(
+          appId,
+          setTimeout(() => {
+            this.seenTimers.delete(appId);
+            if (this.active) this.markSeen(appId);
+          }, wait),
+        );
+      return;
+    }
     this.seenAt.set(appId, Date.now());
     void record
       .call(this.client, this.workspaceId, appId)
@@ -172,6 +200,8 @@ export class AppBadgesStore {
     this.active = false;
     this.stopPolling?.();
     this.stopPolling = null;
+    for (const timer of this.seenTimers.values()) clearTimeout(timer);
+    this.seenTimers.clear();
   }
 }
 

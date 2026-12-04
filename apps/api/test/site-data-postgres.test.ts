@@ -3058,11 +3058,13 @@ test("app badges end to end: an agent's writes reach the sidebar live, opening c
     await s.write(f.member, [{ op: "patch", collection: "work", key: "w1", data: { seen: 1 } }]);
     expect(await badgeOf(f.member)).toMatchObject({ dot: false });
     const before = memberLive.badgeHints();
+    const thirdBefore = thirdLive.badgeHints();
     await callTool("app_data_write", {
       siteId: app.id,
       operations: [{ op: "patch", collection: "work", key: "w3", data: { title: "edited" } }],
     });
-    await waitFor(() => memberLive.badgeHints() > before);
+    // Each viewer gets at most one hint every 5 seconds; wait for both.
+    await waitFor(() => memberLive.badgeHints() > before && thirdLive.badgeHints() > thirdBefore);
     expect(await badgeOf(f.member)).toMatchObject({ dot: true });
 
     // Mute is the person's own: it reaches their streams and no one else's badge.
@@ -3072,7 +3074,8 @@ test("app badges end to end: an agent's writes reach the sidebar live, opening c
     expect(muted.json).toMatchObject({ badgeMuted: true, pinned: false, archived: false });
     expect(await badgeOf(f.member)).toMatchObject({ muted: true });
     expect(await badgeOf(f.third)).toMatchObject({ muted: false });
-    await Bun.sleep(1_500);
+    // Past the per-viewer interval, so a hint wrongly sent would have arrived.
+    await Bun.sleep(6_500);
     expect(thirdLive.badgeHints()).toBe(hintsBeforeMute);
   } finally {
     memberLive.stop();

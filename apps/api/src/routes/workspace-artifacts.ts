@@ -35,6 +35,7 @@ import {
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
   currentSiteSessionOrigin,
+  outsideAgentReach,
   siteViewerForGrant,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -259,11 +260,13 @@ export function registerWorkspaceArtifactRoutes(app: Hono, deps: ApiRouteDeps): 
   // count among records they can read, whether someone else changed it since
   // they opened it, and their own mute. Personal, so it needs only read
   // access; an app page cannot read it, and anyone but a person has none.
+  // Connected outside agents have no sidebar, so they get none either.
   app.get("/v1/workspaces/:workspaceId/app-badges", async (context) => {
     const workspaceId = context.req.param("workspaceId");
     const grant = await requireAccessGrant(context, deps, workspaceId, "artifacts:read");
     if (currentSiteSessionOrigin())
       throw new HTTPException(403, { message: "An app page cannot read sidebar badges" });
+    if (outsideAgentReach(grant)) return context.json(AppBadgesResponse.parse({ badges: [] }));
     const viewer = await siteViewerForGrant(deps.db, grant);
     if (!viewer.subjectId) return context.json(AppBadgesResponse.parse({ badges: [] }));
     return context.json(

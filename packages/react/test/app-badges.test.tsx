@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { CountBadge, countBadgeAriaLabel } from "../src/app/components/rail/count-badge";
@@ -22,7 +22,7 @@ test("reads asked for during a read run once after it, and the last answer wins"
   expect(store.snapshot.get("a")?.count).toBe(3);
 });
 
-test("a server without app badges is asked once", async () => {
+test("a server without app badges is asked again only after a pause", async () => {
   let reads = 0;
   const store = new AppBadgesStore(
     {
@@ -33,10 +33,19 @@ test("a server without app badges is asked once", async () => {
     },
     "w",
   );
-  await store.refresh();
-  await store.refresh();
-  expect(reads).toBe(1);
-  expect(store.snapshot.size).toBe(0);
+  try {
+    setSystemTime(new Date("2026-12-04T10:00:00Z"));
+    await store.refresh();
+    await store.refresh();
+    expect(reads).toBe(1);
+    expect(store.snapshot.size).toBe(0);
+    // A rolling deploy's earlier replica answered: ask again later.
+    setSystemTime(new Date("2026-12-04T10:05:01Z"));
+    await store.refresh();
+    expect(reads).toBe(2);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("a live hint reads again once per revision, not on the first one seen", async () => {
@@ -71,6 +80,33 @@ test("muting shows at once and is undone when saving fails", async () => {
   expect(store.snapshot.get("a")?.muted).toBe(false);
   await expect(saving).rejects.toThrow("offline");
   expect(store.snapshot.get("a")?.muted).toBe(true);
+});
+
+test("a read that began before a mute was saved does not undo it", async () => {
+  let answer: (value: { badges: ReturnType<typeof badge>[] }) => void = () => undefined;
+  let reads = 0;
+  const store = new AppBadgesStore(
+    {
+      listAppBadges: () => {
+        reads += 1;
+        if (reads === 1) return Promise.resolve({ badges: [badge("a", 4)] });
+        if (reads === 2) return new Promise((resolve) => (answer = resolve));
+        return Promise.resolve({ badges: [{ ...badge("a", 4), muted: true }] });
+      },
+      updateSiteSidebarState: async (_w, _s, request) => ({ badgeMuted: request.badgeMuted }),
+    },
+    "w",
+  );
+  await store.refresh();
+  const stale = store.refresh();
+  await store.setMuted("a", true);
+  answer({ badges: [badge("a", 4)] });
+  await stale;
+  expect(store.snapshot.get("a")?.muted).toBe(true);
+  // A read after the save shows the server's answer again.
+  await Bun.sleep(0);
+  await store.refresh();
+  expect(store.snapshot.get("a")).toMatchObject({ muted: true, count: 4 });
 });
 
 test("the badge is the Inbox pill: a count, 99+, a dot, or nothing", () => {

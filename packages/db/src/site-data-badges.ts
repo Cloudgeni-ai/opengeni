@@ -21,41 +21,46 @@ type BadgeRow = {
  * {@link APP_BADGE_COUNT_CAP} per collection, and only records the person
  * reads in the app: every record of a shared or shared_read collection, and
  * otherwise their own (as the app's page reads them, whatever their role).
- * The dot shows when someone other than the person wrote a dot collection's
- * records after they last opened the app.
+ * The dot reads the change stamp kept on write for the records the person
+ * reads, and shows when someone other than the person changed them after they
+ * last opened the app. Every lookup is an index lookup.
  */
 export async function listAppBadges(
   db: Database,
   input: { workspaceId: string; subjectId: string },
 ): Promise<AppBadgeState[]> {
   const principal = `user:${input.subjectId}`;
+  const opened = sql`coalesce(o.opened_at, '-infinity'::timestamptz)`;
   const rows = await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, (scoped) =>
     rawRows<BadgeRow>(
       scoped,
       sql`select c.site_id,
-          case when c.badge -> 'count' is not null then (
+          case when c.badge -> 'count' is null then 0
+          when c.access_mode in ('shared', 'shared_read') then (
             select count(*) from (
               select 1 from site_data_badge_matches m
               where m.workspace_id = c.workspace_id and m.collection_id = c.id
-                and (c.access_mode in ('shared', 'shared_read') or m.owner_principal = ${principal})
               limit ${APP_BADGE_COUNT_CAP}
             ) capped
-          ) else 0 end as matches,
-          case when c.badge @> '{"dot": true}'::jsonb then (
-            case when c.access_mode in ('shared', 'shared_read') then
-              coalesce(c.records_changed_at > coalesce(o.opened_at, '-infinity'::timestamptz)
-                and c.records_changed_by is distinct from ${principal}, false)
-            else exists (
-              select 1 from site_data_records r
-              where r.collection_id = c.id and r.owner_principal = ${principal}
-                and r.workspace_id = c.workspace_id
-                and r.updated_at > coalesce(o.opened_at, '-infinity'::timestamptz)
-                and r.updated_by <> ${principal}
-            ) end
-          ) else false end as dot,
+          ) else (
+            select count(*) from (
+              select 1 from site_data_badge_matches m
+              where m.workspace_id = c.workspace_id and m.collection_id = c.id
+                and m.owner_principal = ${principal}
+              limit ${APP_BADGE_COUNT_CAP}
+            ) capped
+          ) end as matches,
+          c.badge @> '{"dot": true}'::jsonb and coalesce(
+            (ch.changed_by <> ${principal} and ch.changed_at > ${opened})
+            or (ch.changed_by = ${principal} and ch.others_changed_at > ${opened}),
+            false) as dot,
           s.badge_muted_at is not null as muted
         from site_data_collections c
         join workspace_artifacts a on a.workspace_id = c.workspace_id and a.id = c.site_id
+        left join site_data_badge_changes ch on ch.workspace_id = c.workspace_id
+          and ch.collection_id = c.id
+          and ch.owner_principal = case when c.access_mode in ('shared', 'shared_read')
+            then '*' else ${principal} end
         left join site_opens o on o.workspace_id = c.workspace_id
           and o.subject_id = ${input.subjectId} and o.site_id = c.site_id
         left join site_sidebar_states s on s.workspace_id = c.workspace_id
@@ -63,6 +68,7 @@ export async function listAppBadges(
         where c.workspace_id = ${input.workspaceId} and c.badge is not null
           and a.status = 'active'
           and (a.visibility = 'workspace_shared' or a.owner_subject_id = ${input.subjectId})
+        order by c.site_id, c.id
         limit ${APP_BADGE_COLLECTIONS_READ}`,
     ),
   );

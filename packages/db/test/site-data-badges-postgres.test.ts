@@ -1,4 +1,4 @@
-// Migrations 1722-1723: app sidebar badges. A collection's badge rule counts
+// Migrations 1725-1729: app sidebar badges. A collection's badge rule counts
 // matching records (kept on write in site_data_badge_matches) and marks the
 // app changed since each person last opened it; mute is per person.
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -40,7 +40,7 @@ let shared: SharedTestDatabase;
 let client: DbClient;
 
 beforeAll(async () => {
-  const acquired = await acquireSharedTestDatabase("migration-1722-app-sidebar-badges");
+  const acquired = await acquireSharedTestDatabase("migration-1725-app-sidebar-badges");
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
   client = createDb(shared.appUrl, { max: 4 });
@@ -117,13 +117,17 @@ async function badgeOf(scope: { workspaceId: string }, subjectId: string, siteId
   return badges.find((badge) => badge.appId === siteId) ?? null;
 }
 
-test("the matches table is FORCE RLS with a workspace policy", async () => {
-  const [row] = await shared.admin<
+test("the badge tables are FORCE RLS with a workspace policy", async () => {
+  const rows = await shared.admin<
     Array<{ relrowsecurity: boolean; relforcerowsecurity: boolean; policies: number }>
   >`select c.relrowsecurity, c.relforcerowsecurity,
       (select count(*)::int from pg_policies p where p.tablename = c.relname) as policies
-    from pg_class c where c.relname = 'site_data_badge_matches' and c.relkind = 'r'`;
-  expect(row).toEqual({ relrowsecurity: true, relforcerowsecurity: true, policies: 1 });
+    from pg_class c
+    where c.relname in ('site_data_badge_matches', 'site_data_badge_changes') and c.relkind = 'r'`;
+  expect([...rows]).toEqual([
+    { relrowsecurity: true, relforcerowsecurity: true, policies: 1 },
+    { relrowsecurity: true, relforcerowsecurity: true, policies: 1 },
+  ]);
   const [index] = await shared.admin<Array<{ indexdef: string }>>`
     select indexdef from pg_indexes where indexname = 'site_data_collections_badge_idx'`;
   expect(index?.indexdef).toContain("WHERE (badge IS NOT NULL)");
@@ -400,14 +404,16 @@ test("badge rules refuse time- and reader-dependent filters and unknown settings
     { count: { where: [{ field: "a..b", op: "eq", value: 1 }] } },
     { count: { where: [] }, extra: true },
     { dot: "yes" },
+    // A rule asking for nothing is refused, so a typo never removes a rule.
+    { dot: false },
+    {},
     "badge",
   ]) {
     const error = await define(badge).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(SiteDataError);
     expect((error as SiteDataError).code).toBe("validation");
   }
-  // A rule asking for nothing is no rule.
-  expect((await define({ dot: false })).collection.badge).toBeNull();
+  expect((await define(null)).collection.badge).toBeNull();
 });
 
 test("badge writes, opens and mutes hint the session-list channel with the app id", async () => {
@@ -498,4 +504,168 @@ test("a write that fails leaves the matches as they were", async () => {
     .catch((error: unknown) => error);
   expect(failed).toBeInstanceOf(SiteDataError);
   expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 1 });
+});
+
+test("the dot keeps someone else's change past the person's own write; refreshes and an unchanged rule change nothing", async () => {
+  const scope = await workspace();
+  const { siteId, as } = await app(scope);
+  const data = store();
+  await data.defineCollection(
+    as("p1"),
+    { name: "work", accessMode: "shared", badge: WORK_BADGE },
+    limits,
+  );
+  const open = (subjectId: string) =>
+    recordSiteOpened(client.db, {
+      workspaceId: scope.workspaceId,
+      subjectId,
+      viewer: { subjectId },
+      siteId,
+    });
+  await open("p1");
+  await data.write(
+    as("p1", "agent:a"),
+    [{ op: "put", collection: "work", key: "a", data: { request: 1 } }],
+    { limits },
+  );
+  // p1 writes through the API without opening the app: the agent's change stays unseen.
+  await data.write(as("p1"), [{ op: "put", collection: "work", key: "b", data: {} }], { limits });
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 1, dot: true });
+  expect(await badgeOf(scope, "p2", siteId)).toMatchObject({ dot: true });
+  await open("p1");
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ dot: false });
+  // A sync putting the same data again changes nothing.
+  await data.write(
+    as("p1", "agent:a"),
+    [{ op: "put", collection: "work", key: "a", data: { request: 1 } }],
+    { limits },
+  );
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 1, dot: false });
+  // Giving the same rule again does not recount; removing it and giving it again does.
+  await shared.admin`delete from site_data_badge_matches where workspace_id = ${scope.workspaceId}`;
+  await data.defineCollection(
+    as("p1"),
+    { name: "work", accessMode: "shared", badge: WORK_BADGE },
+    limits,
+  );
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 0 });
+  await data.defineCollection(
+    as("p1"),
+    { name: "work", accessMode: "shared", badge: null },
+    limits,
+  );
+  await data.defineCollection(
+    as("p1"),
+    { name: "work", accessMode: "shared", badge: WORK_BADGE },
+    limits,
+  );
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 1 });
+});
+
+test("counts follow each access mode's reach, include guests' records and skip archived apps", async () => {
+  const scope = await workspace();
+  const { siteId, as } = await app(scope);
+  const data = store();
+  const all = { count: {} };
+  await data.defineCollection(
+    as("p1"),
+    { name: "board", accessMode: "shared_read", badge: all },
+    limits,
+  );
+  await data.defineCollection(
+    as("p1"),
+    { name: "forms", accessMode: "append_only", badge: all },
+    limits,
+  );
+  await data.defineCollection(
+    as("p1"),
+    { name: "notes", accessMode: "per_viewer", privateRecords: true, badge: all },
+    limits,
+  );
+  await data.defineCollection(
+    as("p1"),
+    { name: "guestbook", accessMode: "shared", guestAccess: "append", badge: all },
+    limits,
+  );
+  await data.write(as("p1"), [{ op: "insert", collection: "board", data: {} }], { limits });
+  await data.write(
+    as("p2"),
+    [
+      { op: "insert", collection: "forms", data: {} },
+      { op: "insert", collection: "notes", data: {} },
+    ],
+    { limits },
+  );
+  await data.write(
+    {
+      ...as("p1"),
+      role: "viewer",
+      principal: "guest:visitor",
+      actor: "guest:visitor",
+      framed: true,
+      guest: true,
+    },
+    [{ op: "insert", collection: "guestbook", data: {} }],
+    { limits },
+  );
+  // p1 manages the app, yet counts only what its pages show p1: not p2's own records.
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 2 });
+  expect(await badgeOf(scope, "p2", siteId)).toMatchObject({ count: 4 });
+  await shared.admin`update workspace_artifacts set status = 'archived' where id = ${siteId}`;
+  expect(await badgeOf(scope, "p2", siteId)).toBeNull();
+});
+
+test("own-record collections hint only the owners, and only when a badge may change", async () => {
+  const scope = await workspace();
+  const { siteId, as } = await app(scope);
+  const data = store();
+  await data.defineCollection(
+    as("p1"),
+    {
+      name: "tasks",
+      accessMode: "per_viewer",
+      badge: { count: { where: [{ field: "done", op: "eq", value: false }] }, dot: true },
+    },
+    limits,
+  );
+  await data.defineCollection(
+    as("p1"),
+    { name: "work", accessMode: "shared", badge: WORK_BADGE },
+    limits,
+  );
+  const source = createSessionListChangeSource(shared.appUrl, { reconnectDelayMs: 50 });
+  const seen: SessionListDatabaseChange[] = [];
+  const state = { connected: false };
+  const stop = source.subscribe((event) => {
+    if (event.type === "connected") state.connected = true;
+    if (event.type === "change" && event.change.workspaceId === scope.workspaceId)
+      seen.push(event.change);
+  });
+  try {
+    for (let tries = 0; !state.connected && tries < 200; tries++) await Bun.sleep(25);
+    expect(state.connected).toBe(true);
+    const agent = as("p2", "agent:a");
+    await data.write(agent, [{ op: "put", collection: "tasks", key: "t", data: { done: false } }], {
+      limits,
+    });
+    // The same writer again, moments later, with the count unchanged: no hint.
+    await data.write(
+      agent,
+      [{ op: "patch", collection: "tasks", key: "t", data: { note: "more" } }],
+      { limits },
+    );
+    // Then a shared collection's change hints everyone.
+    await data.write(agent, [{ op: "insert", collection: "work", data: {} }], { limits });
+    for (let tries = 0; seen.length < 2 && tries < 200; tries++) await Bun.sleep(25);
+    await Bun.sleep(100);
+    expect(seen.map((change) => [change.subjectId, change.appBadges])).toEqual([
+      ["p2", siteId],
+      [null, siteId],
+    ]);
+  } finally {
+    stop();
+    await source.close();
+  }
+  expect(await badgeOf(scope, "p2", siteId)).toMatchObject({ count: 1, dot: true });
+  expect(await badgeOf(scope, "p1", siteId)).toMatchObject({ count: 0 });
 });

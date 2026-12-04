@@ -395,7 +395,7 @@ export const siteSidebarStates = pgTable(
     siteId: uuid("site_id").notNull(),
     pinnedAt: timestamp("pinned_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
-    /** This person muted the app's sidebar badge (migration 1722). */
+    /** This person muted the app's sidebar badge (migration 1728). */
     badgeMutedAt: timestamp("badge_muted_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

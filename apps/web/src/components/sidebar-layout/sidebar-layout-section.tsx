@@ -186,7 +186,11 @@ function RowMenu({ item, actions }: { item: ResolvedSidebarItem; actions: RowAct
           </DropdownMenuItem>
         ) : null}
         {item.type === "app" ? (
-          <AppBadgeMuteItem workspaceId={rail.workspaceId} appId={item.appId} label={item.label} />
+          <AppBadgeMuteItem
+            workspaceId={rail.workspaceId}
+            appId={item.appId}
+            separated={!(actions.canChange || actions.archive)}
+          />
         ) : null}
         {actions.canChange || (item.type === "app" && actions.archive) ? (
           <DropdownMenuSeparator />
@@ -518,35 +522,36 @@ function AppRow({
 
 /**
  * Mute or unmute an app's sidebar badge, for this person only. Shown only
- * for an app with badge rules.
+ * for an app with badge rules; `separated` adds the separator the menu would
+ * otherwise lack before Customize sidebar.
  */
 function AppBadgeMuteItem({
   workspaceId,
   appId,
-  label,
+  separated,
 }: {
   workspaceId: string;
   appId: string;
-  label: string;
+  separated: boolean;
 }) {
   const badge = useAppBadge(workspaceId, appId);
   if (!badge) return null;
   return (
-    <DropdownMenuItem
-      data-app-badge-mute={appId}
-      onSelect={() =>
-        void badge
-          .setMuted(!badge.muted)
-          .catch((error: unknown) =>
-            toast.error(
-              badge.muted ? `Couldn't unmute ${label}'s badge.` : `Couldn't mute ${label}'s badge.`,
-              { description: userErrorText(error) },
-            ),
+    <>
+      <DropdownMenuItem
+        data-app-badge-mute={appId}
+        onSelect={() =>
+          void badge.setMuted(!badge.muted).catch((error: unknown) =>
+            toast.error(badge.muted ? "Couldn't unmute the badge." : "Couldn't mute the badge.", {
+              description: userErrorText(error),
+            }),
           )
-      }
-    >
-      {badge.muted ? "Unmute badge" : "Mute badge"}
-    </DropdownMenuItem>
+        }
+      >
+        {badge.muted ? "Unmute badge" : "Mute badge"}
+      </DropdownMenuItem>
+      {separated ? <DropdownMenuSeparator /> : null}
+    </>
   );
 }
 

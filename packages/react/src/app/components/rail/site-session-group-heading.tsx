@@ -364,12 +364,12 @@ function SiteRowMenuItems({
           App details
         </Link>
       </Item>
-      <AppBadgeMuteItem item={Item} workspaceId={workspaceId} origin={origin} />
       <Item onSelect={() => actions.archive(origin)}>
         <ArchiveIcon className="size-4" />
         Archive
       </Item>
-      {/* Last, as it shows once the address has loaded: nothing above moves. */}
+      {/* Last, as these show once loaded: nothing above moves. */}
+      <AppBadgeMuteItem item={Item} workspaceId={workspaceId} origin={origin} />
       <OpenPublishedSiteItem item={Item} workspaceId={workspaceId} siteId={origin.siteId} />
       {moveTargets.length > 0 ? (
         <>

@@ -1,5 +1,6 @@
 import { SIDEBAR_ITEM_ICONS } from "@opengeni/contracts/sidebar-layout";
 import {
+  BAR_MAX_FONT_SCALE,
   fontStyle,
   Icon,
   type NativeIconName,
@@ -167,7 +168,10 @@ function Row({
             backgroundColor: c["status-waiting"],
           }}
         >
-          <Text style={{ ...fontStyle(theme, 600), fontSize: 12, lineHeight: 14, color: "#fff" }}>
+          <Text
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={{ ...fontStyle(theme, 600), fontSize: 12, lineHeight: 14, color: "#fff" }}
+          >
             {shown.count}
           </Text>
         </View>

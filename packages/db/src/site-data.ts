@@ -1,4 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
+import { stableJson } from "@opengeni/contracts";
 import { recordAppRecordChangesInTransaction, type AppRecordChange } from "./app-activity-events";
 import { rawRows, withRlsContext, type Database } from "./database";
 import { notifyAppBadgesChanged } from "./session-list-notifications";
@@ -676,7 +677,8 @@ function normalizeBadge(input: unknown): SiteDataBadgeRule | null {
       return normalized;
     });
   }
-  if (where === undefined && dot !== true) return null;
+  if (where === undefined && dot !== true)
+    throw validationError("A badge needs count or dot: true; give null to remove it");
   return {
     ...(where === undefined ? {} : { count: { where } }),
     ...(dot === true ? { dot: true as const } : {}),
@@ -1001,48 +1003,139 @@ function uuidArray(ids: readonly string[]): SQL {
 /**
  * Recompute which records count toward a collection's badge: the given
  * records after a write, or every record (null) after the rule changed.
- * Runs in the write transaction, under the Site's usage lock.
+ * Runs in the write transaction, under the Site's usage lock. Reports whether
+ * the set of matches changed, so unchanged counts send no hint.
  */
 async function syncBadgeMatches(
   tx: Database,
   scope: SiteDataScope,
   collection: SiteDataCollection,
   recordIds: readonly string[] | null,
-): Promise<void> {
-  if (recordIds !== null && recordIds.length === 0) return;
-  await tx.execute(
-    recordIds === null
-      ? sql`delete from site_data_badge_matches
-          where workspace_id = ${scope.workspaceId} and collection_id = ${collection.id}`
-      : sql`delete from site_data_badge_matches
-          where workspace_id = ${scope.workspaceId} and record_id = any(${uuidArray(recordIds)})`,
-  );
+): Promise<boolean> {
+  if (recordIds !== null && recordIds.length === 0) return false;
   const predicate = badgeCountSql(collection);
-  if (!predicate) return;
-  await tx.execute(
-    sql`insert into site_data_badge_matches
-        (account_id, workspace_id, collection_id, record_id, owner_principal)
-      select r.account_id, r.workspace_id, r.collection_id, r.id, r.owner_principal
-      from site_data_records r
-      where r.workspace_id = ${scope.workspaceId} and r.collection_id = ${collection.id}
-        ${recordIds === null ? sql`` : sql`and r.id = any(${uuidArray(recordIds)})`}
-        and (${predicate})
-      on conflict do nothing`,
+  if (recordIds === null) {
+    await tx.execute(
+      sql`delete from site_data_badge_matches
+        where workspace_id = ${scope.workspaceId} and collection_id = ${collection.id}`,
+    );
+    if (predicate)
+      await tx.execute(
+        sql`insert into site_data_badge_matches
+            (account_id, workspace_id, collection_id, record_id, owner_principal)
+          select r.account_id, r.workspace_id, r.collection_id, r.id, r.owner_principal
+          from site_data_records r
+          where r.workspace_id = ${scope.workspaceId} and r.collection_id = ${collection.id}
+            and (${predicate})
+          on conflict do nothing`,
+      );
+    return true;
+  }
+  const ids = uuidArray(recordIds);
+  // Only the difference is written: records that stopped or started matching.
+  const [row] = await rawRows<{ changed: number | string }>(
+    tx,
+    sql`with wanted as (
+        select r.account_id, r.workspace_id, r.collection_id, r.id, r.owner_principal
+        from site_data_records r
+        where r.workspace_id = ${scope.workspaceId} and r.collection_id = ${collection.id}
+          and r.id = any(${ids}) and (${predicate ?? sql`false`})
+      ), dropped as (
+        delete from site_data_badge_matches m
+        where m.workspace_id = ${scope.workspaceId} and m.record_id = any(${ids})
+          and not exists (select 1 from wanted w where w.id = m.record_id)
+        returning 1
+      ), added as (
+        insert into site_data_badge_matches
+          (account_id, workspace_id, collection_id, record_id, owner_principal)
+        select account_id, workspace_id, collection_id, id, owner_principal from wanted
+        on conflict do nothing
+        returning 1
+      )
+      select (select count(*) from dropped) + (select count(*) from added) as changed`,
   );
+  return Number(row?.changed ?? 0) > 0;
 }
 
-/** Note that someone wrote records of these dot-rule collections, for the badge dot. */
-async function markBadgeRecordsChanged(
+/** The badge change stamp's owner for records everyone in the app reads. */
+const BADGE_EVERYONE = "*";
+
+/** Whether everyone who reads the collection in the app reads all of its records. */
+function badgeReadByEveryone(collection: SiteDataCollection): boolean {
+  return collection.accessMode === "shared" || collection.accessMode === "shared_read";
+}
+
+/** A dot stamp this recent from the same writer already sent its hint. */
+const BADGE_DOT_HINT_INTERVAL = "5 seconds";
+
+/**
+ * Stamp that the caller changed records of a dot-rule collection, for the
+ * badge dot: once for collections everyone reads, else once per record owner.
+ * Stamps use the commit-time clock, so a change committed after someone opened
+ * the app is newer than their open. Returns the owners whose dot may have just
+ * appeared (a new writer, or a quiet stamp), so a burst of writes hints once.
+ */
+async function stampBadgeChanges(
   tx: Database,
   caller: SiteDataCaller,
-  collectionIds: readonly string[],
-): Promise<void> {
-  if (collectionIds.length === 0) return;
-  await tx.execute(
-    sql`update site_data_collections set
-        records_changed_at = now(), records_changed_by = left(${caller.actor}, 300)
-      where workspace_id = ${caller.workspaceId} and id = any(${uuidArray(collectionIds)})`,
+  collection: SiteDataCollection,
+  owners: readonly string[],
+): Promise<string[]> {
+  if (owners.length === 0) return [];
+  const rows = await rawRows<{ owner_principal: string }>(
+    tx,
+    sql`with stamp as (
+        select distinct value as owner_principal
+        from jsonb_array_elements_text(${JSON.stringify(owners)}::jsonb)
+      ), before as (
+        select c.owner_principal, c.changed_at, c.changed_by
+        from site_data_badge_changes c join stamp s using (owner_principal)
+        where c.workspace_id = ${caller.workspaceId} and c.collection_id = ${collection.id}
+      ), stamped as (
+        insert into site_data_badge_changes as c
+          (account_id, workspace_id, site_id, collection_id, owner_principal, changed_at, changed_by)
+        select ${caller.accountId}, ${caller.workspaceId}, ${caller.siteId}, ${collection.id},
+          s.owner_principal, clock_timestamp(), left(${caller.actor}, 300)
+        from stamp s
+        on conflict (workspace_id, collection_id, owner_principal) do update set
+          others_changed_at = case when c.changed_by = excluded.changed_by
+            then c.others_changed_at else c.changed_at end,
+          changed_at = excluded.changed_at,
+          changed_by = excluded.changed_by
+      )
+      select s.owner_principal from stamp s left join before b using (owner_principal)
+      where (b.changed_by is null or b.changed_by <> left(${caller.actor}, 300)
+          or b.changed_at < clock_timestamp() - ${BADGE_DOT_HINT_INTERVAL}::interval)`,
   );
+  return rows.map((row) => row.owner_principal);
+}
+
+/** The most people one badge change hints by name; past it, everyone re-reads. */
+const BADGE_HINT_MAX_OWNERS = 50;
+
+/**
+ * Hint the people whose badges this transaction may have changed: everyone
+ * who sees the app, or, for collections where each person counts only their
+ * own records, just those records' owners.
+ */
+async function hintBadgeChanges(
+  tx: Database,
+  caller: SiteDataCaller,
+  owners: { everyone: boolean; principals: Set<string> },
+): Promise<void> {
+  const subjects = [...owners.principals]
+    .filter((principal) => principal.startsWith("user:"))
+    .map((principal) => principal.slice("user:".length));
+  if (owners.everyone || subjects.length > BADGE_HINT_MAX_OWNERS) {
+    await notifyAppBadgesChanged(tx, { workspaceId: caller.workspaceId, siteId: caller.siteId });
+    return;
+  }
+  for (const subjectId of subjects)
+    await notifyAppBadgesChanged(tx, {
+      workspaceId: caller.workspaceId,
+      siteId: caller.siteId,
+      subjectId,
+    });
 }
 
 // --- change events ---------------------------------------------------------
@@ -1761,7 +1854,8 @@ export function createPostgresSiteDataStore(
             { collections: 1 },
             { changes, fact: { kind: "collection", collections: [definition.name] } },
           );
-          if (definition.badge) await notifyAppBadgesChanged(tx, caller);
+          if (definition.badge)
+            await hintBadgeChanges(tx, caller, { everyone: true, principals: new Set() });
           return { collection: toCollection(row!), created: true };
         }
         if (
@@ -1808,14 +1902,18 @@ export function createPostgresSiteDataStore(
           if (conflict)
             throw uniqueConflict(conflict, "Existing records repeat %s, so it cannot be unique");
         }
-        // Giving a badge rule recounts every record once, here (so defining
-        // it again also repairs it); writes then keep the count current.
-        const badgeGiven = definition.badge !== undefined;
-        if (badgeGiven && (existing.badge?.count || updated.badge?.count))
-          await syncBadgeMatches(tx, caller, updated, null);
-        // Access decides who reads which records, so it changes counts too.
-        if (badgeGiven || (updated.badge && existing.accessMode !== updated.accessMode))
-          await notifyAppBadgesChanged(tx, caller);
+        // A changed count rule recounts every record once, here; writes then
+        // keep the count current. Giving the same rule again changes nothing
+        // (remove it and give it again to recount). Access decides who reads
+        // which records, so it changes counts too, but only while empty.
+        const countChanged =
+          stableJson(existing.badge?.count ?? null) !== stableJson(updated.badge?.count ?? null);
+        if (countChanged) await syncBadgeMatches(tx, caller, updated, null);
+        if (
+          stableJson(existing.badge) !== stableJson(updated.badge) ||
+          (updated.badge && existing.accessMode !== updated.accessMode)
+        )
+          await hintBadgeChanges(tx, caller, { everyone: true, principals: new Set() });
         await applyUsage(
           tx,
           caller,
@@ -1835,7 +1933,8 @@ export function createPostgresSiteDataStore(
         await tx.execute(
           sql`delete from site_data_collections where workspace_id = ${caller.workspaceId} and id = ${collection.id}`,
         );
-        if (collection.badge) await notifyAppBadgesChanged(tx, caller);
+        if (collection.badge)
+          await hintBadgeChanges(tx, caller, { everyone: true, principals: new Set() });
         await applyUsage(
           tx,
           caller,
@@ -1856,6 +1955,17 @@ export function createPostgresSiteDataStore(
       return writing(caller, async (tx, changes) => {
         await lockUsage(tx, caller);
         const collection = await requireCollection(tx, caller, name);
+        // Whose records go, for the dot, before they go.
+        const owners =
+          collection.badge?.dot && !badgeReadByEveryone(collection)
+            ? (
+                await rawRows<{ owner_principal: string }>(
+                  tx,
+                  sql`select distinct owner_principal from site_data_records
+                    where workspace_id = ${caller.workspaceId} and collection_id = ${collection.id}`,
+                )
+              ).map((row) => row.owner_principal)
+            : [BADGE_EVERYONE];
         await tx.execute(
           sql`delete from site_data_records where workspace_id = ${caller.workspaceId} and collection_id = ${collection.id}`,
         );
@@ -1864,8 +1974,9 @@ export function createPostgresSiteDataStore(
             where workspace_id = ${caller.workspaceId} and id = ${collection.id}`,
         );
         // Its badge matches went with the records.
-        if (collection.badge?.dot) await markBadgeRecordsChanged(tx, caller, [collection.id]);
-        if (collection.badge) await notifyAppBadgesChanged(tx, caller);
+        if (collection.badge?.dot) await stampBadgeChanges(tx, caller, collection, owners);
+        if (collection.badge)
+          await hintBadgeChanges(tx, caller, { everyone: true, principals: new Set() });
         await applyUsage(
           tx,
           caller,
@@ -2020,11 +2131,18 @@ export function createPostgresSiteDataStore(
         const changedIdSet = new Set<string>();
         // Per-record changes, for App change events (app.record.*).
         const appChanges: AppRecordChange[] = [];
-        // Collections with a badge rule this write touched, and the records
-        // whose badge match must be recomputed (a delete's goes with it).
+        // Collections with a badge rule whose records this write changed: the
+        // records whose match must be recomputed (a delete's goes with it),
+        // their owners, and whether any was deleted. Rewriting the same data
+        // (a sync's refresh) changes no badge.
         const badgeTouched = new Map<
           string,
-          { collection: SiteDataCollection; ids: Set<string> }
+          {
+            collection: SiteDataCollection;
+            ids: Set<string>;
+            owners: Set<string>;
+            deleted: boolean;
+          }
         >();
         const changed = (
           collection: SiteDataCollection,
@@ -2035,13 +2153,15 @@ export function createPostgresSiteDataStore(
           changedCollections.add(collection.name);
           opCounts[op] = (opCounts[op] ?? 0) + 1;
           if (changedIdSet.size <= SITE_DATA_CHANGE_RECORD_IDS) changedIdSet.add(id);
-          if (collection.badge) {
+          if (collection.badge && app) {
             let touched = badgeTouched.get(collection.id);
             if (!touched) {
-              touched = { collection, ids: new Set() };
+              touched = { collection, ids: new Set(), owners: new Set(), deleted: false };
               badgeTouched.set(collection.id, touched);
             }
-            if (op !== "delete") touched.ids.add(id);
+            touched.owners.add(app.record.owner);
+            if (op === "delete") touched.deleted = true;
+            else touched.ids.add(id);
           }
           if (app)
             appChanges.push({
@@ -2408,16 +2528,29 @@ export function createPostgresSiteDataStore(
           );
         }
         if (badgeTouched.size > 0) {
-          for (const { collection, ids } of badgeTouched.values())
-            if (collection.badge?.count) await syncBadgeMatches(tx, caller, collection, [...ids]);
-          await markBadgeRecordsChanged(
-            tx,
-            caller,
-            [...badgeTouched.values()]
-              .filter(({ collection }) => collection.badge?.dot)
-              .map(({ collection }) => collection.id),
-          );
-          await notifyAppBadgesChanged(tx, caller);
+          const hint = { everyone: false, principals: new Set<string>() };
+          for (const { collection, ids, owners, deleted } of badgeTouched.values()) {
+            const everyone = badgeReadByEveryone(collection);
+            const counted =
+              collection.badge?.count &&
+              ((await syncBadgeMatches(tx, caller, collection, [...ids])) || deleted);
+            if (counted) {
+              if (everyone) hint.everyone = true;
+              else for (const owner of owners) hint.principals.add(owner);
+            }
+            if (collection.badge?.dot) {
+              const dotted = await stampBadgeChanges(
+                tx,
+                caller,
+                collection,
+                everyone ? [BADGE_EVERYONE] : [...owners],
+              );
+              for (const owner of dotted)
+                if (owner === BADGE_EVERYONE) hint.everyone = true;
+                else hint.principals.add(owner);
+            }
+          }
+          if (hint.everyone || hint.principals.size > 0) await hintBadgeChanges(tx, caller, hint);
         }
         if (summary.byteDelta > 0) {
           if (usage.recordBytes + summary.byteDelta > options.limits.recordBytesPerSite)

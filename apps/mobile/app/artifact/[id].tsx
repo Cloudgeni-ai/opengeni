@@ -110,6 +110,12 @@ function ArtifactViewer() {
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the address names what is loaded
   }, [attempt, client, params.id, workspaceId]);
 
+  // Opening an app records the open, as on web: it clears the app's sidebar dot.
+  useEffect(() => {
+    if (!workspaceId || kind !== "site") return;
+    void client.recordSiteOpened(workspaceId, params.id).catch(() => undefined);
+  }, [client, kind, params.id, workspaceId]);
+
   const url = item && account ? artifactWebUrl(account.baseUrl, workspaceId, item) : null;
   const menu = item
     ? artifactMenu(item, {

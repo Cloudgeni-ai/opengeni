@@ -45,10 +45,11 @@ export function subscribeSessionListHints(options: {
   subjectId: string;
   authorizeIds: (ids: string[]) => Promise<SessionListHintIds>;
   /**
-   * Whether the viewer sees any of these apps (Sites). Without it, app badge
-   * changes send no hint.
+   * Whether the viewer sees any of these apps (Sites), or (null, past
+   * {@link BADGE_HINT_MAX_APPS}) may read app badges at all. Without it, app
+   * badge changes send no hint.
    */
-  authorizeBadgeApps?: (appIds: string[]) => Promise<boolean>;
+  authorizeBadgeApps?: (appIds: string[] | null) => Promise<boolean>;
   write: (hint: SessionListHint | DraftsChangedHint | AppBadgesChangedHint) => Promise<unknown>;
   fail: (error: unknown) => void;
   intervalMs: number;
@@ -60,6 +61,10 @@ export function subscribeSessionListHints(options: {
   draftFlushDelayMs?: number;
   /** How long app badge changes coalesce before one hint. */
   badgeFlushDelayMs?: number;
+  /** The least time between two badge hints to one viewer. */
+  badgeMinIntervalMs?: number;
+  /** Up to this much random delay, so viewers don't all re-read at once. */
+  badgeJitterMs?: number;
 }): () => void {
   let stopped = false;
   let connected = false;
@@ -74,6 +79,7 @@ export function subscribeSessionListHints(options: {
   const badgeAppIds = new Set<string>();
   let badgeAppsOverflow = false;
   let badgeTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastBadgeFlushAt = Number.NEGATIVE_INFINITY;
   let tail = Promise.resolve();
   const emit = (available: boolean, sessionIds: string[] | null, siteSessionIds: string[] = []) =>
     options.write({
@@ -121,10 +127,22 @@ export function subscribeSessionListHints(options: {
       if (!options.authorizeBadgeApps) return;
       if (badgeAppIds.size < BADGE_HINT_MAX_APPS) badgeAppIds.add(change.appBadges);
       else if (!badgeAppIds.has(change.appBadges)) badgeAppsOverflow = true;
-      badgeTimer ??= setTimeout(() => {
-        badgeTimer = null;
-        if (!stopped) flushBadges();
-      }, options.badgeFlushDelayMs ?? BADGE_HINT_FLUSH_DELAY_MS);
+      if (!badgeTimer) {
+        const delay =
+          Math.max(
+            options.badgeFlushDelayMs ?? BADGE_HINT_FLUSH_DELAY_MS,
+            lastBadgeFlushAt +
+              (options.badgeMinIntervalMs ?? BADGE_HINT_MIN_INTERVAL_MS) -
+              Date.now(),
+          ) +
+          Math.random() * (options.badgeJitterMs ?? BADGE_HINT_JITTER_MS);
+        badgeTimer = setTimeout(() => {
+          badgeTimer = null;
+          if (stopped) return;
+          lastBadgeFlushAt = Date.now();
+          flushBadges();
+        }, delay);
+      }
       return;
     }
     if (change.draft) {
@@ -173,13 +191,13 @@ export function subscribeSessionListHints(options: {
     if (!authorize || (!badgeAppIds.size && !badgeAppsOverflow)) return;
     const observedGeneration = generation;
     const pendingIds = [...badgeAppIds];
-    // Past the cap, re-reading is cheaper than naming every app.
+    // Past the cap, re-reading is cheaper than checking every app.
     const unchecked = badgeAppsOverflow;
     badgeAppIds.clear();
     badgeAppsOverflow = false;
     enqueue(async () => {
       if (observedGeneration !== generation || !connected) return;
-      if (!unchecked && !(await authorize(pendingIds))) return;
+      if (!(await authorize(unchecked ? null : pendingIds))) return;
       if (stopped || observedGeneration !== generation || !connected) return;
       await options.write({
         type: "workspace.apps.badges.changed",
@@ -239,9 +257,12 @@ export function subscribeSessionListHints(options: {
 export const DRAFT_HINT_FLUSH_DELAY_MS = 200;
 
 /**
- * Coalesces a burst of app data writes into one badge hint per viewer, so a
- * busy agent costs each open sidebar at most one visibility check a second.
+ * Coalesces a burst of app badge changes into one hint per viewer, at most one
+ * per {@link BADGE_HINT_MIN_INTERVAL_MS}, so a busy agent costs each open
+ * sidebar one visibility check and one badge read every few seconds at most.
  */
-export const BADGE_HINT_FLUSH_DELAY_MS = 1000;
-/** App ids checked per badge hint; past it the viewer re-reads unchecked. */
+export const BADGE_HINT_FLUSH_DELAY_MS = 250;
+export const BADGE_HINT_MIN_INTERVAL_MS = 5_000;
+export const BADGE_HINT_JITTER_MS = 1_000;
+/** App ids checked per badge hint; past it the viewer's read access is checked instead. */
 export const BADGE_HINT_MAX_APPS = 256;
