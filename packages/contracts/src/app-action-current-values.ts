@@ -10,6 +10,7 @@ import {
   type StoredSidebarItem,
 } from "./sidebar-layout";
 import type { ToolReviewCurrentValueRead, ToolReviewReadPlan } from "./tool-review-current-values";
+import { secretFieldName } from "./tool-review-presentation";
 
 /**
  * The paired read of an app action update: the GET action that reads what
@@ -326,11 +327,27 @@ function actionPermission(actions: unknown, action: string): unknown {
 
 /** A connector permissions change names at most this many tools; more aren't compared. */
 const PERMISSION_TOOLS_MAX = 64;
+/** Up to this many, each tool is its own "Ask → Allow" row; more read as one list. */
+const PERMISSION_ROWS_MAX = 24;
 
 /**
- * A tool's permission now and after, as "Tool: Ask" lines; the connector
+ * A tool's own row key: its title as people see it, used as the row's label.
+ * Undefined for a title that wouldn't read as itself there (a path-like dot,
+ * an id-like or secret-like name, a field the call also sends).
+ */
+function permissionRowKey(title: string, sent: Record<string, unknown>): string | undefined {
+  const key = title.trim();
+  if (!key || key.length > 128 || key.includes(".") || Object.hasOwn(sent, key)) return undefined;
+  if (/^(id|operationId|idempotencyKey)$|Ids?$/.test(key) || secretFieldName(key)) return undefined;
+  return key;
+}
+
+/**
+ * A tool's permission now and after, each tool its own row ("Update deal:
+ * Ask → Allow"), or "Tool: Ask" lines when there are many; the connector
  * default as its own. One that follows a default reads as what is in
- * effect, "Ask (default)"; one set back to it, as the default then.
+ * effect, "Ask (default)"; one set back to it, as the default then. A tool
+ * whose permission in effect stays the same isn't a change.
  */
 function connectorPermissionsDerive(
   record: Record<string, unknown>,
@@ -358,8 +375,7 @@ function connectorPermissionsDerive(
   // it has one; else each tool's own recommended one, known only while it
   // already follows it.
   const connectorDefault = permissionWord(record.defaultPermission);
-  const before: string[] = [];
-  const after: string[] = [];
+  const rows: Array<{ label: string; now: string; next: string }> = [];
   const names =
     sent.target === "tools" && Array.isArray(sent.toolNames)
       ? sent.toolNames.filter((name): name is string => typeof name === "string")
@@ -376,21 +392,45 @@ function connectorPermissionsDerive(
     if (!toolNow) return undefined;
     if (sent.target === "action") {
       if (typeof sent.actionName !== "string") return undefined;
-      const line = `${tool.title} › ${sent.actionName}`;
       // An action without its own permission follows its tool's.
       const own = permissionWord(actionPermission(tool.actions, sent.actionName));
       const toolInEffect = permissionWord(tool.permission);
-      before.push(`${line}: ${own ?? `${toolInEffect} (default)`}`);
-      after.push(`${line}: ${permissionWord(sent.permission) ?? `${toolInEffect} (default)`}`);
+      const next = permissionWord(sent.permission);
+      rows.push({
+        label: `${tool.title} › ${sent.actionName}`,
+        now:
+          own ?? (next !== undefined && next === toolInEffect ? next : `${toolInEffect} (default)`),
+        next: next ?? `${toolInEffect} (default)`,
+      });
     } else {
+      const word = permissionWord(sent.permission);
       const next =
-        permissionWord(sent.permission) ??
+        word ??
         (connectorDefault ? `${connectorDefault} (default)` : tool.inherited ? toolNow : "Default");
-      before.push(`${tool.title}: ${toolNow}`);
-      after.push(`${tool.title}: ${next}`);
+      // Following a default that already gives what it sets: in effect, the same.
+      const same = tool.inherited && word !== undefined && word === permissionWord(tool.permission);
+      rows.push({ label: tool.title, now: same ? next : toolNow, next });
     }
   }
-  return { before: { tools: before }, after: { tools: after }, replaces };
+  const keys = rows.map((row) => permissionRowKey(row.label, sent));
+  if (
+    rows.length <= PERMISSION_ROWS_MAX &&
+    keys.every((key) => key !== undefined) &&
+    new Set(keys).size === keys.length
+  ) {
+    const before: Record<string, string> = {};
+    const after: Record<string, string> = {};
+    rows.forEach((row, index) => {
+      before[keys[index]!] = row.now;
+      after[keys[index]!] = row.next;
+    });
+    return { before, after, replaces };
+  }
+  return {
+    before: { tools: rows.map((row) => `${row.label}: ${row.now}`) },
+    after: { tools: rows.map((row) => `${row.label}: ${row.next}`) },
+    replaces,
+  };
 }
 
 /* --------------------------------- Overrides -------------------------------- */

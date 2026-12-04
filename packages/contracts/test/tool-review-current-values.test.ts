@@ -360,16 +360,33 @@ test("connector permissions read the tools' permissions now", () => {
     pathParameters: { capabilityId: "cap-gmail" },
     query: { connectionId: "c1" },
   });
+  // Each tool its own row, under the name people see.
   expect(tools.changes).toEqual([
+    { key: "Send email", label: "Send email", format: "value", before: "Ask", after: "Allow" },
     {
-      key: "tools",
-      label: "Tools",
-      format: "list",
-      before: "Send email: Ask\nList labels: Ask (default)",
-      after: "Send email: Allow\nList labels: Allow",
+      key: "List labels",
+      label: "List labels",
+      format: "value",
+      before: "Ask (default)",
+      after: "Allow",
     },
   ]);
   expect(tools.otherFields).toEqual([]);
+  // A tool whose permission in effect stays the same isn't a change.
+  const already = review(
+    {
+      id: "updateConnectorToolPermissions",
+      pathParameters: { capabilityId: "cap-gmail" },
+      body: {
+        connectionId: "c1",
+        target: "tools",
+        toolNames: ["send_email", "list_labels"],
+        permission: "ask",
+      },
+    },
+    permissions,
+  );
+  expect(already.changes).toEqual([]);
   const fallback = review(
     {
       id: "updateConnectorToolPermissions",
@@ -404,12 +421,14 @@ test("connector permissions read the tools' permissions now", () => {
       permissions,
     ).changes[0];
   expect(action("draft", "ask")).toMatchObject({
-    before: "Send email › draft: Allow",
-    after: "Send email › draft: Ask",
+    label: "Send email › draft",
+    before: "Allow",
+    after: "Ask",
   });
   expect(action("send", "block")).toMatchObject({
-    before: "Send email › send: Ask (default)",
-    after: "Send email › send: Block",
+    label: "Send email › send",
+    before: "Ask (default)",
+    after: "Block",
   });
   // Setting one that follows the default back to it changes nothing.
   const reset = review(
@@ -421,6 +440,49 @@ test("connector permissions read the tools' permissions now", () => {
     permissions,
   );
   expect(reset.changes).toEqual([]);
+});
+
+test("many tools, or a name that can't be a row's label, read as one list", () => {
+  const change = (tools: Array<{ name: string; title: string }>) =>
+    review(
+      {
+        id: "updateConnectorToolPermissions",
+        pathParameters: { capabilityId: "cap" },
+        body: {
+          connectionId: "c1",
+          target: "tools",
+          toolNames: tools.map((tool) => tool.name),
+          permission: "allow",
+        },
+      },
+      ok({
+        connectionId: "c1",
+        defaultPermission: "ask",
+        tools: tools.map((tool) => ({ ...tool, permission: "ask", inherited: false })),
+      }),
+    ).changes;
+  const many = Array.from({ length: 30 }, (_, index) => ({
+    name: `tool_${index}`,
+    title: `Tool ${index}`,
+  }));
+  expect(change(many)).toMatchObject([
+    { key: "tools", format: "list", before: expect.stringContaining("Tool 29: Ask") },
+  ]);
+  // A tool named like a secret is still shown: as a list line, not a hidden row.
+  expect(
+    change([
+      { name: "rotate", title: "Rotate token" },
+      { name: "list", title: "List repos" },
+    ]),
+  ).toEqual([
+    {
+      key: "tools",
+      label: "Tools",
+      format: "list",
+      before: "Rotate token: Ask\nList repos: Ask",
+      after: "Rotate token: Allow\nList repos: Allow",
+    },
+  ]);
 });
 
 test("a permission change for more tools than are shown reads nothing", () => {

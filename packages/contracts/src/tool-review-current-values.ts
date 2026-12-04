@@ -306,8 +306,11 @@ export function toolReviewCurrentValues(
   if (derived) {
     for (const key of derived.omit ?? []) delete values[key];
     for (const [key, value] of Object.entries(derived.before)) {
-      if (!Object.hasOwn(derived.after, key) || secretFieldName(key)) continue;
+      if (!Object.hasOwn(derived.after, key)) continue;
+      // Counted first: a result held back for its name still keeps what it
+      // stands for named, below.
       derivedKeys.push(key);
+      if (secretFieldName(key)) continue;
       if (Object.keys(values).length >= TOOL_REVIEW_BEFORE_FIELDS_MAX) continue;
       if (jsonSize(value) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) continue;
       if (jsonSize(derived.after[key]) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) continue;
