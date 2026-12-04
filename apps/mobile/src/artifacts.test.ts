@@ -54,13 +54,14 @@ test("the type chips match the web library", () => {
   ]);
 });
 
-test("a presentation's menu: Open chat, Pin, Copy link, Download, then Delete… for a publisher", () => {
+test("a presentation's menu: Open chat, Pin, Copy link, then Delete… for a publisher", () => {
   const menu = artifactMenu(item(), {
     accessContext: access(["artifacts:read", "artifacts:publish"]),
     workspaceId: "work",
     pinKnown: true,
   });
-  expect(ids(menu)).toEqual(["open-chat", "pin", "copy-link", "download", "delete"]);
+  // The server can't make a PPTX yet, so there is no Download that would fail.
+  expect(ids(menu)).toEqual(["open-chat", "pin", "copy-link", "delete"]);
   expect(menu.at(-1)).toMatchObject({ title: "Delete…", destructive: true, section: "danger" });
 });
 
@@ -71,18 +72,19 @@ test("a reader gets no Pin or Delete, and no Open chat back into the chat it cam
     fromSessionId: "s1",
     pinKnown: true,
   });
-  expect(ids(menu)).toEqual(["copy-link", "download"]);
+  expect(ids(menu)).toEqual(["copy-link"]);
 });
 
-test("documents, spreadsheets and presentations download only where the server exports, as on the web", () => {
+test("a spreadsheet downloads only where the server exports; documents and presentations wait for an exporter", () => {
   const reader = { accessContext: access(["artifacts:read"]), workspaceId: "work", pinKnown: true };
-  for (const kind of ["document", "spreadsheet", "presentation"] as const) {
-    expect(ids(artifactMenu(item({ kind }), reader))).toContain("download");
-    expect(ids(artifactMenu(item({ kind }), { ...reader, canExport: true }))).toContain("download");
-    expect(ids(artifactMenu(item({ kind }), { ...reader, canExport: false }))).not.toContain(
+  const sheet = item({ kind: "spreadsheet" });
+  expect(ids(artifactMenu(sheet, reader))).toContain("download");
+  expect(ids(artifactMenu(sheet, { ...reader, canExport: true }))).toContain("download");
+  expect(ids(artifactMenu(sheet, { ...reader, canExport: false }))).not.toContain("download");
+  for (const kind of ["document", "presentation"] as const)
+    expect(ids(artifactMenu(item({ kind }), { ...reader, canExport: true }))).not.toContain(
       "download",
     );
-  }
   // A file is itself: no exporter is involved.
   expect(ids(artifactMenu(item({ kind: "file" }), { ...reader, canExport: false }))).toContain(
     "download",
@@ -129,18 +131,18 @@ test("an archived artifact can't be pinned, duplicated or deleted again", () => 
     workspaceId: "work",
     pinKnown: true,
   });
-  expect(ids(menu)).toEqual(["open-chat", "copy-link", "download"]);
+  expect(ids(menu)).toEqual(["open-chat", "copy-link"]);
 });
 
-test("download is in the web's format for each kind", () => {
+test("download is offered only in a format the server can make", () => {
   expect(downloadFormat({ kind: "site", versionId: "v1" })).toBe("html");
   expect(downloadFormat({ kind: "site" })).toBeNull();
   expect(downloadFormat({ kind: "image" })).toBe("original");
   expect(downloadFormat({ kind: "file" })).toBe("original");
-  expect(downloadFormat({ kind: "document" })).toBe("docx");
+  expect(downloadFormat({ kind: "document" })).toBeNull();
   expect(downloadFormat({ kind: "spreadsheet" })).toBe("xlsx");
-  expect(downloadFormat({ kind: "presentation" })).toBe("pptx");
-  expect(downloadFormat({ kind: "presentation" }, false)).toBeNull();
+  expect(downloadFormat({ kind: "presentation" })).toBeNull();
+  expect(downloadFormat({ kind: "spreadsheet" }, false)).toBeNull();
   expect(downloadFormat({ kind: "image" }, false)).toBe("original");
 });
 

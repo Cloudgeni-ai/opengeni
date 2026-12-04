@@ -1,7 +1,6 @@
 import type { OpenGeniText } from "@opengeni/react/messages";
 import { relativeTimeLabel } from "@opengeni/react/session-list-model";
 import {
-  EDITABLE_ARTIFACT_EXPORT_FORMAT,
   openGeniConsolePath,
   type AccessContext,
   type ArtifactCatalogItem,
@@ -234,16 +233,22 @@ export function viewerPath(params: {
   return `/artifact/${encodeURIComponent(params.id)}?${query.toString()}`;
 }
 
-export type DownloadFormat =
-  | "html"
-  | "original"
-  | (typeof EDITABLE_ARTIFACT_EXPORT_FORMAT)[EditableKind]["format"];
+/**
+ * The Office files the server can make, by kind. Its stock exporter makes
+ * spreadsheets only (core's `EDITABLE_ARTIFACT_EXPORT_FORMATS`); documents and
+ * presentations get Download here once it exports DOCX and PPTX.
+ */
+export const SERVED_EXPORT_FORMAT: Partial<Record<EditableKind, "xlsx" | "docx" | "pptx">> = {
+  spreadsheet: "xlsx",
+};
+
+export type DownloadFormat = "html" | "original" | "xlsx" | "docx" | "pptx";
 
 /**
- * Download format, by kind, as on the web: a Site's page as HTML, an image or
- * file as itself, a document, spreadsheet or presentation as DOCX, XLSX or
- * PPTX. Office export needs the deployment's exporter (`canExport`, the
- * client configuration's `artifactExport`), as the web's Download does.
+ * Download format, by kind: a Site's page as HTML, an image or file as itself,
+ * a spreadsheet as XLSX. Office export needs the deployment's exporter
+ * (`canExport`, the client configuration's `artifactExport`), as the web's
+ * Download does, and only offers what it can make.
  */
 export function downloadFormat(
   item: Pick<ArtifactCatalogItem, "kind" | "versionId">,
@@ -258,7 +263,7 @@ export function downloadFormat(
     case "document":
     case "spreadsheet":
     case "presentation":
-      return canExport ? EDITABLE_ARTIFACT_EXPORT_FORMAT[item.kind].format : null;
+      return canExport ? (SERVED_EXPORT_FORMAT[item.kind] ?? null) : null;
   }
 }
 

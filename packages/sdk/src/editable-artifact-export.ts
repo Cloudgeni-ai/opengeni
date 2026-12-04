@@ -2,8 +2,12 @@ import type { OpenGeniClient } from "./artifact-client";
 import type { EditableArtifactMaterializationFormat } from "./editable-artifact-resources";
 import type { EditableArtifactModality } from "./editable-artifacts/types";
 
-/** The Office file each editable artifact exports as: DOCX, XLSX or PPTX. */
-export const EDITABLE_ARTIFACT_EXPORT_FORMAT = {
+/**
+ * The Office file each kind of editable artifact exports as: DOCX, XLSX or
+ * PPTX. A deployment may not serve every entry (a stock deployment exports
+ * spreadsheets only); it refuses the others with `unsupported_format`.
+ */
+export const EDITABLE_ARTIFACT_OFFICE_FORMAT = {
   document: {
     format: "docx",
     mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -75,7 +79,7 @@ export async function exportEditableArtifact(
   const wait = options.wait ?? delay;
   const now = options.now ?? Date.now;
   const modality = target.modality as EditableArtifactModality;
-  const office = EDITABLE_ARTIFACT_EXPORT_FORMAT[modality] ?? null;
+  const office = EDITABLE_ARTIFACT_OFFICE_FORMAT[modality] ?? null;
   const words = EXPORT_WORDS[modality];
   if (!office || !words) throw new Error("This artifact type cannot be downloaded.");
   const { artifactId, replicaId } = target;
