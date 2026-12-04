@@ -1128,13 +1128,10 @@ export function buildAnthropicRequest(
   // depends on the channels alone and a compaction that keeps them keeps the
   // system field byte for byte.
   const history = typeof input === "string" ? undefined : input;
-  let leadingChannels = 0;
-  while (
-    history &&
-    leadingChannels < history.length &&
-    isSessionContextSnapshot(history[leadingChannels] as Record<string, unknown>)
-  )
-    leadingChannels += 1;
+  const firstNonChannel = history
+    ? history.findIndex((item) => !isSessionContextSnapshot(item as Record<string, unknown>))
+    : 0;
+  const leadingChannels = history && firstNonChannel === -1 ? history.length : firstNonChannel;
   const messageOptions = {
     // Plain history replays earlier searches as readable facts, never as
     // provider-encrypted results or citations into them.
