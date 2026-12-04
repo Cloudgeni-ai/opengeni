@@ -11,6 +11,7 @@ import {
   toolReviewChangeSummary,
   toolReviewChangedSinceRequested,
   toolReviewChanges,
+  toolReviewFieldList,
   toolReviewOtherFields,
   TOOL_REVIEW_CHANGE_TEXT_LIMIT,
 } from "../src/tool-review-changes";
@@ -335,4 +336,25 @@ test("a schedule's prompt is compared on every path its update can set it", () =
       after: "Summarize my calendar.",
     });
   }
+});
+
+test("a long list of other fields still fits the saved card line", () => {
+  const body: Record<string, unknown> = { name: "Morning digest" };
+  for (let index = 0; index < 16; index += 1) body[`someVeryLongSettingNameNumber${index}`] = index;
+  const call = {
+    id: "updateScheduledTask",
+    pathParameters: { workspaceId: "ws-1", taskId: "e6b94031-0000-4000-8000-000000000009" },
+    body,
+  };
+  const facts = appActionTargetFacts(call, here, {
+    taskId: { kind: "scheduled task", name: "D", current: { values: { name: "Daily digest" } } },
+  });
+  const sets = facts.find((fact) => fact.label === "Also sets")!;
+  expect(sets.value.length).toBeLessThanOrEqual(256);
+  expect(sets.value).toMatch(/ and \d+ more$/);
+  // As the worker saves it: the context accepts the card's lines.
+  expect(
+    ToolReviewContext.safeParse({ kind: "generic", title: "t", targetFacts: facts }).success,
+  ).toBe(true);
+  expect(toolReviewFieldList(["A", "B"])).toBe("A, B");
 });
