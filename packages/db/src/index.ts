@@ -88713,7 +88713,7 @@ export type SessionWorkPeek =
   | {
       kind: "capacity-wait";
       ref: {
-        provider?: "codex" | "xai" | "claude";
+        provider?: "codex" | "xai" | "claude" | "api_key";
         waiterId: string;
         generation: number;
         nextCheckAt: string;
@@ -94104,7 +94104,7 @@ export async function applySessionTurnSettlement(
           };
         }
       }
-      const settlementEvents = [
+      const settlementEvents: AppendEventInput[] = [
         ...(recordingEvent ? [recordingEvent] : []),
         ...(compactionRequestEvent ? [compactionRequestEvent] : []),
         ...(proactiveCompactionDropEvent ? [proactiveCompactionDropEvent] : []),
@@ -96772,7 +96772,7 @@ async function enqueueChildWaitingCapacityOutboxTx(
   input: {
     turnId: string;
     waiterId: string;
-    provider: "codex" | "xai" | "claude";
+    provider: CapacityWaiterProvider;
     nextCheckAt: Date | null;
     resetsAt: Date | null;
     waitReason: string;

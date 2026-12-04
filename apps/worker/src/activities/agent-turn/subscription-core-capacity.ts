@@ -33,6 +33,7 @@ import {
   subscriptionCoreLeaseBusyFailure,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
+import type { RunAgentTurnResult } from "../types";
 import type { SubscriptionCoreTurn } from "./turn-context";
 import {
   reconcileCoreCapacityWait,
@@ -503,7 +504,7 @@ export async function parkProviderCapacityTurn(
     // A replayed arm that finds its own wait already in place writes no
     // events and is not a new wait.
     if (armed.events.length > 0) {
-      deps.observability.info("Turn started waiting for provider capacity", {
+      deps.observability.info("Turn started waiting for subscription capacity", {
         provider: armed.waiter.provider,
         waitReason: armed.waiter.waitReason,
         earliestResetAt: armed.waiter.earliestResetAt?.toISOString() ?? null,
@@ -528,7 +529,7 @@ export async function parkProviderCapacityTurn(
       })
     ) {
       if (armed.events.length > 0) {
-        deps.observability.info("Turn stopped waiting for provider capacity", {
+        deps.observability.info("Turn stopped waiting for subscription capacity", {
           provider: armed.waiter.provider,
           outcome: "superseded",
           reason: "steer",
