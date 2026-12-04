@@ -359,9 +359,17 @@ Until `opened`, the host keeps what the guest sends for the session.
   for it, up to 1024 frames and 4 MiB; past that the session is ended
   `lost` as soon as it opens. When the host reads more slowly than the
   gateway sends, each session's messages and errors wait in its own queue
-  and the queues are sent in turn, each up to 16 MiB (or twice the largest
-  frame, if more) and 64 MiB for the link; a session past its share is
-  ended `lost` and the link stays up. The host opens it again.
+  and the queues take turns by bytes, each up to 16 MiB (or twice the
+  largest frame, if more), 64 MiB for the link and 256 MiB for all of a
+  gateway's links; a session past its share, or the one with the most
+  queued when a link or the gateway is full, is ended `lost` and the link
+  stays up. The host opens it again; a sandbox that keeps being ended this
+  way is refused `unavailable` for longer each time (from 1 s, up to 30 s).
+- **Fan-out is bounded.** A session's subscriptions to the same subject
+  (and queue group) share one NATS subscription, which the gateway fans
+  out to each; a session holds at most 16 wildcard or queue-group
+  subscriptions, and one more is answered `error` `too_large`. So NATS
+  sends the gateway at most 17 copies of any message for one session.
 
 What the host does, exactly (`compute-link`, its `core` module):
 

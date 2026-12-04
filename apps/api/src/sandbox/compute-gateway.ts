@@ -144,6 +144,15 @@ const RENEW_BATCH_CONCURRENCY = 4;
 /** Room for a frame's JSON header inside one WebSocket message. */
 const FRAME_HEADER_ALLOWANCE = 64 * 1024;
 const MAX_SUBSCRIPTIONS_PER_SESSION = 1024;
+/** A session's subscriptions to one subject (with one queue group, or
+ * none) share a single NATS subscription, which the gateway fans out to
+ * each of them. Each wildcard or queue-group subscription is a NATS
+ * subscription of its own, and NATS sends one copy of a message per
+ * subscription it matches, all through the gateway's one connection that
+ * every session on this replica shares; so a session has at most this many,
+ * and no publish reaches the gateway more than this many times plus one for
+ * one session. Opengeni's agent holds a handful of subscriptions. */
+const MAX_FANOUT_SUBSCRIPTIONS_PER_SESSION = 16;
 /** Unanswered requests one session remembers. A request past it is not
  * forwarded: its requester is told the link was lost and delivers it again. */
 const MAX_UNANSWERED_REQUESTS_PER_SESSION = 4096;
@@ -172,8 +181,25 @@ const SESSION_SEND_QUEUE_BYTES = 16 * 1024 * 1024;
 /** What all of a link's sessions may have queued, at least four sessions'
  * worth; past it the session with the most queued ends. */
 const LINK_SEND_QUEUE_BYTES = 64 * 1024 * 1024;
+/** What every link of this replica may have queued, at least four links'
+ * worth; past it the session with the most queued, on any link, ends. */
+const GATEWAY_SEND_QUEUE_BYTES = 256 * 1024 * 1024;
+/** What a session may send in one turn while sessions take turns on a
+ * backed-up link, so turns are fair by bytes: a frame larger than this
+ * waits for the session's unused turns to add up to it. */
+const SEND_TURN_BYTES = 64 * 1024;
+/** A sandbox whose session was ended for exceeding its share may open
+ * again at once the first time; each further time within
+ * OVERFLOW_STRIKE_WINDOW_MS its opens are refused `unavailable` for twice
+ * as long, up to OVERFLOW_COOLDOWN_MAX_MS, so a guest that repeats it costs
+ * the gateway and its store a bounded rate of reopens. */
+const OVERFLOW_COOLDOWN_BASE_MS = 1_000;
+const OVERFLOW_COOLDOWN_MAX_MS = 30_000;
+const OVERFLOW_STRIKE_WINDOW_MS = 5 * 60_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+/** A `*` or `>` token in a (valid) subject. */
+const WILDCARD_TOKEN = /(?:^|\.)[*>](?:\.|$)/u;
 const CASELESS_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const QUEUE_GROUP = /^[^\s]{1,256}$/u;
 
@@ -188,7 +214,13 @@ type Session = {
   state: "open" | "ended";
   claim: ComputeAgentLinkClaim;
   scope: string;
-  subscriptions: Map<string, { sid: AgentLinkSid; unsubscribe: () => void }>;
+  /** The host's subscriptions, by sid, and the NATS subscription each
+   * shares (see MAX_FANOUT_SUBSCRIPTIONS_PER_SESSION). */
+  subscriptions: Map<string, { sid: AgentLinkSid; interest: Interest }>;
+  /** The session's NATS subscriptions, by queue group and subject. */
+  interests: Map<string, Interest>;
+  /** How many of `interests` are wildcard or queue-group ones. */
+  fanOutInterests: number;
   /** Reply subjects of the requests forwarded to the agent that it has not
    * answered yet: the only `_INBOX` subjects the agent may publish to, once
    * each. When the session ends each gets an empty reply marked
@@ -219,9 +251,21 @@ type Session = {
   outboxBytes: number;
   /** Whether the session is on its link's turn order for sending. */
   sending: boolean;
-  /** Whether the session was ended for exceeding its share. */
-  overflowed: boolean;
+  /** What the session may still send in its current turn (see
+   * SEND_TURN_BYTES). */
+  turnBytes: number;
 };
+
+/** One NATS subscription of a session, and the host's subscriptions it
+ * delivers to. */
+type Interest = {
+  key: string;
+  fanOut: boolean;
+  sids: Map<string, AgentLinkSid>;
+  unsubscribe: () => void;
+};
+
+type NatsMessage = Parameters<Parameters<AgentLinkNats["subscribe"]>[2]>[0];
 
 /** A first-in first-out queue whose take is O(1). */
 class FrameQueue<T> {
@@ -234,6 +278,10 @@ class FrameQueue<T> {
 
   push(item: T): void {
     this.items.push(item);
+  }
+
+  peek(): T | undefined {
+    return this.head < this.items.length ? this.items[this.head] : undefined;
   }
 
   shift(): T | undefined {
@@ -276,6 +324,9 @@ export class ComputeAgentGateway {
    * their host (see AgentLink.send). */
   readonly sessionSendQueueBytes: number;
   readonly linkSendQueueBytes: number;
+  /** What all links of this replica may have queued, and have queued. */
+  readonly gatewaySendQueueBytes: number;
+  queuedBytes = 0;
   readonly timings: {
     renewIntervalMs: number;
     pingIntervalMs: number;
@@ -299,6 +350,7 @@ export class ComputeAgentGateway {
       2 * (this.maxPayload + FRAME_HEADER_ALLOWANCE + FRAME_OVERHEAD_BYTES),
     );
     this.linkSendQueueBytes = Math.max(LINK_SEND_QUEUE_BYTES, 4 * this.sessionSendQueueBytes);
+    this.gatewaySendQueueBytes = Math.max(GATEWAY_SEND_QUEUE_BYTES, 4 * this.linkSendQueueBytes);
     this.timings = {
       renewIntervalMs: options.renewIntervalMs ?? RENEW_INTERVAL_MS,
       pingIntervalMs: options.pingIntervalMs ?? PING_INTERVAL_MS,
@@ -387,6 +439,16 @@ export class ComputeAgentGateway {
     if (this.links.delete(link)) {
       this.options.logger?.info("compute gateway: host unlinked", { host: link.host });
     }
+  }
+
+  /** @internal The session with the most queued for its host, on any link. */
+  largestQueue(): Session | undefined {
+    let largest: Session | undefined;
+    for (const link of this.links) {
+      const candidate = link.largestQueue();
+      if (candidate && candidate.outboxBytes > (largest?.outboxBytes ?? 0)) largest = candidate;
+    }
+    return largest;
   }
 
   /** @internal Make `session` its agent's session here, ending any other.
@@ -694,7 +756,10 @@ class AgentLink implements ApiWebSocketConnection {
   /** Sessions whose open is under way or waits, with what arrived for
    * them meanwhile. */
   private readonly opening = new Map<number, Opening>();
-  /** Opens, closes and releases waiting for each sandbox, by sandbox. */
+  /** Opens, closes and releases waiting for each sandbox, by sandbox.
+   * Claims are by agent: an agent that moves to another sandbox on the same
+   * link does so with a later epoch, which supersedes its old claim, so the
+   * two lanes need no order between them. */
   private readonly lanes = new Map<string, Lane>();
   /** Sandboxes whose lane has work and whose turn it is next. */
   private readonly ready = new FrameQueue<string>();
@@ -703,9 +768,18 @@ class AgentLink implements ApiWebSocketConnection {
   private backpressured = false;
   /** Frames for no open session (`refused`) waiting for the socket. */
   private readonly linkOutbox = new FrameQueue<Uint8Array>();
+  private linkOutboxBytes = 0;
   /** Sessions with frames waiting, in turn order. */
   private readonly sendTurns = new FrameQueue<Session>();
+  /** The session whose turn it is, taken off `sendTurns`. */
+  private turn: Session | null = null;
   private queuedBytes = 0;
+  /** Sandboxes whose sessions were ended for exceeding their share, by
+   * sandbox (see OVERFLOW_COOLDOWN_BASE_MS). */
+  private readonly overflows = new Map<
+    string,
+    { strikes: number; lastMs: number; untilMs: number }
+  >();
 
   constructor(
     private readonly gateway: ComputeAgentGateway,
@@ -762,7 +836,7 @@ class AgentLink implements ApiWebSocketConnection {
       default: {
         const opening = this.opening.get(frame.s);
         if (opening) {
-          this.hold(opening, frame);
+          this.hold(opening, frame, message.byteLength);
           return;
         }
         const session = this.sessions.get(frame.s);
@@ -799,6 +873,9 @@ class AgentLink implements ApiWebSocketConnection {
     // Bun says when it drained; should that word go missing, the queues
     // still move on each tick.
     if (this.backpressured && this.buffered() < SEND_HIGH_WATER_BYTES) this.drain();
+    for (const [sandbox, record] of this.overflows) {
+      if (now - record.lastMs >= OVERFLOW_STRIKE_WINDOW_MS) this.overflows.delete(sandbox);
+    }
   }
 
   openSessions(): Session[] {
@@ -806,21 +883,35 @@ class AgentLink implements ApiWebSocketConnection {
   }
 
   /** Send `frame` to the host: at once while Bun holds little for the link,
-   * otherwise after what waits, in `session`'s queue (the link's own, for a
-   * frame of no session). A session whose `msg` and `error` frames outgrow
-   * its share of the queues ends. */
+   * otherwise after what waits, in its session's queue (the link's own, for
+   * a frame of no session). A session whose `msg` and `error` frames
+   * outgrow its share of the queues ends. */
   send(frame: GatewayFrame, session?: Session): void {
     if (this.terminal || !this.socket) return;
+    // A session's `msg` and `error` frames always count against its share,
+    // whichever call sends them; for a session that ended they are moot.
+    const counted = frame.t === "msg" || frame.t === "error";
+    if (counted && !session) {
+      session = this.sessions.get(frame.s);
+      if (!session) return;
+    }
     const bytes = encodeFrame(frame);
     if (!this.backpressured) {
       this.write(bytes);
       return;
     }
     if (!session) {
+      // Only `hello` and `refused`, which the host's own opens cause: a
+      // host that sends opens without reading their answers ends its link.
+      this.linkOutboxBytes += bytes.byteLength + FRAME_OVERHEAD_BYTES;
+      if (this.linkOutboxBytes > this.gateway.linkSendQueueBytes) {
+        this.shutdown(CLOSE_PROTOCOL, "the host does not read its link");
+        return;
+      }
       this.linkOutbox.push(bytes);
       return;
     }
-    this.enqueue(session, bytes, frame.t === "msg" || frame.t === "error");
+    this.enqueue(session, bytes, counted);
   }
 
   /** Bun can take more for the link: send what waits, in turns. */
@@ -828,7 +919,9 @@ class AgentLink implements ApiWebSocketConnection {
     if (this.terminal || !this.socket) return;
     this.backpressured = false;
     while (!this.backpressured && !this.terminal) {
-      const bytes = this.linkOutbox.shift() ?? this.nextQueued();
+      let bytes = this.linkOutbox.shift();
+      if (bytes) this.linkOutboxBytes -= bytes.byteLength + FRAME_OVERHEAD_BYTES;
+      else bytes = this.nextQueued();
       if (!bytes) return;
       this.write(bytes);
     }
@@ -863,19 +956,28 @@ class AgentLink implements ApiWebSocketConnection {
         this.overflow(hog ?? session);
         if (!hog || hog === session) return;
       }
+      while (this.gateway.queuedBytes + cost > this.gateway.gatewaySendQueueBytes) {
+        const hog = this.gateway.largestQueue();
+        if (!hog || hog === session) {
+          this.overflow(session);
+          return;
+        }
+        hog.link.overflow(hog);
+      }
     }
     session.outbox ??= new FrameQueue();
     session.outbox.push(bytes);
     session.outboxBytes += cost;
     this.queuedBytes += cost;
+    this.gateway.queuedBytes += cost;
     if (!session.sending) {
       session.sending = true;
       this.sendTurns.push(session);
     }
   }
 
-  /** The open session with the most queued. */
-  private largestQueue(): Session | undefined {
+  /** @internal The open session with the most queued. */
+  largestQueue(): Session | undefined {
     let largest: Session | undefined;
     for (const session of this.sessions.values()) {
       if (session.outboxBytes > (largest?.outboxBytes ?? 0)) largest = session;
@@ -883,21 +985,41 @@ class AgentLink implements ApiWebSocketConnection {
     return largest;
   }
 
-  /** The next session's next frame, in turns. */
+  /** The next frame, the sessions taking turns by bytes: each turn adds
+   * SEND_TURN_BYTES to what a session may send, and a session whose next
+   * frame is larger than that waits for its next turn. */
   private nextQueued(): Uint8Array | undefined {
     for (;;) {
-      const session = this.sendTurns.shift();
-      if (!session) return undefined;
-      const bytes = session.outbox?.shift();
+      let session: Session | null | undefined = this.turn;
+      if (!session) {
+        session = this.sendTurns.shift();
+        if (!session) return undefined;
+        session.turnBytes += SEND_TURN_BYTES;
+        this.turn = session;
+      }
+      const bytes = session.outbox?.peek();
       if (!bytes) {
         session.sending = false;
+        session.turnBytes = 0;
+        this.turn = null;
         continue;
       }
+      if (bytes.byteLength > session.turnBytes) {
+        this.turn = null;
+        this.sendTurns.push(session);
+        continue;
+      }
+      session.outbox!.shift();
+      session.turnBytes -= bytes.byteLength;
       const cost = bytes.byteLength + FRAME_OVERHEAD_BYTES;
       session.outboxBytes -= cost;
       this.queuedBytes -= cost;
-      if (session.outbox!.length > 0) this.sendTurns.push(session);
-      else session.sending = false;
+      this.gateway.queuedBytes -= cost;
+      if (session.outbox!.length === 0) {
+        session.sending = false;
+        session.turnBytes = 0;
+        this.turn = null;
+      }
       return bytes;
     }
   }
@@ -906,15 +1028,16 @@ class AgentLink implements ApiWebSocketConnection {
   private dropQueued(session: Session): void {
     if (!session.outbox) return;
     this.queuedBytes -= session.outboxBytes;
+    this.gateway.queuedBytes -= session.outboxBytes;
     session.outboxBytes = 0;
     session.outbox.clear();
   }
 
-  /** `session` outgrew its share of what waits for the host: it ends, and
-   * its host opens it again. Its requesters are told the link was lost. */
-  private overflow(session: Session): void {
+  /** @internal `session` outgrew its share of what waits for the host: it
+   * ends, and its host opens it again. Its requesters are told the link was
+   * lost. */
+  overflow(session: Session): void {
     if (session.state === "ended") return;
-    session.overflowed = true;
     this.gateway.options.logger?.warn(
       "compute gateway: a session's host did not take its messages fast enough",
       {
@@ -925,7 +1048,24 @@ class AgentLink implements ApiWebSocketConnection {
         queuedBytes: session.outboxBytes,
       },
     );
-    this.end(session, "lost", "the host did not take the session's messages fast enough");
+    this.endOverflowed(session, "the host did not take the session's messages fast enough");
+  }
+
+  /** End a session that exceeded its share: its claim is released before
+   * its sandbox's next open, and a sandbox that keeps doing it waits longer
+   * each time before it may open again. */
+  private endOverflowed(session: Session, message: string): void {
+    if (session.state === "ended") return;
+    const now = this.gateway.nowMs();
+    const last = this.overflows.get(session.sandboxId);
+    const strikes = last && now - last.lastMs < OVERFLOW_STRIKE_WINDOW_MS ? last.strikes + 1 : 1;
+    const cooldownMs =
+      strikes < 2
+        ? 0
+        : Math.min(OVERFLOW_COOLDOWN_MAX_MS, OVERFLOW_COOLDOWN_BASE_MS * 2 ** (strikes - 2));
+    this.overflows.set(session.sandboxId, { strikes, lastMs: now, untilMs: now + cooldownMs });
+    this.end(session, "lost", message);
+    this.schedule(session.sandboxId, { t: "release", claim: session.claim });
   }
 
   /** End a session from the gateway's side, telling the host why. */
@@ -942,6 +1082,11 @@ class AgentLink implements ApiWebSocketConnection {
     }
     if ((this.lanes.get(frame.sandbox)?.opens ?? 0) >= MAX_OPENS_PER_SANDBOX) {
       this.refuse(frame.s, "unavailable", "too many opens wait for the sandbox");
+      return;
+    }
+    const overflowed = this.overflows.get(frame.sandbox);
+    if (overflowed && this.gateway.nowMs() < overflowed.untilMs) {
+      this.refuse(frame.s, "unavailable", "the sandbox's sessions keep exceeding their share");
       return;
     }
     this.opening.set(frame.s, {
@@ -972,10 +1117,14 @@ class AgentLink implements ApiWebSocketConnection {
   }
 
   /** Keep a frame that arrived for a session whose open is under way. */
-  private hold(opening: Opening, frame: Exclude<HostFrame, { t: "open" | "close" }>): void {
+  private hold(
+    opening: Opening,
+    frame: Exclude<HostFrame, { t: "open" | "close" }>,
+    size: number,
+  ): void {
     // The host sends nothing for a session after its close.
     if (opening.closing || opening.overflowed) return;
-    const cost = FRAME_OVERHEAD_BYTES + (frame.t === "pub" ? frame.payload.byteLength : 0);
+    const cost = FRAME_OVERHEAD_BYTES + size;
     if (opening.frames.length >= MAX_OPENING_FRAMES || opening.bytes + cost > MAX_OPENING_BYTES) {
       opening.overflowed = true;
       opening.frames = [];
@@ -987,6 +1136,11 @@ class AgentLink implements ApiWebSocketConnection {
   }
 
   private schedule(sandbox: string, work: LaneWork): void {
+    if (this.terminal) {
+      // The link ended and released its claims; this one too.
+      if (work.t === "release") void this.release(work.claim);
+      return;
+    }
     let lane = this.lanes.get(sandbox);
     if (!lane) {
       lane = { work: [], opens: 0, running: false };
@@ -1041,6 +1195,19 @@ class AgentLink implements ApiWebSocketConnection {
     this.opening.delete(frame.s);
     const session = this.sessions.get(frame.s);
     if (!opening || !session || session.state !== "open") return;
+    if (opening.closing) {
+      // The host closed it meanwhile: what it sent before its close counts,
+      // then the session ends at once, not on its close's turn.
+      if (!opening.overflowed) {
+        for (const held of opening.frames) {
+          if (!this.gateway.authorized(session)) break;
+          this.apply(session, held);
+        }
+      }
+      this.teardown(session);
+      await this.release(session.claim);
+      return;
+    }
     if (opening.overflowed) {
       this.gateway.options.logger?.warn(
         "compute gateway: a host sent too much for a session before it opened",
@@ -1051,7 +1218,7 @@ class AgentLink implements ApiWebSocketConnection {
           agentId: session.claim.agentId,
         },
       );
-      this.end(session, "lost", "too much arrived for the session before it opened");
+      this.endOverflowed(session, "too much arrived for the session before it opened");
       return;
     }
     for (const held of opening.frames) {
@@ -1122,6 +1289,8 @@ class AgentLink implements ApiWebSocketConnection {
       claim,
       scope: `agent.${claim.workspaceId}.${claim.agentId}.connection.${claim.connectionInstanceId}`,
       subscriptions: new Map(),
+      interests: new Map(),
+      fanOutInterests: 0,
       unanswered: new Set(),
       relayExpiresAtMs: relay.expires_at_ms,
       leaseDeadlineMs: this.gateway.leaseDeadline(startedAtMs),
@@ -1135,7 +1304,7 @@ class AgentLink implements ApiWebSocketConnection {
       outbox: null,
       outboxBytes: 0,
       sending: false,
-      overflowed: false,
+      turnBytes: 0,
     };
     if (!this.gateway.adopt(session)) {
       // A later epoch opened the agent here while this open was in flight.
@@ -1220,80 +1389,35 @@ class AgentLink implements ApiWebSocketConnection {
           );
           return;
         }
-        existing?.unsubscribe();
-        const sid = frame.sid;
-        const unsubscribe = this.gateway.options.nats.subscribe(
-          frame.subject,
-          frame.queue,
-          (message) => {
-            if (!this.gateway.authorized(session)) {
-              // The session has ended: nothing reaches the agent through it.
-              if (message.reply) this.tellLinkLost(message.reply);
-              return;
-            }
-            // Only a request (a message with a reply subject) wakes a sleeping
-            // sandbox at its host, and not a no-wake one, which the host
-            // answers itself; any other message waits there until the agent
-            // next runs. Name each waker: an idle sandbox should get none.
-            if (session.reportedAsleep === true) {
-              const attributes = {
-                agentId: session.claim.agentId,
-                sandboxId: session.sandboxId,
-                subject: message.subject,
-              };
-              const noWake = message.headers?.some(
-                ([name]) => name.toLowerCase() === NO_WAKE_HEADER.toLowerCase(),
-              );
-              if (message.reply && noWake) {
-                this.gateway.options.logger?.debug?.(
-                  "compute gateway: a no-wake request to a sleeping sandbox, which its host answers without waking it",
-                  { ...attributes, reply: message.reply },
-                );
-              } else if (message.reply) {
-                this.gateway.options.logger?.info(
-                  "compute gateway: a request wakes a sleeping sandbox",
-                  {
-                    ...attributes,
-                    reply: message.reply,
-                  },
-                );
-              } else {
-                this.gateway.options.logger?.debug?.(
-                  "compute gateway: a message reaches a sleeping sandbox when it wakes",
-                  attributes,
-                );
-              }
-            }
-            if (message.reply) {
-              if (session.unanswered.size >= MAX_UNANSWERED_REQUESTS_PER_SESSION) {
-                this.tellLinkLost(message.reply);
-                return;
-              }
-              // Recorded before it is forwarded: a forward that fails ends the
-              // session, and its teardown must tell this requester too.
-              session.unanswered.add(message.reply);
-            }
-            this.send(
-              {
-                t: "msg",
-                s: session.s,
-                sid,
-                subject: message.subject,
-                ...(message.reply ? { reply: message.reply } : {}),
-                ...(message.headers ? { headers: message.headers } : {}),
-                payload: message.data,
-              },
-              session,
-            );
-          },
-        );
-        session.subscriptions.set(key, { sid, unsubscribe });
+        const interestKey = `${frame.queue ?? ""} ${frame.subject}`;
+        if (existing?.interest.key === interestKey) return;
+        let interest = session.interests.get(interestKey);
+        const fanOut = frame.queue !== undefined || WILDCARD_TOKEN.test(frame.subject);
+        if (
+          !interest &&
+          fanOut &&
+          session.fanOutInterests >= MAX_FANOUT_SUBSCRIPTIONS_PER_SESSION
+        ) {
+          this.send(
+            {
+              t: "error",
+              s: session.s,
+              code: "too_large",
+              message: "too many wildcard or queue group subscriptions",
+              sid: frame.sid,
+            },
+            session,
+          );
+          return;
+        }
+        if (existing) this.dropSubscription(session, key);
+        interest ??= this.subscribe(session, interestKey, frame.subject, frame.queue, fanOut);
+        interest.sids.set(key, frame.sid);
+        session.subscriptions.set(key, { sid: frame.sid, interest });
         return;
       }
       case "unsub": {
-        const key = String(frame.sid);
-        session.subscriptions.get(key)?.unsubscribe();
-        session.subscriptions.delete(key);
+        this.dropSubscription(session, String(frame.sid));
         return;
       }
       case "pub": {
@@ -1352,7 +1476,9 @@ class AgentLink implements ApiWebSocketConnection {
   private teardown(session: Session): void {
     if (session.state === "ended") return;
     session.state = "ended";
-    for (const subscription of session.subscriptions.values()) subscription.unsubscribe();
+    for (const interest of session.interests.values()) interest.unsubscribe();
+    session.interests.clear();
+    session.fanOutInterests = 0;
     session.subscriptions.clear();
     // What waited for the host is not sent: an ended session's requests
     // are told below, and its host drops the rest.
@@ -1365,6 +1491,104 @@ class AgentLink implements ApiWebSocketConnection {
     for (const reply of unanswered) this.tellLinkLost(reply);
     if (this.sessions.get(session.s) === session) this.sessions.delete(session.s);
     this.gateway.forget(session);
+  }
+
+  /** Subscribe `session` through NATS to a subject (and queue group) none
+   * of its subscriptions holds yet. */
+  private subscribe(
+    session: Session,
+    key: string,
+    subject: string,
+    queue: string | undefined,
+    fanOut: boolean,
+  ): Interest {
+    const interest: Interest = { key, fanOut, sids: new Map(), unsubscribe: () => undefined };
+    interest.unsubscribe = this.gateway.options.nats.subscribe(subject, queue, (message) =>
+      this.deliver(session, interest, message),
+    );
+    session.interests.set(key, interest);
+    if (fanOut) session.fanOutInterests += 1;
+    return interest;
+  }
+
+  /** End one of the host's subscriptions, and its NATS subscription with
+   * the last one that shares it. */
+  private dropSubscription(session: Session, key: string): void {
+    const subscription = session.subscriptions.get(key);
+    if (!subscription) return;
+    session.subscriptions.delete(key);
+    const { interest } = subscription;
+    interest.sids.delete(key);
+    if (interest.sids.size > 0) return;
+    interest.unsubscribe();
+    session.interests.delete(interest.key);
+    if (interest.fanOut) session.fanOutInterests -= 1;
+  }
+
+  /** A NATS message for `session`: one `msg` for each of the host's
+   * subscriptions that share `interest`. */
+  private deliver(session: Session, interest: Interest, message: NatsMessage): void {
+    if (!this.gateway.authorized(session)) {
+      // The session has ended: nothing reaches the agent through it.
+      if (message.reply) this.tellLinkLost(message.reply);
+      return;
+    }
+    // Only a request (a message with a reply subject) wakes a sleeping
+    // sandbox at its host, and not a no-wake one, which the host answers
+    // itself; any other message waits there until the agent next runs.
+    // Name each waker: an idle sandbox should get none.
+    if (session.reportedAsleep === true) {
+      const attributes = {
+        agentId: session.claim.agentId,
+        sandboxId: session.sandboxId,
+        subject: message.subject,
+      };
+      const noWake = message.headers?.some(
+        ([name]) => name.toLowerCase() === NO_WAKE_HEADER.toLowerCase(),
+      );
+      if (message.reply && noWake) {
+        this.gateway.options.logger?.debug?.(
+          "compute gateway: a no-wake request to a sleeping sandbox, which its host answers without waking it",
+          { ...attributes, reply: message.reply },
+        );
+      } else if (message.reply) {
+        this.gateway.options.logger?.info("compute gateway: a request wakes a sleeping sandbox", {
+          ...attributes,
+          reply: message.reply,
+        });
+      } else {
+        this.gateway.options.logger?.debug?.(
+          "compute gateway: a message reaches a sleeping sandbox when it wakes",
+          attributes,
+        );
+      }
+    }
+    if (message.reply) {
+      if (session.unanswered.size >= MAX_UNANSWERED_REQUESTS_PER_SESSION) {
+        this.tellLinkLost(message.reply);
+        return;
+      }
+      // Recorded before it is forwarded: a forward that fails ends the
+      // session, and its teardown must tell this requester too.
+      session.unanswered.add(message.reply);
+    }
+    const sids = interest.sids.size === 1 ? interest.sids.values() : [...interest.sids.values()];
+    for (const sid of sids) {
+      // A forward past the session's share ends it.
+      if (session.state !== "open") return;
+      this.send(
+        {
+          t: "msg",
+          s: session.s,
+          sid,
+          subject: message.subject,
+          ...(message.reply ? { reply: message.reply } : {}),
+          ...(message.headers ? { headers: message.headers } : {}),
+          payload: message.data,
+        },
+        session,
+      );
+    }
   }
 
   /** Tell a requester that the link that was to carry its request to the
@@ -1395,8 +1619,13 @@ class AgentLink implements ApiWebSocketConnection {
       this.teardown(session);
     }
     this.linkOutbox.clear();
+    this.linkOutboxBytes = 0;
     this.sendTurns.clear();
+    this.turn = null;
+    // What ended sessions still had queued (their `closed`).
+    this.gateway.queuedBytes -= this.queuedBytes;
     this.queuedBytes = 0;
+    this.overflows.clear();
     this.gateway.unregister(this);
     for (const claim of claims) void this.release(claim);
   }

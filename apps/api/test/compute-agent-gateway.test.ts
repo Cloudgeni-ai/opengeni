@@ -251,6 +251,18 @@ describe("link token verification", () => {
   });
 });
 
+/** Whether NATS delivers a message on `subject` to a subscription to
+ * `pattern`. */
+function subjectMatches(pattern: string, subject: string): boolean {
+  const wanted = pattern.split(".");
+  const tokens = subject.split(".");
+  for (const [index, token] of wanted.entries()) {
+    if (token === ">") return tokens.length > index;
+    if (index >= tokens.length || (token !== "*" && token !== tokens[index])) return false;
+  }
+  return wanted.length === tokens.length;
+}
+
 class FakeNats implements AgentLinkNats {
   readonly subscriptions = new Map<
     number,
@@ -277,12 +289,12 @@ class FakeNats implements AgentLinkNats {
     this.subscriptions.set(id, { subject, deliver });
     return () => void this.subscriptions.delete(id);
   }
-  /** Deliver `message` to every subscription to exactly its subject, as
-   * NATS fans a publish out. */
+  /** Deliver `message` to every subscription whose subject (`*` and `>`
+   * wildcards included) matches it, as NATS fans a publish out. */
   fanOut(message: AgentLinkNatsMessage): number {
     let delivered = 0;
     for (const subscription of [...this.subscriptions.values()]) {
-      if (subscription.subject !== message.subject) continue;
+      if (!subjectMatches(subscription.subject, message.subject)) continue;
       subscription.deliver(message);
       delivered += 1;
     }
@@ -1170,7 +1182,7 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     expect(lost(socket.frames)).toEqual([]);
   });
 
-  test("a max-size publish fanned out to 1024 subscriptions ends only the subscribing session", async () => {
+  test("a max-size publish to a subject subscribed 1024 times ends only the subscribing session", async () => {
     const { socket, send, settle, nats } = await gatewayWithLink({
       natsMaxPayload: 1024 * 1024,
     });
@@ -1185,9 +1197,11 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     nats.fanOut({ subject: `${scopeC}.rpc`, reply: "_INBOX.c1", data: new Uint8Array([1]) });
     socket.holding = true;
     // The host reads slowly from here on.
+    // The 1024 subscriptions share one NATS subscription: NATS sends the
+    // gateway one copy, which the gateway fans out within A's share.
     expect(
       nats.fanOut({ subject: `${scopeA}.fan`, data: new Uint8Array(1024 * 1024).fill(7) }),
-    ).toBe(1024);
+    ).toBe(1);
     nats.fanOut({ subject: `${scopeC}.rpc`, reply: "_INBOX.c2", data: new Uint8Array([2]) });
     expect(socket.closedWith).toBeNull();
     // What the gateway let Bun hold stays well under its limit.
@@ -1206,6 +1220,115 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     send({ t: "pub", s: C.s, subject: "_INBOX.c1", payload: new Uint8Array([3]) });
     send({ t: "pub", s: C.s, subject: "_INBOX.c2", payload: new Uint8Array([4]) });
     expect(nats.published.map((message) => message.subject)).toEqual(["_INBOX.c1", "_INBOX.c2"]);
+  });
+
+  test("overlapping wildcard and queue group subscriptions are bounded, so NATS sends the gateway few copies of a publish", async () => {
+    const { socket, send, settle, nats } = await gatewayWithLink();
+    send({ t: "open", ...A });
+    await settle();
+    // Patterns that all match one subject, each a NATS subscription.
+    const patterns = [
+      `${scopeA}.>`,
+      `${scopeA}.*.b.c.d`,
+      `${scopeA}.a.*.c.d`,
+      `${scopeA}.a.b.*.d`,
+      `${scopeA}.a.b.c.*`,
+      `${scopeA}.*.*.c.d`,
+      `${scopeA}.*.b.*.d`,
+      `${scopeA}.*.b.c.*`,
+      `${scopeA}.a.*.*.d`,
+      `${scopeA}.a.*.c.*`,
+      `${scopeA}.a.b.*.*`,
+      `${scopeA}.*.*.*.d`,
+      `${scopeA}.*.*.c.*`,
+      `${scopeA}.*.b.*.*`,
+      `${scopeA}.a.*.*.*`,
+      `${scopeA}.*.*.*.*`,
+      `${scopeA}.a.>`,
+      `${scopeA}.a.b.>`,
+    ];
+    patterns.forEach((subject, sid) => send({ t: "sub", s: A.s, sid, subject }));
+    // And the same subject in queue groups.
+    for (let sid = 100; sid < 110; sid += 1) {
+      send({ t: "sub", s: A.s, sid, subject: `${scopeA}.a.b.c.d`, queue: `q${sid}` });
+    }
+    // A plain subscription to the subject itself, many times over.
+    for (let sid = 200; sid < 1000; sid += 1) {
+      send({ t: "sub", s: A.s, sid, subject: `${scopeA}.a.b.c.d` });
+    }
+    const refused = socket.frames.filter((frame) => frame.t === "error");
+    expect(refused).toHaveLength(patterns.length + 10 - 16);
+    expect(refused[0]).toMatchObject({ code: "too_large", sid: 16 });
+    expect(nats.subscriptions.size).toBe(17);
+    expect(nats.fanOut({ subject: `${scopeA}.a.b.c.d`, data: new Uint8Array([1]) })).toBe(17);
+    // A subscription that ends frees its place.
+    send({ t: "unsub", s: A.s, sid: 0 });
+    send({ t: "sub", s: A.s, sid: 16, subject: patterns[16]! });
+    expect(socket.frames.at(-1)).not.toMatchObject({ t: "error" });
+    expect(nats.subscriptions.size).toBe(17);
+    // The 800 plain subscriptions share one NATS subscription.
+    for (let sid = 200; sid < 999; sid += 1) send({ t: "unsub", s: A.s, sid });
+    expect(nats.subscriptions.size).toBe(17);
+    send({ t: "unsub", s: A.s, sid: 999 });
+    expect(nats.subscriptions.size).toBe(16);
+    expect(socket.closedWith).toBeNull();
+  });
+
+  test("sessions take turns by bytes: a session of large frames cannot crowd out one of small frames", async () => {
+    const { socket, send, settle, nats } = await gatewayWithLink({
+      natsMaxPayload: 1024 * 1024,
+    });
+    send({ t: "open", ...A });
+    send({ t: "sub", s: A.s, sid: "fan", subject: `${scopeA}.fan` });
+    send({ t: "open", ...C });
+    send({ t: "sub", s: C.s, sid: "c", subject: `${scopeC}.c` });
+    await settle();
+    socket.holding = true;
+    socket.held = 8 * 1024 * 1024;
+    // Each round the host reads about 4 to 5 MiB. A offers 4 MiB in 1 MiB
+    // frames, C 2.5 MiB in 16 KiB frames: turns by frame would give C a
+    // 16 KiB frame for each of A's, and end C, the smaller sender.
+    const rounds = 40;
+    for (let round = 0; round < rounds; round += 1) {
+      for (let index = 0; index < 4; index += 1) {
+        nats.fanOut({ subject: `${scopeA}.fan`, data: new Uint8Array(1024 * 1024) });
+      }
+      for (let index = 0; index < 160; index += 1) {
+        nats.fanOut({ subject: `${scopeC}.c`, data: new Uint8Array(16 * 1024) });
+      }
+      socket.read();
+    }
+    socket.holding = false;
+    socket.read();
+    // The larger sender ends; C keeps its session and gets everything.
+    expect(lost(socket.frames)).toEqual([A.s]);
+    expect(socket.frames.filter((frame) => frame.t === "msg" && frame.s === C.s)).toHaveLength(
+      rounds * 160,
+    );
+    expect(socket.closedWith).toBeNull();
+  });
+
+  test("a session the host closed while it opened ends as soon as it opens", async () => {
+    const { socket, send, settle, store, nats } = await gatewayWithLink();
+    let openA!: () => void;
+    store.instanceGates.set(A.connection, new Promise<void>((resolve) => (openA = resolve)));
+    let openB!: () => void;
+    store.instanceGates.set(B.connection, new Promise<void>((resolve) => (openB = resolve)));
+    send({ t: "open", ...A });
+    send({ t: "sub", s: A.s, sid: "rpc", subject: `${scopeA}.rpc` });
+    send({ t: "pub", s: A.s, subject: `${scopeA}.bye`, payload: new Uint8Array([1]) });
+    send({ t: "close", s: A.s });
+    send({ t: "open", ...B });
+    openA();
+    await settle();
+    // B's open is still under way: A is already gone, its publish sent.
+    expect(store.calls).toContain(`release:${A.connection}`);
+    expect(nats.subscriptions.size).toBe(0);
+    expect(nats.published.map((message) => message.subject)).toEqual([`${scopeA}.bye`]);
+    openB();
+    await settle();
+    expect(socket.frames.at(-1)).toMatchObject({ t: "opened", s: B.s });
+    expect(store.calls.filter((call) => call === `release:${A.connection}`)).toHaveLength(1);
   });
 
   test("sessions take turns on a backed-up link; one session's queue does not delay another's frame", async () => {
@@ -1318,6 +1441,45 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     openA();
     await settle();
     expect(store.calls).toContain(`release:${A.connection}`);
+  });
+
+  test("a session ended for exceeding its share releases its claim; a sandbox that keeps doing it waits longer each time", async () => {
+    let now = 1_000_000;
+    const { socket, send, settle, store } = await gatewayWithLink({ now: () => now });
+    const overflowOnce = async (s: number) => {
+      let openA!: () => void;
+      store.instanceGates.set(A.connection, new Promise<void>((resolve) => (openA = resolve)));
+      send({ t: "open", ...A, s });
+      for (let index = 0; index < 1_100; index += 1) send({ t: "unsub", s, sid: index });
+      openA();
+      await settle();
+    };
+    const releases = () => store.calls.filter((call) => call === `release:${A.connection}`).length;
+    await overflowOnce(1);
+    expect(socket.frames.at(-1)).toMatchObject({ t: "closed", s: 1, code: "lost" });
+    expect(releases()).toBe(1);
+    // The first time, its host opens it again at once.
+    await overflowOnce(2);
+    expect(socket.frames).toContainEqual(expect.objectContaining({ t: "opened", s: 2 }));
+    expect(socket.frames.at(-1)).toMatchObject({ t: "closed", s: 2, code: "lost" });
+    expect(releases()).toBe(2);
+    // Again so soon: turned away for a second, then two.
+    send({ t: "open", ...A, s: 3 });
+    await settle();
+    expect(socket.frames.at(-1)).toMatchObject({ t: "refused", s: 3, code: "unavailable" });
+    now += 1_000;
+    await overflowOnce(4);
+    expect(socket.frames.at(-1)).toMatchObject({ t: "closed", s: 4, code: "lost" });
+    now += 1_000;
+    send({ t: "open", ...A, s: 5 });
+    await settle();
+    expect(socket.frames.at(-1)).toMatchObject({ t: "refused", s: 5, code: "unavailable" });
+    now += 1_000;
+    send({ t: "open", ...A, s: 6 });
+    await settle();
+    expect(socket.frames.at(-1)).toMatchObject({ t: "opened", s: 6 });
+    expect(releases()).toBe(3);
+    expect(socket.closedWith).toBeNull();
   });
 });
 
