@@ -73,9 +73,15 @@ function localServer(options: {
 async function harness(options: {
   meta?: boolean | "bridge";
   read?: Behaviour;
-  readDecision?: "allow" | "ask";
+  /** The read's decision; "default" when no rule names it and its own default applies. */
+  readDecision?: "allow" | "ask" | "default";
+  /** The session asks before every tool of the server, the read included. */
+  everyToolAsks?: boolean;
 }) {
-  const settings = testSettings({ sandboxBackend: "none", mcpServers: [serverConfig] });
+  const settings = testSettings({
+    sandboxBackend: "none",
+    mcpServers: [options.everyToolAsks ? { ...serverConfig, requireApproval: true } : serverConfig],
+  });
   const prepareCalls: ConnectorActionToolCall[] = [];
   const previews: ConnectorActionToolCall[] = [];
   const calls: string[] = [];
@@ -84,7 +90,12 @@ async function harness(options: {
       previews.push(call);
       return {
         managed: true,
-        decision: call.toolName === "get_page" ? (options.readDecision ?? "allow") : "ask",
+        decision:
+          call.toolName !== "get_page"
+            ? "ask"
+            : options.readDecision === "default"
+              ? call.defaultDecision
+              : (options.readDecision ?? "allow"),
       };
     },
     prepare: async (call) => {
@@ -131,15 +142,15 @@ test("an update's declared paired read fills its approval's current values", asy
     expect(prepareCalls[0]?.reviewContext?.title).toBe("Update “Old title”");
     // One read, with the update's own id; the update itself never ran.
     expect(calls).toEqual(['get_page:{"pageId":"p1"}']);
-    // The read was checked as a call of get_page would be, on its own id: on
-    // this server, whose every tool asks by default, only an Allow runs it.
+    // The read was checked exactly as a direct call of get_page would be, on
+    // its own id, with its own default and action name.
     const readCheck = previews.find((call) => call.toolName === "get_page");
     expect(readCheck).toMatchObject({
       approvalId: "update-call:current-values",
       serverId,
       arguments: { pageId: "p1" },
-      approvalMode: "session_mcp",
-      defaultDecision: "ask",
+      actionName: "get_page",
+      defaultDecision: "allow",
     });
     expect(JSON.stringify(prepareCalls[0])).not.toContain("never shown");
   } finally {
@@ -179,6 +190,24 @@ test("a read the person's permissions would ask for isn't made", async () => {
     expect(prepareCalls[0]?.reviewContext?.before).toBeUndefined();
   } finally {
     await prepared.close();
+  }
+});
+
+test("a read tool that asks by default isn't read without a rule allowing it", async () => {
+  // No rule names get_page; a direct call of it would ask, as every tool here does.
+  const asks = await harness({ readDecision: "default", everyToolAsks: true });
+  const runs = await harness({ readDecision: "default" });
+  try {
+    const args = { pageId: "p1", title: "N" };
+    expect(await asks.tool.needsApproval(new RunContext(), args, "c3")).toBe(true);
+    expect(asks.calls).toEqual([]);
+    expect(asks.prepareCalls[0]?.reviewContext?.before).toBeUndefined();
+    // Where a direct call of it runs without asking, so does the read.
+    expect(await runs.tool.needsApproval(new RunContext(), args, "c4")).toBe(true);
+    expect(runs.calls).toEqual(['get_page:{"pageId":"p1"}']);
+  } finally {
+    await asks.prepared.close();
+    await runs.prepared.close();
   }
 });
 

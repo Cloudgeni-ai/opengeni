@@ -462,15 +462,15 @@ test("Linear's save_issue applies its description patch and label changes", () =
   // A new issue has no id to read.
   expect(toolReviewReadPlan(read, { title: "New", team: "OPE" })).toBe(undefined);
   const plan = toolReviewReadPlan(read, {
-    id: "OPE-749",
+    id: "ENG-749",
     priority: 1,
     state: "In Progress",
     patch: [{ op: "replace", old_string: "TODO", new_string: "Done" }],
     addLabels: ["Bug"],
   })!;
-  expect(plan.arguments.id).toBe("OPE-749");
+  expect(plan.arguments.id).toBe("ENG-749");
   const issue = {
-    id: "OPE-749",
+    id: "ENG-749",
     title: "Fix it",
     description: "Steps\nTODO",
     priority: { value: 3, name: "Medium" },
@@ -489,7 +489,7 @@ test("Linear's save_issue applies its description patch and label changes", () =
     ["labels", "Feature", "Feature\nBug"],
   ]);
   // It names the issue it updates.
-  expect(values.subject).toBe("OPE-749");
+  expect(values.subject).toBe("ENG-749");
   expect(toolReviewOtherFields(plan.sent, values.before, values.after)).toEqual([]);
   // A patch that wouldn't apply shows nothing for it.
   const ambiguous = [{ op: "replace", old_string: "a", new_string: "b" }];

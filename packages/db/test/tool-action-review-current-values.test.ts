@@ -148,7 +148,7 @@ test("an outside service's update shows its read values to the person who asked 
     toolName: "save_issue",
     connectionId: crypto.randomUUID(),
     arguments: {
-      id: "OPE-749",
+      id: "ENG-749",
       state: "In Progress",
       patch: [{ op: "replace", old_string: "TODO", new_string: "Done" }],
     },

@@ -5369,6 +5369,9 @@ function installMcpApprovalPolicy(
   const listMcpTools = agent.getMcpTools.bind(agent);
   agent.getMcpTools = async (resolutionContext: unknown) => {
     const tools = await listMcpTools(resolutionContext);
+    // How a direct call of each tool is checked, by server and tool name, so
+    // an update's paired read is checked exactly as a call of it would be.
+    const directCalls = new Map<string, Map<string, ConnectorReadCall>>();
     const identities = new Map<
       string,
       {
@@ -5437,12 +5440,16 @@ function installMcpApprovalPolicy(
         mcpToolRequiresApproval(policy.requireApproval, unprefixed) ||
         identity?.recommendsApproval === true;
       const legacyApproval = !policy.connectorBacked && recommendsApproval;
+      const serverCalls = directCalls.get(policy.serverId) ?? new Map<string, ConnectorReadCall>();
+      directCalls.set(policy.serverId, serverCalls);
       if (!policy.connectorBacked && !legacyApproval && !connectorActionPolicy) {
+        serverCalls.set(unprefixed, () => "runs");
         return tool;
       }
       // Opengeni's own servers have no workspace connector policy: only a tool
       // they ask approval for goes through the ledger, as on the gateway path.
       if (!policy.connectorBacked && !legacyApproval && !connectorPolicyGoverns(policy.serverId)) {
+        serverCalls.set(unprefixed, () => "runs");
         return tool;
       }
       const connectorCall = (approvalId: string, args: unknown): ConnectorActionToolCall => {
@@ -5466,6 +5473,7 @@ function installMcpApprovalPolicy(
           defaultDecision: recommendsApproval ? "ask" : "allow",
         };
       };
+      serverCalls.set(unprefixed, connectorCall);
       // A third-party server may ask the person mid-call (MCP elicitation)
       // only where a durable approval can carry the question across a pause.
       const invokeAnswering = async (
@@ -5518,6 +5526,8 @@ function installMcpApprovalPolicy(
               connectorCall(callId, parsedInput),
               connectorActionPolicy,
               identity?.readReview,
+              (approvalId, name, args) =>
+                directCalls.get(policy.serverId)?.get(name)?.(approvalId, args),
             );
             preparations.set(callId, preparation);
             if (preparation.managed && preparation.decision === "block") {
@@ -8216,6 +8226,14 @@ function installAttemptConnectorActionGatewayLifecycle(
   reviewReaders?: ReadonlyMap<string, ToolReviewReader>,
 ): AttemptToolDefinition[] {
   const byIdentity = connectorActionBindingsByIdentity(bindings);
+  // How a direct call of each tool is checked, so an update's paired read is
+  // checked exactly as a call of the read tool would be.
+  const directCalls = new Map<string, Map<string, ConnectorReadCall>>();
+  const direct = (identity: AttemptToolDefinition["identity"], check: ConnectorReadCall) => {
+    const calls = directCalls.get(identity.serverId) ?? new Map<string, ConnectorReadCall>();
+    directCalls.set(identity.serverId, calls);
+    calls.set(identity.toolName, check);
+  };
   return definitions.map((definition) => {
     const binding = byIdentity.get(toolIdentityKey(definition.identity));
     const config = registry.get(definition.identity.serverId);
@@ -8224,8 +8242,11 @@ function installAttemptConnectorActionGatewayLifecycle(
     const workspaceConnectorPolicy = Boolean(
       connectorActionPolicy && config && connectorPolicyGoverns(config.id),
     );
-    if (!binding && !config?.connectionRef && !legacyMcpApproval && !workspaceConnectorPolicy)
+    if (!binding && !config?.connectionRef && !legacyMcpApproval && !workspaceConnectorPolicy) {
+      // No ledger checks it: it runs unless it asks a person itself.
+      if (definition.approval === "none") direct(definition.identity, () => "runs");
       return definition;
+    }
     if (definition.lifecycle) {
       throw new Error(`Connector action tool already owns a lifecycle: ${definition.modelName}`);
     }
@@ -8268,6 +8289,7 @@ function installAttemptConnectorActionGatewayLifecycle(
             ...(legacyMcpApproval ? { approvalMode: "session_mcp" as const } : {}),
             defaultDecision: legacyMcpApproval ? "ask" : "allow",
           });
+    direct(definition.identity, call);
     return {
       ...definition,
       // Argument-sensitive preparation decides approval for every attempt transport.
@@ -8275,7 +8297,11 @@ function installAttemptConnectorActionGatewayLifecycle(
       lifecycle: connectorActionGatewayLifecycle({
         modelName: definition.modelName,
         ...(reviewReaders?.get(definition.identity.serverId)
-          ? { readReview: reviewReaders.get(definition.identity.serverId)! }
+          ? {
+              readReview: reviewReaders.get(definition.identity.serverId)!,
+              readCall: (approvalId: string, name: string, args: Record<string, unknown>) =>
+                directCalls.get(definition.identity.serverId)?.get(name)?.(approvalId, args),
+            }
           : {}),
         call: (approvalId, arguments_) => ({
           ...call(approvalId, arguments_),
@@ -8313,12 +8339,24 @@ type ToolReviewReader = (
   options?: ToolReviewReadOptions,
 ) => Promise<Partial<import("@opengeni/contracts").ToolReviewContext>>;
 
+/**
+ * A direct call of a server's tool, as its policy would check it: "runs"
+ * when nothing checks it (it runs without asking).
+ */
+type ConnectorReadCall = (approvalId: string, args: unknown) => ConnectorActionToolCall | "runs";
+
 async function prepareConnectorReview(
   call: ConnectorActionToolCall,
   policy: ConnectorActionPolicyHooks,
   readReview?: ToolReviewReader,
+  /** How a direct call of another tool of this server is checked; none, it's never read. */
+  readCall?: (
+    approvalId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => ConnectorActionToolCall | "runs" | undefined,
 ) {
-  if (readReview && policy.preview) {
+  if (readReview && readCall && policy.preview) {
     const preview = await policy.preview(call);
     if (
       preview.managed &&
@@ -8330,22 +8368,18 @@ async function prepareConnectorReview(
     ) {
       const asked = call;
       const extra = await readReview(call.toolName, call.arguments as Record<string, unknown>, {
-        // A paired read runs only where a call of that tool would run now,
-        // without asking: the same permissions, Can use rules included.
+        // A paired read runs only where a direct call of that tool would run
+        // now without asking: checked exactly as that call, with its own
+        // default and action name, Can use rules included.
         readAllowed: async (toolName, args) => {
           try {
-            const read = await policy.preview!({
-              approvalId: `${asked.approvalId}:current-values`,
-              ...(asked.connectionId !== undefined ? { connectionId: asked.connectionId } : {}),
-              serverId: asked.serverId,
-              toolName,
-              arguments: args,
-              ...(asked.approvalMode ? { approvalMode: asked.approvalMode } : {}),
-              // A read runs unless a permission asks for it; a legacy server
-              // whose every tool asks keeps asking.
-              defaultDecision: asked.approvalMode === "session_mcp" ? "ask" : "allow",
-            });
-            return !read.managed || read.decision === "allow";
+            const direct = readCall(`${asked.approvalId}:current-values`, toolName, args);
+            if (direct === "runs") return true;
+            if (!direct || direct.serverId !== asked.serverId) return false;
+            const read = await policy.preview!(direct);
+            return read.managed
+              ? read.decision === "allow"
+              : direct.defaultDecision === "allow" && direct.approvalMode !== "session_mcp";
           } catch {
             return false;
           }
@@ -8360,6 +8394,11 @@ async function prepareConnectorReview(
 function connectorActionGatewayLifecycle(input: {
   modelName: string;
   readReview?: ToolReviewReader;
+  readCall?: (
+    approvalId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => ConnectorActionToolCall | "runs" | undefined;
   call: AttemptConnectorActionBinding["call"];
   resultOutcome?: AttemptConnectorActionBinding["resultOutcome"];
   connectorActionPolicy?: ConnectorActionPolicyHooks;
@@ -8402,6 +8441,7 @@ function connectorActionGatewayLifecycle(input: {
               connectorCall,
               input.connectorActionPolicy,
               input.readReview,
+              input.readCall,
             ));
       if (preparation.managed && preparation.decision === "block") {
         throw new ConnectorActionExecutionError(
