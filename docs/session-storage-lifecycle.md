@@ -42,7 +42,10 @@ Sets are introduced expand/contract, because binaries that predate migration
 
 1. The release with 1743 writes every session's folders both to its set and
    inline, and reads the set first, falling back to the inline value for rows
-   that have no set. Storage does not shrink yet.
+   that have no set. A binary that predates 1743 (in the rolling window, or
+   after a rollback) changes a session's folders by writing the inline value
+   alone; a trigger then forgets the row's set, so readers return the new
+   inline folders rather than the old set. Storage does not shrink yet.
 2. Once that release is the previous production release, the next one stops
    writing the inline copy and moves existing rows to sets with a batched
    backfill, one session per transaction. Clearing an inline value logs the

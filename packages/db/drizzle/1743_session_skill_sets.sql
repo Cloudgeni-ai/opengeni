@@ -18,6 +18,13 @@
 -- empty, and new writes are checked from now on. It is DEFERRABLE so that
 -- deleting a workspace, which removes its sessions and sets in one cascade,
 -- checks it once the cascade is done. No rows are read or written.
+--
+-- A binary that predates this migration changes a session's folders by
+-- writing `sessions.skills` alone. A trigger forgets the set such a write
+-- leaves behind (the row then reads its new inline folders), so a session
+-- this release created and an older binary (in the rolling window, or after
+-- a rollback) changed never reads stale folders. The contract release, whose
+-- previous release always writes both, drops it.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
@@ -70,3 +77,31 @@ ALTER TABLE sessions
     REFERENCES session_skill_sets(workspace_id, digest)
     DEFERRABLE INITIALLY IMMEDIATE NOT VALID;
 COMMENT ON COLUMN sessions.skill_set_digest IS 'The session_skill_sets row holding this session''s Skill folders; NULL: none, or still inline in skills.';
+
+CREATE FUNCTION opengeni_private.forget_stale_session_skill_set_v1()
+RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path FROM CURRENT
+AS $forget$
+BEGIN
+  NEW.skill_set_digest := NULL;
+  RETURN NEW;
+END
+$forget$;
+
+CREATE TRIGGER sessions_skill_set_stale_v1 BEFORE UPDATE OF skills ON sessions
+  FOR EACH ROW
+  WHEN (NEW.skills IS DISTINCT FROM OLD.skills
+    AND NEW.skill_set_digest IS NOT NULL
+    AND NEW.skill_set_digest IS NOT DISTINCT FROM OLD.skill_set_digest)
+  EXECUTE FUNCTION opengeni_private.forget_stale_session_skill_set_v1();
+
+DO $pin$
+BEGIN
+  EXECUTE format(
+    'ALTER FUNCTION opengeni_private.forget_stale_session_skill_set_v1() SET search_path = pg_catalog, %I, pg_temp',
+    current_schema()
+  );
+END
+$pin$;
+
+-- Trigger functions fire without EXECUTE; nobody calls them directly.
+REVOKE ALL ON FUNCTION opengeni_private.forget_stale_session_skill_set_v1() FROM PUBLIC;

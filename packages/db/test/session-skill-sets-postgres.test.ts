@@ -150,6 +150,26 @@ test("a session written before sets reads its inline folders", async () => {
   expect((await getSession(client.db, grant.workspaceId, session.id))?.skills).toEqual(skills);
 });
 
+test("a binary that predates sets changing a session's folders is never hidden by its old set", async () => {
+  const grant = await workspace();
+  const first = skillFolders("first");
+  const second = skillFolders("second");
+  const session = await createSession(client.db, sessionInput(grant, first));
+  expect((await storedRows(grant.workspaceId)).sessions.get(session.id)!.skill_set_digest).not.toBe(
+    null,
+  );
+  // What a binary that predates migration 1743 writes, in the rolling window
+  // or after a rollback: the inline folders alone.
+  for (const skills of [second, []]) {
+    await shared.admin`update sessions set skills = ${shared.admin.json(skills as never)}
+      where id = ${session.id}`;
+    expect((await getSession(client.db, grant.workspaceId, session.id))?.skills).toEqual(skills);
+    expect(
+      (await storedRows(grant.workspaceId)).sessions.get(session.id)!.skill_set_digest,
+    ).toBeNull();
+  }
+});
+
 test("replacing a session's folders collects the set nothing else names", async () => {
   const grant = await workspace();
   const first = skillFolders("first");
