@@ -3286,7 +3286,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   // 1557_sticky_tool_data_marks: when a manager last reset a target.
   "site_tool_data_resets",
   "slack_user_link_access_requests",
-  // 1715: a person's own appearance settings, upserted, never deleted by the runtime.
+  // 1716: a person's own appearance settings, upserted, never deleted by the runtime.
   "user_appearance_preferences",
   "workspace_interaction_revisions",
 ] as const;
