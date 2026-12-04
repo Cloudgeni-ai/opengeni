@@ -322,6 +322,11 @@ export function integrationMentionMatcher(
     if (!domainWord && !productWord && !firstLetters.has(nameFirstLetter)) return [];
     const mentions: IntegrationMention[] = [];
     const widest = Math.min(Math.max(nameWords.length, parts.split(" ").length) + 1, 4);
+    // A near spelling is a misspelled name, so it spans as many written words
+    // as the name has words or parts: "wipsr flow" for Wispr Flow, but never
+    // two ordinary words that only join into something close to a one-word
+    // name ("full history" is not Fullstory).
+    const nearSpellingWidths = new Set([1, nameWords.length, parts.split(" ").length]);
     for (let start = 0; start < words.length; start += 1) {
       const { word: first, capitalised } = words[start]!;
       if (first === domainWord) mentions.push({ kind: "domain", capitalised });
@@ -343,7 +348,7 @@ export function integrationMentionMatcher(
           if (width === 1) mentions.push({ kind: "unspaced", capitalised });
           else if (spaced === parts && !DETERMINERS.has(words[start - 1]?.word ?? ""))
             mentions.push({ kind: "joined", capitalised });
-        } else if (isIntegrationNearSpelling(joined, compact))
+        } else if (nearSpellingWidths.has(width) && isIntegrationNearSpelling(joined, compact))
           mentions.push({ kind: "near_spelling", capitalised });
       }
     }

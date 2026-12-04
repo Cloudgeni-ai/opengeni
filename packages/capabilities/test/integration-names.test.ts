@@ -89,6 +89,12 @@ describe("integration names in a query", () => {
     expect(kinds("find my jira tickets", "Atlassian", "jira.com")).toEqual(["domain"]);
   });
 
+  test("ordinary words that only join into a near spelling name nothing", () => {
+    expect(kinds("list issue comments full history", "Fullstory", "fullstory.com")).toEqual([]);
+    expect(kinds("open fullstroy", "Fullstory", "fullstory.com")).toEqual(["near_spelling"]);
+    expect(kinds("send it to wipsr flow", "Wispr Flow")).toEqual(["near_spelling"]);
+  });
+
   test("swapped neighbouring letters name a name of five or more letters", () => {
     for (const [word, name] of [
       ["hubsopt", "hubspot"],
