@@ -144,14 +144,16 @@ const RENEW_BATCH_CONCURRENCY = 4;
 /** Room for a frame's JSON header inside one WebSocket message. */
 const FRAME_HEADER_ALLOWANCE = 64 * 1024;
 const MAX_SUBSCRIPTIONS_PER_SESSION = 1024;
-/** A session's subscriptions to one subject (with one queue group, or
- * none) share a single NATS subscription, which the gateway fans out to
- * each of them. Each wildcard or queue-group subscription is a NATS
- * subscription of its own, and NATS sends one copy of a message per
- * subscription it matches, all through the gateway's one connection that
- * every session on this replica shares; so a session has at most this many,
- * and no publish reaches the gateway more than this many times plus one for
- * one session. Opengeni's agent holds a handful of subscriptions. */
+/** A session's subscriptions to one subject share a single NATS
+ * subscription, which the gateway fans out to each of them, up to this
+ * many. NATS sends one copy of a message per subscription it matches, all
+ * through the gateway's one connection that every session on this replica
+ * shares, so a session holds at most MAX_FANOUT_SUBSCRIPTIONS_PER_SESSION
+ * wildcard or queue-group subscriptions (a queue group's members each have
+ * their own, so NATS still gives a message to one of them): no publish
+ * reaches the gateway more than 17 times for one session, nor its host more
+ * than 32 times. Opengeni's agent holds a handful of subscriptions. */
+const MAX_SUBSCRIPTIONS_PER_SUBJECT = 16;
 const MAX_FANOUT_SUBSCRIPTIONS_PER_SESSION = 16;
 /** Unanswered requests one session remembers. A request past it is not
  * forwarded: its requester is told the link was lost and delivers it again. */
@@ -225,8 +227,8 @@ type Session = {
   subscriptions: Map<string, { sid: AgentLinkSid; interest: Interest }>;
   /** The session's NATS subscriptions, by queue group and subject. */
   interests: Map<string, Interest>;
-  /** How many of `interests` are wildcard or queue-group ones. */
-  fanOutInterests: number;
+  /** How many of `subscriptions` are wildcard or queue-group ones. */
+  fanOutSubscriptions: number;
   /** Reply subjects of the requests forwarded to the agent that it has not
    * answered yet: the only `_INBOX` subjects the agent may publish to, once
    * each. When the session ends each gets an empty reply marked
@@ -968,16 +970,16 @@ class AgentLink implements ApiWebSocketConnection {
       }
       while (this.queuedBytes + cost > this.gateway.linkSendQueueBytes) {
         const hog = this.largestQueue();
-        this.overflow(hog ?? session);
+        this.overflow(hog ?? session, false);
         if (!hog || hog === session) return;
       }
       while (this.gateway.queuedBytes + cost > this.gateway.gatewaySendQueueBytes) {
         const hog = this.gateway.largestQueue();
         if (!hog || hog === session) {
-          this.overflow(session);
+          this.overflow(session, false);
           return;
         }
-        hog.link.overflow(hog);
+        hog.link.overflow(hog, false);
       }
     }
     session.outbox ??= new FrameQueue();
@@ -1048,10 +1050,11 @@ class AgentLink implements ApiWebSocketConnection {
     session.outbox.clear();
   }
 
-  /** @internal `session` outgrew its share of what waits for the host: it
-   * ends, and its host opens it again. Its requesters are told the link was
-   * lost. */
-  overflow(session: Session): void {
+  /** @internal `session` outgrew its share of what waits for the host, or
+   * had the most queued when its link or the gateway was full (`own`
+   * false): it ends, and its host opens it again. Its requesters are told
+   * the link was lost. */
+  overflow(session: Session, own = true): void {
     if (session.state === "ended") return;
     this.gateway.options.logger?.warn(
       "compute gateway: a session's host did not take its messages fast enough",
@@ -1061,24 +1064,27 @@ class AgentLink implements ApiWebSocketConnection {
         sandboxId: session.sandboxId,
         agentId: session.claim.agentId,
         queuedBytes: session.outboxBytes,
+        own,
       },
     );
-    this.endOverflowed(session, "the host did not take the session's messages fast enough");
+    this.endOverflowed(session, "the host did not take the session's messages fast enough", own);
   }
 
   /** End a session that exceeded its share: its claim is released before
-   * its sandbox's next open, and a sandbox that keeps doing it waits longer
-   * each time before it may open again. */
-  private endOverflowed(session: Session, message: string): void {
+   * its sandbox's next open, and a sandbox that keeps exceeding its own
+   * share (`strike`) waits longer each time before it may open again. */
+  private endOverflowed(session: Session, message: string, strike = true): void {
     if (session.state === "ended") return;
-    const now = this.gateway.nowMs();
-    const last = this.overflows.get(session.sandboxId);
-    const strikes = last && now - last.lastMs < OVERFLOW_STRIKE_WINDOW_MS ? last.strikes + 1 : 1;
-    const cooldownMs =
-      strikes < 2
-        ? 0
-        : Math.min(OVERFLOW_COOLDOWN_MAX_MS, OVERFLOW_COOLDOWN_BASE_MS * 2 ** (strikes - 2));
-    this.overflows.set(session.sandboxId, { strikes, lastMs: now, untilMs: now + cooldownMs });
+    if (strike) {
+      const now = this.gateway.nowMs();
+      const last = this.overflows.get(session.sandboxId);
+      const strikes = last && now - last.lastMs < OVERFLOW_STRIKE_WINDOW_MS ? last.strikes + 1 : 1;
+      const cooldownMs =
+        strikes < 2
+          ? 0
+          : Math.min(OVERFLOW_COOLDOWN_MAX_MS, OVERFLOW_COOLDOWN_BASE_MS * 2 ** (strikes - 2));
+      this.overflows.set(session.sandboxId, { strikes, lastMs: now, untilMs: now + cooldownMs });
+    }
     this.end(session, "lost", message);
     this.schedule(session.sandboxId, { t: "release", claim: session.claim });
   }
@@ -1355,7 +1361,7 @@ class AgentLink implements ApiWebSocketConnection {
       scope: `agent.${claim.workspaceId}.${claim.agentId}.connection.${claim.connectionInstanceId}`,
       subscriptions: new Map(),
       interests: new Map(),
-      fanOutInterests: 0,
+      fanOutSubscriptions: 0,
       unanswered: new Set(),
       relayExpiresAtMs: relay.expires_at_ms,
       leaseDeadlineMs: this.gateway.leaseDeadline(startedAtMs),
@@ -1454,21 +1460,25 @@ class AgentLink implements ApiWebSocketConnection {
           );
           return;
         }
-        const interestKey = `${frame.queue ?? ""} ${frame.subject}`;
-        if (existing?.interest.key === interestKey) return;
-        let interest = session.interests.get(interestKey);
         const fanOut = frame.queue !== undefined || WILDCARD_TOKEN.test(frame.subject);
-        if (
-          !interest &&
-          fanOut &&
-          session.fanOutInterests >= MAX_FANOUT_SUBSCRIPTIONS_PER_SESSION
-        ) {
+        const interestKey =
+          frame.queue === undefined
+            ? `p ${frame.subject}`
+            : `q ${JSON.stringify([key, frame.queue, frame.subject])}`;
+        if (existing?.interest.key === interestKey) return;
+        const freed = existing?.interest.fanOut ? 1 : 0;
+        const full = fanOut
+          ? session.fanOutSubscriptions - freed >= MAX_FANOUT_SUBSCRIPTIONS_PER_SESSION
+          : (session.interests.get(interestKey)?.sids.size ?? 0) >= MAX_SUBSCRIPTIONS_PER_SUBJECT;
+        if (full) {
           this.send(
             {
               t: "error",
               s: session.s,
               code: "too_large",
-              message: "too many wildcard or queue group subscriptions",
+              message: fanOut
+                ? "too many wildcard or queue group subscriptions"
+                : "too many subscriptions to one subject",
               sid: frame.sid,
             },
             session,
@@ -1476,8 +1486,11 @@ class AgentLink implements ApiWebSocketConnection {
           return;
         }
         if (existing) this.dropSubscription(session, key);
-        interest ??= this.subscribe(session, interestKey, frame.subject, frame.queue, fanOut);
+        const interest =
+          session.interests.get(interestKey) ??
+          this.subscribe(session, interestKey, frame.subject, frame.queue, fanOut);
         interest.sids.set(key, frame.sid);
+        if (fanOut) session.fanOutSubscriptions += 1;
         session.subscriptions.set(key, { sid: frame.sid, interest });
         return;
       }
@@ -1543,7 +1556,7 @@ class AgentLink implements ApiWebSocketConnection {
     session.state = "ended";
     for (const interest of session.interests.values()) interest.unsubscribe();
     session.interests.clear();
-    session.fanOutInterests = 0;
+    session.fanOutSubscriptions = 0;
     session.subscriptions.clear();
     // What waited for the host is not sent: an ended session's requests
     // are told below, and its host drops the rest.
@@ -1572,7 +1585,6 @@ class AgentLink implements ApiWebSocketConnection {
       this.deliver(session, interest, message),
     );
     session.interests.set(key, interest);
-    if (fanOut) session.fanOutInterests += 1;
     return interest;
   }
 
@@ -1584,10 +1596,10 @@ class AgentLink implements ApiWebSocketConnection {
     session.subscriptions.delete(key);
     const { interest } = subscription;
     interest.sids.delete(key);
+    if (interest.fanOut) session.fanOutSubscriptions -= 1;
     if (interest.sids.size > 0) return;
     interest.unsubscribe();
     session.interests.delete(interest.key);
-    if (interest.fanOut) session.fanOutInterests -= 1;
   }
 
   /** A NATS message for `session`: one `msg` for each of the host's

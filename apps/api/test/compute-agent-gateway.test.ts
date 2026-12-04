@@ -266,7 +266,7 @@ function subjectMatches(pattern: string, subject: string): boolean {
 class FakeNats implements AgentLinkNats {
   readonly subscriptions = new Map<
     number,
-    { subject: string; deliver: (m: AgentLinkNatsMessage) => void }
+    { subject: string; queue: string | undefined; deliver: (m: AgentLinkNatsMessage) => void }
   >();
   readonly published: Array<{
     subject: string;
@@ -284,20 +284,26 @@ class FakeNats implements AgentLinkNats {
   }
   subscribe(
     subject: string,
-    _queue: string | undefined,
+    queue: string | undefined,
     deliver: (m: AgentLinkNatsMessage) => void,
   ) {
     if (this.subscribeThrows) throw new Error("connection draining");
     const id = this.next++;
-    this.subscriptions.set(id, { subject, deliver });
+    this.subscriptions.set(id, { subject, queue, deliver });
     return () => void this.subscriptions.delete(id);
   }
   /** Deliver `message` to every subscription whose subject (`*` and `>`
-   * wildcards included) matches it, as NATS fans a publish out. */
+   * wildcards included) matches it, and to one member of each queue group,
+   * as NATS fans a publish out. */
   fanOut(message: AgentLinkNatsMessage): number {
     let delivered = 0;
+    const groups = new Set<string>();
     for (const subscription of [...this.subscriptions.values()]) {
       if (!subjectMatches(subscription.subject, message.subject)) continue;
+      if (subscription.queue !== undefined) {
+        if (groups.has(subscription.queue)) continue;
+        groups.add(subscription.queue);
+      }
       subscription.deliver(message);
       delivered += 1;
     }
@@ -1194,7 +1200,7 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     expect(lost(socket.frames)).toEqual([]);
   });
 
-  test("a max-size publish to a subject subscribed 1024 times ends only the subscribing session", async () => {
+  test("a max-size publish to a subject subscribed 1024 times affects only the subscribing session", async () => {
     const { socket, send, settle, nats } = await gatewayWithLink({
       natsMaxPayload: 1024 * 1024,
     });
@@ -1205,12 +1211,18 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     send({ t: "open", ...C });
     send({ t: "sub", s: C.s, sid: "rpc", subject: `${scopeC}.rpc` });
     await settle();
+    // Past 16 subscriptions to one subject, A's are refused.
+    expect(
+      socket.frames.filter(
+        (frame) => frame.t === "error" && frame.s === A.s && frame.code === "too_large",
+      ),
+    ).toHaveLength(1024 - 16);
     // C was asked something before, and is asked again during the flood.
     nats.fanOut({ subject: `${scopeC}.rpc`, reply: "_INBOX.c1", data: new Uint8Array([1]) });
     socket.holding = true;
     // The host reads slowly from here on.
-    // The 1024 subscriptions share one NATS subscription: NATS sends the
-    // gateway one copy, which the gateway fans out within A's share.
+    // A's subscriptions share one NATS subscription: NATS sends the gateway
+    // one copy, which the gateway fans out to A's 16 within its share.
     expect(
       nats.fanOut({ subject: `${scopeA}.fan`, data: new Uint8Array(1024 * 1024).fill(7) }),
     ).toBe(1);
@@ -1221,9 +1233,9 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     socket.holding = false;
     socket.read();
     expect(socket.closedWith).toBeNull();
-    // A ended; its host opens it again. C got both requests and answers.
-    expect(lost(socket.frames)).toEqual([A.s]);
-    expect(nats.subscriptions.size).toBe(1);
+    // C got both requests and answers.
+    expect(socket.frames.filter((frame) => frame.t === "msg" && frame.s === A.s)).toHaveLength(16);
+    expect(nats.subscriptions.size).toBe(2);
     expect(
       socket.frames
         .filter((frame) => frame.t === "msg" && frame.s === C.s)
@@ -1264,12 +1276,13 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     for (let sid = 100; sid < 110; sid += 1) {
       send({ t: "sub", s: A.s, sid, subject: `${scopeA}.a.b.c.d`, queue: `q${sid}` });
     }
-    // A plain subscription to the subject itself, many times over.
+    // A plain subscription to the subject itself, many times over: up to
+    // 16 share one NATS subscription.
     for (let sid = 200; sid < 1000; sid += 1) {
       send({ t: "sub", s: A.s, sid, subject: `${scopeA}.a.b.c.d` });
     }
     const refused = socket.frames.filter((frame) => frame.t === "error");
-    expect(refused).toHaveLength(patterns.length + 10 - 16);
+    expect(refused).toHaveLength(patterns.length + 10 - 16 + 800 - 16);
     expect(refused[0]).toMatchObject({ code: "too_large", sid: 16 });
     expect(nats.subscriptions.size).toBe(17);
     expect(nats.fanOut({ subject: `${scopeA}.a.b.c.d`, data: new Uint8Array([1]) })).toBe(17);
@@ -1278,12 +1291,23 @@ describe("agent gateway flow control: one session cannot end its host's link", (
     send({ t: "sub", s: A.s, sid: 16, subject: patterns[16]! });
     expect(socket.frames.at(-1)).not.toMatchObject({ t: "error" });
     expect(nats.subscriptions.size).toBe(17);
-    // The 800 plain subscriptions share one NATS subscription.
-    for (let sid = 200; sid < 999; sid += 1) send({ t: "unsub", s: A.s, sid });
+    // The 16 plain subscriptions share one NATS subscription.
+    for (let sid = 200; sid < 215; sid += 1) send({ t: "unsub", s: A.s, sid });
     expect(nats.subscriptions.size).toBe(17);
-    send({ t: "unsub", s: A.s, sid: 999 });
+    send({ t: "unsub", s: A.s, sid: 215 });
     expect(nats.subscriptions.size).toBe(16);
     expect(socket.closedWith).toBeNull();
+  });
+
+  test("members of one queue group each get a NATS subscription, so a message reaches one of them", async () => {
+    const { socket, send, settle, nats } = await gatewayWithLink();
+    send({ t: "open", ...A });
+    send({ t: "sub", s: A.s, sid: 1, subject: `${scopeA}.work`, queue: "workers" });
+    send({ t: "sub", s: A.s, sid: 2, subject: `${scopeA}.work`, queue: "workers" });
+    await settle();
+    expect(nats.subscriptions.size).toBe(2);
+    nats.fanOut({ subject: `${scopeA}.work`, reply: "_INBOX.w", data: new Uint8Array([1]) });
+    expect(socket.frames.filter((frame) => frame.t === "msg")).toHaveLength(1);
   });
 
   test("sessions take turns by bytes: a session of large frames cannot crowd out one of small frames", async () => {
