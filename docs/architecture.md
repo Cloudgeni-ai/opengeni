@@ -665,14 +665,9 @@ unique exact-text anchors; full replacement requires explicit intent. Active-hea
 CAS and budgets apply. Retired writers remain audit/compatibility evidence. See
 [`knowledge.md`](knowledge.md).
 
-Organization identity has a separate organization-owner autonomy policy: Off rejects
-agent-authored changes before proposal creation, Review first (`suggest`) binds human
-confirmation, and Automatic activates eligible proposals without another
-prompt. Every mode requires an exact live turn from the active organization
-owner and the company-profile compare-and-swap lifecycle; workspace Learning
-mode and admin authority cannot widen this scope. The web app shows it as an
-owner-only row on Settings > Agent learning, in the same Off / Review first /
-Automatic words as the workspace modes, while each store stays separate.
+The organization identity (company profile) is retired: it never reaches a
+prompt, and its agent tools are no longer offered (see
+[`company-profile.md`](company-profile.md)).
 
 Accepted conversation and tool content stays intact at its canonical boundary;
 Opengeni does not rewrite arbitrary credential-like text. Configured secrets
@@ -1989,8 +1984,7 @@ Library, Instructions and Review tabs on the Knowledge page (`/state`).
 `apps/web/src/components/knowledge/knowledge-page.tsx` owns that page's
 navigation, including old Files, Skills, Memory and Documents links (a Documents
 `?authority=` link keeps its scope as the Library filter). Agent learning has one
-home per scope in the web app: workspace and private-chat defaults (plus the
-owner-only organization identity row) on Settings > Agent learning (also opened
+home per scope in the web app: workspace and private-chat defaults on Settings > Agent learning (also opened
 from Knowledge's ⋯ menu), and one
 chat's override in the session dock's Settings tab beside its identity and
 capabilities (`packages/react/src/app/components/session/agent-configuration-panel.tsx`);

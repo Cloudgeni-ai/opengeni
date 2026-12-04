@@ -16,6 +16,7 @@ import {
   createWorkspaceInstructionPolicyDraft,
   enqueueSessionTurn,
   initializeSessionStartAtomically,
+  pinSessionPromptWorkspacePersona,
   savePersonalInstructions,
   updateSessionTitle,
   updateWorkspace,
@@ -149,7 +150,7 @@ async function fixture() {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-/** A configured agent: its prompt takes the workspace agent identity. */
+/** A configured agent: its prompt is composed from an agent identity tier. */
 function configuredAgent() {
   return resolveAgentConfig({
     creator: "api",
@@ -317,40 +318,58 @@ test("instruction updates never rewrite a running chat's prompt; they are append
   expect(JSON.stringify(newChat.input)).toContain("PERSONAL_RULE_B");
 });
 
-test("editing the workspace agent identity never rewrites a configured agent chat's prompt", async () => {
+test("the retired workspace agent identity reaches no new chat, and a chat pinned with one keeps its prompt", async () => {
   const f = await fixture();
+  // A value an API caller still sends is accepted and ignored.
   await updateWorkspaceSettings(app.db, f.workspaceId, {
-    sessionAgentDefaults: { identity: "IDENTITY_A" },
+    sessionAgentDefaults: { identity: "RETIRED_IDENTITY" },
   });
-  const session = await f.newSession({ agent: true });
-  await start(f, session.id);
   const scripted = new RecordingModel([
-    { output: [assistantMessage("first done")] },
-    { output: [assistantMessage("second done")] },
     { output: [assistantMessage("new chat done")] },
+    { output: [assistantMessage("pinned first done")] },
+    { output: [assistantMessage("pinned second done")] },
+    { output: [assistantMessage("pinned third done")] },
   ]);
-  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
-  const first = scripted.sent[0]!;
-  expect(first.system).toContain("IDENTITY_A");
-
-  await updateWorkspaceSettings(app.db, f.workspaceId, {
-    sessionAgentDefaults: { identity: "IDENTITY_B" },
-  });
-  await f.savePersonal("PERSONAL_RULE_AGENT");
-  await sendNext(f, session.id, "SECOND_QUESTION");
-  expect(await runTurn(f, session.id, scripted)).toMatchObject({ status: "idle" });
-  const second = scripted.sent[1]!;
-  expectPrefixKept(first, second);
-  const tail = JSON.stringify(second.input.slice(first.input.length));
-  expect(tail).toContain("IDENTITY_B");
-  expect(tail).toContain("PERSONAL_RULE_AGENT");
-  expect(tail.indexOf("IDENTITY_B")).toBeLessThan(tail.indexOf("SECOND_QUESTION"));
-
   const fresh = await f.newSession({ agent: true });
   await start(f, fresh.id);
   expect(await runTurn(f, fresh.id, scripted)).toMatchObject({ status: "idle" });
-  expect(scripted.sent[2]!.system).toContain("IDENTITY_B");
-  expect(scripted.sent[2]!.system).not.toContain("IDENTITY_A");
+  const newChat = scripted.sent[0]!;
+  expect(newChat.system).not.toContain("RETIRED_IDENTITY");
+  expect(JSON.stringify(newChat.input)).not.toContain("RETIRED_IDENTITY");
+
+  // A chat that started before the retirement pinned the identity then.
+  const running = await f.newSession({ agent: true });
+  await start(f, running.id);
+  await pinSessionPromptWorkspacePersona(app.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspaceId,
+    sessionId: running.id,
+    current: { identity: "PINNED_IDENTITY", template: null },
+  });
+  expect(await runTurn(f, running.id, scripted)).toMatchObject({ status: "idle" });
+  const first = scripted.sent[1]!;
+  expect(first.system).toContain("PINNED_IDENTITY");
+
+  // The release moves the identity into the workspace instructions.
+  await f.activatePolicy("MOVED_PINNED_IDENTITY");
+  await sendNext(f, running.id, "SECOND_QUESTION");
+  expect(await runTurn(f, running.id, scripted)).toMatchObject({ status: "idle" });
+  const second = scripted.sent[2]!;
+  // Same system prompt bytes, tools and earlier input: the cache still holds.
+  expectPrefixKept(first, second);
+  const tail = JSON.stringify(second.input.slice(first.input.length));
+  expect(tail).toContain("The workspace agent identity was removed after this chat started");
+  expect(tail).toContain("MOVED_PINNED_IDENTITY");
+  expect(tail.indexOf("MOVED_PINNED_IDENTITY")).toBeLessThan(tail.indexOf("SECOND_QUESTION"));
+
+  // The note arrives once.
+  await sendNext(f, running.id, "THIRD_QUESTION");
+  expect(await runTurn(f, running.id, scripted)).toMatchObject({ status: "idle" });
+  const third = scripted.sent[3]!;
+  expectPrefixKept(second, third);
+  expect(JSON.stringify(third.input.slice(second.input.length))).not.toContain(
+    "agent identity was removed",
+  );
 });
 
 test("personal text cannot pose as workspace context", async () => {

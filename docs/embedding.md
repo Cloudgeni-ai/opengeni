@@ -580,7 +580,8 @@ workspace's `settings.sessionAgentDefaults`, a scheduled task's
 `agentConfig.agent`, or a parent's configuration) freeze one resolved
 `sessions.agent_config`: `capabilities` (`"all"`, `"none"`, or a starting point
 plus toggles over fourteen capabilities, including `secrets`), `identity`, `renderer`, and the
-instructions alias. Workers gate every tool family and compose a modular prompt
+instructions alias. Workspace defaults contribute capabilities and renderer
+only; their `identity` is deprecated and ignored. Workers gate every tool family and compose a modular prompt
 (identity, base behavior, runtime mechanics, then only the modules of enabled
 capabilities and attached resources) from it; `session.agent` and
 `session.effectiveTools` report the result, and `PUT

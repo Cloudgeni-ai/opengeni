@@ -295,28 +295,31 @@ session/turn/attempt/generation and is the only runtime insert path.
 
 ## Runtime composition and precedence
 
-For an exact attempt, the worker combines the account company-profile snapshot,
-policy snapshot, and existing preference-registry descriptor snapshot.
-Automatic model context follows this order after the non-bypassable platform
-CORE:
+For an exact attempt, the worker combines the policy snapshot and the existing
+preference-registry descriptor snapshot. Automatic model context follows this
+order after the non-bypassable platform CORE:
 
-1. organization company profile, when active;
-2. organization preference descriptors;
-3. workspace charter;
-4. workspace global policy;
-5. workspace preference descriptors;
-6. immutable initiating-user preference descriptors;
-7. matching session role policy;
-8. durable session instructions;
-9. selected skills and repository/tool substrate;
-10. bounded retrieved memory/knowledge.
+1. organization preference descriptors;
+2. workspace charter;
+3. workspace global policy;
+4. workspace preference descriptors;
+5. immutable initiating-user preference descriptors;
+6. matching session role policy;
+7. durable session instructions;
+8. selected skills and repository/tool substrate;
+9. bounded retrieved memory/knowledge.
 
 Per-message `modelContext` is outside this authority block. It enters only as ordinary chronological user-role content attached to its accepted message and cannot modify governance or the persistent instruction prefix.
 
-The company profile is the separate account-scoped authority documented in
-[`company-profile.md`](company-profile.md). It does not turn company facts into
-preferences or widen workspace policy authority. When absent, the prior
-policy/preference order and legacy behavior remain byte-for-byte unchanged.
+The organization identity (company profile, [`company-profile.md`](company-profile.md))
+is retired and never rendered. The workspace agent identity
+(`settings.sessionAgentDefaults.identity`) is retired too: new chats take no
+identity from the workspace, and migration 1724 moved each workspace's identity
+text into its global workspace instructions as a new activated revision
+(provenance `legacy_import`, actor
+`service:migration:retire-workspace-agent-identity`). The setting is still
+accepted by the API and ignored. A distinct agent gets its own identity through
+Agents or a session's `agent.identity`.
 
 Preference entries are sanitized descriptors only. Full content remains behind
 the exact attempt's authorized retrieval handle. Documents, imports, Slack
@@ -376,10 +379,12 @@ instruction change rewrites a running chat's system prompt or earlier history:
   index, the filesystem layout and agent-revision instruction edits reach a
   running chat as developer history items appended before the next turn; the
   newest item of each kind replaces older ones, and compaction keeps only it;
-- the workspace agent identity and earlier-settings workspace instructions,
-  which the system prompt is built from, are pinned per chat on its first turn
-  (`sessions.prompt_workspace_persona`); an edit made later reaches the chat as
-  a note in its governance item, and new chats use the new text.
+- the earlier-settings workspace instructions (and, for a chat that started
+  before its retirement, the workspace agent identity), which the system prompt
+  is built from, are pinned per chat on its first turn
+  (`sessions.prompt_workspace_persona`); an edit made later, or the identity's
+  retirement, reaches the chat as a note in its governance item, and new chats
+  use the new text.
 
 `apps/worker/test/instruction-updates-prefix-postgres.test.ts` proves that the
 system prompt, tools and earlier input stay byte-identical across these

@@ -31,6 +31,11 @@ const legacyBrowserUnusedMethods = [
   "diffWorkspaceInstructionPolicyRevisions",
   "exportWorkspaceState",
   "getCompanyProfileRevision",
+  // The retired organization identity: the web app no longer reads or edits it.
+  "getCompanyProfileAgentPolicy",
+  "listCompanyProfile",
+  "updateCompanyProfile",
+  "updateCompanyProfileAgentPolicy",
   "getDocumentBase",
   "getDocumentOriginalFile",
   "getLatestEventResult",

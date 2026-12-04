@@ -1,5 +1,16 @@
 # Organization identity
 
+> **Retired.** The organization identity no longer reaches any prompt, its
+> editors and Agent learning row are gone from the app, and the agent tools
+> `company_profile_propose` and `company_profile_confirm` are no longer
+> offered. Standing guidance belongs in the workspace instructions
+> ([`workspace-instruction-policies.md`](workspace-instruction-policies.md));
+> facts belong in organization Knowledge; a distinct agent gets its own
+> identity through Agents or a session's `agent.identity`. The stored data, the
+> REST routes and the SDK methods remain (deprecated) so existing integrations
+> keep working, and turns still record a profile snapshot for their context
+> receipt. The rest of this page describes the retired behavior.
+
 Organization identity is the single active always-on authority for two small,
 stable facts: who the company is and why it exists. It is organization-scoped
 (`managed_accounts.id`) and is known across every workspace in that account.
@@ -30,12 +41,12 @@ Canonical implementation:
   `packages/db/src/company-profile-agent-admin.ts`,
   `packages/db/src/company-profile-agent-policy.ts`,
   `packages/core/src/domain/company-profile-agent-admin.ts`,
-  `apps/api/src/mcp/company-profile-agent-admin.ts`, and migration
+  `apps/api/src/mcp/company-profile-agent-admin.ts` (removed), and migration
   `0324_human_confirmed_company_profile_agent_admin.sql` plus
   `0380_autonomous_company_profile_agent_policy.sql`;
 - the only prompt composer: `packages/runtime/src/workspace-governance.ts`,
   resolved by `apps/worker/src/activities/agent-turn/governance-model.ts`;
-- admin presentation: Organization settings → Organization identity in
+- admin presentation (removed): Organization settings → Organization identity in
   `apps/web/src/components/organization/identity-page.tsx`.
 
 ## Scope and authority
