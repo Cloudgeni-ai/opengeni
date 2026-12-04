@@ -30,7 +30,7 @@ import {
   dismissInboxNotification,
   getInboxTidyPolicy,
   getManagedUserByEmail,
-  getManagedUserProfilesByIds,
+  readWorkspacePersonNames,
   getMemberNotificationsAllowed,
   getSession,
   getSessionInboxRecipient,
@@ -148,25 +148,17 @@ export async function requireMember(
   );
 }
 
-/** How a person is named to other members: their member name, else their profile. */
+/**
+ * How a person is named to other members: their member name, else their
+ * account's or product-sent profile (readWorkspacePersonNames).
+ */
 export async function personLabel(
   deps: ApiRouteDeps,
   workspaceId: string,
   subjectId: string,
 ): Promise<string> {
-  const member = (await listWorkspaceMembers(deps.db, workspaceId)).find(
-    (each) => each.subjectId === subjectId,
-  );
-  const named = member?.subjectLabel?.trim();
-  if (named) return named.slice(0, 200);
-  if (subjectId.startsWith("user:")) {
-    const [profile] = await getManagedUserProfilesByIds(deps.db, [subjectId.slice(5)]).catch(
-      () => [],
-    );
-    const fromProfile = profile?.name?.trim() || profile?.email?.trim();
-    if (fromProfile) return fromProfile.slice(0, 200);
-  }
-  return "A teammate";
+  const names = await readWorkspacePersonNames(deps.db, workspaceId, [subjectId]);
+  return names.get(subjectId) ?? "A teammate";
 }
 
 /**

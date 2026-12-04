@@ -108,9 +108,14 @@ async function fixture() {
     segments?: Array<{ at: number; label: string; text: string }>;
     /** Another workspace (and its organization) to store it in; this one by default. */
     in?: { accountId: string; workspaceId: string };
+    /** Who recorded it; the owner by default. */
+    by?: string;
   }) {
     const recordingId = crypto.randomUUID();
-    const storedIn = { workspaceId: input.in?.workspaceId ?? workspaceId, subjectId: owner };
+    const storedIn = {
+      workspaceId: input.in?.workspaceId ?? workspaceId,
+      subjectId: input.by ?? owner,
+    };
     await createRecording(db, {
       ...storedIn,
       accountId: input.in?.accountId ?? accountId,
@@ -242,6 +247,7 @@ describe("meeting tools", () => {
       title: "Site walk",
       status: "ready",
       visibility: "workspace",
+      recordedBy: "Ingrid Solberg",
       duration: "5:00",
       speakers: ["Speaker 1", "Tomas"],
       matches: ["[1:05] Tomas: The roof budget is tight."],
@@ -264,6 +270,72 @@ describe("meeting tools", () => {
       isError: true,
       error: { code: "invalid_cursor" },
     });
+  });
+
+  test("search and read name who recorded a meeting for product end users too, never by id", async () => {
+    if (!client) return;
+    const scope = await fixture();
+    const call = toolsFor(scope.grantFor(scope.owner));
+    const endUser = async (profile?: { displayName?: string; email?: string }) => {
+      const subjectId = `external_user:${crypto.randomUUID()}`;
+      await shared!.admin`insert into workspace_memberships
+          (account_id, workspace_id, subject_id, permissions)
+        values (${scope.accountId}, ${scope.workspaceId}, ${subjectId},
+          ${JSON.stringify(["sessions:read", "sessions:create"])}::jsonb)`;
+      if (profile)
+        await shared!.admin`insert into organization_end_user_profiles
+            (account_id, subject_id, display_name, email)
+          values (${scope.accountId}, ${subjectId}, ${profile.displayName ?? null},
+            ${profile.email ?? null})`;
+      return subjectId;
+    };
+    const named = await endUser({ displayName: "Kari Nordmann", email: "kari@example.test" });
+    const emailOnly = await endUser({ email: "ola@example.test" });
+    const unnamed = await endUser();
+    const meetings = {
+      named: await scope.meeting({ title: "Crew briefing", visibility: "workspace", by: named }),
+      emailOnly: await scope.meeting({ title: "Handover", visibility: "workspace", by: emailOnly }),
+      unnamed: await scope.meeting({ title: "Inspection", visibility: "workspace", by: unnamed }),
+    };
+    const recordedBy = async () => {
+      const found = (await call("meetings_search", {})).meetings as Array<{
+        id: string;
+        recordedBy?: string;
+      }>;
+      const read = async (id: string) =>
+        (await call("meeting_read", { meetingId: id })).meeting.recordedBy as string | undefined;
+      return {
+        search: Object.fromEntries(
+          Object.entries(meetings).map(([key, id]) => [
+            key,
+            found.find((meeting) => meeting.id === id)?.recordedBy,
+          ]),
+        ),
+        read: {
+          named: await read(meetings.named),
+          emailOnly: await read(meetings.emailOnly),
+          unnamed: await read(meetings.unnamed),
+        },
+      };
+    };
+    const expected = { named: "Kari Nordmann", emailOnly: "ola@example.test", unnamed: undefined };
+    expect(await recordedBy()).toEqual({ search: expected, read: expected });
+
+    // A member name in this workspace comes before an email, never before a name.
+    for (const subjectId of [named, emailOnly])
+      await shared!.admin`update workspace_memberships set subject_label = 'Site lead'
+        where workspace_id = ${scope.workspaceId} and subject_id = ${subjectId}`;
+    const relabelled = { ...expected, emailOnly: "Site lead" };
+    expect(await recordedBy()).toEqual({ search: relabelled, read: relabelled });
+
+    const everything = JSON.stringify([
+      await call("meetings_search", {}),
+      await call("meeting_read", { meetingId: meetings.unnamed }),
+    ]);
+    for (const subjectId of [named, emailOnly, unnamed]) {
+      expect(everything).not.toContain(subjectId);
+      expect(everything).not.toContain(subjectId.slice("external_user:".length));
+    }
   });
 
   test("read gives details once, speaker-named lines in parts, and stretches by time", async () => {

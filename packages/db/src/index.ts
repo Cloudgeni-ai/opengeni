@@ -71,7 +71,6 @@ import type { ActiveSessionHistoryFootprint } from "./active-session-history";
 export * from "./session-search-records";
 export * from "./session-first-request-tools";
 export * from "./console-sign-in-audit";
-import { readConsoleEndUsers } from "./console";
 export * from "./model-call-timing";
 export * from "./sandbox-stop-notice";
 export * from "./turn-timing-profile";
@@ -4423,37 +4422,75 @@ export async function getManagedUserProfilesByIds(
   );
 }
 
+/** The longest person name {@link readWorkspacePersonNames} returns. */
+export const WORKSPACE_PERSON_NAME_MAX = 200;
+
 /**
- * The name to show for each subject: a person (`user:<id>`) by their name or
- * email, and a product's end user (`external_user:`) by the display name or
- * email the product sent, as Console shows them. Subjects with neither are
- * absent. `accountId` is the organization the subjects belong to.
+ * How each person is named to the members of a workspace: the name on their
+ * account (a `user:` subject) or the display name their product sent (an
+ * `external_user:` subject), else their member name in the workspace, else
+ * that account's or profile's email. A member name is usually the email the
+ * account signed up with, so a real name comes first. Never an id: a subject
+ * with none of these is left out. Display only: a failed profile lookup leaves
+ * that profile out rather than failing the caller.
  */
-export async function readSubjectNames(
+export async function readWorkspacePersonNames(
   db: Database,
-  accountId: string,
+  workspaceId: string,
   subjectIds: readonly string[],
 ): Promise<Map<string, string>> {
-  const subjects = [...new Set(subjectIds)];
-  const users = subjects.filter((id) => id.startsWith("user:"));
-  const endUsers = subjects.filter((id) => id.startsWith("external_user:"));
-  const [profiles, labels] = await Promise.all([
-    getManagedUserProfilesByIds(
-      db,
-      users.map((id) => id.slice("user:".length)),
+  const subjects = [...new Set(subjectIds.filter(Boolean))];
+  if (subjects.length === 0) return new Map();
+  const externalSubjects = subjects.filter((id) => id.startsWith("external_user:"));
+  const userIds = subjects
+    .filter((id) => id.startsWith("user:"))
+    .map((id) => id.slice("user:".length));
+  const [members, externalProfiles, userProfiles] = await Promise.all([
+    withWorkspaceRls(db, workspaceId, (scoped) =>
+      scoped
+        .select({
+          subjectId: schema.workspaceMemberships.subjectId,
+          subjectLabel: schema.workspaceMemberships.subjectLabel,
+        })
+        .from(schema.workspaceMemberships)
+        .where(
+          and(
+            eq(schema.workspaceMemberships.workspaceId, workspaceId),
+            inArray(schema.workspaceMemberships.subjectId, subjects),
+            membershipOutsidePersonalWorkspace(),
+          ),
+        ),
     ),
-    endUsers.length > 0
-      ? withAccountRls(db, accountId, (tx) => readConsoleEndUsers(tx, accountId, endUsers))
-      : new Map<string, { displayName: string | null; email: string | null }>(),
+    externalSubjects.length === 0
+      ? []
+      : withWorkspaceRls(db, workspaceId, (scoped) =>
+          rawRows<{ subject_id: string; display_name: string | null; email: string | null }>(
+            scoped,
+            sql`select profile.subject_id, profile.display_name, profile.email
+              from organization_end_user_profiles profile
+              join workspaces workspace on workspace.account_id = profile.account_id
+              where workspace.id = ${workspaceId}::uuid
+                and profile.subject_id in (${sql.join(
+                  externalSubjects.map((subjectId) => sql`${subjectId}`),
+                  sql`, `,
+                )})`,
+          ),
+        ).catch(() => []),
+    getManagedUserProfilesByIds(db, userIds).catch(() => []),
   ]);
+  const profiles = new Map<string, { name: string | null; email: string | null }>();
+  for (const profile of externalProfiles)
+    profiles.set(profile.subject_id, { name: profile.display_name, email: profile.email });
+  for (const profile of userProfiles)
+    profiles.set(`user:${profile.id}`, { name: profile.name, email: profile.email });
+  const labels = new Map(members.map((member) => [member.subjectId, member.subjectLabel]));
   const names = new Map<string, string>();
-  for (const profile of profiles) {
-    const name = profile.name?.trim() || profile.email;
-    if (name) names.set(`user:${profile.id}`, name);
-  }
-  for (const [subjectId, label] of labels) {
-    const name = label.displayName?.trim() || label.email;
-    if (name) names.set(subjectId, name);
+  for (const subjectId of subjects) {
+    const profile = profiles.get(subjectId);
+    const name = [profile?.name, labels.get(subjectId), profile?.email]
+      .map((candidate) => candidate?.trim())
+      .find(Boolean);
+    if (name) names.set(subjectId, name.slice(0, WORKSPACE_PERSON_NAME_MAX));
   }
   return names;
 }

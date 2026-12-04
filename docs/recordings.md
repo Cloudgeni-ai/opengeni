@@ -1191,6 +1191,15 @@ name, and `recordedByYou`, true when it is the person the agent acts for), the
 newer save answers `notes_changed`. The meeting page shows notes an agent's
 chat saved as "Written by an agent".
 
+Both `meetings_search` and `meeting_read` name who recorded each meeting as
+`recordedBy`, the way the conversation's workspace names that person
+(`readWorkspacePersonNames`): the name on their account, or for a product's
+end user (`external_user:`) the `displayName` the product sent with them
+(`asUser(id, { displayName, email })`, see `docs/opengeni-console.md`), else
+their member name in that workspace, else that email. It is never an id: with
+none of these the field is left out. `personLabel` (notification and call
+labels) uses the same names.
+
 Every meeting `meetings_search` and `meeting_read` return carries
 `named` right after its `title`: true only when a person or a calendar event
 named the meeting, false while its title is a guess (the default

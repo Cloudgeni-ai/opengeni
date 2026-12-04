@@ -29,6 +29,16 @@ mock.module("@opengeni/db", () => ({
     lookups.push(scope);
     return scope === workspaceId ? members : [member("user:outsider", "Other workspace")];
   },
+  readWorkspacePersonNames: async (db: typeof fakeDb, scope: string, subjectIds: string[]) => {
+    if (db !== fakeDb) return realDb.readWorkspacePersonNames(db, scope, subjectIds);
+    return new Map(
+      members.flatMap((each) =>
+        scope === workspaceId && subjectIds.includes(each.subjectId) && each.subjectLabel
+          ? [[each.subjectId, each.subjectLabel] as const]
+          : [],
+      ),
+    );
+  },
   getManagedUserByEmail: async (db: typeof fakeDb, email: string) => {
     if (db !== fakeDb) return realDb.getManagedUserByEmail(db, email);
     return email.toLowerCase() === "bea.account@example.test" ? "bea" : null;
