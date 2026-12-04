@@ -9821,6 +9821,22 @@ export function projectGoalStoppedBySessionFailure<
   };
 }
 
+/**
+ * Whether a failure stopped this goal's chat, so goal Resume cannot continue
+ * it: only a message (or Continue) revives the chat. Covers an active goal
+ * (read as paused) and one its failed continuation paused.
+ */
+export function goalStoppedWithFailedChat(
+  goal: { status: string; pausedReason?: string | null },
+  sessionStatus: string | null | undefined,
+): boolean {
+  return (
+    sessionStatus === "failed" &&
+    (goal.status === "active" ||
+      (goal.status === "paused" && goal.pausedReason === CONTINUATION_FAILED_GOAL_PAUSED_REASON))
+  );
+}
+
 export const SessionGoal = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,

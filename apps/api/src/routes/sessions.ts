@@ -30,6 +30,7 @@ import {
 import {
   ContinueAfterCapabilitySetupRequest,
   GOAL_SESSION_FAILED_RATIONALE,
+  goalStoppedWithFailedChat,
   connectionCardNoticeKey,
 } from "@opengeni/contracts";
 import {
@@ -4082,15 +4083,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return c.json((await getSessionGoalWithContinuation(db, workspaceId, sessionId)) ?? goal);
     }
     // Resume: only valid from paused; resets counters and re-arms the loop.
+    // A goal whose chat a failure stopped (an active one reads as paused)
+    // continues only when a message revives the chat.
+    if (
+      goalStoppedWithFailedChat(existing, (await getSession(db, workspaceId, sessionId))?.status)
+    ) {
+      throw new HTTPException(409, { message: GOAL_SESSION_FAILED_RATIONALE });
+    }
     if (existing.status !== "paused") {
-      // Reads show an active goal in a chat a failure stopped as paused
-      // (`projectGoalStoppedBySessionFailure`); only a message revives it.
-      if (
-        existing.status === "active" &&
-        (await getSession(db, workspaceId, sessionId))?.status === "failed"
-      ) {
-        throw new HTTPException(409, { message: GOAL_SESSION_FAILED_RATIONALE });
-      }
       throw new HTTPException(409, {
         message: `session goal is ${existing.status}; only paused goals can be resumed`,
       });

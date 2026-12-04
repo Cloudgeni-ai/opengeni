@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   SESSION_GOAL_RATIONALE_MAX_BYTES,
   goalContinuationFailedRationale,
+  goalStoppedWithFailedChat,
   projectGoalStoppedBySessionFailure,
   sessionGoalUtf8Bytes,
   turnFailureRecoveryHint,
@@ -76,5 +77,25 @@ describe("projectGoalStoppedBySessionFailure", () => {
     expect(projectGoalStoppedBySessionFailure(goal, "idle")).toBe(goal);
     const paused = { ...goal, status: "paused" };
     expect(projectGoalStoppedBySessionFailure(paused, "failed")).toBe(paused);
+  });
+});
+
+describe("goalStoppedWithFailedChat", () => {
+  test("only a failed chat's active goal or failed-continuation pause continues by message", () => {
+    expect(goalStoppedWithFailedChat({ status: "active" }, "failed")).toBe(true);
+    expect(
+      goalStoppedWithFailedChat(
+        { status: "paused", pausedReason: "continuation_failed" },
+        "failed",
+      ),
+    ).toBe(true);
+    expect(
+      goalStoppedWithFailedChat({ status: "paused", pausedReason: "continuation_failed" }, "idle"),
+    ).toBe(false);
+    expect(goalStoppedWithFailedChat({ status: "paused", pausedReason: "user" }, "failed")).toBe(
+      false,
+    );
+    expect(goalStoppedWithFailedChat({ status: "completed" }, "failed")).toBe(false);
+    expect(goalStoppedWithFailedChat({ status: "active" }, undefined)).toBe(false);
   });
 });

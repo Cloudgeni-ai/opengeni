@@ -478,8 +478,10 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   stopped after a failed turn. Send a message to continue."
   (`projectGoalStoppedBySessionFailure`), because it cannot continue until a
   message revives the chat; the stored row is unchanged and continues after
-  that message. `PATCH .../goal` with `status: "active"` answers 409 with that
-  rationale. This read projection also covers goals that stopped before
+  that message. Resume (`PATCH .../goal` with `status: "active"`, or the
+  agent's `goal_resume`) answers 409 with that rationale for such a goal and
+  for a `continuation_failed` pause in a failed chat
+  (`goalStoppedWithFailedChat`). This read projection also covers goals that stopped before
   failure pauses existed, so no data migration is needed.
 - Terminal sessions skip catalog/model validation entirely. An eligible goal
   whose inherited model is missing, retired, disallowed, or no longer supports
