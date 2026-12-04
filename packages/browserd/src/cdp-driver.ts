@@ -1203,6 +1203,11 @@ export type BrowserTabNavigationOptions = {
    * its URL, as the browser's own session restore does, instead of failing.
    * Navigation policy refusals and invalid URLs still fail. */
   keepTabOnLoadError?: boolean;
+  /** With keepTabOnLoadError, a saved tab whose server does not answer in
+   * time is kept too, on the browser's own timed-out error page with its URL
+   * (net::ERR_TIMED_OUT), as the browser shows once it gives up. A tab left
+   * loading instead would hold every read of it until the server answered. */
+  keepTabOnTimeout?: boolean;
 };
 
 export type BrowserRuntimeSnapshot = {
@@ -11410,9 +11415,14 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         {},
         { potentialEffect: false, timeoutMs: TARGET_CLOSE_SETTLE_TIMEOUT_MS },
       ).catch(() => undefined);
-      const failure = new NavigationNotAnsweredError(this.navigationCommitTimeoutMs);
-      failure.cause = error;
-      throw failure;
+      if (options.keepTabOnTimeout !== true || options.keepTabOnLoadError !== true) {
+        const failure = new NavigationNotAnsweredError(this.navigationCommitTimeoutMs);
+        failure.cause = error;
+        throw failure;
+      }
+      // A saved tab being reopened is kept, so one site that stopped
+      // answering never fails the restore of every other tab.
+      result = await this.navigateTimedOut(state, url);
     }
     let errorText =
       typeof result.errorText === "string" && result.errorText ? result.errorText : null;
@@ -11477,6 +11487,54 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
     await this.refreshFrame(state);
     // The caller asked to keep the tab on the browser's error page.
     return errorText;
+  }
+
+  /**
+   * Load `url` again with its page request failed as timed out before it
+   * leaves the browser, so the tab shows the browser's own error page for a
+   * server that did not answer, with the URL, as the browser shows once it
+   * gives up. The server is not asked again. Answers as Page.navigate does.
+   */
+  private async navigateTimedOut(
+    state: TargetState,
+    url: string,
+  ): Promise<{ errorText?: unknown; loaderId?: unknown; isDownload?: unknown }> {
+    const connection = await this.ensureConnection();
+    const sessionId = state.sessionId;
+    const options = { sessionId, timeoutMs: TIMED_OUT_PAGE_TIMEOUT_MS };
+    const stop = connection.on(
+      "Fetch.requestPaused",
+      (event) => {
+        const requestId = event.params.requestId;
+        if (typeof requestId !== "string") return;
+        // Only this tab's page; anything else carries on unchanged.
+        const page =
+          event.params.resourceType === "Document" && event.params.frameId === state.frame.id;
+        void connection
+          .send(
+            page ? "Fetch.failRequest" : "Fetch.continueRequest",
+            page ? { requestId, errorReason: "TimedOut" } : { requestId },
+            options,
+          )
+          .catch(() => undefined);
+      },
+      sessionId,
+    );
+    try {
+      await connection.send(
+        "Fetch.enable",
+        { patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }] },
+        options,
+      );
+      return await this.sendActionTarget<{
+        errorText?: unknown;
+        loaderId?: unknown;
+        isDownload?: unknown;
+      }>(state, "Page.navigate", { url }, { timeoutMs: TIMED_OUT_PAGE_TIMEOUT_MS });
+    } finally {
+      stop();
+      await connection.send("Fetch.disable", {}, options).catch(() => undefined);
+    }
   }
 
   /**
@@ -12545,16 +12603,26 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       .map(([browserTargetId, tabId]) => ({ tabId, browserTargetId }));
   }
 
+  /** These tabs are ones the browser reopened from its last session. One the
+   * browser has not loaded yet has no page process until it is shown, so its
+   * first use loads its page, as showing it would, instead of reporting it
+   * as crashed. Tabs already in use are left alone. */
+  noteRestoredTargets(targetIds: readonly string[]): void {
+    for (const targetId of targetIds) {
+      if (!this.states.has(targetId)) this.restoredTargets.set(targetId, null);
+    }
+  }
+
   /** The browser this driver runs replaced an earlier one and reopened its
    * tabs. Each reopened tab keeps its earlier ID; a call naming an earlier tab
    * that no reopened tab shows learns why it is gone, and the first result
    * about a reopened tab says that its page reloaded. */
   noteRelaunchedTabs(relaunched: BrowserRelaunchedTabs): void {
     this.restoredTargets.clear();
-    for (const targetId of relaunched.restoredTargetIds ??
-      relaunched.tabs.flatMap((tab) => (tab.replacementId ? [tab.replacementId] : []))) {
-      if (!this.states.has(targetId)) this.restoredTargets.set(targetId, null);
-    }
+    this.noteRestoredTargets(
+      relaunched.restoredTargetIds ??
+        relaunched.tabs.flatMap((tab) => (tab.replacementId ? [tab.replacementId] : [])),
+    );
     this.adoptTabIds(
       relaunched.tabs.flatMap((tab) =>
         tab.replacementId ? [{ tabId: tab.targetId, browserTargetId: tab.replacementId }] : [],
@@ -12901,6 +12969,7 @@ function tabCrashedError(): InteractionDefiniteDriverError {
 const RESTORED_TAB_LOAD_TIMEOUT_MS = 10_000;
 const RESTORED_TAB_RELOAD_TIMEOUT_MS = 2_000;
 const RESTORED_TAB_ATTACH_INTERVAL_MS = 100;
+const TIMED_OUT_PAGE_TIMEOUT_MS = 5_000;
 
 /** How long a runtime continuing a session in the person's own browser waits
  * for the tab the session was using before it opens a new one instead. A

@@ -582,6 +582,11 @@ export function managedChromeArguments(input: {
     "--disable-backgrounding-occluded-windows",
     "--disable-hang-monitor",
     "--disable-prompt-on-repost",
+    // A tab on the browser's error page stays there until the agent or the
+    // person loads it again. Chromium otherwise reloads a shown error page by
+    // itself, which changes the tab under the agent, and while a reload waits
+    // on a server that never answers, every read of the tab is held.
+    "--disable-auto-reload",
     ...(input.windowed ? [] : ["--headless=new", "--window-size=1280,720"]),
     // Headless Chrome elsewhere keeps WebGL through SwiftShader, as on Linux.
     ...(!input.windowed && input.platform !== "linux" ? ["--enable-unsafe-swiftshader"] : []),
