@@ -587,9 +587,7 @@ async function createArtifact(
         coveredHeadSequence: 0,
         stateHash,
         publishedAt,
-        ...(modality === "spreadsheet"
-          ? { modality, operationProtocolVersion: 2 }
-          : { modality }),
+        ...(modality === "spreadsheet" ? { modality, operationProtocolVersion: 2 } : { modality }),
       },
       state: "pending",
       attemptCount: 0,
