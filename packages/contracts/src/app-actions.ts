@@ -6,6 +6,7 @@ import {
   toolReviewChanges,
   toolReviewFieldList,
   toolReviewOtherFields,
+  type ToolReviewAfter,
   type ToolReviewBefore,
 } from "./tool-review-changes";
 import {
@@ -367,9 +368,12 @@ export function appActionTargetFacts(
   args: unknown,
   here: { workspaceId: string; sessionId: string },
   targets: AppActionTargets | undefined,
+  /** Current values read apart from `targets` (a paired read), when they were. */
+  read?: { before: ToolReviewBefore; after?: ToolReviewAfter | undefined },
 ): Array<{ label: string; value: string }> {
   const call = appActionCallPathIds(args, here.workspaceId);
-  if (!call || !targets) return [];
+  if (!call || (!targets && !read)) return [];
+  targets ??= {};
   const parameter = appActionTargetParameter(call.entry);
   // What the question already says isn't said again.
   const title = appActionConfirmationTitle(args, here, targets);
@@ -409,9 +413,10 @@ export function appActionTargetFacts(
   // the facts about what it is, which the question already names, and
   // names every other field it sets, so nothing it does goes unsaid.
   const body = callArguments(args)?.body;
-  const before = appActionBefore(args, here, targets);
-  const changes = before ? toolReviewChanges(body, before) : [];
-  const otherFields = toolReviewOtherFields(body, before);
+  const before = read?.before ?? appActionBefore(args, here, targets);
+  const after = read?.before ? read.after : undefined;
+  const changes = before ? toolReviewChanges(body, before, after) : [];
+  const otherFields = toolReviewOtherFields(body, before, after);
   const sets =
     otherFields.length > 0
       ? [

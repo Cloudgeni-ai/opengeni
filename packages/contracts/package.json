@@ -362,6 +362,14 @@
       "types": "./src/app-actions.ts",
       "default": "./src/app-actions.ts"
     },
+    "./app-action-current-values": {
+      "types": "./src/app-action-current-values.ts",
+      "default": "./src/app-action-current-values.ts"
+    },
+    "./tool-review-current-values": {
+      "types": "./src/tool-review-current-values.ts",
+      "default": "./src/tool-review-current-values.ts"
+    },
     "./workspace-integration-wire": {
       "types": "./src/workspace-integration-wire.ts",
       "default": "./src/workspace-integration-wire.ts"

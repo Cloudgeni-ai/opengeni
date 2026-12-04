@@ -1647,7 +1647,12 @@ export async function savedAppActionApprovalCard(
     approvalId: string;
   },
 ): Promise<
-  | { title: string; targetFacts: Fact[]; before?: NonNullable<ToolReviewContext["before"]> }
+  | {
+      title: string;
+      targetFacts: Fact[];
+      before?: NonNullable<ToolReviewContext["before"]>;
+      after?: NonNullable<ToolReviewContext["after"]>;
+    }
   | undefined
 > {
   const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
@@ -1677,5 +1682,6 @@ export async function savedAppActionApprovalCard(
     title,
     targetFacts: context?.targetFacts ?? [],
     ...(context?.before ? { before: context.before } : {}),
+    ...(context?.before && context.after ? { after: context.after } : {}),
   };
 }

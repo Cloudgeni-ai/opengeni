@@ -1,4 +1,8 @@
 import {
+  GMAIL_UPDATE_DRAFT_READ,
+  type ToolReviewCurrentValueRead,
+} from "@opengeni/contracts/tool-review-current-values";
+import {
   TOOL_REVIEW_SELECTION_LABELS_MAX,
   toolScopeShortfallReason,
   type McpServerConnectionRef,
@@ -531,6 +535,11 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         gmailToolAvailableOnDeployment(tool.name, this.options),
       ),
     );
+  }
+
+  /** update_draft rewrites the whole draft; its approval reads the draft first with get_draft. */
+  currentValueRead(toolName: string): ToolReviewCurrentValueRead | undefined {
+    return toolName === "update_draft" ? GMAIL_UPDATE_DRAFT_READ : undefined;
   }
 
   async reviewContext(

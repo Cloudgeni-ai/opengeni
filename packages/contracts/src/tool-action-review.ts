@@ -110,6 +110,20 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
         })
         .strict()
         .optional(),
+      /**
+       * What the fields read as after the update, where that isn't the value
+       * the call sends (a patch merged into the current value, changes
+       * applied to a list), computed with `before` from the same read.
+       * `replaces` names the sent fields such a result stands for.
+       */
+      after: z
+        .object({
+          values: z.record(primitives.string, z.unknown()),
+          replaces: z.array(z.string().max(128)).max(32).optional(),
+          merges: z.array(z.string().max(128)).max(32).optional(),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
 );
@@ -419,6 +433,7 @@ export {
   toolReviewChangedSinceRequested,
   toolReviewChanges,
   toolReviewOtherFields,
+  type ToolReviewAfter,
   type ToolReviewBefore,
   type ToolReviewChange,
 } from "./tool-review-changes";

@@ -679,6 +679,10 @@ describe("Google Calendar REST bridge", () => {
           provenance: "provider_metadata",
         },
       ],
+      // What the update changes, from the same read: the title it has now.
+      before: { values: { title: "Dentist" } },
+      // The event's id names it; it isn't a field the update sets.
+      after: { values: {}, replaces: ["eventId"] },
     });
     expect(await instance.reviewContext("delete_event", { eventId: "missing" })).toEqual({});
     expect(

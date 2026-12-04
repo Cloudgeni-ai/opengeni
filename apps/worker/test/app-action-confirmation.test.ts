@@ -468,3 +468,63 @@ test("an agent update's card says what changes and saves the values it changes f
   // A resumed attempt asks with the same saved card, values included.
   expect(cards.get("call-1")).toMatchObject({ before: { revision: "3" } });
 });
+
+test("values the runtime's paired read found join the card once, as read for the person", async () => {
+  const { seen, policy } = recording();
+  const cards = new Map();
+  let lookups = 0;
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    // The workspace's own records hold no current values for its settings.
+    targets: async () => {
+      lookups += 1;
+      return {};
+    },
+    cards,
+  });
+  const args = { id: "updateWorkspaceSettings", body: { memoryEnabled: false } };
+  // Preview words the card before the runtime reads anything.
+  await hooks.preview!(appCall("call-9", args));
+  const read = appCall("call-9", args);
+  // The runtime's read can't claim whom it was read as.
+  read.reviewContext = {
+    kind: "generic",
+    before: { values: { memoryEnabled: true }, subjectId: "user:someone-else" },
+  };
+  await hooks.prepare(read);
+  const context = seen.find((entry) => entry.stage === "prepare")!.call.reviewContext!;
+  expect(context.before).toEqual({ values: { memoryEnabled: true }, subjectId: "user:bendik" });
+  expect(context.targetFacts).toEqual([{ label: "Memory", value: "Changed" }]);
+  expect(cards.get("call-9")).toMatchObject({ before: { values: { memoryEnabled: true } } });
+  // Begin keeps the same card; nothing is looked up again.
+  await hooks.begin(appCall("call-9", args));
+  const begun = seen.find((entry) => entry.stage === "begin")!.call.reviewContext!;
+  expect(begun.before).toEqual(context.before);
+  expect(lookups).toBe(1);
+});
+
+test("values a card already read from the server's records aren't replaced by another read", async () => {
+  const { seen, policy } = recording();
+  const hooks = withAppActionConfirmation(policy, {
+    workspaceId: "ws-1",
+    sessionId: "chat-1",
+    authority: async () => ({ kind: "confirm", subjectId: "user:bendik" }),
+    targets: async () => ({
+      agentId: { kind: "agent", name: "Engineer", current: { values: { name: "Engineer" } } },
+    }),
+  });
+  const args = {
+    id: "updateAgent",
+    pathParameters: { workspaceId: "ws-1", agentId: "2fee105a-c49b-410f-b85b-8f793d00bf54" },
+    body: { name: "Builder" },
+  };
+  const call = appCall("call-10", args);
+  call.reviewContext = { kind: "generic", before: { values: { name: "Spoofed" } } };
+  await hooks.prepare(call);
+  expect(seen[0]!.call.reviewContext!.before).toEqual({
+    values: { name: "Engineer" },
+    subjectId: "user:bendik",
+  });
+});

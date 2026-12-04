@@ -875,6 +875,21 @@ import type {
   SerializedInteractionInterventionInterruption,
 } from "./run-events";
 import { errorMessage } from "@opengeni/contracts/values";
+import { APP_ACTION_CALL_TOOL_NAME } from "@opengeni/contracts/app-actions";
+import { appActionCurrentValueReadPlan } from "@opengeni/contracts/app-action-current-values";
+import {
+  knownToolReviewCurrentValueRead,
+  parseToolReviewCurrentValueRead,
+  TOOL_REVIEW_CURRENT_VALUE_READ_META_KEY,
+  TOOL_REVIEW_READ_RESULT_MAX_BYTES,
+  toolReviewReadPlan,
+  type ToolReviewCurrentValueRead,
+  type ToolReviewReadPlan,
+} from "@opengeni/contracts/tool-review-current-values";
+import {
+  readToolReviewCurrentValues,
+  type ToolReviewReadOptions,
+} from "./tool-review-current-values";
 
 // The Agents SDK's debug namespaces can otherwise serialize complete model
 // inputs/outputs and tool arguments/results. These getters read process.env on
@@ -5394,7 +5409,7 @@ function installMcpApprovalPolicy(
           toolName: await server.unprefixedToolName(descriptor.name),
           inputSchema: descriptor.inputSchema,
           recommendsApproval: mcpToolRecommendsApproval(descriptor),
-          readReview: (name, args) => server.reviewContext(name, args),
+          readReview: (name, args, options) => server.reviewContext(name, args, options),
           accountChoice: (name, args) => server.accountParameterChoice(name, args),
           ...(descriptor.title ? { title: descriptor.title } : {}),
           ...(display?.connector ? { connector: display.connector } : {}),
@@ -6968,8 +6983,12 @@ class DeferredPreparedMcpServer implements MCPServer {
     return this.preparedTarget?.connectedAccountRoute();
   }
 
-  async reviewContext(toolName: string, args: Record<string, unknown>) {
-    return (await this.preparedTarget?.reviewContext(toolName, args)) ?? {};
+  async reviewContext(
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: ToolReviewReadOptions,
+  ) {
+    return (await this.preparedTarget?.reviewContext(toolName, args, options)) ?? {};
   }
 
   async accountParameterChoice(
@@ -8101,7 +8120,8 @@ async function prepareAttemptToolEnvironment(
     new Map(
       prepared.servers.map(({ server }) => [
         server.registryId,
-        (name: string, args: Record<string, unknown>) => server.reviewContext(name, args),
+        (name: string, args: Record<string, unknown>, readOptions?: ToolReviewReadOptions) =>
+          server.reviewContext(name, args, readOptions),
       ]),
     ),
   );
@@ -8290,6 +8310,7 @@ function installAttemptConnectorActionGatewayLifecycle(
 type ToolReviewReader = (
   toolName: string,
   args: Record<string, unknown>,
+  options?: ToolReviewReadOptions,
 ) => Promise<Partial<import("@opengeni/contracts").ToolReviewContext>>;
 
 async function prepareConnectorReview(
@@ -8307,7 +8328,29 @@ async function prepareConnectorReview(
       typeof call.arguments === "object" &&
       !Array.isArray(call.arguments)
     ) {
-      const extra = await readReview(call.toolName, call.arguments as Record<string, unknown>);
+      const asked = call;
+      const extra = await readReview(call.toolName, call.arguments as Record<string, unknown>, {
+        // A paired read runs only where a call of that tool would run now,
+        // without asking: the same permissions, Can use rules included.
+        readAllowed: async (toolName, args) => {
+          try {
+            const read = await policy.preview!({
+              approvalId: `${asked.approvalId}:current-values`,
+              ...(asked.connectionId !== undefined ? { connectionId: asked.connectionId } : {}),
+              serverId: asked.serverId,
+              toolName,
+              arguments: args,
+              ...(asked.approvalMode ? { approvalMode: asked.approvalMode } : {}),
+              // A read runs unless a permission asks for it; a legacy server
+              // whose every tool asks keeps asking.
+              defaultDecision: asked.approvalMode === "session_mcp" ? "ask" : "allow",
+            });
+            return !read.managed || read.decision === "allow";
+          } catch {
+            return false;
+          }
+        },
+      });
       call = { ...call, reviewContext: { kind: "generic", ...call.reviewContext, ...extra } };
     }
   }
@@ -10600,6 +10643,15 @@ function displayTitleFromMeta(tool: object): string | undefined {
   return typeof title === "string" && title.trim() ? title.trim().slice(0, 256) : undefined;
 }
 
+/** An update tool's paired read, declared in its `_meta` as plain data. */
+function currentValueReadFromMeta(tool: object): ToolReviewCurrentValueRead | undefined {
+  const meta = (tool as { _meta?: unknown })._meta;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return undefined;
+  return parseToolReviewCurrentValueRead(
+    (meta as Record<string, unknown>)[TOOL_REVIEW_CURRENT_VALUE_READ_META_KEY],
+  );
+}
+
 /** True for an API integration operation, whose arguments are one HTTP request. */
 function apiOperationFromMeta(tool: object): boolean {
   const meta = (tool as { _meta?: unknown })._meta;
@@ -11049,6 +11101,11 @@ export class PrefixedMcpServer implements MCPServer {
   private readonly displayTitles = new Map<string, string>();
   /** Unprefixed names of API integration operations; their cards read the request's fields. */
   private readonly apiOperations = new Set<string>();
+  /**
+   * Paired reads update tools declare in their `_meta`, keyed by unprefixed
+   * name: approvals read the current values with them; the model never sees them.
+   */
+  private readonly currentValueReads = new Map<string, ToolReviewCurrentValueRead>();
   /** Unprefixed tool name -> the account parameters its calls may have filled in. */
   private readonly accountParameterTools = new Map<string, readonly McpAccountParameter[]>();
   /** One shared lookup of the account's values per parameter for this attempt. */
@@ -11389,16 +11446,69 @@ export class PrefixedMcpServer implements MCPServer {
     return this.approvalAuthority;
   }
 
-  async reviewContext(toolName: string, args: Record<string, unknown>) {
+  async reviewContext(
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: ToolReviewReadOptions,
+  ) {
     const bridge = this.inner as MCPServer & { reviewContext?: ToolReviewReader };
-    const extra =
-      typeof bridge.reviewContext === "function" ? await bridge.reviewContext(toolName, args) : {};
+    // The paired read runs beside the bridge's own review facts, bounded.
+    const [extra, current] = await Promise.all([
+      typeof bridge.reviewContext === "function"
+        ? bridge.reviewContext(toolName, args)
+        : ({} as Partial<import("@opengeni/contracts").ToolReviewContext>),
+      readToolReviewCurrentValues({
+        updateTool: toolName,
+        readsWithUpdateTool: this.firstPartyCatalog,
+        plan: this.currentValueReadPlan(toolName, args),
+        options,
+        execute: async (readTool, readArgs, signal) =>
+          await this.executeCatalogTool(readTool, readArgs, null, {
+            signal,
+            maxResultBytes: TOOL_REVIEW_READ_RESULT_MAX_BYTES,
+          }),
+      }),
+    ]);
     const title = this.displayTitles.get(toolName);
     return {
       ...(title ? { title } : {}),
       ...(this.apiOperations.has(toolName) ? { kind: "api" as const } : {}),
+      // Values the bridge read itself win over a paired read.
+      ...(extra.before ? {} : current),
       ...extra,
     };
+  }
+
+  /**
+   * The read that shows an update's current values: for Opengeni's own app
+   * actions their paired GET; for another server the read its bridge, its
+   * tool's `_meta` or the well-known connectors declare. Undefined when
+   * there is none, or the read isn't one of this server's tools.
+   */
+  private currentValueReadPlan(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): ToolReviewReadPlan | undefined {
+    try {
+      if (this.firstPartyCatalog) {
+        return toolName === APP_ACTION_CALL_TOOL_NAME
+          ? appActionCurrentValueReadPlan(args)
+          : undefined;
+      }
+      const bridge = this.inner as MCPServer & {
+        currentValueRead?: (toolName: string) => ToolReviewCurrentValueRead | undefined;
+      };
+      const read =
+        (typeof bridge.currentValueRead === "function"
+          ? bridge.currentValueRead(toolName)
+          : undefined) ??
+        this.currentValueReads.get(toolName) ??
+        knownToolReviewCurrentValueRead(this.accountLabel?.providerDomain, toolName);
+      if (!read || read.tool === toolName || !this.isAllowed(read.tool)) return undefined;
+      return toolReviewReadPlan(read, args);
+    } catch {
+      return undefined;
+    }
   }
 
   /** True when the wrapped local bridge supplies its own model-visible result copy. */
@@ -11493,6 +11603,8 @@ export class PrefixedMcpServer implements MCPServer {
           const metaTitle = tool.title ? undefined : displayTitleFromMeta(tool);
           if (metaTitle) this.displayTitles.set(tool.name, metaTitle);
           if (apiOperationFromMeta(tool)) this.apiOperations.add(tool.name);
+          const currentValueRead = currentValueReadFromMeta(tool);
+          if (currentValueRead) this.currentValueReads.set(tool.name, currentValueRead);
           const display: ToolDisplayMetadata = {
             toolName: tool.name,
             ...(tool.title ? { title: tool.title } : metaTitle ? { title: metaTitle } : {}),

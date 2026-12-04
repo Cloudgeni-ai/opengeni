@@ -1,3 +1,8 @@
+import {
+  GOOGLE_CALENDAR_UPDATE_EVENT_READ,
+  toolReviewCurrentValues,
+  toolReviewReadPlan,
+} from "@opengeni/contracts/tool-review-current-values";
 import type { McpServerConnectionRef, ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
   defineLocalMcpBridgeDescriptor,
@@ -456,6 +461,8 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
           provenance: "provider_metadata" as const,
         },
       ],
+      // What an update changes, from the event just read: no second read.
+      ...(toolName === "update_event" ? eventCurrentValues(event, zone, args) : {}),
     };
   }
 
@@ -1370,6 +1377,25 @@ function projectWrittenEvent(event: CalendarEvent, zone: string) {
     ...projectEvent({ ...event, id: event.id ?? "" }, zone),
     ...(event.htmlLink ? { link: event.htmlLink } : {}),
   };
+}
+
+/** An update's current values, as get_event reads them; a cut description isn't compared. */
+function eventCurrentValues(
+  event: CalendarEvent,
+  zone: string,
+  args: Record<string, unknown>,
+): Pick<import("@opengeni/contracts").ToolReviewContext, "before" | "after"> {
+  try {
+    const plan = toolReviewReadPlan(GOOGLE_CALENDAR_UPDATE_EVENT_READ, args);
+    if (!plan) return {};
+    const { description, descriptionTruncated, ...detail } = projectEventDetail(event, zone);
+    const read = toolReviewCurrentValues(plan, {
+      event: descriptionTruncated ? detail : { ...detail, ...(description ? { description } : {}) },
+    });
+    return read ? { before: read.before, ...(read.after ? { after: read.after } : {}) } : {};
+  } catch {
+    return {};
+  }
 }
 
 function projectEventDetail(event: CalendarEvent, zone: string) {

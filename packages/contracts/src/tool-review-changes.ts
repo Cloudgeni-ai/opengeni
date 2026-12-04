@@ -33,6 +33,21 @@ export type ToolReviewBefore = {
   subjectId?: string | undefined;
 };
 
+/**
+ * What fields read as after an update, where that isn't simply the value the
+ * call sends: a patch merged into the current value, a list of changes
+ * applied to it, items added to a list. Computed with `before` from the same
+ * read. A key the call doesn't send names a result of several fields
+ * ("layout"); `replaces` names the sent fields that result stands for, so
+ * they aren't listed again as fields it also sets.
+ */
+export type ToolReviewAfter = {
+  values: Record<string, unknown>;
+  replaces?: string[] | undefined;
+  /** Sent objects merged into the current value key by key, never replacing it. */
+  merges?: string[] | undefined;
+};
+
 /** A value larger than this (as JSON) is not snapshotted; the sent value still shows. */
 export const TOOL_REVIEW_BEFORE_VALUE_LIMIT = 65_536;
 /** At most this many fields are snapshotted for one approval. */
@@ -46,10 +61,10 @@ const SHORT_VALUE_LIMIT = 120;
 
 // Bookkeeping the person never checks: the version check, ids, keys.
 const BOOKKEEPING_KEY =
-  /^(id|operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag)$|Ids?$/;
+  /^(id|operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag|expectedCurrentVersionId|expectedContentSha256)$|Ids?$/;
 // What only guards the request; every other field, ids included, is something it sets.
 const REQUEST_GUARD_KEY =
-  /^(operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag|expectedExecutionDigest)$/;
+  /^(operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag|expectedExecutionDigest|expectedCurrentVersionId|expectedContentSha256)$/;
 
 /** Names a person reads, where the argument name alone isn't one. */
 const CHANGE_LABELS: Readonly<Record<string, string>> = {
@@ -60,6 +75,11 @@ const CHANGE_LABELS: Readonly<Record<string, string>> = {
   overlapPolicy: "If the last run is still going",
   "agentConfig.prompt": "Prompt",
   "agentConfigPatch.prompt": "Prompt",
+  layout: "Sidebar",
+  navigation: "Navigation",
+  tools: "Tools",
+  defaultPermission: "Every tool by default",
+  "sessionToolDefaults.inheritConnectedMcpServers": "Use connected tools automatically",
 };
 
 /** Coded values in words. */
@@ -67,7 +87,8 @@ const CODED_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> =
   visibility: { private: "Only me", workspace: "Workspace", organization: "Organization" },
   editAccess: { creator_and_admins: "Its creator and admins", everyone: "Everyone" },
   permission: { allow: "Allow", ask: "Ask", block: "Block" },
-  status: { active: "On", paused: "Paused" },
+  defaultPermission: { allow: "Allow", ask: "Ask", block: "Block" },
+  status: { active: "Active", paused: "Paused", archived: "Archived" },
   runMode: {
     new_session_per_run: "A new chat each run",
     reusable_session: "The same chat each run",
@@ -213,11 +234,19 @@ const clipText = (text: string | null) =>
 export function toolReviewChanges(
   body: unknown,
   before: ToolReviewBefore | undefined,
+  after?: ToolReviewAfter | undefined,
 ): ToolReviewChange[] {
   if (!before || !plainObject(body) || !plainObject(before.values)) return [];
+  const result = after && plainObject(after.values) ? after.values : {};
+  const replaced = new Set(after?.replaces ?? []);
   const changes: ToolReviewChange[] = [];
   const seen = new Set<string>();
-  for (const [key, sent] of sentFields(body)) {
+  // What the call sets, then what it results in where that's computed apart.
+  const fields: Array<[string, unknown]> = [
+    ...sentFields(body).filter(([key]) => !replaced.has(key)),
+    ...Object.entries(result).filter(([key]) => !key.includes(".") && !Object.hasOwn(body, key)),
+  ];
+  for (const [key, sent] of fields) {
     if (changes.length >= TOOL_REVIEW_BEFORE_FIELDS_MAX) break;
     const name = lastName(key);
     if (
@@ -229,7 +258,7 @@ export function toolReviewChanges(
       continue;
     seen.add(key);
     const now = changeText(before.values[key], name);
-    const next = changeText(sent, name);
+    const next = changeText(Object.hasOwn(result, key) ? result[key] : sent, name);
     if (now.text === next.text) continue;
     const long = [now.text, next.text].some(
       (text) => text !== null && (text.includes("\n") || text.length > SHORT_VALUE_LIMIT),
@@ -255,9 +284,12 @@ export function toolReviewChanges(
 export function toolReviewOtherFields(
   body: unknown,
   before: ToolReviewBefore | undefined,
+  after?: ToolReviewAfter | undefined,
 ): string[] {
   if (!plainObject(body)) return [];
   const read = before && plainObject(before.values) ? before.values : {};
+  const shownApart = new Set(after?.replaces ?? []);
+  const merged = new Set(after?.merges ?? []);
   const labels: string[] = [];
   const add = (key: string, replaced = false) => {
     const text = clip(replaced ? `${label(key)} (replaced)` : label(key), 64);
@@ -265,7 +297,7 @@ export function toolReviewOtherFields(
   };
   for (const [key, value] of Object.entries(body)) {
     if (key.includes(".") || REQUEST_GUARD_KEY.test(key) || value === undefined) continue;
-    if (Object.hasOwn(read, key)) continue;
+    if (Object.hasOwn(read, key) || shownApart.has(key)) continue;
     const nested = plainObject(value) && !secretFieldName(key) ? Object.keys(value) : [];
     const readInside = nested.some((name) => Object.hasOwn(read, `${key}.${name}`));
     if (!readInside) {
@@ -274,7 +306,7 @@ export function toolReviewOtherFields(
     }
     // A whole object sent in place of a patch replaces it: what it leaves
     // out is cleared, and nothing compares that.
-    if (!key.endsWith("Patch")) add(key, true);
+    if (!key.endsWith("Patch") && !merged.has(key)) add(key, true);
     for (const name of nested)
       if (
         !name.includes(".") &&
