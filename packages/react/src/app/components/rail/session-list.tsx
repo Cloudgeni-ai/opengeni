@@ -144,13 +144,14 @@ import {
   type SessionPaginationGroup,
 } from "../../lib/session-group-pagination";
 import {
+  SESSION_GROUP_DISCLOSURE_SCAN_CEILING,
   SESSION_GROUP_DISCLOSURE_SCAN_LIMIT,
   SESSION_GROUP_FOLDED_PAGE_SIZE,
   SESSION_GROUP_VISIBLE_STEP,
-  newSessionGroupRows,
   planSessionGroupFill,
   sameSessionGroupFill,
   sessionGroupDisclosurePlan,
+  sessionGroupRowCounter,
   sessionGroupWindowNodes,
   type SessionGroupFillCandidate,
 } from "../../lib/session-group-window";
@@ -3150,6 +3151,9 @@ export function SessionList() {
       minimumAdditional = 0,
       // Automatic fill loads are layout, not a reader action: keep them quiet.
       announce = true,
+      // Read past folded automation runs until the promised rows appear. Fill
+      // counts sessions instead, so layout alone never starts a deep scan.
+      deepScan = announce,
     ) => {
       const requestGeneration = pageGeneration;
       const current = activeSessionContinuation(
@@ -3314,24 +3318,44 @@ export function SessionList() {
         const received = new Map(
           filterPage(pageRead.page).sessions.map((session) => [session.id, session]),
         );
-        // Count rows, not sessions: runs of one automation fold into a single
-        // row, so a page of new runs can add nothing the person sees.
+        // A disclosure counts rows, not sessions: runs of one automation fold
+        // into a single row, so a page of new runs can add nothing visible.
+        const loadedIds = new Set(loadedSessionsRef.current.map((session) => session.id));
+        const countNewRows = sessionGroupRowCounter(loadedSessionsRef.current);
         const newlyLoadedCount = () =>
-          newSessionGroupRows(received.values(), loadedSessionsRef.current);
+          deepScan
+            ? countNewRows(received.values())
+            : [...received.keys()].filter((id) => !loadedIds.has(id)).length;
         let scanned = pageRead.page.sessions.length;
+        let continuationFailed = false;
+        const scanCeiling = deepScan
+          ? SESSION_GROUP_DISCLOSURE_SCAN_CEILING
+          : SESSION_GROUP_DISCLOSURE_SCAN_LIMIT;
         // Client-only groups (running/creator discovery), overlapping
         // discovery pages and folded runs can add no new row. One disclosure
-        // action continues, in larger pages, until its display step is filled,
-        // the cursor ends or the scan bound is reached.
+        // action continues, in larger pages, until its display step is filled
+        // or the cursor ends. Past the scan bound it stops at the first new
+        // row, so a click is never answered with nothing while rows remain.
         while (
           reads.at(-1)!.page.nextCursor &&
           newlyLoadedCount() < minimumAdditional &&
-          scanned < SESSION_GROUP_DISCLOSURE_SCAN_LIMIT
+          (scanned < SESSION_GROUP_DISCLOSURE_SCAN_LIMIT ||
+            (newlyLoadedCount() === 0 && scanned < scanCeiling))
         ) {
-          const read = await listPage(
-            reads.at(-1)!.page.nextCursor!,
-            Math.max(continuationLimit, SESSION_GROUP_FOLDED_PAGE_SIZE),
-          );
+          let read;
+          try {
+            read = await listPage(
+              reads.at(-1)!.page.nextCursor!,
+              deepScan
+                ? Math.max(continuationLimit, SESSION_GROUP_FOLDED_PAGE_SIZE)
+                : continuationLimit,
+            );
+          } catch {
+            if (!requestIsCurrent()) return;
+            // Keep the pages already read; Retry continues after them.
+            continuationFailed = true;
+            break;
+          }
           if (!requestIsCurrent()) return;
           reads.push(read);
           scanned += read.page.sessions.length;
@@ -3391,11 +3415,17 @@ export function SessionList() {
           }
           return new Map(states).set(group.key, {
             ...next,
+            ...(continuationFailed ? { failed: true } : {}),
             sessions: next.sessions.filter(
               (session) => !deletedRootIds.current.has(session.rootSessionId ?? session.id),
             ),
           });
         });
+        if (continuationFailed) {
+          if (announce)
+            setAnnouncement(`Older sessions in ${group.label} did not load. Retry is available.`);
+          return { exhausted: false, added: newlyLoaded, failed: true };
+        }
         if (announce)
           setAnnouncement(
             newlyLoaded > 0
@@ -3609,12 +3639,13 @@ export function SessionList() {
     const visibleCount = visibleCountForGroup(group.key);
     const fillCount = fillCountForGroup(group.key);
     const hiddenLocally = !search && nodes !== undefined && nodes.length > visibleCount;
-    // Only a window the person opened collapses; automatic fill is layout.
+    // Only a window the person opened collapses, and only when collapsing
+    // hides a row: automatic fill is layout and stays.
     const expandedByPerson =
       !search &&
       nodes !== undefined &&
-      (activeGroupWindows.get(group.key) ?? SESSION_GROUP_VISIBLE_STEP) >
-        SESSION_GROUP_VISIBLE_STEP;
+      baseCountForGroup(group.key) > SESSION_GROUP_VISIBLE_STEP &&
+      Math.min(nodes.length, visibleCount) > SESSION_GROUP_VISIBLE_STEP + fillCount;
     if (!hasMore && !hiddenLocally && !continuation.failed && !groupLoading && !expandedByPerson)
       return undefined;
     return {
@@ -3626,6 +3657,17 @@ export function SessionList() {
       ...(expandedByPerson
         ? {
             onShowLess: () => {
+              // Fill must not take the freed space straight back.
+              const height = listRef.current?.closest<HTMLElement>(
+                "[data-rail-scroll-viewport]",
+              )?.clientHeight;
+              if (height !== undefined)
+                archiveFillFreeze.current = { generation: pageGeneration, height };
+              setArchiveWindowReductions((current) => {
+                const counts = new Map(current.counts);
+                counts.delete(group.key);
+                return { ...current, counts };
+              });
               setGroupWindows((current) => {
                 const counts = new Map(
                   current.generation === pageGeneration && current.memoryId === groupWindowMemoryId
@@ -3935,7 +3977,8 @@ export function SessionList() {
       const request = `${pageGeneration}:${target.loaded}:${visible}`;
       if (fillRequests.current.get(target.key) === request) continue;
       fillRequests.current.set(target.key, request);
-      void loadMoreInGroup(target.group, false, visible - target.loaded, false);
+      // A restored window is one the person opened, so it reads past folded runs.
+      void loadMoreInGroup(target.group, false, visible - target.loaded, false, restored);
     }
   }, [fillCountForGroup, fillSignature, loadMoreInGroup, pageGeneration]);
 
@@ -4876,9 +4919,11 @@ function SessionGroupPaginationControl(
         {showLess ? (
           <button
             type="button"
-            aria-label={`Show fewer sessions in ${group.label}`}
+            aria-label={`Show less in ${group.label}`}
+            // A Show more still loading would reopen the window it collapses.
+            disabled={loading}
             onClick={showLess}
-            className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
+            className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
           >
             Show less
           </button>

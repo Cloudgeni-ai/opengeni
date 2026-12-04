@@ -111,12 +111,14 @@ export function SessionList({
     ...(mineOnly ? { mineOnly: true } : {}),
   });
   const refresh = list.refresh;
-  // Show more reads a larger page. Keep the rows already shown while it loads,
-  // and say so on the control, instead of blanking the list.
-  const settled = useRef({ sessions: list.sessions, nextCursor: list.nextCursor, limit });
-  if (!list.loading)
-    settled.current = { sessions: list.sessions, nextCursor: list.nextCursor, limit };
-  const growing = list.loading && !list.error && settled.current.limit < limit;
+  // Show more reads a larger page. Keep the rows already shown while it loads
+  // or if it fails, and say so on the control, instead of blanking the list.
+  const settled = useRef({ sessions: list.sessions, limit, workspaceId });
+  if (!list.loading && !list.error)
+    settled.current = { sessions: list.sessions, limit, workspaceId };
+  const grown = settled.current.workspaceId === workspaceId && settled.current.limit < limit;
+  const growing = list.loading && grown;
+  const growFailed = !list.loading && Boolean(list.error) && grown;
   const firstRefreshKey = useRef(refreshKey);
   useEffect(() => {
     if (Object.is(refreshKey, firstRefreshKey.current)) return;
@@ -180,7 +182,7 @@ export function SessionList({
     );
   };
 
-  const sessions = growing ? settled.current.sessions : list.sessions;
+  const sessions = growing || growFailed ? settled.current.sessions : list.sessions;
   return (
     <nav
       className={cn("flex min-h-0 min-w-0 flex-col gap-1 text-og-fg", className)}
@@ -302,12 +304,15 @@ export function SessionList({
             </li>
           );
         })}
-        {list.nextCursor || growing ? (
+        {list.nextCursor || growing || growFailed ? (
           <li>
             <button
               type="button"
               disabled={growing}
-              onClick={() => setLimit((current) => current + pageSize)}
+              // After a failed read the same control retries it.
+              onClick={() =>
+                growFailed ? void refresh() : setLimit((current) => current + pageSize)
+              }
               className="w-full rounded-md px-2 py-1.5 text-left text-og-xs text-og-fg-muted hover:bg-og-surface-1 disabled:hover:bg-transparent"
             >
               {growing ? labels.loading : labels.loadMore}

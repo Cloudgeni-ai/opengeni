@@ -259,7 +259,7 @@ test("Show more reveals four new rows when the next chats are folded automation 
   await waitForRows("Default", 10);
   await capture("automation-runs-expanded");
 
-  await group("Default").getByRole("button", { name: "Show fewer sessions in Default" }).click();
+  await group("Default").getByRole("button", { name: "Show less in Default" }).click();
   await waitForRows("Default", 4);
   await showMore("Default").click();
   await waitForRows("Default", 8);
@@ -268,7 +268,7 @@ test("Show more reveals four new rows when the next chats are folded automation 
 test("Show less collapses a project the person expanded, also once every row is shown", async () => {
   await openActive();
   const less = group("Website redesign").getByRole("button", {
-    name: "Show fewer sessions in Website redesign",
+    name: "Show less in Website redesign",
   });
   expect(await less.count()).toBe(0);
   await showMore("Website redesign").click();

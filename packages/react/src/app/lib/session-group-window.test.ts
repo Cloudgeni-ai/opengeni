@@ -208,4 +208,10 @@ describe("rows a disclosure page adds", () => {
       newSessionGroupRows([chat("run-2", "reviewer")], [chat("worker", "reviewer", "x")]),
     ).toBe(1);
   });
+
+  test("a pinned run shows in Pinned, so the group's first unpinned run is a new row", () => {
+    const pinned = { ...chat("run-1", "reviewer"), pinned: true } as Session;
+    expect(newSessionGroupRows([chat("run-2", "reviewer")], [pinned])).toBe(1);
+    expect(newSessionGroupRows([pinned], [])).toBe(0);
+  });
 });
