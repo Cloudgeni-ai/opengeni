@@ -5153,7 +5153,7 @@ export const englishMessages = {
   "sessionChrome.queueUnavailable2": "Queue unavailable",
   "sessionChrome.removeQueuedPromptIndex": "Remove queued prompt {index}",
   "sessionChrome.resolveTheSessionFailureThen":
-    "Resolve the session failure, then use Continue or send a message to continue this active goal.",
+    "Send a message or use Retry to continue this goal.",
   "sessionChrome.resume": "Resume",
   "sessionChrome.resumeGoal": "Resume goal",
   "sessionChrome.retry": "Retry",

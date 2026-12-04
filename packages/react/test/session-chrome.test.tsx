@@ -2076,7 +2076,7 @@ test("a failed session blocks only active goal presentation", () => {
     "Blocked by session failure",
   );
   expect(sessionChromeGoalPillExplanation(englishText, failedState, goal().goal)).toContain(
-    "Continue",
+    "Retry",
   );
   expect(sessionChromeGoalPillState("completed", continuation, "failed")).toBe("completed");
   expect(sessionChromeGoalPillState("paused", continuation, "failed")).toBe("paused");
@@ -2107,7 +2107,7 @@ test("failed-session goal chip and panel explain the block without changing the 
   expect(mounted.container.textContent).toContain("Goal · Blocked by session failure");
   expect(
     mounted.container.querySelector("[data-og-session-chrome-goal-explanation]")?.textContent,
-  ).toContain("use Continue or send a message");
+  ).toContain("Send a message or use Retry");
   expect(mounted.container.textContent).not.toContain("Waiting to continue automatically");
   expect(activeGoal.goal?.status).toBe("active");
 });
