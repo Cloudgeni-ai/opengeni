@@ -342,8 +342,7 @@ function MarkdownSecretRef({ raw, children }: { raw: string; children?: ReactNod
 // renders; renderers that need host text read it through the hook.
 /**
  * Open an in-app link in this view on a plain left click; ⌘/Ctrl/Shift/Alt and
- * middle clicks keep the browser's own handling of the href (a new tab). The
- * desktop app has no tabs, so there a workspace page opens in its window either way.
+ * middle clicks keep the browser's (or desktop shell's) own handling of the href.
  */
 function openOnPlainClick(open: () => void) {
   return (event: ReactMouseEvent<HTMLAnchorElement>) => {
