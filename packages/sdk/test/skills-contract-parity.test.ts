@@ -4,6 +4,7 @@ import type {
   SkillWriteReceipt as ContractReceipt,
   SaveOrganizationSkillRequest as ContractOrganizationSave,
 } from "@opengeni/contracts";
+import type { z } from "zod";
 import type { SaveOrganizationSkillRequest, SkillRecord, SkillWriteReceipt } from "../src/skills";
 import { OpenGeniClient } from "../src/client";
 
@@ -12,11 +13,12 @@ test("shared Skill SDK records and receipts match both directions", () => {
   const toContract = (value: SkillRecord): ContractRecord => value;
   const receiptToSdk = (value: ContractReceipt): SkillWriteReceipt => value;
   const receiptToContract = (value: SkillWriteReceipt): ContractReceipt => value;
-  const orgSaveToSdk = (value: ContractOrganizationSave): SaveOrganizationSkillRequest => value;
-  const orgSaveToContract = (value: SaveOrganizationSkillRequest): ContractOrganizationSave =>
-    value;
+  // Requests match the contract's input: the server fills `deletions` with its default.
+  const orgSaveToContract = (
+    value: SaveOrganizationSkillRequest,
+  ): z.input<typeof ContractOrganizationSave> => value;
   expect(
-    [toSdk, toContract, receiptToSdk, receiptToContract, orgSaveToSdk, orgSaveToContract].every(
+    [toSdk, toContract, receiptToSdk, receiptToContract, orgSaveToContract].every(
       (value) => typeof value === "function",
     ),
   ).toBe(true);
