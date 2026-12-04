@@ -303,6 +303,14 @@ export function subscriptionCoreCodexPlanBlockedFailure(
   });
 }
 
+/**
+ * The goal pause reason for a goal whose continuation hit the plan block.
+ * New input never resumes that pause, so it names Resume as the last step.
+ */
+export function subscriptionCoreCodexPlanBlockedGoalRationale(modelId: string): string {
+  return `None of the Codex subscriptions available to this goal can run ${productLabelForModelId(modelId)}. Choose another model or connect a subscription whose plan includes it, then resume the goal.`;
+}
+
 /** A Codex consumer that has not moved to the core yet (PR 2) must not read legacy tables. */
 export function subscriptionCoreUnsupportedFailure(
   consumer: string,

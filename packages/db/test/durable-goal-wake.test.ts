@@ -4761,6 +4761,38 @@ describe("a definitive account refusal of an automatic goal continuation", () =>
     expect(await goalPausedEvents(ctx)).toHaveLength(0);
   });
 
+  test("a goal the person paused and resumed while the refused continuation ran stays active", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    expect(continuation.turn.source).toBe("goal");
+    for (const status of ["paused", "active"] as const) {
+      await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+        status,
+        event:
+          status === "paused"
+            ? { type: "goal.paused", actor: "api", reason: "api" }
+            : { type: "goal.resumed", actor: "api" },
+      });
+    }
+    expect((await settleRefused(ctx, continuation)).action).toBe("settled");
+    expect(await goalRow(ctx)).toMatchObject({ status: "active", paused_reason: null });
+    expect((await goalPausedEvents(ctx)).map((event) => event.payload.actor)).toEqual(["api"]);
+  });
+
+  test("replaying a refused continuation's settlement pauses nothing more", async () => {
+    const ctx = await runningGoalFixture();
+    await settleIdle(ctx);
+    expect((await materialize(ctx)).action).toBe("continue");
+    const continuation = await claimNext(ctx);
+    expect((await settleRefused(ctx, continuation)).action).toBe("settled");
+    const paused = await goalRow(ctx);
+    expect((await settleRefused(ctx, continuation)).action).not.toBe("settled");
+    expect(await goalRow(ctx)).toEqual(paused);
+    expect(await goalPausedEvents(ctx)).toHaveLength(1);
+  });
+
   test("a capacity wait on a goal continuation keeps the goal active and resumes the same turn", async () => {
     const ctx = await runningGoalFixture();
     await settleIdle(ctx);

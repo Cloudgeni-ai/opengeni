@@ -1280,16 +1280,18 @@ describe("core Codex failure settlement", () => {
       turnStatus: "failed",
       sessionStatus: "idle",
       activeTurnId: null,
-      // A goal continuation refused like this pauses its goal with the same copy.
+      // A goal continuation refused like this pauses its goal, naming Resume.
       goalContinuationFailurePause: {
         reason: "account_refused",
-        rationale: (placement as SubscriptionCoreCodexTurnError).payload.error,
+        rationale:
+          "None of the Codex subscriptions available to this goal can run GPT-5.5. Choose another model or connect a subscription whose plan includes it, then resume the goal.",
       },
     });
+    expect((placement as SubscriptionCoreCodexTurnError).payload.error).toContain("this turn");
   });
 
   test.each(["sign_in", "forbidden", "entitlement", "access_lost"] as const)(
-    "a %s refusal asks the settlement to pause a refused goal continuation",
+    "a mid-turn %s refusal fails the turn without pausing the goal; the next placement decides",
     async (refusal) => {
       spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
       const error = subscriptionCoreAccountRefusedFailure(refusal, "SuperGrok");
@@ -1299,8 +1301,8 @@ describe("core Codex failure settlement", () => {
       expect(settle.mock.calls[0]![0]).toMatchObject({
         events: [{ type: "turn.failed", payload: { code: "subscription_account_refused" } }, {}],
         turnStatus: "failed",
-        goalContinuationFailurePause: { reason: "account_refused", rationale: error.payload.error },
       });
+      expect(settle.mock.calls[0]![0]).not.toHaveProperty("goalContinuationFailurePause");
     },
   );
 
@@ -2384,6 +2386,8 @@ describe("core Codex failure settlement", () => {
         ],
         sessionStatus: "idle",
       });
+      // Recorded against the leased account; the next placement decides.
+      expect(settle.mock.calls[0]![0]).not.toHaveProperty("goalContinuationFailurePause");
       expect(parent).toHaveBeenCalledWith(expect.anything(), "workspace-1", "session-1", "turn-1");
     },
   );

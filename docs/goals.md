@@ -485,18 +485,23 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
 - Provider backpressure persists a capacity waiter. It blocks goal
   materialization until authoritative allocator re-evaluation records recovery;
   no model polling or synthetic human message is used.
-- A definitive model account refusal of an automatic goal continuation
-  (`subscription_account_refused`: a sign-in, access, or a plan that does not
-  include the model) would repeat on every later continuation, so the failed
-  goal-owned turn's settlement pauses the goal in the same commit
-  (`goal.paused`, `actor: "system"`, reason `account_refused`, the refusal copy
-  as rationale) instead of arming another wake. That is one notice per refusal,
-  not one failed turn per continuation. A person's own message still runs and
-  fails as before without touching the goal, and new input never resumes this
-  pause: the person resumes the goal after fixing the model or account. Capacity
-  waits, lease-busy retries, usage limits, the failover bound and transient
-  provider errors keep their own handling. A goal already looping on refusals
-  pauses at its next refused continuation; no data migration is needed.
+- When placement refuses an automatic goal continuation because no usable
+  account's plan includes its model (`subscription_account_refused` with
+  `model`), every later continuation would be refused the same way. The failed
+  goal-owned turn's settlement therefore pauses the goal in the same commit
+  (`goal.paused`, `actor: "system"`, reason `account_refused`, rationale ending
+  "then resume the goal") instead of arming another wake: one notice, not one
+  failed turn per continuation. The pause applies only while the goal's
+  `lastContinuationTurnId` is that turn, so a goal the person resumed,
+  re-stated, replaced or cleared mid-turn stays as they left it. A person's own
+  message still runs and fails as before without touching the goal, and new
+  input never resumes this pause: the person resumes the goal after changing the
+  model or accounts. A refusal from the leased account mid-turn is recorded
+  against that account and the next placement decides (another account, a
+  capacity wait, or this pause). Capacity waits, lease-busy retries, usage
+  limits, the failover bound and transient provider errors keep their own
+  handling. A goal already looping on plan refusals pauses at its next refused
+  continuation; no data migration is needed.
 - If the `maybeContinueGoal` activity exhausts its short Temporal retry window,
   the workflow records a delayed durable retry wake and closes rather than
   failing the session or spinning. The outbox restarts the workflow with

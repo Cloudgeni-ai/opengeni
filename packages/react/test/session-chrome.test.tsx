@@ -1339,7 +1339,17 @@ describe("SessionChrome goal pill reasons", () => {
     );
     expect(
       sessionChromeGoalPillExplanation(englishText, "paused", paused("account_refused").goal),
-    ).toContain("model account refused");
+    ).toContain("then resume");
+    // The server's own rationale, as the pause stores it, leads with Resume too.
+    const serverRationale =
+      "None of the Codex subscriptions available to this goal can run GPT-6 Astra. Choose another model or connect a subscription whose plan includes it, then resume the goal.";
+    expect(
+      sessionChromeGoalPillExplanation(englishText, "paused", {
+        status: "paused",
+        pausedReason: "account_refused",
+        rationale: serverRationale,
+      }),
+    ).toBe(serverRationale);
     expect(sessionChromeGoalPillExplanation(englishText, "pursuing", goal().goal)).toBeNull();
   });
 

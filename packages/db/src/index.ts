@@ -92547,7 +92547,8 @@ export type ApplySessionTurnSettlementInput = {
    * Pause the active goal atomically with a failed automatic goal continuation
    * (a turn whose source is `goal`) whose failure would repeat on every later
    * continuation until a person acts, such as a definitive model account
-   * refusal. No further continuation is armed for it. Any other turn,
+   * refusal. No further continuation is armed for it. It applies only while
+   * the goal's latest continuation is still this turn. Any other turn,
    * including a person's own message, ignores this and settles as before.
    */
   goalContinuationFailurePause?: {
@@ -93771,23 +93772,23 @@ export async function applySessionTurnSettlement(
       // active goal in this same commit. The pause also observes the pending
       // wake revision, and the arming below only touches an active goal, so
       // this settlement never schedules another continuation.
+      // A failure pause applies only while the goal still points at this turn
+      // as its latest continuation. Resuming, replacing, re-stating or clearing
+      // the goal mid-turn resets that pointer, so a stale refusal never pauses
+      // a goal the person has acted on since.
+      const failurePause =
+        input.goalContinuationFailurePause &&
+        input.turnStatus === "failed" &&
+        turn.source === "goal"
+          ? input.goalContinuationFailurePause
+          : null;
       const goalPause =
         input.allowanceGoalPause && input.turnStatus === "completed"
           ? {
               reason: input.allowanceGoalPause.reason ?? "allowance",
               rationale: input.allowanceGoalPause.rationale,
             }
-          : input.goalContinuationFailurePause &&
-              input.turnStatus === "failed" &&
-              turn.source === "goal"
-            ? input.goalContinuationFailurePause
-            : null;
-      // A goal-owned turn records the goal it continued. Fence the failure
-      // pause to that goal so a goal the person replaced meanwhile stays active.
-      const goalPauseTargetId =
-        goalPause && input.turnStatus === "failed" && typeof turn?.metadata?.goalId === "string"
-          ? turn.metadata.goalId
-          : undefined;
+          : failurePause;
       let goalPauseEvent: AppendEventInput | null = null;
       if (goalPause) {
         const [pausedGoal] = await tx
@@ -93805,7 +93806,9 @@ export async function applySessionTurnSettlement(
               eq(schema.sessionGoals.workspaceId, workspaceId),
               eq(schema.sessionGoals.sessionId, input.sessionId),
               eq(schema.sessionGoals.status, "active"),
-              ...(goalPauseTargetId ? [eq(schema.sessionGoals.id, goalPauseTargetId)] : []),
+              ...(failurePause
+                ? [eq(schema.sessionGoals.lastContinuationTurnId, input.turnId)]
+                : []),
             ),
           )
           .returning({

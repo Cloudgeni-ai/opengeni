@@ -58,6 +58,7 @@ import { CodexCredentialLeaseLostError, createTurnCredentialLeases } from "./cre
 import {
   SubscriptionCoreCodexTurnError,
   subscriptionCoreAccountRefusedFailure,
+  subscriptionCoreCodexPlanBlockedGoalRationale,
   subscriptionCoreLeaseBusyChain,
   subscriptionCoreLeaseBusyDelayMs,
   subscriptionCoreLeaseBusyExhaustedFailure,
@@ -1110,12 +1111,20 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   ) {
     await flushRuntimeBatcher();
     await historySink.reconcileConversationTruth();
-    // A definitive account refusal repeats on every automatic continuation
-    // until a person fixes the model or account, so a refused goal
-    // continuation also pauses its goal, once, with the same copy. The
-    // database applies it only to a goal-owned turn; a person's own message
-    // fails as before and leaves the goal alone.
-    const accountRefused = coreTurnFailure.payload.code === "subscription_account_refused";
+    // Placement refused the model on every usable account (the plan block),
+    // so every later automatic continuation would be refused the same way
+    // until a person changes the model or accounts: the goal pauses once
+    // instead. A refusal from the leased account mid-turn is recorded against
+    // that account, and the next placement decides afresh (another account,
+    // a capacity wait, or this plan block), so it keeps today's handling. The
+    // database applies the pause only to the goal's latest continuation; a
+    // person's own message fails as before and leaves the goal alone.
+    const planBlockedModelId =
+      coreTurnFailure === error &&
+      coreTurnFailure.payload.code === "subscription_account_refused" &&
+      typeof coreTurnFailure.payload.model === "string"
+        ? coreTurnFailure.payload.model
+        : null;
     if (
       !(await eventing.settle!({
         events: [
@@ -1128,11 +1137,11 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         turnStatus: "failed",
         sessionStatus: "idle",
         activeTurnId: null,
-        ...(accountRefused
+        ...(planBlockedModelId
           ? {
               goalContinuationFailurePause: {
                 reason: ACCOUNT_REFUSED_GOAL_PAUSED_REASON,
-                rationale: coreTurnFailure.payload.error,
+                rationale: subscriptionCoreCodexPlanBlockedGoalRationale(planBlockedModelId),
               },
             }
           : {}),
