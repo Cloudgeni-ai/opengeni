@@ -61,6 +61,7 @@ import {
   RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY,
   SelfhostedControlError,
   connectionReplacedAgentError,
+  offlineControlResponse,
   subjectFor,
   type ControlRpc,
   type UnresponsiveAgentRecovery,
@@ -273,13 +274,16 @@ function isNoResponder(response: ControlResponse): boolean {
   );
 }
 
-/** One `ComputeWakeGate.retire`. Once the restart failed, from
- *  `verifyFromMs` on the connection is used again after its agent answers a
- *  ping; until then (and after a restart that was made) never. */
+/** One `ComputeWakeGate.retire`, in one of three states: its restart call is
+ *  under way (neither `restarted` nor `verifyFromMs`), the restart was made
+ *  (`restarted`), or it failed (`verifyFromMs`: from then on the connection
+ *  is used again once its agent answers a ping; never before, and never
+ *  after a restart that was made). */
 export type ComputeConnectionRetirement = {
   readonly instanceId: string;
   readonly untilMs: number;
   readonly verifyFromMs: number | null;
+  readonly restarted: boolean;
 };
 
 export interface ComputeWakeGateDeps {
@@ -386,9 +390,15 @@ export class ComputeWakeGate {
       instanceId,
       untilMs: this.now() + RETIRED_CONNECTION_MS,
       verifyFromMs: null,
+      restarted: false,
     };
     this.retired = retirement;
     return retirement;
+  }
+
+  /** The restart this `retire` was for was made: its agent is gone. */
+  markRestarted(retirement: ComputeConnectionRetirement): void {
+    if (this.retired === retirement) this.retired = { ...retirement, restarted: true };
   }
 
   /** After a restart call that failed, let exactly this `retire`'s
@@ -422,22 +432,30 @@ export class ComputeWakeGate {
     return retired.instanceId;
   }
 
-  /** Whether `req` to `subject` is withheld from the connection a restart
-   *  ended or may have ended. After a restart that was made, nothing reaches
-   *  its agent: it is gone. After one that failed, only requests that start
-   *  or change something are withheld, until an admission's ping lets the
-   *  connection back in; the rest are safe to repeat and still reach it. */
-  withholds(subject: string, req: ControlRequest): boolean {
-    if (!addressesConnection(subject, this.retiredInstance())) return false;
-    if (this.retired?.verifyFromMs === null) return true;
-    return !SAFE_TO_REPEAT_ON_UNVERIFIED.has(req.op?.$case ?? "");
+  /** The answer to `req` to `subject` when it is withheld from a connection
+   *  a restart ended, is ending or may have ended; null when it is sent.
+   *  - A request that starts or changes something is withheld until an
+   *    admission's ping lets the connection back in, and answered as never
+   *    sent to a replaced connection: an operation start is admitted again
+   *    on the agent that answers.
+   *  - A request safe to repeat (a ping, a cancel, reading an operation) is
+   *    answered as a transient offline blip while the restart call is under
+   *    way, as never sent to a replaced connection once the restart was
+   *    made (its agent is gone), and still sent after a restart that failed.
+   */
+  withheld(subject: string, req: ControlRequest): ControlResponse | null {
+    if (!addressesConnection(subject, this.retiredInstance())) return null;
+    const retired = this.retired;
+    if (!retired) return null;
+    if (retired.restarted || !SAFE_TO_REPEAT_ON_UNVERIFIED.has(req.op?.$case ?? "")) {
+      return endedConnectionResponse(req.requestId);
+    }
+    return retired.verifyFromMs === null ? offlineControlResponse(req.requestId, true) : null;
   }
 
   /** Whether a restart that was made ended the agent `subject` addresses. */
   ended(subject: string): boolean {
-    return (
-      addressesConnection(subject, this.retiredInstance()) && this.retired?.verifyFromMs === null
-    );
+    return addressesConnection(subject, this.retiredInstance()) && this.retired?.restarted === true;
   }
 
   /** The retirement keeping `connection` out of use, if any. It ends (and is
@@ -648,9 +666,8 @@ export class ComputeWakingControlRpc implements ControlRpc {
     opts: { timeoutMs: number },
   ): Promise<ControlResponse> {
     // Admitted before a restart ended its connection's agent: never sent there.
-    if (this.gate.withholds(subject, req)) {
-      return endedConnectionResponse(req.requestId);
-    }
+    const withheld = this.gate.withheld(subject, req);
+    if (withheld) return withheld;
     let response = await this.inner.request(subject, req, opts);
     if (!isNoResponder(response)) return response;
     const deadline = this.now() + this.gate.readyTimeoutMs;
@@ -659,9 +676,8 @@ export class ComputeWakingControlRpc implements ControlRpc {
       // A request bound to a connection that is no longer the agent's live one
       // (or whose agent a restart ended) never wakes the sandbox: its agent is
       // gone, and the session admits the operation again on the live one.
-      if (this.gate.withholds(subject, req)) {
-        return endedConnectionResponse(req.requestId);
-      }
+      const withheldNow = this.gate.withheld(subject, req);
+      if (withheldNow) return withheldNow;
       const live = await this.gate.current().catch(() => null);
       if (
         live &&
@@ -690,9 +706,8 @@ export class ComputeWakingControlRpc implements ControlRpc {
       await this.sleep(Math.min(delayMs, Math.max(0, deadline - this.now())));
       delayMs = Math.min(2_000, delayMs * 2);
       // A restart may have ended this connection's agent meanwhile.
-      if (this.gate.withholds(subject, req)) {
-        return endedConnectionResponse(req.requestId);
-      }
+      const withheldLater = this.gate.withheld(subject, req);
+      if (withheldLater) return withheldLater;
       response = await this.inner.request(subject, req, opts);
     }
     return response;
@@ -1040,6 +1055,7 @@ export class ComputeSandboxSession extends SelfhostedSession {
     const retirement = before ? this.gate.retire(before.connectionInstanceId) : null;
     try {
       await this.computeDeps.control.restart(this.state.sandboxId);
+      if (retirement) this.gate.markRestarted(retirement);
     } catch (error) {
       if (retirement) {
         this.gate.verifyBeforeUse(retirement, restartRefused(error) ? 0 : UNCLEAR_RESTART_GRACE_MS);

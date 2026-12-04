@@ -51,7 +51,10 @@ import {
   RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY,
 } from "../src/sandbox/selfhosted/control-rpc";
 import { NO_WAKE_HEADER } from "../src/sandbox/selfhosted/control-replay";
-import { runWithToolCallCorrelation } from "../src/sandbox/op-correlation";
+import {
+  runWithToolCallCorrelation,
+  type RemoteOperationControl,
+} from "../src/sandbox/op-correlation";
 import { selfhostedFaultContext } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
 import { Manifest } from "@openai/agents/sandbox";
@@ -2634,15 +2637,22 @@ describe("a box restarted because its agent stopped answering", () => {
     const resolve = plane.resolveConnection.bind(plane);
     plane.resolveConnection = async (input) => (stale ? recorded : await resolve(input));
     plane.sessions.delete(agentId);
-    const running = runWithToolCallCorrelation("call_inflight", async () => {
-      return await session.exec({ cmd: "echo stopped" });
-    }).then(
+    const transports: RemoteOperationControl[] = [];
+    const running = runWithToolCallCorrelation(
+      "call_inflight",
+      async () => {
+        return await session.exec({ cmd: "echo stopped" });
+      },
+      { onRemoteOperationTransportSelected: (transport) => transports.push(transport) },
+    ).then(
       () => undefined,
       (caught: unknown) => caught,
     );
     await Bun.sleep(300);
-    // The turn is stopped; the cancel goes to the old connection's client.
-    void session.cancelExecCommand("call_inflight:0").catch(() => false);
+    // The turn is stopped as its cancellation fence does it: through the
+    // transport bound to the start, whose cancel goes to the old connection.
+    expect(transports).toHaveLength(1);
+    void transports[0]!.cancelExecCommand!("call_inflight:0").catch(() => false);
     // Then the box comes back on a new agent connection: the start never
     // reached the old one, which would admit it again on the new one.
     plane.open(agentId);
@@ -2651,6 +2661,7 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(stopped).toBeInstanceOf(SelfhostedControlError);
     expect((stopped as SelfhostedControlError).detail.cancelled).toBe("true");
     expect(plane.execs.filter((exec) => exec.cmd.includes("echo stopped"))).toHaveLength(0);
+    expect(transports).toHaveLength(1);
     expect((await session.exec({ cmd: "echo next" })).exitCode).toBe(0);
   }, 30_000);
 
@@ -2969,7 +2980,7 @@ describe("a box restarted because its agent stopped answering", () => {
       probe: async () => false,
       readyTimeoutMs: 2_000,
     });
-    gate.retire("ended");
+    const retirement = gate.retire("ended");
     const waking = new ComputeWakingControlRpc(
       {
         request: async (_subject, req) => {
@@ -2981,6 +2992,20 @@ describe("a box restarted because its agent stopped answering", () => {
       "agent",
     );
     const subject = `agent.${WORKSPACE}.agent.connection.ended.rpc`;
+    // While the restart call is under way, a ping is a transient blip (the
+    // agent may yet be kept), and a start is admitted again elsewhere.
+    const pending = await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 });
+    expect(pending.error?.detail?.[NEVER_SENT_DETAIL_KEY]).toBe("1");
+    expect(pending.error?.detail?.[CONNECTION_REPLACED_DETAIL_KEY]).toBeUndefined();
+    const start = ControlRequest.fromPartial({
+      requestId: crypto.randomUUID(),
+      op: { $case: "opStart", opStart: { opId: "call:1" } },
+    });
+    const startPending = await waking.request(subject, start, { timeoutMs: 1_000 });
+    expect(startPending.error?.detail?.[CONNECTION_REPLACED_DETAIL_KEY]).toBe("1");
+    expect(sends).toBe(0);
+    // Once the restart was made, the agent is gone.
+    gate.markRestarted(retirement);
     const answer = await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 });
     expect(answer.error?.code).toBe(ErrorCode.ERROR_CODE_AGENT_OFFLINE);
     // Answered as a replaced connection that never received it, so the

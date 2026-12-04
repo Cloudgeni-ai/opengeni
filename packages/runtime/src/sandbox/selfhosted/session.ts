@@ -1570,6 +1570,8 @@ export class SelfhostedSession {
       },
       cancelExecCommand: async (requestedOpId) => {
         if (requestedOpId !== opId) return false;
+        // Never admitted again after this, should this start prove never sent.
+        this.commandsStopping.get(opId)?.abort();
         await client.cancel(opId);
         return true;
       },
