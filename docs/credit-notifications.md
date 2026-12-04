@@ -61,11 +61,16 @@ not start this organization-wide scan; embedding hosts own background jobs.
   unusual hour reports that hour at the next sample (subject to the 24-hour
   cooldown). A notice created before the switch was turned off is still
   delivered.
-- The sample reads the oldest ledger entry, the first funding entry and the
-  hours since the previous sample through the `(account_id, created_at)` ledger
-  index. The week is read, once, only when one of those hours could be unusual
-  (alert on, a day of history, at least $20, and at least twice the hour before
-  them), so most samples never read it.
+- The sample reads the oldest ledger entry and the hours since the previous
+  sample through the `(account_id, created_at)` ledger index. It searches for
+  funding only until funding is first seen (the `funded` latch); an account
+  that is never funded, for example one paying only bring-your-own-key fees,
+  is still searched every sample, as before. The week is read only when one of
+  those hours could be unusual and a notice could follow (alert on, a day of
+  history, at least $20, at least twice the hour before them, and not in the
+  cooldown without an open incident). Even then it is first scanned newest
+  hour first and stops at an hour over half the biggest new one, which rules
+  them all out; only a real spike reads the whole week.
 
 Each deployment replica walks a keyset page of 50 organizations per minute.
 The account/credit fences plus persisted sample time make concurrent evaluations

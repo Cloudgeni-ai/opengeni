@@ -246,8 +246,28 @@ export async function listBillingCreditAlertAccounts(
  * week's entries (read once through the (account_id, created_at) index) gives
  * every hour. Before `since` minus an hour, the busiest hour is one maximum
  * shared by every hour judged; after it, a running maximum adds the hours that
- * ended up to an hour before each judged hour. */
-async function unusualSpendHour(tx: Database, accountId: string, now: string, since: string) {
+ * ended up to an hour before each judged hour.
+ *
+ * `peak` is the biggest hour judged. Most weeks hold an hour over half of it,
+ * which rules every judged hour out; that is asked first, newest hours first
+ * (a backward index scan), and stops at the first such hour, so only a real
+ * spike reads the whole week. */
+async function unusualSpendHour(
+  tx: Database,
+  accountId: string,
+  input: { now: string; since: string; peak: number },
+) {
+  const { now, since, peak } = input;
+  const [ordinary] = await rawRows<{ ruled_out: boolean }>(
+    tx,
+    sql`
+    select exists(select 1 from (
+      select sum(-amount_micros) over (order by created_at desc range between current row and interval '1 hour' following) as hour
+      from credit_ledger_entries where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+        and created_at>=${now}::timestamptz-interval '169 hours' and created_at<${since}::timestamptz-interval '1 hour'
+    ) hours where ${UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE}::numeric*hour>${peak}::numeric) as ruled_out`,
+  );
+  if (ordinary?.ruled_out) return null;
   const [row] = await rawRows<{ hour: string; busiest: string }>(
     tx,
     sql`
@@ -309,9 +329,9 @@ export async function evaluateBillingCreditAlerts(
     );
     if (!state?.due) return [];
     const unusualEnabled = state.unusual_spend_alerts_enabled !== false;
-    // Each part reads only what it needs through the (account_id, created_at)
-    // ledger index: the oldest entry, and, while the unusual-spend alert is
-    // on, the hours since the previous sample. Funding is searched for only
+    // Each part reads only what it needs: the oldest entry and, while the
+    // unusual-spend alert is on, the hours since the previous sample, through
+    // the (account_id, created_at) ledger index. Funding is searched for only
     // until it is first seen; the ledger is append-only, so it stays seen.
     const [usage] = await rawRows<{
       funded: boolean;
@@ -349,17 +369,24 @@ export async function evaluateBillingCreditAlerts(
       ? Math.max(0, (Date.parse(state.now) - Date.parse(usage.first_at)) / HOUR_MS - 1)
       : 0;
     // The week matters only when an hour since the previous sample could be
-    // unusual. Every such hour's week holds the hour before `since` minus an
-    // hour, so its busiest hour is at least that much: when that is over half
-    // the biggest hour since, none is unusual. Steady heavy use therefore never
-    // reads the week either.
+    // unusual and a notice could follow. Every such hour's week holds the hour
+    // before `since` minus an hour, so its busiest hour is at least that much:
+    // when that is over half the biggest hour since, none is unusual. Steady
+    // heavy use therefore never reads the week either. During the cooldown with
+    // no incident open, nothing can be sent and nothing is remembered, so the
+    // answer cannot matter.
     const peak = Number(usage?.peak ?? 0);
+    const cooling =
+      !state.unusual_active &&
+      state.last_unusual_at !== null &&
+      Date.parse(state.now) - Date.parse(state.last_unusual_at) < 24 * HOUR_MS;
     const candidate =
       unusualEnabled &&
+      !cooling &&
       historyHours >= UNUSUAL_SPEND_MIN_HISTORY_HOURS &&
       peak >= UNUSUAL_SPEND_MIN_HOUR_MICROS &&
       peak >= UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE * Number(usage?.previous ?? 0)
-        ? await unusualSpendHour(tx, accountId, state.now, state.since)
+        ? await unusualSpendHour(tx, accountId, { now: state.now, since: state.since, peak })
         : null;
     const unusual =
       candidate !== null &&
