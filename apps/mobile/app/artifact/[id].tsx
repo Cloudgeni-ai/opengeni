@@ -286,6 +286,7 @@ function ArtifactViewer() {
         <WebPageView
           account={account}
           path={webPath}
+          from={params.from}
           {...(mode === "file" ? { onPageMissing: () => setWebFileMissing(true) } : {})}
           fallbackPath={
             url
@@ -422,11 +423,14 @@ function WebPageView({
   account,
   path,
   fallbackPath,
+  from,
   onPageMissing,
 }: {
   account: { id: string; baseUrl: string };
   path: string;
   fallbackPath: string;
+  /** The chat the viewer was opened from, kept for a viewer this page opens. */
+  from?: string | undefined;
   onPageMissing?: (() => void) | undefined;
 }) {
   const theme = useNativeTimelineTheme();
@@ -469,9 +473,9 @@ function WebPageView({
           onShouldStartLoadWithRequest={(request) => {
             // A workspace page never loads inside the viewer: a chat opens on
             // the app's own screen, a Site or file in a viewer.
-            const destination = viewerLinkDestination(account.baseUrl, request);
+            const destination = viewerLinkDestination(account.baseUrl, request, from);
             if (destination?.kind === "viewer") {
-              router.push(viewerPath({ ...destination.params, from: params.from }));
+              router.push(destination.path);
               return false;
             }
             if (destination) {

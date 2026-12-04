@@ -8,7 +8,7 @@ registerDom();
   "https://app.example/workspaces/3e7157ca-9d54-4c0d-b5fb-135454e3cb35/artifacts/3e4ba680-762c-4508-9dd6-c9ffa5af63d7",
 );
 const { configureAppLinks } = await import("../src/lib/app-links");
-const { siteAppLinksScript, SITE_APP_LINK_MESSAGE } =
+const { siteAppLinksScript, SITE_APP_LINK_MESSAGE, SITE_APP_LINK_REFUSED } =
   await import("../src/components/artifacts/site-app-links");
 const { PublishedHtmlArtifactFrame } =
   await import("../src/components/artifacts/published-html-artifact-frame");
@@ -43,7 +43,16 @@ function runSiteScript(parentOrigin: string) {
     taken.set(event, event.defaultPrevented);
     event.preventDefault();
   });
-  return { posted, popups };
+  /** The host's reply that it refused `href`. */
+  const refuse = (href: string, source: unknown = parent, origin = parentOrigin) =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: SITE_APP_LINK_REFUSED, version: 1, href },
+        source: source as Window,
+        origin,
+      }),
+    );
+  return { posted, popups, refuse };
 }
 
 const taken = new WeakMap<Event, boolean>();
@@ -81,6 +90,14 @@ test("the host opens a posted app link in place, only from its own frame after a
   const frame = view.container.querySelector("iframe")!;
   const composer = view.container.querySelector("textarea")!;
   expect(frame.getAttribute("srcdoc")).toContain(SITE_APP_LINK_MESSAGE);
+  // A refused link goes back to the Site, which opens it as before.
+  const refused: string[] = [];
+  (frame.contentWindow as unknown as { postMessage: (message: unknown) => void }).postMessage = (
+    message,
+  ) => {
+    const reply = message as { type: string; href: string };
+    if (reply.type === SITE_APP_LINK_REFUSED) refused.push(reply.href);
+  };
   const post = (href: string, source: unknown) =>
     act(() => {
       window.dispatchEvent(
@@ -95,6 +112,7 @@ test("the host opens a posted app link in place, only from its own frame after a
   composer.focus();
   await post(appUrl, frame.contentWindow);
   expect(opened).toEqual([]);
+  expect(refused).toEqual([appUrl]);
   // A click in the Site gives it focus.
   frame.focus();
   expect(document.activeElement).toBe(frame);
@@ -103,6 +121,14 @@ test("the host opens a posted app link in place, only from its own frame after a
   await post(`${window.location.origin}/api/v1/x`, frame.contentWindow);
   await post(`${window.location.origin}/confirm-passkey`, frame.contentWindow);
   expect(opened).toEqual([]);
+  // A post from elsewhere gets no reply.
+  expect(refused).toEqual([
+    appUrl,
+    "https://other.example/workspaces/x",
+    `${window.location.origin}/api/v1/x`,
+    `${window.location.origin}/confirm-passkey`,
+  ]);
+  refused.length = 0;
   // The page's user activation has expired: nothing opens.
   const activation = { isActive: false };
   Object.defineProperty(navigator, "userActivation", { value: activation, configurable: true });
@@ -111,10 +137,15 @@ test("the host opens a posted app link in place, only from its own frame after a
   activation.isActive = true;
   await post(appUrl, frame.contentWindow);
   expect(opened).toEqual([`/workspaces/${ws}/sessions/${chat}`]);
-  // The frame gave its focus back: the next link needs another click in it.
+  // The host took the focus back: the next link needs the frame focused again.
   expect(document.activeElement).not.toBe(frame);
   await post(appUrl, frame.contentWindow);
   expect(opened).toHaveLength(1);
+  // Even if the Site takes the focus back, one click opens one page.
+  frame.focus();
+  await post(appUrl, frame.contentWindow);
+  expect(opened).toHaveLength(1);
+  expect(refused).toEqual([appUrl, appUrl, appUrl]);
   delete (navigator as { userActivation?: unknown }).userActivation;
   await view.unmount();
 });
@@ -155,7 +186,7 @@ test("a chat link in an agent's reply opens in place; a modified click keeps the
 
 // Last: the Site script stays on this window once it runs.
 test("a Site posts a plain click on a link to the app's own pages to the host", () => {
-  const { posted, popups } = runSiteScript(window.location.origin);
+  const { posted, popups, refuse } = runSiteScript(window.location.origin);
   const appUrl = `${window.location.origin}/workspaces/${ws}/sessions/${chat}`;
 
   expect(clickLink(appUrl)).toBe(true);
@@ -175,6 +206,16 @@ test("a Site posts a plain click on a link to the app's own pages to the host", 
     appUrl,
   ]);
   expect(popups).toEqual([]);
+
+  // A refused link opens in a new tab as before, once, and only on the host's word.
+  refuse(appUrl, {});
+  refuse(appUrl, undefined, "https://other.example");
+  refuse("https://github.com/x");
+  expect(popups).toEqual([]);
+  refuse(appUrl);
+  refuse(appUrl);
+  expect(popups).toEqual([[appUrl, "_blank", "noopener"]]);
+  popups.length = 0;
 
   // Everything else keeps the browser's handling: external links, the API,
   // the Site's own relative pages, modified clicks, downloads, links the Site handles.

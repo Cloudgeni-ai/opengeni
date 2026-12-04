@@ -17,7 +17,12 @@ import { appLinkPath } from "../../lib/app-link-path";
 import { useAppLinks } from "../../lib/app-links";
 import { useContentHosting } from "../../lib/content-hosting";
 import { htmlFrameHostSrc, useHtmlFrameHost } from "./html-frame-host";
-import { injectSiteAppLinks, isSiteAppLinkMessage } from "./site-app-links";
+import {
+  injectSiteAppLinks,
+  isSiteAppLinkMessage,
+  SITE_APP_LINK_REFUSED,
+  SITE_APP_LINK_VERSION,
+} from "./site-app-links";
 
 export {
   SiteBridgeDocumentLease,
@@ -36,6 +41,8 @@ export const PUBLISHED_HTML_ARTIFACT_IFRAME_SANDBOX = HTML_FRAME_HOST_SANDBOX;
  * `ready` is posted while that page parses, so this is only message latency.
  */
 export const HTML_FRAME_HOST_READY_GRACE_MS = 2000;
+/** How long a click's user activation lasts in Chromium; one Site click opens one app page. */
+const SITE_APP_LINK_CLICK_MS = 5000;
 
 export type PublishedHtmlArtifactFrameProps = {
   html: string;
@@ -191,19 +198,36 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   // app's page in place, only for this frame and only from the person's click
   // in it. The page's user activation alone is not enough (typing in the
   // composer sets it too), so the frame must also hold the focus a click in it
-  // gives it; it gives the focus back, so the next link needs another click.
+  // gives it. One click opens one page: the host takes the focus back and
+  // refuses the frame's links until that click's activation has passed. A
+  // refused link goes back to the Site, which opens it in a new tab as before.
+  const lastAppLinkOpenRef = useRef(0);
   useEffect(() => {
     if (!appLinks) return;
     const receive = (event: MessageEvent) => {
       const frame = frameRef.current;
       if (!frame || event.source !== frame.contentWindow || !isSiteAppLinkMessage(event.data))
         return;
-      if (document.activeElement !== frame) return;
+      const { href } = event.data;
       const activation = (navigator as { userActivation?: { isActive: boolean } }).userActivation;
-      if (activation && !activation.isActive) return;
-      const path = appLinkPath(event.data.href, window.location);
-      if (!path) return;
+      const clicked =
+        document.activeElement === frame &&
+        (!activation || activation.isActive) &&
+        Date.now() - lastAppLinkOpenRef.current > SITE_APP_LINK_CLICK_MS;
+      const path = clicked ? appLinkPath(href, window.location) : null;
+      if (!path) {
+        try {
+          frame.contentWindow?.postMessage(
+            { type: SITE_APP_LINK_REFUSED, version: SITE_APP_LINK_VERSION, href },
+            "*",
+          );
+        } catch {
+          // The frame is gone.
+        }
+        return;
+      }
       frame.blur();
+      lastAppLinkOpenRef.current = Date.now();
       appLinks.open(path);
     };
     window.addEventListener("message", receive);

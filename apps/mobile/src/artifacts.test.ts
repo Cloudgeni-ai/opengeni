@@ -266,15 +266,21 @@ test("a workspace page never loads inside the viewer", () => {
   // Chats and workspaces open on the app's own screens.
   expect(top(chat)).toEqual({ kind: "app" });
   expect(top(`${base}/workspaces/w1`)).toEqual({ kind: "app" });
-  // Another Site or a file opens in a viewer.
+  // Another Site or a file opens in a viewer, keeping the chat it came from.
   const site = "0b6c2f0e-6a4f-4f53-9d3e-2a9b1c7d8e10";
-  expect(top(`${base}/workspaces/w1/artifacts/${site}`)).toEqual({
+  expect(
+    viewerLinkDestination(
+      base,
+      { url: `${base}/workspaces/w1/artifacts/${site}`, isTopFrame: true },
+      "s0",
+    ),
+  ).toEqual({
     kind: "viewer",
-    params: { id: site, kind: "site", workspaceId: "w1" },
+    path: `/artifact/${site}?kind=site&workspaceId=w1&from=s0`,
   });
   expect(top(`${base}/workspaces/w1/artifacts/files/${site}`)).toEqual({
     kind: "viewer",
-    params: { id: site, kind: "file", workspaceId: "w1" },
+    path: `/artifact/${site}?kind=file&workspaceId=w1`,
   });
   // Any other workspace page opens on the web, never inside the viewer.
   expect(top(`${base}/workspaces/w1/settings`)).toEqual({ kind: "web" });

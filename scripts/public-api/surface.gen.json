@@ -41532,7 +41532,8 @@
       "parseAppLink": "value",
       "parseComputerConnectLink": "value",
       "serverLabel": "value",
-      "sessionMoment": "value"
+      "sessionMoment": "value",
+      "workspacePagePath": "value"
     },
     "@opengeni/sdk/artifacts": {
       "CreateEditableArtifactMaterializationRequest": "type",

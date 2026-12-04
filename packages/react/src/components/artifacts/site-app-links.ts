@@ -10,8 +10,13 @@
  * other link, and a ⌘/Ctrl/Shift/middle click, keeps the browser's own
  * handling. Relative links are the Site's own pages (see `@opengeni/sdk/site`)
  * and are never taken.
+ *
+ * When the host refuses a link (it can't tell the click came from the Site, or
+ * its own check differs), it says so and the script opens the link in a new
+ * tab as the browser would have, so a link never does nothing.
  */
 export const SITE_APP_LINK_MESSAGE = "opengeni.site.open-link";
+export const SITE_APP_LINK_REFUSED = "opengeni.site.open-link.refused";
 export const SITE_APP_LINK_VERSION = 1;
 
 export type SiteAppLinkMessage = {
@@ -43,7 +48,7 @@ export function siteAppLinksScript(appOrigin: string): string | null {
   if (origin !== appOrigin || !/^https?:\/\//u.test(origin)) return null;
   return [
     `<script>(()=>{"use strict";`,
-    `const O=${JSON.stringify(origin)},T=${JSON.stringify(SITE_APP_LINK_MESSAGE)},V=${SITE_APP_LINK_VERSION},P=window.parent;`,
+    `const O=${JSON.stringify(origin)},T=${JSON.stringify(SITE_APP_LINK_MESSAGE)},R=${JSON.stringify(SITE_APP_LINK_REFUSED)},V=${SITE_APP_LINK_VERSION},P=window.parent;`,
     `if(!P||P===window)return;`,
     // An address the host may open in place, as the host would check it.
     `const link=(raw)=>{`,
@@ -54,7 +59,14 @@ export function siteAppLinksScript(appOrigin: string): string | null {
     // Workspace pages and chats only, as the host's workspacePagePath.
     `if(url.origin!==O||url.username||url.password||!/^\\/(workspaces\\/[A-Za-z0-9][\\w-]*(\\/|$)|sessions\\/[A-Za-z0-9][\\w-]*\\/?$)/.test(url.pathname))return null;`,
     `return url.href;};`,
-    `const send=(href)=>{try{P.postMessage({type:T,version:V,href},O);}catch{}};`,
+    `const open=window.open,pending=new Map();`,
+    `const send=(href)=>{pending.set(href,Date.now());try{P.postMessage({type:T,version:V,href},O);}catch{}};`,
+    // The host refused a link just sent: open it as the browser would have.
+    `addEventListener("message",(event)=>{`,
+    `const data=event.data;`,
+    `if(event.source!==P||event.origin!==O||!data||data.type!==R||data.version!==V||typeof data.href!=="string")return;`,
+    `const sent=pending.get(data.href);pending.delete(data.href);`,
+    `if(sent!==undefined&&Date.now()-sent<5000&&/^https?:/i.test(data.href))open.call(window,data.href,"_blank","noopener");});`,
     // While the click bubbles, so the Site's own handlers run first and keep it with preventDefault.
     `addEventListener("click",(event)=>{`,
     `if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;`,
@@ -64,7 +76,6 @@ export function siteAppLinksScript(appOrigin: string): string | null {
     `const href=link(anchor.getAttribute("href")||"");`,
     `if(href===null)return;`,
     `event.preventDefault();send(href);});`,
-    `const open=window.open;`,
     `window.open=function(url,...rest){const href=url==null?null:link(url);`,
     `if(href===null)return open.apply(window,[url,...rest]);send(href);return null;};`,
     `})();</script>`,
