@@ -2805,6 +2805,40 @@ describe("OpenGeniClient", () => {
     expect(requests[2]!.url).not.toContain("siteConversations");
   });
 
+  test("folded automation runs and the automation filter go to the server; an unconfirmed filter fails", async () => {
+    const { client, requests } = makeClient(() =>
+      jsonResponse({
+        pinned: [],
+        sessions: [],
+        nextCursor: null,
+        filtersApplied: true,
+        scheduledRuns: "group",
+        scheduledTaskId: "reviewer",
+      }),
+    );
+    await expect(
+      client.listSessionPage(WORKSPACE_ID, { parentSessionId: null, scheduledRuns: "group" }),
+    ).resolves.toMatchObject({ scheduledRuns: "group" });
+    expect(requests[0]!.url).toContain("scheduledRuns=group");
+    await client.listSessionSummaryPage(WORKSPACE_ID, { scheduledTaskId: "reviewer" });
+    expect(requests[1]!.url).toContain("scheduledTaskId=reviewer");
+    await client.listSessionPage(WORKSPACE_ID, {});
+    expect(requests[2]!.url).not.toContain("scheduledRuns");
+    expect(requests[2]!.url).not.toContain("scheduledTaskId");
+
+    // An older server ignores the filter and would list every session.
+    const old = makeClient(() =>
+      jsonResponse({ pinned: [], sessions: [], nextCursor: null, filtersApplied: true }),
+    );
+    await expect(
+      old.client.listSessionPage(WORKSPACE_ID, { scheduledTaskId: "reviewer" }),
+    ).rejects.toThrow("automation-filtered");
+    // Folding is opt-in: without its receipt the page is an ordinary one.
+    await expect(
+      old.client.listSessionPage(WORKSPACE_ID, { scheduledRuns: "group" }),
+    ).resolves.toMatchObject({ sessions: [] });
+  });
+
   test("App access lists fail closed on older servers and owner management uses native routes", async () => {
     const old = makeClient(() =>
       jsonResponse({ pinned: [], sessions: [], nextCursor: null, filtersApplied: true }),

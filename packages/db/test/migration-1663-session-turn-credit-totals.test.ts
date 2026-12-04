@@ -644,9 +644,11 @@ beforeAll(async () => {
   // migrations introduce (each adds them idempotently) so seeding works on
   // the pre-1663 schema.
   await owned.admin`alter table sessions add column if not exists prompt_workspace_persona jsonb`;
+  await owned.admin`alter table sessions add column if not exists scheduled_task_id text`;
   await owned.admin`alter table session_event_cursors
     add column if not exists activity_at timestamp with time zone,
-    add column if not exists activity_xid xid8`;
+    add column if not exists activity_xid xid8,
+    add column if not exists scheduled_task_id text`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword, rlsStrategy: "force" });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";

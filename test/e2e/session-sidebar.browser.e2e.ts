@@ -247,8 +247,94 @@ test("disclosure follows four-row cursors through the final partial step", async
   );
 }, 30_000);
 
-test("Show more reveals four new rows when the next chats are folded automation runs", async () => {
+test("Show more pages folded automation rows from the server, one four-row read per click", async () => {
+  // 1,200 runs of two automations come before the person's chats; the server
+  // sends each automation as one row and pages by rows.
+  await page.goto(`${url}?scenario=automation-runs&runCount=1200`);
+  await waitForRows("Default", 4);
+  const defaultRows = rows(group("Default"));
+  expect(await defaultRows.nth(0).getAttribute("aria-label")).toContain(
+    "PR reviewer: When a pull request opens",
+  );
+  expect(await defaultRows.nth(0).getAttribute("aria-label")).toContain("99 spawned sessions");
+  expect(await defaultRows.nth(1).getAttribute("aria-label")).toContain("Shadow PR reviewer");
+  const defaultReads = async () =>
+    (await listCalls()).filter(
+      (call) => call.options.channelId === null && call.options.parentSessionId === null,
+    );
+  for (const call of await defaultReads())
+    expect(call.options).toMatchObject({ scheduledRuns: "group" });
+  const before = (await defaultReads()).length;
+  await showMore("Default").click();
+  await waitForRows("Default", 8);
+  await showMore("Default").click();
+  await waitForRows("Default", 12);
+  const reads = (await defaultReads()).slice(before);
+  expect(reads).toHaveLength(2);
+  for (const read of reads) {
+    expect(read.options).toMatchObject({ limit: 4, scheduledRuns: "group" });
+    expect(read.returnedIds).toHaveLength(4);
+  }
+  await capture("automation-runs-server-folded");
+}, 30_000);
+
+test("an automation row reveals its older runs four at a time, named by when they ran", async () => {
   await page.goto(`${url}?scenario=automation-runs`);
+  await waitForRows("Default", 4);
+  const reviewer = rows(group("Default")).nth(0);
+  expect(await reviewer.getAttribute("aria-label")).toContain("69 spawned sessions");
+  const runReads = async () =>
+    (await listCalls()).filter((call) => call.options.scheduledTaskId === "pr-reviewer");
+  expect(await runReads()).toHaveLength(0);
+  await group("Default")
+    .getByRole("button", { name: "Expand spawned sessions", exact: true })
+    .first()
+    .click();
+  // The group's step: the newest four runs, then the group's control in place.
+  await waitForRows("Default", 4 + 4);
+  const olderRuns = (count: number) =>
+    group("Default").getByRole("button", {
+      name: `Show ${count} more runs of PR reviewer: When a pull request opens`,
+      exact: true,
+    });
+  expect(await olderRuns(4).textContent()).toBe("Show 4 more");
+  // A run is named by when it ran; the automation's title stays in its label.
+  const firstRun = rows(group("Default")).nth(1);
+  expect(await firstRun.textContent()).not.toContain("PR reviewer");
+  expect(await firstRun.getAttribute("aria-label")).toMatch(
+    /^Open (Today|Yesterday|\w{3} \d{1,2} \w{3}), \d{2}:\d{2}.*PR reviewer: When a pull request opens/,
+  );
+  // Its time is its name, so it shows no second, relative time.
+  expect(await reviewer.locator("span.tabular-nums").count()).toBeGreaterThan(0);
+  expect(await firstRun.locator("span.tabular-nums").count()).toBe(0);
+  // Forty-nine runs were read on expansion; the thirteenth step reads the rest.
+  for (let shown = 4; shown < 48; shown += 4) {
+    await olderRuns(4).click();
+    await waitForRows("Default", 4 + shown + 4);
+  }
+  expect(await runReads()).toHaveLength(1);
+  await olderRuns(4).click();
+  await waitForRows("Default", 4 + 52);
+  for (let shown = 52; shown < 68; shown += 4) {
+    await olderRuns(4).click();
+    await waitForRows("Default", 4 + shown + 4);
+  }
+  await olderRuns(1).click();
+  await waitForRows("Default", 4 + 69);
+  expect(
+    await group("Default")
+      .getByRole("button", { name: /more runs of/ })
+      .count(),
+  ).toBe(0);
+  const reads = await runReads();
+  expect(reads).toHaveLength(2);
+  expect(reads[0]!.options).toMatchObject({ parentSessionId: null, limit: 50 });
+  expect(reads[0]!.options.scheduledRuns).toBeUndefined();
+  await capture("automation-runs-older-runs");
+}, 60_000);
+
+test("against a server without run folding, Show more still reveals four new rows", async () => {
+  await page.goto(`${url}?scenario=automation-runs&runs=unfolded`);
   // 140 runs of two automations fold into two rows; the person's chats are older.
   await waitForRows("Default", 2);
   const before = (await listCalls()).length;
