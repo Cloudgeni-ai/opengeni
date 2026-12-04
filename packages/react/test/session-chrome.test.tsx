@@ -1297,6 +1297,7 @@ describe("SessionChrome goal pill reasons", () => {
     for (const [reason, label] of [
       ["model_unavailable", "model"],
       ["model_policy", "policy"],
+      ["model_plan", "plan"],
       ["credits", "credits"],
       ["budget", "budget"],
       ["usage_limit", "usage limit"],
@@ -1336,6 +1337,19 @@ describe("SessionChrome goal pill reasons", () => {
     expect(sessionChromeGoalPillExplanation(englishText, "paused", paused("agent").goal)).toContain(
       "human decision",
     );
+    expect(
+      sessionChromeGoalPillExplanation(englishText, "paused", paused("model_plan").goal),
+    ).toContain("then resume");
+    // The server's own rationale, as the pause stores it, leads with Resume too.
+    const serverRationale =
+      "None of the Codex subscriptions available to this goal can run GPT-6 Astra. Choose another model or connect a subscription whose plan includes it, then resume the goal.";
+    expect(
+      sessionChromeGoalPillExplanation(englishText, "paused", {
+        status: "paused",
+        pausedReason: "model_plan",
+        rationale: serverRationale,
+      }),
+    ).toBe(serverRationale);
     expect(sessionChromeGoalPillExplanation(englishText, "pursuing", goal().goal)).toBeNull();
   });
 

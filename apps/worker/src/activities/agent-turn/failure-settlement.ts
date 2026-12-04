@@ -4,6 +4,7 @@ import {
   unsupportedProtocolValueFailure,
 } from "./protocol-value-failure";
 import { recordSessionUsageLimitEvent } from "@opengeni/core";
+import { MODEL_PLAN_GOAL_PAUSED_REASON } from "@opengeni/contracts";
 import { reportSessionPersistenceFailure } from "./persistence-diagnostic";
 import { shouldFallbackModelSocket } from "./persistent-transport-recovery";
 import {
@@ -55,8 +56,10 @@ import type {
 } from "../types";
 import { CodexCredentialLeaseLostError, createTurnCredentialLeases } from "./credential-leases";
 import {
+  SubscriptionCoreCodexPlanBlockedError,
   SubscriptionCoreCodexTurnError,
   subscriptionCoreAccountRefusedFailure,
+  subscriptionCoreCodexPlanBlockedGoalRationale,
   subscriptionCoreLeaseBusyChain,
   subscriptionCoreLeaseBusyDelayMs,
   subscriptionCoreLeaseBusyExhaustedFailure,
@@ -1109,6 +1112,18 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   ) {
     await flushRuntimeBatcher();
     await historySink.reconcileConversationTruth();
+    // Placement refused the model on every usable account (the plan block),
+    // so every later automatic continuation would be refused the same way
+    // until a person changes the model or accounts: the goal pauses once
+    // instead. A refusal from the leased account mid-turn is recorded against
+    // that account, and the next placement decides afresh (another account,
+    // a capacity wait, or this plan block), so it keeps today's handling. The
+    // database applies the pause only to the goal's latest continuation; a
+    // person's own message fails as before and leaves the goal alone.
+    const planBlockedModelId =
+      coreTurnFailure === error && error instanceof SubscriptionCoreCodexPlanBlockedError
+        ? error.modelId
+        : null;
     if (
       !(await eventing.settle!({
         events: [
@@ -1121,6 +1136,14 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         turnStatus: "failed",
         sessionStatus: "idle",
         activeTurnId: null,
+        ...(planBlockedModelId
+          ? {
+              goalContinuationFailurePause: {
+                reason: MODEL_PLAN_GOAL_PAUSED_REASON,
+                rationale: subscriptionCoreCodexPlanBlockedGoalRationale(planBlockedModelId),
+              },
+            }
+          : {}),
       }))
     ) {
       return claimedResult({ status: "cancelled" });
