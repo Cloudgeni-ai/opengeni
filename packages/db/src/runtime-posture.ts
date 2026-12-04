@@ -2429,7 +2429,7 @@ export const FORCE_RLS_TABLES = [
   "personal_github_repository_selection_heads",
   "personal_github_repository_selection_operations",
   "personal_github_repository_selections",
-  // 1717_personal_instructions_and_prompt_persona: own-subject instruction text.
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
   "personal_instruction_heads",
   "personal_instruction_revisions",
   "personal_resource_once_consumption_receipts",
@@ -2901,7 +2901,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "organization_tool_servers",
   "organization_webhook_deliveries",
   "organization_webhooks",
-  // 1717_personal_instructions_and_prompt_persona: own-subject instruction text.
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
   "personal_instruction_heads",
   "personal_instruction_revisions",
   "pr_review_app_registrations",
