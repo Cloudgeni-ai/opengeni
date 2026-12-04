@@ -326,4 +326,4 @@ $definition$, '{{schema}}', data_schema);
 END
 $organization_product_users$;
 
-COMMENT ON FUNCTION list_organization_administration_members(p_account_id uuid, p_actor_subject_id text) IS 'Safe organization-admin member projection without product users (external_user:), with a bounded shared-workspace access preview and its total count, and no personal-workspace metadata; a page of product users when requested through opengeni.organization_administration_members (1715).';
+COMMENT ON FUNCTION list_organization_administration_members(p_account_id uuid, p_actor_subject_id text) IS 'Safe organization-admin member projection without product users (external_user:), with a bounded shared-workspace access preview and its total count, and no personal-workspace metadata; a page of product users when requested through opengeni.organization_administration_members (1716).';

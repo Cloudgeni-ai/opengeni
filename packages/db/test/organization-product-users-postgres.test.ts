@@ -1,5 +1,5 @@
 /**
- * Migration 1715: product users (an embedding product's `external_user:`
+ * Migration 1716: product users (an embedding product's `external_user:`
  * subjects) are not organization members. The administrators' member list
  * leaves product users out, its 1000-row bound does not count them, and product
  * users have their own paged, searchable list. Runs on real PostgreSQL as the

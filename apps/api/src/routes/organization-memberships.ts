@@ -1413,7 +1413,7 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
   });
 
   // An embedding product's end users, which the member list leaves out: one
-  // page by source and then name, for owners and admins (migration 1715).
+  // page by source and then name, for owners and admins (migration 1716).
   app.get("/v1/organizations/:organizationId/product-users", async (context) => {
     const organizationId = parseId(
       OrganizationId,
