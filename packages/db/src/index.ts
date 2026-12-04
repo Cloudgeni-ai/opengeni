@@ -12,6 +12,7 @@ export { canonicalSecretPermissions } from "./canonical-secret-permissions";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
 import { measureJsonObjectText } from "./json-object-text-measurement";
 import { listWorkspaceBackgroundCommandsInScope } from "./session-background-commands";
+import { makeConnectedStopsOfConnectionDue } from "./session-background-commands";
 import { automationRunPresentation } from "./automation-run-presentation";
 import { resolveSessionAppActionAuthority } from "./session-admin-access";
 export * from "./site-session-access";
@@ -75503,7 +75504,9 @@ export function computeHostHandingOff(
  * (`accepted: false`). Only the lease whose current box is this sandbox
  * changes; anything else is a no-op. `handingOff` stamps or clears
  * `compute_handing_off_since`: its host is handing it off and may refuse
- * wakes for a short while, which is not its agent failing.
+ * wakes for a short while, which is not its agent failing. Waking also makes
+ * the background-command stops pending on this agent connection due at once,
+ * so the reconciler delivers them while the sandbox runs.
  */
 export async function recordComputeSandboxPower(
   db: Database,
@@ -75591,6 +75594,18 @@ export async function recordComputeSandboxPower(
           where id = ${row.id}
         `);
       }
+      // It runs again: stops pending on its agent connection are delivered by
+      // the next reconciliation pass, while it runs. Best effort, in its own
+      // savepoint, so the power record above never depends on it.
+      await tx
+        .transaction(async (savepoint) =>
+          makeConnectedStopsOfConnectionDue(savepoint as unknown as Database, {
+            workspaceId: input.workspaceId,
+            enrollmentId: input.agentId,
+            connectionInstanceId: input.connectionInstanceId,
+          }),
+        )
+        .catch(() => undefined);
       return { accepted: true, changed: true };
     }),
   );

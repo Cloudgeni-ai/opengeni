@@ -1115,29 +1115,70 @@ export async function recordConnectedMachineBackgroundCommandProof(
   );
 }
 
-/** When the stop of the command this exact claim holds was requested: null
- * when the command is not stopping, or the claim no longer holds it. Read-only. */
-export async function connectedCommandStopRequestedAt(
+/** Whether delivering the stop of the command this exact claim holds may wake
+ * its sandbox: while the stop is younger than `freshForMs` on the database
+ * clock, or while the sandbox of the command's session has a holder (it runs
+ * for that holder anyway). False when the command is not stopping or the
+ * claim no longer holds it. Read-only. */
+export async function connectedCommandStopMayWake(
   db: Database,
   claim: ConnectedMachineBackgroundCommandClaim,
-): Promise<Date | null> {
+  freshForMs: number,
+): Promise<boolean> {
+  if (!Number.isSafeInteger(freshForMs) || freshForMs < 0) {
+    throw new Error("Connected command stop wake window is invalid");
+  }
+  const command = schema.sessionBackgroundCommands;
   return await withRlsContext(
     db,
     { accountId: claim.accountId, workspaceId: claim.workspaceId },
     async (scopedDb) => {
       const [row] = await scopedDb
-        .select({ requestedAt: schema.sessionBackgroundCommands.cancelRequestedAt })
-        .from(schema.sessionBackgroundCommands)
-        .where(
-          and(
-            connectedClaimIdentityWhere(claim),
-            eq(schema.sessionBackgroundCommands.state, "stopping"),
-          ),
-        )
+        .select({
+          mayWake: sql<boolean>`(
+            clock_timestamp() - session_background_commands.cancel_requested_at
+              < ${freshForMs} * interval '1 millisecond'
+            or exists (
+              select 1 from sessions owner
+              join sandbox_leases lease
+                on lease.workspace_id = owner.workspace_id
+                and lease.sandbox_group_id = owner.sandbox_group_id
+              where owner.workspace_id = session_background_commands.workspace_id
+                and owner.id = session_background_commands.session_id
+                and lease.refcount > 0
+            )
+          )`,
+        })
+        .from(command)
+        .where(and(connectedClaimIdentityWhere(claim), eq(command.state, "stopping")))
         .limit(1);
-      return row?.requestedAt ?? null;
+      return row?.mayWake === true;
     },
   );
+}
+
+/** Make the stops still pending on one exact sandbox agent connection due
+ * now, as its compute sandbox wakes: the next reconciliation pass delivers
+ * them while it runs, rather than after a backoff that may outlast the run.
+ * Rows under a live claim are left to it. Runs in the caller's workspace RLS
+ * scope. Returns how many were made due. */
+export async function makeConnectedStopsOfConnectionDue(
+  scopedDb: Database,
+  input: { workspaceId: string; enrollmentId: string; connectionInstanceId: string },
+): Promise<number> {
+  const rows = await scopedDb.execute<{ id: string }>(sql`
+    update session_background_commands
+    set reconcile_after = now()
+    where control_workspace_id = ${input.workspaceId}
+      and enrollment_id = ${input.enrollmentId}
+      and connection_instance_id = ${input.connectionInstanceId}
+      and provider = 'connected_machine'
+      and state = 'stopping'
+      and reconcile_claim_id is null
+      and reconcile_after > now()
+    returning id
+  `);
+  return (rows as Array<{ id: string }>).length;
 }
 
 export async function deferConnectedMachineBackgroundCommandReconciliation(

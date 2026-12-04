@@ -12,6 +12,7 @@ import {
   createSandboxEnrollment,
   createSession,
   recordAbandonedDirectConnectedMachineCommand,
+  releaseLeaseHolder,
   sandboxMaintenanceDue,
   settleConnectedMachineSessionBackgroundCommand,
 } from "@opengeni/db";
@@ -1235,6 +1236,79 @@ test("a stale stop reaches its compute agent once the sandbox runs again, and se
     expect(settled.state).not.toBe("running");
     expect(settled.state).not.toBe("stopping");
   } finally {
+    await parkSession(fixture.session.id);
+  }
+});
+
+test("a stale stop may wake its sandbox while the sandbox has a holder, and settles", async () => {
+  // The stop missed its wake window; then a turn takes the sandbox. While the
+  // sandbox has a holder it runs (or is resuming) for that holder anyway, so
+  // the delivery may wake it and reaches the agent even mid-resume.
+  const fixture = await abandonedCommandFixture("sandbox");
+  const transport = new InMemoryOpStreamTransport();
+  const runner = new FakeOpRunner({
+    workspaceId: fixture.workspaceId,
+    agentId: fixture.enrollment.id,
+    connectionInstanceId: "launch",
+    transport,
+  });
+  runner.script(fixture.opId, { frames: [], live: true, holdUntilCancel: true });
+  await runner.request(
+    subjectFor(fixture.workspaceId, fixture.enrollment.id, "launch"),
+    {
+      requestId: fixture.opId,
+      epoch: 0,
+      op: {
+        $case: "opStart",
+        opStart: {
+          op: { $case: "exec", exec: ExecRequest.fromPartial({ command: ["sleep", "900"] }) },
+          windowBytes: "65536",
+          deadlineMs: "0",
+          originId: fixture.session.id,
+        },
+      },
+    },
+    { timeoutMs: 1000 },
+  );
+  const host = computeHost(runner);
+  host.state.answering = true;
+  const stopBus = {
+    ...bus,
+    getOpStreamConnection: () => opStreamConnectionFor(transport),
+  } as Parameters<typeof reconcile>[3];
+  const group = {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sandboxGroupId: fixture.session.sandboxGroupId,
+  };
+  try {
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    const acquired = await acquireLease(client.db, {
+      sandboxPlanLimits: "unbounded_test_fixture",
+      ...group,
+      kind: "turn",
+      holderId: `turn-${fixture.commandId}`,
+      backend: "compute",
+      leaseTtlMs: 45_000,
+    });
+    expect(acquired.role).toBe("spawner");
+    // Held, so the stale stop may wake the (still resuming) sandbox; the agent
+    // answers it and the command settles.
+    await fixture.due();
+    await reconcile(client.db, settings, observability, stopBus, host.rpc);
+    expect(host.wakes).toContain(fixture.opId);
+    // Only the settled output's release goes without waking.
+    expect(host.noWakes).not.toContain(fixture.opId);
+    const settled = await fixture.stored();
+    expect(settled.state).not.toBe("running");
+    expect(settled.state).not.toBe("stopping");
+  } finally {
+    await releaseLeaseHolder(client.db, {
+      ...group,
+      kind: "turn",
+      holderId: `turn-${fixture.commandId}`,
+      idleGraceMs: 0,
+    }).catch(() => undefined);
     await parkSession(fixture.session.id);
   }
 });
