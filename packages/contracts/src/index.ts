@@ -9770,8 +9770,13 @@ export function goalContinuationFailedRationale(
     payload !== null && typeof payload === "object"
       ? (payload as { error?: unknown }).error
       : undefined;
-  const copy = typeof error === "string" ? error.trim() : "";
-  if (!copy) return GOAL_CONTINUATION_FAILED_RATIONALE;
+  const raw = typeof error === "string" ? error : "";
+  // A trailing diagnostic envelope (` ({...json})`, as compaction failures
+  // carry) is for operators; the rationale keeps the sentence before it.
+  const envelope = raw.indexOf(" ({");
+  const sentence = (envelope >= 0 ? raw.slice(0, envelope) : raw).trim();
+  if (!sentence) return GOAL_CONTINUATION_FAILED_RATIONALE;
+  const copy = `${sentence[0]!.toUpperCase()}${sentence.slice(1)}${/[.!?…]$/.test(sentence) ? "" : "."}`;
   const suffixBytes = sessionGoalUtf8Bytes(GOAL_CONTINUATION_FAILED_SUFFIX);
   if (sessionGoalUtf8Bytes(copy) + suffixBytes <= SESSION_GOAL_RATIONALE_MAX_BYTES) {
     return `${copy}${GOAL_CONTINUATION_FAILED_SUFFIX}`;

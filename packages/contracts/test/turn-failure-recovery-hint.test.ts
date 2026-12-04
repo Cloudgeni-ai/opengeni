@@ -49,6 +49,20 @@ describe("goalContinuationFailedRationale", () => {
     );
   });
 
+  test("drops a trailing diagnostic envelope and ends with a full sentence", () => {
+    expect(
+      goalContinuationFailedRationale(
+        {
+          error:
+            'compaction summarization failed: Compaction provider request failed; active history was preserved ({"errorName":"Error","httpStatus":403})',
+        },
+        { sessionFailed: false },
+      ),
+    ).toBe(
+      "Compaction summarization failed: Compaction provider request failed; active history was preserved. The goal is paused until you send a message or resume it.",
+    );
+  });
+
   test("bounds long copy to the rationale limit on a code point boundary", () => {
     const rationale = goalContinuationFailedRationale(
       { error: "é🙂".repeat(5_000) },
