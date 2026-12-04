@@ -4,7 +4,7 @@ import {
   unsupportedProtocolValueFailure,
 } from "./protocol-value-failure";
 import { recordSessionUsageLimitEvent } from "@opengeni/core";
-import { ACCOUNT_REFUSED_GOAL_PAUSED_REASON } from "@opengeni/contracts";
+import { MODEL_PLAN_GOAL_PAUSED_REASON } from "@opengeni/contracts";
 import { reportSessionPersistenceFailure } from "./persistence-diagnostic";
 import { shouldFallbackModelSocket } from "./persistent-transport-recovery";
 import {
@@ -56,6 +56,7 @@ import type {
 } from "../types";
 import { CodexCredentialLeaseLostError, createTurnCredentialLeases } from "./credential-leases";
 import {
+  SubscriptionCoreCodexPlanBlockedError,
   SubscriptionCoreCodexTurnError,
   subscriptionCoreAccountRefusedFailure,
   subscriptionCoreCodexPlanBlockedGoalRationale,
@@ -1120,10 +1121,8 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     // database applies the pause only to the goal's latest continuation; a
     // person's own message fails as before and leaves the goal alone.
     const planBlockedModelId =
-      coreTurnFailure === error &&
-      coreTurnFailure.payload.code === "subscription_account_refused" &&
-      typeof coreTurnFailure.payload.model === "string"
-        ? coreTurnFailure.payload.model
+      coreTurnFailure === error && error instanceof SubscriptionCoreCodexPlanBlockedError
+        ? error.modelId
         : null;
     if (
       !(await eventing.settle!({
@@ -1140,7 +1139,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         ...(planBlockedModelId
           ? {
               goalContinuationFailurePause: {
-                reason: ACCOUNT_REFUSED_GOAL_PAUSED_REASON,
+                reason: MODEL_PLAN_GOAL_PAUSED_REASON,
                 rationale: subscriptionCoreCodexPlanBlockedGoalRationale(planBlockedModelId),
               },
             }

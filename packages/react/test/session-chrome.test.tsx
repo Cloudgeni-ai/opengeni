@@ -1297,7 +1297,7 @@ describe("SessionChrome goal pill reasons", () => {
     for (const [reason, label] of [
       ["model_unavailable", "model"],
       ["model_policy", "policy"],
-      ["account_refused", "account"],
+      ["model_plan", "plan"],
       ["credits", "credits"],
       ["budget", "budget"],
       ["usage_limit", "usage limit"],
@@ -1338,7 +1338,7 @@ describe("SessionChrome goal pill reasons", () => {
       "human decision",
     );
     expect(
-      sessionChromeGoalPillExplanation(englishText, "paused", paused("account_refused").goal),
+      sessionChromeGoalPillExplanation(englishText, "paused", paused("model_plan").goal),
     ).toContain("then resume");
     // The server's own rationale, as the pause stores it, leads with Resume too.
     const serverRationale =
@@ -1346,7 +1346,7 @@ describe("SessionChrome goal pill reasons", () => {
     expect(
       sessionChromeGoalPillExplanation(englishText, "paused", {
         status: "paused",
-        pausedReason: "account_refused",
+        pausedReason: "model_plan",
         rationale: serverRationale,
       }),
     ).toBe(serverRationale);

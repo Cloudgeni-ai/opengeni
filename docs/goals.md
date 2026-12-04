@@ -489,7 +489,7 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   account's plan includes its model (`subscription_account_refused` with
   `model`), every later continuation would be refused the same way. The failed
   goal-owned turn's settlement therefore pauses the goal in the same commit
-  (`goal.paused`, `actor: "system"`, reason `account_refused`, rationale ending
+  (`goal.paused`, `actor: "system"`, reason `model_plan`, rationale ending
   "then resume the goal") instead of arming another wake: one notice, not one
   failed turn per continuation. The pause applies only while the goal's
   `lastContinuationTurnId` is that turn, so a goal the person resumed,

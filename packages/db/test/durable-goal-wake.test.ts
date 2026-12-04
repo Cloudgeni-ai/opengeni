@@ -4613,7 +4613,7 @@ describe("a definitive account refusal of an automatic goal continuation", () =>
         },
         { type: "session.status.changed", payload: { status: "idle" } },
       ],
-      goalContinuationFailurePause: { reason: "account_refused", rationale: REFUSAL },
+      goalContinuationFailurePause: { reason: "model_plan", rationale: REFUSAL },
     });
   }
 
@@ -4693,13 +4693,13 @@ describe("a definitive account refusal of an automatic goal continuation", () =>
     ]);
     expect(settled.events[3]!.payload).toMatchObject({
       actor: "system",
-      reason: "account_refused",
+      reason: "model_plan",
       rationale: REFUSAL,
     });
     const paused = await goalRow(ctx);
     expect(paused).toMatchObject({
       status: "paused",
-      paused_reason: "account_refused",
+      paused_reason: "model_plan",
       rationale: REFUSAL,
     });
     expect(

@@ -5082,6 +5082,8 @@ export const englishMessages = {
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
   "sessionChrome.noAgentDetails": "No agent details.",
+  "sessionChrome.noConnectedPlanIncludesThisGoalModel":
+    "No connected account's plan includes this goal's model. Choose another model or account, then resume.",
   "sessionChrome.noprogressstreakStalled": "{noProgressStreak} stalled",
   "sessionChrome.notConfirmed": "Not confirmed",
   "sessionChrome.notConfirmedCheckTheQueue": "Not confirmed. Check the queue before retrying.",
@@ -5102,8 +5104,6 @@ export const englishMessages = {
     "Paused manually by a person or an API call. Resume to let the goal continue on its own.",
   // The goal pill's short pause reasons, shown after "Paused · ". Keep each to a word or two:
   // the goal panel carries the full explanation.
-  /** No usable model account's plan includes the goal's model. */
-  "sessionChrome.pausedReasonAccount": "account",
   /** The agent paused its own goal to wait for a person's decision. */
   "sessionChrome.pausedReasonAgent": "agent",
   /** The deployment's usage allowance ran out. */
@@ -5120,6 +5120,8 @@ export const englishMessages = {
   "sessionChrome.pausedReasonManually": "manually",
   /** The selected model is unavailable. */
   "sessionChrome.pausedReasonModel": "model",
+  /** No usable model account's plan includes the goal's model. */
+  "sessionChrome.pausedReasonPlan": "plan",
   /** A model policy blocks the selected model. */
   "sessionChrome.pausedReasonPolicy": "policy",
   "sessionChrome.pausedSuffix": "Paused · {suffix}",
@@ -5184,8 +5186,6 @@ export const englishMessages = {
     "The agent reads this message as soon as it can, usually within seconds. Running tools aren't cut off.",
   "sessionChrome.theApplicationSUsagePolicy":
     "The application's usage policy blocks another run. Resume when it allows.",
-  "sessionChrome.theModelAccountRefusedThisGoal":
-    "No connected account's plan includes this goal's model. Choose another model or account, then resume.",
   "sessionChrome.theSelectedModelIsBlocked":
     "The selected model is blocked by policy. Choose an allowed model before resuming.",
   "sessionChrome.theSelectedModelIsUnavailable":

@@ -33,7 +33,7 @@ import {
   subscriptionCoreUnsupportedFailure,
   SUBSCRIPTION_CORE_LEASE_BUSY_JITTER_MS,
   SUBSCRIPTION_CORE_LEASE_BUSY_MAX_MS,
-  type SubscriptionCoreCodexTurnError,
+  SubscriptionCoreCodexTurnError,
 } from "../src/activities/agent-turn/codex-core-errors";
 import {
   codexRefusalQuotaObservation,
@@ -1282,7 +1282,7 @@ describe("core Codex failure settlement", () => {
       activeTurnId: null,
       // A goal continuation refused like this pauses its goal, naming Resume.
       goalContinuationFailurePause: {
-        reason: "account_refused",
+        reason: "model_plan",
         rationale:
           "None of the Codex subscriptions available to this goal can run GPT-5.5. Choose another model or connect a subscription whose plan includes it, then resume the goal.",
       },
@@ -1308,6 +1308,17 @@ describe("core Codex failure settlement", () => {
 
   test.each([
     ["no eligible capacity", () => subscriptionCoreCapacityFailure("no_eligible_capacity", null)],
+    [
+      "an account refusal that only names its model",
+      () =>
+        new SubscriptionCoreCodexTurnError({
+          error: "refused",
+          code: "subscription_account_refused",
+          retryable: false,
+          refusal: "entitlement",
+          model: "codex/gpt-5.5",
+        }),
+    ],
     [
       "an unavailable pinned account",
       () => subscriptionCoreCapacityFailure("pinned_account_unavailable", null),

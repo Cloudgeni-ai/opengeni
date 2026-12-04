@@ -360,10 +360,7 @@ export {
   withSubscriptionCorePlacementWorld,
   type SubscriptionCoreCodexRefreshResult,
 } from "./subscription-core-codex-bindings";
-import type {
-  ACCOUNT_REFUSED_GOAL_PAUSED_REASON,
-  GoalAdmissionPausedReason,
-} from "@opengeni/contracts";
+import type { MODEL_PLAN_GOAL_PAUSED_REASON, GoalAdmissionPausedReason } from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
 import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
@@ -92553,7 +92550,7 @@ export type ApplySessionTurnSettlementInput = {
    */
   goalContinuationFailurePause?: {
     rationale: string;
-    reason: typeof ACCOUNT_REFUSED_GOAL_PAUSED_REASON;
+    reason: typeof MODEL_PLAN_GOAL_PAUSED_REASON;
   };
   events: AppendEventInput[];
   /**
