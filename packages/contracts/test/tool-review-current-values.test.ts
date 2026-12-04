@@ -116,8 +116,8 @@ test("sidebar options read as they are in effect, only those the change sets", (
       key: "navigation",
       label: "Navigation",
       format: "list",
-      before: "Apps placement: sessions",
-      after: "Apps placement: section",
+      before: "Where apps show: In the Sessions list",
+      after: "Where apps show: In their own section",
     },
   ]);
 });
@@ -216,8 +216,8 @@ test("the personal sidebar reads as lines before and after its changes", () => {
     before: "Engineering\nEngineering › Board\nPinned apps",
     after: "Engineering\nPinned apps\nDocs\nOps",
   });
-  expect(changes[1]!.before).toContain("sessions");
-  expect(changes[1]!.after).toContain("section");
+  expect(changes[1]!.before).toContain("In the Sessions list");
+  expect(changes[1]!.after).toContain("In their own section");
   // The list of changes is what the lines show; it isn't named again.
   expect(otherFields).toEqual([]);
   expect(toolReviewChangedSinceRequested(args.body, read?.before)).toBe(false);

@@ -77,6 +77,11 @@ const CHANGE_LABELS: Readonly<Record<string, string>> = {
   "agentConfigPatch.prompt": "Prompt",
   layout: "Sidebar",
   navigation: "Navigation",
+  appsPlacement: "Where apps show",
+  sessionsShowApps: "Apps in the Sessions list",
+  hiddenNavEntries: "Hidden menu entries",
+  navOrder: "Menu order",
+  navSetup: "Folded menu entries",
   tools: "Tools",
   defaultPermission: "Every tool by default",
   "sessionToolDefaults.inheritConnectedMcpServers": "Use connected tools automatically",
@@ -89,6 +94,11 @@ const CODED_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> =
   permission: { allow: "Allow", ask: "Ask", block: "Block" },
   defaultPermission: { allow: "Allow", ask: "Ask", block: "Block" },
   status: { active: "Active", paused: "Paused", archived: "Archived" },
+  appsPlacement: {
+    sessions: "In the Sessions list",
+    section: "In their own section",
+    hidden: "Hidden",
+  },
   runMode: {
     new_session_per_run: "A new chat each run",
     reusable_session: "The same chat each run",
@@ -189,7 +199,7 @@ function itemText(value: unknown, key = ""): string {
   if (named !== undefined && Object.keys(value).length === 1) return named;
   return Object.entries(value)
     .filter(([name, entry]) => entry !== null && entry !== undefined && !secretFieldName(name))
-    .map(([name, entry]) => `${toolReviewFieldLabel(name)}: ${itemText(entry, name)}`)
+    .map(([name, entry]) => `${label(name)}: ${itemText(entry, name)}`)
     .join(", ");
 }
 
@@ -210,7 +220,7 @@ function changeText(value: unknown, key: string): { text: string | null; list: b
           .filter(
             ([name, entry]) => entry !== null && entry !== undefined && !secretFieldName(name),
           )
-          .map(([name, entry]) => `${toolReviewFieldLabel(name)}: ${itemText(entry, name)}`)
+          .map(([name, entry]) => `${label(name)}: ${itemText(entry, name)}`)
           .join("\n") || null,
       list: true,
     };
