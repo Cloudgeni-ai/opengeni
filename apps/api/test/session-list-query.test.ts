@@ -50,6 +50,37 @@ describe("session list sorting and archive query", () => {
     expect(() => sessionListQuery({ siteConversations: "include" }, false)).toThrow();
   });
 
+  test("folds automation runs on a page and filters by one automation", () => {
+    const taskId = "00000000-0000-4000-8000-0000000000aa";
+    expect(sessionListQuery({ parentSessionId: "null", scheduledRuns: "group" })).toMatchObject({
+      scheduledRuns: "group",
+      // Folding changes the page's shape, not which sessions match.
+      hasPageFilters: false,
+    });
+    // Any page can fold: flat pages list runs as top-level rows too.
+    expect(sessionListQuery({ scheduledRuns: "group", search: "review" }).scheduledRuns).toBe(
+      "group",
+    );
+    expect(sessionListQuery({}).scheduledRuns).toBeUndefined();
+    for (const value of ["include", "true", ""])
+      expect(() => sessionListQuery({ scheduledRuns: value })).toThrow();
+    // Only a page carries the receipt that says it folded.
+    expect(() => sessionListQuery({ scheduledRuns: "group" }, false)).toThrow();
+
+    expect(sessionListQuery({ scheduledTaskId: taskId })).toMatchObject({
+      scheduledTaskId: taskId,
+      hasPageFilters: true,
+    });
+    expect(() => sessionListQuery({ scheduledTaskId: "" })).toThrow();
+    expect(() => sessionListQuery({ scheduledTaskId: "x".repeat(257) })).toThrow();
+    // Automation ids are UUIDs; anything else (a NUL byte included) is a 400.
+    expect(() => sessionListQuery({ scheduledTaskId: "task-1" })).toThrow();
+    expect(() => sessionListQuery({ scheduledTaskId: `${taskId}\u0000` })).toThrow();
+    // Only a page echoes the filter that says it was applied.
+    expect(() => sessionListQuery({ scheduledTaskId: taskId }, false)).toThrow();
+    expect(() => sessionListQuery({ pinsOnly: "true", scheduledTaskId: taskId })).toThrow();
+  });
+
   test("filters by a creator's subject id with or without its frozen kind", () => {
     const subjectId = "api_key:7dbccefa-3591-437a-81d2-6319352f124d";
     expect(sessionListQuery({ createdBySubjectId: subjectId })).toMatchObject({

@@ -48,6 +48,10 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "1242_billing_credit_recipients_backfill.sql": {
     "opengeni.organization_tenancy_lifecycle": "organization_membership_lifecycle",
   },
+  // sessions' owner-only sessions_scheduled_task_id_backfill policy (1790-1793).
+  "1792_sessions_scheduled_task_id_backfill.sql": {
+    "opengeni.sessions_scheduled_task_id_backfill": "1",
+  },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =

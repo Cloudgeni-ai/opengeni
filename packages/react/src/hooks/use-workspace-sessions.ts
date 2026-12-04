@@ -37,6 +37,11 @@ export type UseWorkspaceSessionsOptions<Client extends ChatClient = OpenGeniClie
      * `group` (root pages) returns them as `siteGroups` instead.
      */
     siteConversations?: "include" | "group" | undefined;
+    /**
+     * `group` (page reads): runs of one automation are one row, its newest
+     * run with `scheduledRuns.count`, and the cursor pages by rows.
+     */
+    scheduledRuns?: "group" | undefined;
     /** Refresh interval (ms) for fleet/manager views. Off by default. */
     pollIntervalMs?: number | undefined;
     enabled?: boolean | undefined;
@@ -106,6 +111,7 @@ export function useWorkspaceSessions(
   const sortBy = options.sortBy;
   const archiveStatus = options.archiveStatus;
   const siteConversations = options.siteConversations;
+  const scheduledRuns = options.scheduledRuns;
   const enabled = options.enabled ?? true;
   const nextReadRevision = useRef(0);
   const nextReadGeneration = useRef(0);
@@ -127,6 +133,7 @@ export function useWorkspaceSessions(
     sortBy ?? "",
     archiveStatus ?? "",
     siteConversations ?? "",
+    scheduledRuns ?? "",
   ].join("\u0000");
   const previousQueryKey = useRef(queryKey);
   const queryKeyTransition = previousQueryKey.current !== queryKey;
@@ -151,6 +158,7 @@ export function useWorkspaceSessions(
         ...(sortBy ? { sortBy } : {}),
         ...(archiveStatus ? { archiveStatus } : {}),
         ...(siteConversations ? { siteConversations } : {}),
+        ...(scheduledRuns ? { scheduledRuns } : {}),
         signal,
       };
       const page =
@@ -192,6 +200,7 @@ export function useWorkspaceSessions(
       sortBy,
       archiveStatus,
       siteConversations,
+      scheduledRuns,
       queryKey,
     ],
   );

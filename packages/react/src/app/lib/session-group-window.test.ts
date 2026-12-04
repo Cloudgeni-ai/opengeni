@@ -193,7 +193,13 @@ test("archiving does not reveal a replacement row or invent a selected row in an
 
 describe("rows a disclosure page adds", () => {
   const chat = (id: string, scheduledTaskId: string | null = null, parentSessionId?: string) =>
-    ({ id, metadata: scheduledTaskId ? { scheduledTaskId } : {}, parentSessionId }) as Session;
+    ({
+      id,
+      metadata: scheduledTaskId ? { scheduledTaskId } : {},
+      createdBy: { kind: "service", subjectId: "scheduler" },
+      createdByContext: scheduledTaskId ? { scheduledTaskId } : {},
+      parentSessionId,
+    }) as Session;
 
   test("runs of an automation already in the rail add no row", () => {
     const loaded = [chat("run-1", "reviewer"), chat("chat-1")];

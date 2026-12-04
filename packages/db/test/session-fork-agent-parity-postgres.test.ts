@@ -135,6 +135,8 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
       return rest;
     },
   },
+  // Migration 1790: derived from metadata, which drops the schedule run link.
+  scheduled_task_id: { why: "not a run of the source's automation", expected: fresh(null) },
   resources: {
     why: "the source creator's credential bindings are stripped",
     expected: ({ source }) => source.resources,
