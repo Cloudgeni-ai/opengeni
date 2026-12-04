@@ -517,10 +517,15 @@ export const MAINTENANCE_PROBE_TABLES = MAINTENANCE_PROBE_SOURCES.map(
 export const MAINTENANCE_PRIVATE_TABLES = [
   ...MAINTENANCE_PROBE_TABLES,
   "maintenance_claim_capabilities",
+  // Migration 1724: what each maintenance operation's claim grants.
+  "maintenance_claim_grants",
 ];
 export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   ...MAINTENANCE_PROBE_TABLES.map((name) => `${name}_sync()`),
   "maintenance_probe_output_runner_eligible_v1(uuid, uuid, text)",
+  // Migration 1724: opens an operation's claim only where row security
+  // applies to the owner (an invoker routine the owner's definers call).
+  "maintenance_claim_open(text)",
   "maintenance_claim_wakes_inner(integer)",
   "maintenance_claim_snapshots_inner(integer)",
   "maintenance_claim_titles_inner(integer)",
