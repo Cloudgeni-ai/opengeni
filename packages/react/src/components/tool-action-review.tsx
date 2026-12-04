@@ -742,8 +742,8 @@ export function ToolActionReviewDetails({
             className={cn(
               "inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-og-xs font-medium",
               review.changeKind === "create"
-                ? "border-og-status-idle/40 text-og-status-idle"
-                : "border-og-danger/40 text-og-danger",
+                ? "border-og-status-idle/30 text-og-status-idle"
+                : "border-og-danger/30 text-og-danger",
             )}
             data-og-review-change-kind={review.changeKind}
           >

@@ -136,12 +136,13 @@ function sidebarDerive(scope: "personal" | "workspace") {
       // Each option the changes set, as it reads now (the person's own view
       // shows the options in effect for them) and after; one set back to
       // its default reads "Default".
-      const options = plainObject(own.options) ? own.options : {};
-      const inEffect =
+      const typedOptions = plainObject(own.options) ? own.options : {};
+      const options: Record<string, unknown> = typedOptions;
+      const inEffect: Record<string, unknown> =
         scope === "personal" && plainObject(record.options) ? record.options : options;
-      const next =
+      const next: Record<string, unknown> =
         applyWorkspaceSidebarChanges(
-          { version: SIDEBAR_LAYOUT_VERSION, items: [], options },
+          { version: SIDEBAR_LAYOUT_VERSION, items: [], options: typedOptions },
           optionChanges,
           () => "unused",
         ).options ?? {};

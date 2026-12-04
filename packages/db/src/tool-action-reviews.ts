@@ -508,10 +508,9 @@ export async function getToolActionReview(
 }
 
 /** Card lines that say only "Changed", with the change's old and new value. */
-function withChangeValues<Field extends { label: string; preview: string; key?: string }>(
-  fields: readonly Field[],
-  changes: readonly ToolReviewChange[],
-): Field[] {
+function withChangeValues<
+  Field extends { label: string; preview: string; key?: string | undefined },
+>(fields: readonly Field[], changes: readonly ToolReviewChange[]): Field[] {
   return fields.map((field) => {
     // An app action's saved line says "Changed"; another tool's argument
     // row is the field the change is keyed by.

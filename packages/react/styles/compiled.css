@@ -3642,12 +3642,6 @@
       border-color: color-mix(in oklab, var(--og-color-danger) 30%, transparent);
     }
   }
-:where(.og-root).border-og-danger\/40,:where(.og-root) .border-og-danger\/40 {
-    border-color: var(--og-color-danger);
-    @supports (color: color-mix(in lab, red, red)) {
-      border-color: color-mix(in oklab, var(--og-color-danger) 40%, transparent);
-    }
-  }
 :where(.og-root).border-og-fg,:where(.og-root) .border-og-fg {
     border-color: var(--og-color-fg);
   }
@@ -3700,12 +3694,6 @@
     border-color: var(--og-color-status-idle);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--og-color-status-idle) 30%, transparent);
-    }
-  }
-:where(.og-root).border-og-status-idle\/40,:where(.og-root) .border-og-status-idle\/40 {
-    border-color: var(--og-color-status-idle);
-    @supports (color: color-mix(in lab, red, red)) {
-      border-color: color-mix(in oklab, var(--og-color-status-idle) 40%, transparent);
     }
   }
 :where(.og-root).border-og-status-running\/25,:where(.og-root) .border-og-status-running\/25 {
