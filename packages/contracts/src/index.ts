@@ -9753,8 +9753,14 @@ const GOAL_CONTINUATION_FAILED_SESSION_RATIONALE =
   "The goal's last automatic turn failed and stopped the chat. Send a message to continue.";
 const GOAL_CONTINUATION_FAILED_RATIONALE =
   "The goal's last automatic turn failed. Send a message or resume the goal to continue.";
+const GOAL_CONTINUATION_FAILED_SUFFIX =
+  " The goal is paused until you send a message or resume it.";
 
-/** The rationale a goal shows when its continuation's failure needs a person. */
+/**
+ * The rationale a goal shows when its continuation's failure needs a person:
+ * the failure's own copy, then how the paused goal continues (failure copy
+ * describes the turn, not the goal), within the rationale byte limit.
+ */
 export function goalContinuationFailedRationale(
   payload: unknown,
   options: { sessionFailed: boolean },
@@ -9766,12 +9772,21 @@ export function goalContinuationFailedRationale(
       : undefined;
   const copy = typeof error === "string" ? error.trim() : "";
   if (!copy) return GOAL_CONTINUATION_FAILED_RATIONALE;
-  if (sessionGoalUtf8Bytes(copy) <= SESSION_GOAL_RATIONALE_MAX_BYTES) return copy;
-  let bounded = copy;
-  while (sessionGoalUtf8Bytes(`${bounded}…`) > SESSION_GOAL_RATIONALE_MAX_BYTES) {
-    bounded = Array.from(bounded).slice(0, -64).join("");
+  const suffixBytes = sessionGoalUtf8Bytes(GOAL_CONTINUATION_FAILED_SUFFIX);
+  if (sessionGoalUtf8Bytes(copy) + suffixBytes <= SESSION_GOAL_RATIONALE_MAX_BYTES) {
+    return `${copy}${GOAL_CONTINUATION_FAILED_SUFFIX}`;
   }
-  return `${bounded.trimEnd()}…`;
+  // One pass: keep whole code points up to the budget left for the ellipsis.
+  const budget = SESSION_GOAL_RATIONALE_MAX_BYTES - sessionGoalUtf8Bytes("…") - suffixBytes;
+  let bounded = "";
+  let bytes = 0;
+  for (const point of copy) {
+    const size = sessionGoalUtf8Bytes(point);
+    if (bytes + size > budget) break;
+    bounded += point;
+    bytes += size;
+  }
+  return `${bounded.trimEnd()}…${GOAL_CONTINUATION_FAILED_SUFFIX}`;
 }
 
 /** The rationale a goal shows when the failure backstop pauses it. */

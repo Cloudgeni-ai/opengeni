@@ -81180,7 +81180,12 @@ export async function materializeGoalContinuation(
             // Database clock, like the hold deadline: the wake-outbox
             // dispatcher fires on DB `now()`.
             const dbNow = await transactionNow(tx);
-            if (dbNow.getTime() < dueAt.getTime()) {
+            // Defer only for a real delay (a backoff step or a later reset),
+            // so app/database clock skew never defers an undelayed wake.
+            if (
+              dueAt.getTime() > latestFinishedTurn.finishedAt.getTime() &&
+              dbNow.getTime() < dueAt.getTime()
+            ) {
               // Re-arm on every idle evaluation for the same reason the hold
               // does: an earlier immediate wake delivered in between advances
               // the outbox's delivered revision and would otherwise drop the

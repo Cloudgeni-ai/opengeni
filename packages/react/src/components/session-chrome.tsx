@@ -552,10 +552,18 @@ export function sessionChromeGoalPillState(
   goalStatus: "active" | "paused" | "completed",
   continuation: SessionGoal["continuation"] | null | undefined,
   sessionStatus?: SessionStatus,
+  pausedReason?: string | null,
 ): GoalPillState {
   if (goalStatus === "completed") return "completed";
+  // A goal a failed continuation paused, in a chat that failure stopped,
+  // continues through the chat (a message or Continue), not goal Resume.
+  if (
+    sessionStatus === "failed" &&
+    (goalStatus === "active" || pausedReason === "continuation_failed")
+  ) {
+    return "session_failed";
+  }
   if (goalStatus === "paused") return "paused";
-  if (sessionStatus === "failed") return "session_failed";
   if (!continuation) return "invariant_broken";
   if (continuation.state === "running") {
     return continuation.reason === "goal_turn_running"
@@ -752,7 +760,12 @@ function SessionChromeView({
 
   const elapsed = useLiveElapsed(record?.createdAt, Boolean(record));
   const goalState = record
-    ? sessionChromeGoalPillState(record.status, record.continuation, sessionStatus)
+    ? sessionChromeGoalPillState(
+        record.status,
+        record.continuation,
+        sessionStatus,
+        record.pausedReason,
+      )
     : null;
   const waitNow = useWaitClock(wait?.deadlineAt);
   const waitReason = wait?.reason;
@@ -2145,7 +2158,10 @@ function GoalPanel({
   const formatError = useErrorMessage();
   const record = goal.goal;
   if (!record) return null;
-  const canToggle = !readOnly && (record.status === "active" || record.status === "paused");
+  const canToggle =
+    !readOnly &&
+    state !== "session_failed" &&
+    (record.status === "active" || record.status === "paused");
   const explanation = sessionChromeGoalPillExplanation(t, state, record);
 
   return (

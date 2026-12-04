@@ -236,6 +236,17 @@ describe("sessionChromeGoalPillState", () => {
     expect(sessionChromeGoalPillState("completed", continuation, "running")).toBe("completed");
     expect(sessionChromeGoalPillState("paused", continuation, "running")).toBe("paused");
     expect(sessionChromeGoalPillState("active", continuation, "failed")).toBe("session_failed");
+    // A failure pause in a chat that failure stopped continues through the
+    // chat, not goal Resume; other pauses keep their own state.
+    expect(
+      sessionChromeGoalPillState("paused", continuation, "failed", "continuation_failed"),
+    ).toBe("session_failed");
+    expect(sessionChromeGoalPillState("paused", continuation, "failed", "user_pause")).toBe(
+      "paused",
+    );
+    expect(sessionChromeGoalPillState("paused", continuation, "idle", "continuation_failed")).toBe(
+      "paused",
+    );
     for (const reason of [
       "approval_required",
       "provider_backpressure",

@@ -4700,6 +4700,7 @@ describe("a failed automatic goal continuation", () => {
   // The copy the worker's plan-blocked placement failure carries (#8488's loop).
   const REFUSAL =
     "None of the Codex subscriptions available to this turn can run GPT-6 Astra. Choose another model or connect a subscription whose plan includes it.";
+  const PAUSED_SUFFIX = " The goal is paused until you send a message or resume it.";
   const PLAN_BLOCKED = {
     error: REFUSAL,
     code: "subscription_account_refused",
@@ -4895,12 +4896,12 @@ describe("a failed automatic goal continuation", () => {
     expect(settled.events[3]!.payload).toMatchObject({
       actor: "system",
       reason: "continuation_failed",
-      rationale: REFUSAL,
+      rationale: `${REFUSAL}${PAUSED_SUFFIX}`,
     });
     expect(await goalRow(ctx)).toMatchObject({
       status: "paused",
       paused_reason: "continuation_failed",
-      rationale: REFUSAL,
+      rationale: `${REFUSAL}${PAUSED_SUFFIX}`,
     });
     expect((await readGoal(ctx))?.continuation).toMatchObject({
       state: "inactive",
@@ -4922,7 +4923,7 @@ describe("a failed automatic goal continuation", () => {
     expect(await goalRow(ctx)).toMatchObject({
       status: "paused",
       paused_reason: "continuation_failed",
-      rationale: copy,
+      rationale: `${copy}${PAUSED_SUFFIX}`,
     });
     expect(await goalPausedEvents(ctx)).toHaveLength(1);
     expect((await materialize(ctx)).action).toBe("none");

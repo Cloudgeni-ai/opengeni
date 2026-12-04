@@ -513,5 +513,21 @@ describe("turn surface analytics (real PostgreSQL)", () => {
         'EXECUTE'
       ) as public_execute`;
     expect(acl!.public_execute).toBe(false);
+    // Every role can call the failure companion exactly when it can call the
+    // analytics companion (exporters yes, the runtime role no).
+    const mismatched = await shared.admin<Array<{ rolname: string }>>`
+      select r.rolname
+      from pg_roles r
+      where not r.rolsuper
+        and has_function_privilege(
+          r.oid,
+          'opengeni_host_export.host_export_claim_failure_sidecars(text, text, uuid)',
+          'EXECUTE'
+        ) is distinct from has_function_privilege(
+          r.oid,
+          'opengeni_host_export.host_export_claim_analytics_sidecars(text, text, uuid)',
+          'EXECUTE'
+        )`;
+    expect(mismatched.map((row) => row.rolname)).toEqual([]);
   });
 });

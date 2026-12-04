@@ -509,8 +509,11 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
     settlement pauses the goal in the same commit (`goal.paused`,
     `actor: "system"`, reason `continuation_failed`) instead of arming another
     wake: one notice, not one failed turn per continuation. The rationale is
-    the failure's own copy, or "The goal's last automatic turn failed and
-    stopped the chat. Send a message to continue." when it stopped the chat.
+    the failure's own copy followed by "The goal is paused until you send a
+    message or resume it.", or "The goal's last automatic turn failed and
+    stopped the chat. Send a message to continue." when it stopped the chat
+    (the session header then shows the chat's failure state, whose Continue
+    or a message continues the goal, rather than goal Resume).
     This generalizes #8488's plan-block pause (`model_plan`, kept for
     existing rows).
   - A failure with a `resetsAt` (a usage limit, a capacity reset) keeps the
