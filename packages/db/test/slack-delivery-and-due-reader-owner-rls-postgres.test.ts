@@ -181,6 +181,26 @@ async function tenant(name: string, dueInMinutes: number) {
     await tx`insert into scheduled_task_schedule_outbox
       (task_id, account_id, workspace_id, temporal_schedule_id, next_attempt_at)
       values (${crypto.randomUUID()}, ${accountId}, ${workspaceId}, ${`schedule-${suffix}`}, ${dueAt})`;
+    // Every other queue the due reader answers, due later, so its answer under
+    // each owner posture is compared on real rows.
+    const later = (minutes: number) => new Date(dueAt.getTime() + minutes * 60_000);
+    for (const table of ["workspace_webhook_deliveries", "organization_webhook_deliveries"]) {
+      await tx`insert into ${tx(table)}
+        (account_id, workspace_id, webhook_id, event_id, event_type, payload, next_attempt_at)
+        values (${accountId}, ${workspaceId}, ${crypto.randomUUID()}, ${crypto.randomUUID()},
+          'turn.completed', ${tx.json({} as never)}, ${later(table.startsWith("workspace") ? 1 : 2)})`;
+    }
+    await tx`insert into scheduled_task_event_settings (task_id, account_id, workspace_id, dispatch_due_at)
+      values (${crypto.randomUUID()}, ${accountId}, ${workspaceId}, ${later(3)})`;
+    await tx`insert into mcp_event_subscriptions
+      (account_id, workspace_id, source_id, stream_key, event_name, next_action_at)
+      values (${accountId}, ${workspaceId}, ${crypto.randomUUID()}, ${suffix.replaceAll("-", "").repeat(2)}, 'event', ${later(4)})`;
+    await tx`insert into event_source_feeds (source_id, account_id, workspace_id, next_action_at)
+      values (${crypto.randomUUID()}, ${accountId}, ${workspaceId}, ${later(5)})`;
+    await tx`insert into account_deletion_requests
+      (auth_user_id, identity_id, subject_id, operation_id, plan, next_dispatch_check_at)
+      values (${`user-${suffix}`}, ${crypto.randomUUID()}, ${`user:user-${suffix}`}, ${crypto.randomUUID()},
+        ${tx.json({} as never)}, ${later(6)})`;
   });
   return { accountId, workspaceId, sessionId: session.id, interactionId, dueAt };
 }
@@ -200,33 +220,73 @@ const CALLS = [
   ...QUEUES.map((queue) => `select opengeni_private.queue_earliest_due_v1('${queue}')`),
 ];
 
-/** Which calls left their transaction with a transaction id. */
-async function xidAssigned() {
-  const assigned: Record<string, boolean> = {};
+const CAPABILITY_TABLES = [
+  "opengeni_private.maintenance_claim_capabilities",
+  "opengeni_private.session_tenancy_fence_inventory_capabilities",
+];
+
+/**
+ * Which calls wrote a capability row (counted by a test trigger in a
+ * transaction-local setting, which assigns no transaction id, though each row
+ * is deleted again), and which left a read-only call's transaction with a
+ * transaction id. The claim itself writes when it finds a thread, so only its
+ * capability writes are compared: the answer does not depend on the fixtures.
+ */
+async function writes() {
+  const wrote: Record<string, { capability: boolean; xid: boolean | null }> = {};
   for (const call of CALLS) {
-    assigned[call] = await rolledBack(async (tx) => {
+    wrote[call] = await rolledBack(async (tx) => {
       const before = await tx`select pg_current_xact_id_if_assigned() is not null as assigned`;
       expect(before[0]!.assigned).toBe(false);
       await tx.unsafe(call);
-      const [after] = await tx<{ assigned: boolean }[]>`
-        select pg_current_xact_id_if_assigned() is not null as assigned`;
-      return after!.assigned;
+      const [after] = await tx<{ assigned: boolean; count: string | null }[]>`
+        select pg_current_xact_id_if_assigned() is not null as assigned,
+          current_setting('slack_due_rls.capability_writes', true) as count`;
+      return {
+        capability: Number(after!.count || 0) > 0,
+        xid: call.includes("claim_slack_interaction_delivery") ? null : after!.assigned,
+      };
     });
   }
-  return assigned;
+  return wrote;
 }
 
-// Runs before any fixture exists, so every call finds nothing.
 test("a call writes nothing under an owner that bypasses row security", async () => {
-  const results = await underEachPosture(xidAssigned);
-  // Production's owner: no capability is opened, so every call stays read-only.
-  expect(results.bypassrls).toEqual(Object.fromEntries(CALLS.map((call) => [call, false])));
+  await fixtures();
+  await shared.admin.unsafe(`
+    create function slack_due_rls_count_capability() returns trigger language plpgsql as $$
+    begin
+      perform set_config('slack_due_rls.capability_writes',
+        (coalesce(nullif(current_setting('slack_due_rls.capability_writes', true), ''), '0')::int + 1)::text,
+        true);
+      return null;
+    end $$;
+    ${CAPABILITY_TABLES.map(
+      (table) => `create trigger slack_due_rls_count_capability after insert on ${table}
+        for each row execute function slack_due_rls_count_capability();`,
+    ).join("\n")}`);
+  let results!: Record<"nobypassrls" | "bypassrls", Awaited<ReturnType<typeof writes>>>;
+  try {
+    results = await underEachPosture(writes);
+  } finally {
+    await shared.admin.unsafe(`
+      ${CAPABILITY_TABLES.map((table) => `drop trigger slack_due_rls_count_capability on ${table};`).join("\n")}
+      drop function slack_due_rls_count_capability();`);
+  }
+  const readOnly = (call: string) =>
+    call.includes("claim_slack_interaction_delivery") ? null : false;
+  // Production's owner: no capability is opened, and the reads stay read-only.
+  expect(results.bypassrls).toEqual(
+    Object.fromEntries(CALLS.map((call) => [call, { capability: false, xid: readOnly(call) }])),
+  );
   // Without BYPASSRLS only the Slack routines and the lifecycle branch open one.
+  const opens = (call: string) =>
+    call.includes("slack") || call.includes("'scheduled_task_lifecycle'");
   expect(results.nobypassrls).toEqual(
     Object.fromEntries(
       CALLS.map((call) => [
         call,
-        call.includes("slack") || call.includes("'scheduled_task_lifecycle'"),
+        { capability: opens(call), xid: readOnly(call) === null ? null : opens(call) },
       ]),
     ),
   );
@@ -275,14 +335,15 @@ test("Slack answers and the lifecycle due time are found under either owner post
   });
   // Before 1716-1720 the owner without BYPASSRLS saw no open thread, claimed
   // nothing and found no lifecycle due time.
+  const after = (minutes: number) => new Date(b.dueAt.getTime() + minutes * 60_000).toISOString();
   expect(results.nobypassrls).toMatchObject({
     open: true,
+    // Each queue's earliest later due time is tenant B's, the earlier tenant.
     due: {
-      workspace_webhook: null,
-      event_trigger: null,
-      event_subscription: null,
-      account_deletion: null,
-      // The earlier of the two tenants' reconciliations.
+      workspace_webhook: after(1),
+      event_trigger: after(3),
+      event_subscription: after(4),
+      account_deletion: after(6),
       scheduled_task_lifecycle: b.dueAt.toISOString(),
     },
     effects: [a, b]
@@ -328,7 +389,13 @@ test("the runtime role still sees only its own tenant", async () => {
     // A runtime call inside tenant A's context still claims for every tenant,
     // as under production's owner; what the runtime role itself can read
     // afterwards stays tenant A's.
-    await tx`select opengeni_private.slack_interaction_delivery_open_v1()`;
+    const claimedInA: string[] = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (const row of await tx<{ workspace_id: string }[]>`
+        select workspace_id::text
+        from opengeni_private.claim_slack_interaction_delivery(${holder}::uuid, 60000)`)
+        claimedInA.push(row.workspace_id);
+    }
     const tenantA = await visible();
     // The runtime role cannot open a capability itself.
     const insert = await tx
@@ -341,15 +408,59 @@ test("the runtime role still sees only its own tenant", async () => {
         () => "inserted",
         (error: Error) => error.message,
       );
-    return { without, tenantA, insert };
+    return { without, claimedInA, tenantA, insert };
   });
   expect(seen.without).toEqual({ slack_interactions: [], scheduled_task_schedule_outbox: [] });
+  expect(seen.claimedInA.sort()).toEqual([a.workspaceId, b.workspaceId].sort());
   expect(seen.tenantA).toEqual({
     slack_interactions: [a.workspaceId],
     scheduled_task_schedule_outbox: [a.workspaceId],
   });
   expect(seen.tenantA.slack_interactions).not.toContain(b.workspaceId);
   expect(seen.insert).toContain("permission denied");
+}, 60_000);
+
+test("concurrent claimers each take a different thread without waiting", async () => {
+  const { a, b } = await fixtures();
+  const claim = async (tx: postgres.TransactionSql) =>
+    (
+      await tx<{ id: string }[]>`
+        select id::text
+        from opengeni_private.claim_slack_interaction_delivery(${holder}::uuid, 60000)`
+    ).map((row) => row.id);
+  const results = await underEachPosture(async () => {
+    let firstClaimed!: () => void;
+    const claimedFirst = new Promise<void>((resolve) => (firstClaimed = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    // The first replica claims one thread and keeps its transaction open.
+    const first = rolledBack(async (tx) => {
+      const ids = await claim(tx);
+      firstClaimed();
+      await released;
+      return ids;
+    });
+    await claimedFirst;
+    try {
+      // Two more claims elsewhere: the other thread, then nothing; never blocked.
+      const second = await rolledBack(async (tx) => {
+        await tx`set local lock_timeout = '2s'`;
+        return [await claim(tx), await claim(tx)];
+      });
+      release();
+      return { first: await first, second };
+    } finally {
+      release();
+    }
+  });
+  for (const { first, second } of Object.values(results)) {
+    expect(first).toHaveLength(1);
+    expect(second[0]).toHaveLength(1);
+    expect(second[1]).toEqual([]);
+    expect([...first, ...second[0]!].sort()).toEqual(
+      [a.interactionId, b.interactionId].sort() as string[],
+    );
+  }
 }, 60_000);
 
 test("no capability outlives a failed call, and the transaction can claim again", async () => {

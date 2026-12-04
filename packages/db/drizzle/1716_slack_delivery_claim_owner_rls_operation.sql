@@ -20,22 +20,30 @@ DECLARE
   target constant regclass := 'opengeni_private.maintenance_claim_capabilities'::regclass;
   check_name constant name := 'maintenance_claim_capabilities_operation_check';
   added constant text[] := ARRAY['slack_delivery'];
+  definition text;
   allowed text[];
   attempt integer;
 BEGIN
   FOR attempt IN 1..30 LOOP
     BEGIN
       PERFORM pg_catalog.set_config('lock_timeout', '300ms', true);
-      SELECT pg_catalog.array_agg(operation.value[1] ORDER BY operation.position)
-      INTO allowed
+      SELECT pg_catalog.pg_get_constraintdef(constraint_row.oid) INTO definition
       FROM pg_catalog.pg_constraint constraint_row
-      CROSS JOIN LATERAL pg_catalog.regexp_matches(
-        pg_catalog.pg_get_constraintdef(constraint_row.oid), '''([a-z_]+)''::text', 'g')
-        WITH ORDINALITY AS operation(value, position)
       WHERE constraint_row.conrelid = target AND constraint_row.conname = check_name
         AND constraint_row.contype = 'c';
-      IF allowed IS NULL THEN
+      IF definition IS NULL THEN
         RAISE EXCEPTION 'maintenance claim operation check is missing';
+      END IF;
+      SELECT pg_catalog.array_agg(operation.value[1] ORDER BY operation.position)
+      INTO allowed
+      FROM pg_catalog.regexp_matches(definition, '''([^'']+)''::text', 'g')
+        WITH ORDINALITY AS operation(value, position);
+      -- Every listed operation must be parsed, or the rebuilt check would drop one.
+      IF allowed IS NULL OR pg_catalog.cardinality(allowed) <> (
+        pg_catalog.length(definition)
+        - pg_catalog.length(pg_catalog.replace(definition, '''::text', ''))
+      ) / pg_catalog.length('''::text') THEN
+        RAISE EXCEPTION 'maintenance claim operation check has an unexpected shape: %', definition;
       END IF;
       IF NOT added <@ allowed THEN
         SELECT pg_catalog.array_agg(operation ORDER BY position) INTO allowed

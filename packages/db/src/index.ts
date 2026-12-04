@@ -17107,7 +17107,9 @@ export async function claimSlackInteractionDelivery(
  * Whether any Slack thread waits for its chat's answer (migration 1711). The
  * delivery pump claims every second while one does: an answer becomes due when
  * the chat writes an event, which sends no queue hint. Null when the check is
- * unavailable (a database before 1711, or before 1715 grants it).
+ * unavailable (a database before 1711, or before 1715 grants it, or a
+ * read-only transaction under a migration owner without BYPASSRLS, where the
+ * check writes its capability; see migration 1720).
  */
 export async function slackInteractionDeliveryOpen(db: Database): Promise<boolean | null> {
   try {
@@ -17117,7 +17119,7 @@ export async function slackInteractionDeliveryOpen(db: Database): Promise<boolea
     return rows[0]?.open ?? null;
   } catch (error) {
     const code = databaseErrorCode(error);
-    if (code === "42883" || code === "42501") return null;
+    if (code === "42883" || code === "42501" || code === "25006") return null;
     throw error;
   }
 }

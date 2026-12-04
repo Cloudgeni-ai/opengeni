@@ -37,7 +37,11 @@
 -- The open check and the due reader become PL/pgSQL (and so VOLATILE) to
 -- write and remove the capability around the same query; each query is
 -- otherwise unchanged. Their callers only select them, once per pass or per
--- listener (re)connect.
+-- listener (re)connect, never in a read-only transaction: there, under an
+-- owner without BYPASSRLS, the capability write fails (25006), which both
+-- callers treat as "unavailable". Under such an owner the restrictive
+-- session visibility policies still apply on top of the claim, so a caller
+-- must not set opengeni.subject_id around these calls (the pumps don't).
 --
 -- Rolling: the previous release calls the same signatures and gets the same
 -- rows. CREATE OR REPLACE keeps the owner, ACL and signature, so runtime
