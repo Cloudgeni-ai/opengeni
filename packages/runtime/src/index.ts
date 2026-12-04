@@ -13861,6 +13861,9 @@ export async function runOwnedSandboxSetup(
       timeoutMs: number;
       execute: () => Promise<void>;
     }) => Promise<"executed" | "reused">;
+    /** Wraps the one command that runs the rig's setup script (see
+     * `SandboxLifecycleHookContext.runRigSetupScript`). */
+    runRigSetupScript?: SandboxLifecycleHookContext["runRigSetupScript"];
   },
 ): Promise<void> {
   const { settings, environment } = opts;
@@ -13915,6 +13918,7 @@ export async function runOwnedSandboxSetup(
     ...(ownedCodemodeTokenFile ? { codemodeTokenFile: ownedCodemodeTokenFile } : {}),
     ...(ownedCodemodeClientDownload ? { codemodeClientDownload: ownedCodemodeClientDownload } : {}),
     ...(ownedRigSetup ? { rigSetup: ownedRigSetup } : {}),
+    ...(opts.runRigSetupScript ? { runRigSetupScript: opts.runRigSetupScript } : {}),
     ...(opts.commandRunner ? { commandRunner: opts.commandRunner } : {}),
     onSetupNotice: sandboxSetupNoticeSink(agent, opts.preparedInput),
   };
@@ -14743,6 +14747,14 @@ export type SandboxLifecycleHookContext = {
   // M3: the rig setup descriptor for the rig-setup hook (the script + marker
   // version id + the rig's own timeout). Present only on a rig-bound turn.
   rigSetup?: RigSetupDescriptor;
+  /**
+   * Wraps the one command that runs the rig's setup script, the only setup
+   * step that runs the person's own commands. Its read-only marker probe and
+   * the staging of a large script run outside it, so a caller can tell a
+   * setup that never started the script (safe to run again) from one whose
+   * script may have run.
+   */
+  runRigSetupScript?: <T>(run: () => Promise<T>) => Promise<T>;
   commandRunner?: SandboxLifecycleCommandRunner;
   /**
    * Model-facing text a hook needs the agent to read, such as where a
@@ -18486,7 +18498,11 @@ export async function runRigSetupHook(
       }
     }
     if (result === undefined) {
-      result = await runSandboxLifecycleCommand(session, execArgs, context.commandRunner);
+      const runScript = async () =>
+        await runSandboxLifecycleCommand(session, execArgs, context.commandRunner);
+      result = context.runRigSetupScript
+        ? await context.runRigSetupScript(runScript)
+        : await runScript();
     }
   } catch (error) {
     const message = errorMessage(error);
