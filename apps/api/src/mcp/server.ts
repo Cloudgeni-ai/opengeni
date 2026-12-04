@@ -6658,6 +6658,14 @@ function registerWorkspaceOrchestrationTools(
           grant,
           "first_party_mcp",
         );
+        // Mine is the person the agent's turn acts for. The worker signs every
+        // agent call under its own subject, which starts and prompts nothing;
+        // a turn that acts for no person keeps it, so its Mine stays empty.
+        const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
+        const mineSubjectId = attempt
+          ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
+              .initiatingHumanSubjectId ?? grant.subjectId)
+          : grant.subjectId;
         const startedAtMs = performance.now();
         const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
         const metricAuthorizationScope =
@@ -6708,6 +6716,7 @@ function registerWorkspaceOrchestrationTools(
             ...(claimLimit !== undefined ? { claimLimit } : {}),
             includeWorkDiscovery: relatedWorkRequested,
             subjectId: grant.subjectId,
+            ...(mineOnly === true ? { mineSubjectId } : {}),
             ...(authorizationScope ? { authorizationScope } : {}),
           });
           const result =
