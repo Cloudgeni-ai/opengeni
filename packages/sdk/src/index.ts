@@ -1116,6 +1116,8 @@ export type {
   OrganizationAdministrationMember,
   OrganizationAdministrationMemberWorkspaceAccess,
   OrganizationAdministrationOverview,
+  OrganizationProductUser,
+  ListOrganizationProductUsersResponse,
   OrganizationApiKeyAccess,
   OrganizationAccessPreset,
   OrganizationWorkspaceScope,
