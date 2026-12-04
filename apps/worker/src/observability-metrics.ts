@@ -56,6 +56,7 @@ import {
   SELFHOSTED_INFRASTRUCTURE_FAULT_CLASSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
+  mcpServerOriginLabel,
   modelUsageTokenCountOrNull,
   type RuntimeMetricsHooks,
   type SelfhostedOpObservation,
@@ -383,36 +384,39 @@ export function runtimeMetricsHooksForObservability(
         labels: { outcome, backend },
       });
     },
-    onMcpToolCall: ({ outcome, tool, durationSeconds }) => {
+    onMcpToolCall: ({ outcome, tool, durationSeconds, origin }) => {
       // Re-check the closed label set at the export boundary so a caller can
       // never turn a raw user-defined tool name into a metric series.
       const safeTool = isMcpToolMetricLabel(tool) ? tool : MCP_TOOL_METRIC_EXTERNAL_LABEL;
+      // `origin`: who runs the server (platform | customer), closed here too.
+      const safeOrigin = mcpServerOriginLabel(origin);
       completedOperationSpan(observability, "worker.mcp.tool_call", durationSeconds, {
         outcome,
         tool: safeTool,
       });
       observability.incrementCounter({
         name: "opengeni_mcp_tool_calls_total",
-        help: "Total physical MCP tool calls by bounded structural outcome and first-party tool (other tools are 'external').",
-        labels: { outcome, tool: safeTool },
+        help: "Total physical MCP tool calls by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",
+        labels: { outcome, tool: safeTool, origin: safeOrigin },
       });
       observability.observeHistogram({
         name: "opengeni_mcp_tool_call_duration_seconds",
-        help: "MCP tool-call duration in seconds by bounded structural outcome and first-party tool (other tools are 'external').",
-        labels: { outcome, tool: safeTool },
+        help: "MCP tool-call duration in seconds by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",
+        labels: { outcome, tool: safeTool, origin: safeOrigin },
         value: durationSeconds,
       });
     },
-    onMcpLifecycle: ({ phase, policy, outcome, durationSeconds }) => {
+    onMcpLifecycle: ({ phase, policy, outcome, durationSeconds, origin }) => {
+      const safeOrigin = mcpServerOriginLabel(origin);
       observability.incrementCounter({
         name: "opengeni_mcp_lifecycle_operations_total",
-        help: "Total physical MCP lifecycle operations by bounded phase, policy, and outcome.",
-        labels: { phase, policy, outcome },
+        help: "Total physical MCP lifecycle operations by bounded phase, policy, outcome, and server origin (platform or customer).",
+        labels: { phase, policy, outcome, origin: safeOrigin },
       });
       observability.observeHistogram({
         name: "opengeni_mcp_lifecycle_operation_duration_seconds",
-        help: "MCP lifecycle operation duration in seconds by bounded phase, policy, and outcome.",
-        labels: { phase, policy, outcome },
+        help: "MCP lifecycle operation duration in seconds by bounded phase, policy, outcome, and server origin (platform or customer).",
+        labels: { phase, policy, outcome, origin: safeOrigin },
         value: durationSeconds,
       });
     },
@@ -619,6 +623,12 @@ export function initializeWorkerOutcomeMetrics(observability: Observability): vo
     name: "opengeni_turns_total",
     help: "Total agent turns by terminal outcome.",
     labels: { outcome: "failed", failure_origin: "customer_plan" },
+    amount: 0,
+  });
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: { outcome: "failed", failure_origin: "customer_tool_server" },
     amount: 0,
   });
   for (const outcome of WORKER_DEATH_RECOVERY_OUTCOMES) {

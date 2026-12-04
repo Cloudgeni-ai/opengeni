@@ -4,11 +4,18 @@ import { failureOrigin, type FailureOrigin } from "@opengeni/observability";
 /** The turn control fields that carry attribution from settlement to the terminal metric. */
 export interface TurnFailureOriginControl {
   turnFailureOrigin?: FailureOrigin;
+  /**
+   * The failure settled for this attempt was a setup failure of a tool server
+   * the customer attached (isCustomerMcpServerFailure). Attribution only.
+   */
+  customerToolServerFailure?: boolean;
 }
 
 /**
  * Attribute the settled turn and keep the origin on the turn control, where
- * finalization reads it for `opengeni_turns_total`.
+ * finalization reads it for `opengeni_turns_total`. A failure otherwise ours
+ * moves to `customer_tool_server` when a customer's tool server caused it;
+ * customer model provider and plan attribution keep precedence.
  */
 export function recordSettledTurnFailureOrigin(
   control: TurnFailureOriginControl,
@@ -16,7 +23,11 @@ export function recordSettledTurnFailureOrigin(
   turnStatus: string,
   events: readonly { type: string; payload?: unknown }[],
 ): FailureOrigin {
-  const origin = settledTurnFailureOrigin(billing, turnStatus, events);
+  const settled = settledTurnFailureOrigin(billing, turnStatus, events);
+  const origin =
+    settled === "platform" && control.customerToolServerFailure === true
+      ? "customer_tool_server"
+      : settled;
   control.turnFailureOrigin = origin;
   return origin;
 }

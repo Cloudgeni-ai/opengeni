@@ -456,7 +456,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(rate(opengeni_turns_total{failure_origin!~\"customer_provider|customer_plan\",namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",outcome=\"failed\"}[$__rate_interval])) or vector(0)) / clamp_min(sum(rate(opengeni_turns_total{failure_origin!~\"customer_provider|customer_plan\",namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__rate_interval])), 0.000000001)",
+          "expr": "(sum(rate(opengeni_turns_total{failure_origin!~\"customer_provider|customer_plan|customer_tool_server\",namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",outcome=\"failed\"}[$__rate_interval])) or vector(0)) / clamp_min(sum(rate(opengeni_turns_total{failure_origin!~\"customer_provider|customer_plan|customer_tool_server\",namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__rate_interval])), 0.000000001)",
           "legendFormat": "platform / unclassified failures",
           "editorMode": "code",
           "range": true
@@ -470,8 +470,8 @@
         },
         {
           "refId": "C",
-          "expr": "(sum(rate(opengeni_turns_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",outcome=\"failed\",failure_origin=~\"customer_provider|customer_plan\"}[$__rate_interval])) or vector(0)) / clamp_min(sum(rate(opengeni_turns_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__rate_interval])), 0.000000001)",
-          "legendFormat": "customer provider or plan failures (all outcomes denominator)",
+          "expr": "(sum(rate(opengeni_turns_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",outcome=\"failed\",failure_origin=~\"customer_provider|customer_plan|customer_tool_server\"}[$__rate_interval])) or vector(0)) / clamp_min(sum(rate(opengeni_turns_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__rate_interval])), 0.000000001)",
+          "legendFormat": "customer provider, plan or tool server failures (all outcomes denominator)",
           "editorMode": "code",
           "range": true
         }
@@ -495,7 +495,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "MCP lifecycle operations",
-      "description": "Required failures are turn-blocking. Best-effort failures remove optional or connector-backed capabilities while allowing the turn to continue.",
+      "description": "Required failures are turn-blocking. Best-effort failures remove optional or connector-backed capabilities while allowing the turn to continue. Origin platform is servers Opengeni runs (and series without the label); customer is servers customers attached, which we cannot fix.",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "options": {
@@ -505,8 +505,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (phase, policy, outcome) (increase(opengeni_mcp_lifecycle_operations_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__range]))",
-          "legendFormat": "{{phase}} · {{policy}} · {{outcome}}",
+          "expr": "sum by (origin, phase, policy, outcome) (increase(opengeni_mcp_lifecycle_operations_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__range]))",
+          "legendFormat": "{{origin}} · {{phase}} · {{policy}} · {{outcome}}",
           "editorMode": "code",
           "range": true
         }
@@ -527,8 +527,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (outcome) (increase(opengeni_mcp_tool_calls_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__range]))",
-          "legendFormat": "{{outcome}}",
+          "expr": "sum by (origin, outcome) (increase(opengeni_mcp_tool_calls_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[$__range]))",
+          "legendFormat": "{{origin}} · {{outcome}}",
           "editorMode": "code",
           "range": true
         }

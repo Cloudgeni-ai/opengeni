@@ -27,6 +27,7 @@ import {
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
   maxTurnsExceededRunState,
+  isCustomerMcpServerFailure,
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,
   isProviderCommandObservationUnavailableError,
@@ -240,6 +241,9 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // A turn whose own box replacement cannot be saved stops instead of
   // waiting (see sandboxBoxNotSavedStop).
   const error = await sandboxBoxNotSavedStop(deps);
+  // Attribution only: a required tool server the customer attached failed
+  // setup. Read by the terminal turn metric; never changes this settlement.
+  control.customerToolServerFailure = isCustomerMcpServerFailure(error);
   // A refused socket applies to the entire logical turn, including recovery
   // caused later by a lease, tool, or worker interruption rather than a model.
   const requestTurnRecovery: typeof persistSessionTurnRecovery = (

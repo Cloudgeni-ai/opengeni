@@ -109,3 +109,44 @@ test("MCP lifecycle metrics expose only bounded structural dimensions", async ()
   }
   expect(metrics).not.toMatch(/server(_id)?=|tool(_name)?=|workspace(_id)?=|session(_id)?=/);
 });
+
+test("MCP metrics label who runs the server with a closed two-value origin", async () => {
+  const observability = createObservability(testSettings(), { component: "worker" });
+  const hooks = runtimeMetricsHooksForObservability(observability);
+  const lifecycle = { phase: "connect", policy: "strict", outcome: "failed" } as const;
+  hooks.onMcpLifecycle?.({ ...lifecycle, durationSeconds: 1, origin: "customer" });
+  hooks.onMcpLifecycle?.({ ...lifecycle, durationSeconds: 1, origin: "platform" });
+  // An older runtime sends no origin; that is ours.
+  hooks.onMcpLifecycle?.({ ...lifecycle, durationSeconds: 1 });
+  // An unexpected value can never become a new series.
+  hooks.onMcpLifecycle?.({ ...lifecycle, durationSeconds: 1, origin: "acme" as never });
+  hooks.onMcpToolCall?.({ outcome: "success", tool: "x", durationSeconds: 1, origin: "customer" });
+  hooks.onMcpToolCall?.({ outcome: "success", tool: "x", durationSeconds: 1 });
+
+  const metrics = await observability.prometheusMetrics();
+  const series = (name: string, origin: string) =>
+    metrics
+      .split("\n")
+      .filter((line) => line.startsWith(`${name}{`) && line.includes(`origin="${origin}"`));
+  expect(series("opengeni_mcp_lifecycle_operations_total", "customer")).toEqual([
+    expect.stringMatching(/ 1$/),
+  ]);
+  expect(series("opengeni_mcp_lifecycle_operations_total", "platform")).toEqual([
+    expect.stringMatching(/ 3$/),
+  ]);
+  expect(series("opengeni_mcp_tool_calls_total", "customer")).toEqual([
+    expect.stringMatching(/ 1$/),
+  ]);
+  expect(series("opengeni_mcp_tool_calls_total", "platform")).toEqual([
+    expect.stringMatching(/ 1$/),
+  ]);
+  expect(
+    series("opengeni_mcp_lifecycle_operation_duration_seconds_count", "customer"),
+  ).toHaveLength(1);
+  expect(series("opengeni_mcp_tool_call_duration_seconds_count", "customer")).toHaveLength(1);
+  expect(metrics).not.toContain("acme");
+  const origins = new Set(
+    [...metrics.matchAll(/opengeni_mcp_[a-z_]+\{[^}]*origin="([^"]*)"/g)].map((match) => match[1]),
+  );
+  expect([...origins].sort()).toEqual(["customer", "platform"]);
+});
