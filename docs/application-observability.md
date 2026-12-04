@@ -604,6 +604,9 @@ credential or egress fault is ours), and servers the deployment configures in
 `OPENGENI_MCP_SERVERS`. The tag is set where a customer's server enters a
 run's settings (`origin: "customer"`); the runtime keeps first-party servers,
 bridges, brokered servers and Codex Apps `platform` whatever the config says.
+A brokered customer server's connect and any tool call that needs a sign-in
+(`auth_needed`) stay `platform`, because our broker gets the credential; other
+tool calls already sent to it (failed, timed out, unconfirmed) are `customer`.
 It is attribution only and never changes retries, copy, approvals or access.
 
 `OpenGeniMcpStrictConnectFailed` (critical), `OpenGeniMcpBestEffortConnectFailureRatio`

@@ -102,7 +102,11 @@ function stubServer(overrides: Partial<MCPServer> = {}): MCPServer {
   } as MCPServer;
 }
 
-function prefixed(inner: MCPServer, origin?: "platform" | "customer"): PrefixedMcpServer {
+function prefixed(
+  inner: MCPServer,
+  origin?: "platform" | "customer",
+  toolCallOrigin?: "platform" | "customer",
+): PrefixedMcpServer {
   const args = [
     inner,
     "acme",
@@ -126,7 +130,9 @@ function prefixed(inner: MCPServer, origin?: "platform" | "customer"): PrefixedM
   ] as const;
   return origin === undefined
     ? new PrefixedMcpServer(...args)
-    : new PrefixedMcpServer(...args, origin);
+    : toolCallOrigin === undefined
+      ? new PrefixedMcpServer(...args, origin)
+      : new PrefixedMcpServer(...args, origin, toolCallOrigin);
 }
 
 describe("MCP server origin", () => {
@@ -339,6 +345,47 @@ describe("MCP server origin", () => {
       { phase: "connect", outcome: "completed", origin: "customer" },
       { phase: "connect", outcome: "completed", origin: "platform" },
       { phase: "close", outcome: "completed", origin: "customer" },
+    ]);
+  });
+
+  test("calls to a customer's server reached through our broker are theirs, except a needed sign-in", async () => {
+    const observations: ToolCallObservation[] = [];
+    const lifecycle: LifecycleObservation[] = [];
+    configureRuntimeMetricsHooks({
+      onMcpToolCall: (input) => observations.push(input),
+      onMcpLifecycle: (input) => lifecycle.push(input),
+    });
+    let next: "ok" | "dropped" | "sign_in" = "ok";
+    const answer = async () => {
+      if (next === "dropped")
+        throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+      if (next === "sign_in")
+        throw Object.assign(
+          new Error("Authentication required - a connection link was posted to the session."),
+          { code: 40_101 },
+        );
+      return { content: [{ type: "text" as const, text: "ok" }], isError: false };
+    };
+    const brokered = prefixed(
+      stubServer({
+        callToolResult: answer,
+        callTool: async () => [{ type: "text" as const, text: "ok" }],
+      } as Partial<MCPServer>),
+      "platform",
+      "customer",
+    );
+    await brokered.connect();
+    for (const outcome of ["ok", "dropped", "sign_in"] as const) {
+      next = outcome;
+      await brokered.executeCatalogTool("lookup", {}).catch(() => undefined);
+    }
+    expect(lifecycle.map(({ phase, origin }) => ({ phase, origin }))).toEqual([
+      { phase: "connect", origin: "platform" },
+    ]);
+    expect(observations.map(({ outcome, origin }) => ({ outcome, origin }))).toEqual([
+      { outcome: "success", origin: "customer" },
+      { outcome: expect.not.stringMatching(/^(success|auth_needed)$/), origin: "customer" },
+      { outcome: "auth_needed", origin: "platform" },
     ]);
   });
 });

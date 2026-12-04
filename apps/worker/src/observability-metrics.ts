@@ -401,8 +401,7 @@ export function runtimeMetricsHooksForObservability(
         tool: safeTool,
       });
       observability.incrementCounter({
-        name: "opengeni_mcp_tool_calls_total",
-        help: "Total physical MCP tool calls by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",
+        ...MCP_TOOL_CALLS_METRIC,
         labels: { outcome, tool: safeTool, origin: safeOrigin },
       });
       observability.observeHistogram({
@@ -601,11 +600,21 @@ const MCP_LIFECYCLE_OPERATIONS_METRIC = {
   name: "opengeni_mcp_lifecycle_operations_total",
   help: "Total physical MCP lifecycle operations by bounded phase, policy, outcome, and server origin (platform or customer).",
 } as const;
+const MCP_TOOL_CALLS_METRIC = {
+  name: "opengeni_mcp_tool_calls_total",
+  help: "Total physical MCP tool calls by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",
+} as const;
 
 export function initializeWorkerOutcomeMetrics(observability: Observability): void {
   // Every connect/close series alerts read exists from start, per origin, so
   // the first failure on a fresh worker is an increase, not a new series.
   for (const origin of MCP_SERVER_ORIGINS) {
+    // The uncertain-call alerts fire on any increase, split by origin.
+    observability.incrementCounter({
+      ...MCP_TOOL_CALLS_METRIC,
+      labels: { outcome: "outcome_uncertain", tool: MCP_TOOL_METRIC_EXTERNAL_LABEL, origin },
+      amount: 0,
+    });
     for (const policy of MCP_LIFECYCLE_POLICIES) {
       for (const outcome of MCP_LIFECYCLE_OUTCOMES) {
         observability.incrementCounter({

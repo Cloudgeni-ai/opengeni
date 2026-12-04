@@ -7263,6 +7263,9 @@ export async function prepareAgentTools(
                 // A local registration is ours, unless it wraps a prepared
                 // server, whose own origin then holds.
                 local.server instanceof PrefixedMcpServer ? local.server.serverOrigin : "platform",
+                local.server instanceof PrefixedMcpServer
+                  ? local.server.toolCallOrigin
+                  : "platform",
               ),
               config,
               options,
@@ -7511,6 +7514,7 @@ export async function prepareAgentTools(
             eagerToolNames,
             firstParty || bridge ? [] : mcpAccountParametersFor(config.url),
             mcpServerOriginFor(config, firstParty, Boolean(bridge)),
+            mcpToolCallOriginFor(config, firstParty, Boolean(bridge)),
           ),
           config,
           options,
@@ -7860,23 +7864,29 @@ export async function prepareAgentTools(
       options,
       "eager_tool_list",
       async () => {
-        // Rethrows the first failure, as Promise.all did, once every listing
-        // settled, so a failure of ours alongside a customer's stays ours.
-        const failures: unknown[] = [];
-        await Promise.allSettled(
+        // Fails fast on the first rejection. It counts as a customer's only
+        // when no listing of ours is still running or failed, so a failure
+        // of ours alongside a customer's stays ours.
+        const listed = new Set<MCPServer>();
+        await Promise.all(
           eagerActive.map(async (server) => {
             if (!(server instanceof PrefixedMcpServer)) return;
             try {
               await server.freezeTools();
+              listed.add(server);
             } catch (error) {
-              failures.push(error);
+              const oursUnsettled = eagerActive.some(
+                (other) =>
+                  other !== server &&
+                  other instanceof PrefixedMcpServer &&
+                  other.serverOrigin !== "customer" &&
+                  !listed.has(other),
+              );
+              attributeMcpSetupFailure(error, [error], oursUnsettled);
+              throw error;
             }
           }),
         );
-        if (failures.length > 0) {
-          attributeMcpSetupFailure(failures[0], failures);
-          throw failures[0];
-        }
       },
       hostJoinsEagerListing ? "background" : "blocking",
     );
@@ -9937,11 +9947,16 @@ function markCustomerMcpServerFailure(...errors: unknown[]): void {
 
 /**
  * `thrown` is the one failure surfaced for several concurrent server setups.
- * When any of `failures` is not a customer server's, it stays ours.
+ * When any of `failures` is not a customer server's, or a setup of ours had
+ * not finished when it was surfaced, it stays ours.
  */
-function attributeMcpSetupFailure(thrown: unknown, failures: readonly unknown[]): void {
+function attributeMcpSetupFailure(
+  thrown: unknown,
+  failures: readonly unknown[],
+  oursStillRunning = false,
+): void {
   if (!thrown || typeof thrown !== "object") return;
-  if (failures.some((failure) => !isCustomerMcpServerFailure(failure))) {
+  if (oursStillRunning || failures.some((failure) => !isCustomerMcpServerFailure(failure))) {
     platformMcpServerFailures.add(thrown);
   }
 }
@@ -9996,8 +10011,21 @@ function mcpServerOriginFor(
   firstParty: boolean,
   bridge: boolean,
 ): McpServerOrigin {
-  if (firstParty || bridge || config.connectionRef || isCodexAppsMcpServer(config))
-    return "platform";
+  return config.connectionRef ? "platform" : mcpToolCallOriginFor(config, firstParty, bridge);
+}
+
+/**
+ * Who answers a tool call already sent to this server. Our broker only takes
+ * part in getting the credential (connect, and a call that needs a sign-in,
+ * which stays `serverOrigin`); a dropped, failed or timed-out call after that
+ * comes from the server itself, so a brokered customer server is theirs here.
+ */
+function mcpToolCallOriginFor(
+  config: Settings["mcpServers"][number],
+  firstParty: boolean,
+  bridge: boolean,
+): McpServerOrigin {
+  if (firstParty || bridge || isCodexAppsMcpServer(config)) return "platform";
   return config.origin === "customer" ? "customer" : "platform";
 }
 
@@ -11262,6 +11290,8 @@ export class PrefixedMcpServer implements MCPServer {
      * its setup failures. Attribution only; behavior never depends on it.
      */
     readonly serverOrigin: McpServerOrigin = "platform",
+    /** Origin of tool calls already sent to the server (mcpToolCallOriginFor). */
+    readonly toolCallOrigin: McpServerOrigin = serverOrigin,
   ) {
     this.eagerToolNames = new Set(eagerToolNames ?? []);
     this.registryId = registryId;
@@ -11899,7 +11929,7 @@ export class PrefixedMcpServer implements MCPServer {
         outcome,
         mcpToolMetricLabel({ firstParty: this.firstPartyCatalog, toolName: unprefixed }),
         startedAt,
-        this.serverOrigin,
+        outcome === "auth_needed" ? this.serverOrigin : this.toolCallOrigin,
       );
     };
     const operationId =

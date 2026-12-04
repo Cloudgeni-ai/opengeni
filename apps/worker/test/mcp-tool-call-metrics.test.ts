@@ -154,13 +154,18 @@ test("MCP metrics label who runs the server with a closed two-value origin", asy
   expect([...origins].sort()).toEqual(["customer", "platform"]);
 });
 
-test("connect and close series exist at zero per origin from worker start", async () => {
+test("alerted MCP series exist at zero per origin from worker start", async () => {
   // Otherwise the first failure on a fresh worker starts a new series at 1,
   // which increase() never counts, and an alert misses it.
   const observability = createObservability(testSettings(), { component: "worker" });
   initializeWorkerOutcomeMetrics(observability);
   const metrics = await observability.prometheusMetrics();
-  for (const origin of ["platform", "customer"])
+  for (const origin of ["platform", "customer"]) {
+    expect(metrics).toMatch(
+      new RegExp(
+        `opengeni_mcp_tool_calls_total\\{(?=[^}]*outcome="outcome_uncertain")(?=[^}]*tool="external")(?=[^}]*origin="${origin}")[^}]*\\} 0\\b`,
+      ),
+    );
     for (const policy of MCP_LIFECYCLE_POLICIES) {
       for (const outcome of MCP_LIFECYCLE_OUTCOMES)
         expect(metrics).toMatch(
@@ -174,4 +179,5 @@ test("connect and close series exist at zero per origin from worker start", asyn
         ),
       );
     }
+  }
 });
