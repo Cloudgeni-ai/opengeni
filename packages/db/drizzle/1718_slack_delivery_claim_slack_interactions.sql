@@ -1,27 +1,27 @@
 -- deployment-mode: rolling
--- claim_slack_interaction_delivery (1720) reads session_events under its own
--- 'slack_delivery' maintenance claim (1716): a thread is due when its chat
--- wrote an event the thread has not been sent yet. This select policy lets
--- the routine's owner see those events without BYPASSRLS, the posture in
--- docs/deployment.md. It applies to that owner role alone, so the runtime role
--- never evaluates it. session_events' restrictive session_visibility_isolation
--- policy still applies on top and admits an event only while its chat's
--- sessions row is visible, which 1719 allows under the same claim.
--- It is an InitPlan, evaluated once per statement, never per row, and admits
--- only a transaction holding the claim, which only that SECURITY DEFINER
--- routine opens and removes before it returns. An owner that bypasses row
--- security (production's) never evaluates it.
+-- claim_slack_interaction_delivery and slack_interaction_delivery_open_v1
+-- (1721) read slack_interactions, and the claim updates it, under their own
+-- 'slack_delivery' maintenance claim (1717). These policies let the routines'
+-- owner do that without BYPASSRLS, the posture in docs/deployment.md. They
+-- apply to that owner role alone, so the runtime role never evaluates them.
+-- slack_interactions' restrictive session_visibility_isolation policy still
+-- applies on top: a thread with a chat stays hidden unless that chat's
+-- sessions row is visible too, which 1720 allows under the same claim.
+-- Each test is an InitPlan, evaluated once per statement, and
+-- admits only a transaction holding the claim, which only those SECURITY
+-- DEFINER routines open and remove before they return. An owner that
+-- bypasses row security (production's) never evaluates them.
 -- One table per migration, so CREATE POLICY holds ACCESS EXCLUSIVE on this
 -- table alone. Each attempt waits at most 300 ms for the lock, so queries
 -- queued behind it stall no longer than that; a busy table is retried after a
--- short random pause (under 20 s in all). Rerunning finds the policy and
+-- short random pause (under 20 s in all). Rerunning finds the policies and
 -- changes nothing.
 DO $migration$
 DECLARE
-  target constant regclass := 'session_events'::regclass;
+  target constant regclass := 'slack_interactions'::regclass;
   claimer constant regprocedure := 'opengeni_private.claim_slack_interaction_delivery(uuid,integer)'::regprocedure;
   operation constant text := 'slack_delivery';
-  commands constant text[] := ARRAY['select'];
+  commands constant text[] := ARRAY['select', 'update'];
   owner_role name;
   command text;
   policy_name name;

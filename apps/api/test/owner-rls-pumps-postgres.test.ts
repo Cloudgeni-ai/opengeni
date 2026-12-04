@@ -13,7 +13,7 @@ import { startScheduledTaskLifecyclePump } from "../src/scheduled-task-lifecycle
 // Under a migration owner without BYPASSRLS (docs/deployment.md), the Slack
 // answer pump claimed no thread, so chat answers never reached Slack, and a
 // (re)started scheduled-task lifecycle pump read no due time, so it waited for
-// its idle cap. Migrations 1716-1720 fix both; these run the real pumps as the
+// its idle cap. Migrations 1717-1721 fix both; these run the real pumps as the
 // runtime role against such an owner.
 
 let shared: RestrictedRuntimeTestDatabase | null = null;

@@ -9,7 +9,7 @@ import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../s
 
 // Three SECURITY DEFINER routines read every tenant's rows. Under the owner
 // posture docs/deployment.md describes (NOSUPERUSER NOBYPASSRLS, FORCE RLS)
-// they found nothing before 1716-1720, because they opened no capability:
+// they found nothing before 1717-1721, because they opened no capability:
 // the Slack answer pump's claim and open-thread check, and the scheduled-task
 // lifecycle branch of the idle pumps' due-time reader. These tests call them
 // as the restricted runtime role, under that owner and under one that bypasses
@@ -23,7 +23,7 @@ let client: DbClient;
 // Every table the routines read or write, and the new owner policies on it.
 const POLICIES = [
   ["session_events", "maintenance_slack_delivery_select"],
-  ["sessions", "maintenance_slack_delivery_select"],
+  ["sessions", "workspace_slack_delivery_select"],
   ["slack_interactions", "maintenance_slack_delivery_select"],
   ["slack_interactions", "maintenance_slack_delivery_update"],
 ] as const;
@@ -333,7 +333,7 @@ test("Slack answers and the lifecycle due time are found under either owner post
     holder,
     attempts: 1,
   });
-  // Before 1716-1720 the owner without BYPASSRLS saw no open thread, claimed
+  // Before 1717-1721 the owner without BYPASSRLS saw no open thread, claimed
   // nothing and found no lifecycle due time.
   const after = (minutes: number) => new Date(b.dueAt.getTime() + minutes * 60_000).toISOString();
   expect(results.nobypassrls).toMatchObject({
@@ -462,6 +462,61 @@ test("concurrent claimers each take a different thread without waiting", async (
     );
   }
 }, 60_000);
+
+// Every open thread the claim scans looks up its chat's sessions row through
+// the restrictive session_visibility_isolation policy, and that row passes the
+// owner's permissive sessions policies, ORed in reverse name order. The
+// claim's own policy has to come first, or each caught-up thread also runs the
+// row-by-row capability checks of every policy before it.
+const CAUGHT_UP_THREADS = 300;
+
+test("the claim reads a few buffers per caught-up open thread without BYPASSRLS", async () => {
+  const { a } = await fixtures();
+  const buffers = await rolledBack(async (tx) => {
+    const statement = `explain (analyze, buffers, timing off, format json)
+      select * from opengeni_private.claim_slack_interaction_delivery('${holder}'::uuid, 60000)`;
+    type Plan = { Plan: { "Shared Hit Blocks": number; "Shared Read Blocks": number } };
+    const steady = async () => {
+      let most = 0;
+      for (let call = 0; call < 4; call += 1) {
+        const [row] = await tx.unsafe<{ "QUERY PLAN": Plan[] }[]>(statement);
+        const plan = row!["QUERY PLAN"][0]!.Plan;
+        if (call > 0) most = Math.max(most, plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]);
+      }
+      return most;
+    };
+    // Nothing due: both fixture threads are held by another claimer.
+    await tx`reset role`;
+    await tx`update slack_interactions set delivery_claim_holder_id = gen_random_uuid(),
+      delivery_claim_expires_at = now() + interval '1 hour'`;
+    await tx`set local role opengeni_app`;
+    const base = await steady();
+    await tx`reset role`;
+    await tx`set local session_replication_role = replica`;
+    // One chat per thread, copied from tenant A's, its answer already delivered.
+    await tx`create temporary table caught_up on commit drop as
+      select gen_random_uuid() as id, n from generate_series(1, ${CAUGHT_UP_THREADS}) n`;
+    await tx`insert into sessions
+      select (jsonb_populate_record(null::sessions, to_jsonb(s) || jsonb_build_object('id', c.id))).*
+      from sessions s cross join caught_up c where s.id = ${a.sessionId}`;
+    await tx`insert into slack_interactions
+      (id, account_id, workspace_id, connection_id, slack_team_id, slack_channel_id,
+       slack_thread_ts, route_key, triggering_provider_event_id, owning_subject_id,
+       visibility, session_reservation_id, session_id, terminal_delivery_state,
+       last_delivered_session_event_sequence)
+      select gen_random_uuid(), ${a.accountId}, ${a.workspaceId}, gen_random_uuid(), 'T1', 'C1',
+        n || '.000', 'caught-up-' || n, 'caught-up-event-' || n, 'subject',
+        'workspace', id, id, 'open', 1000
+      from caught_up`;
+    await tx`analyze sessions, slack_interactions`;
+    await tx`set local session_replication_role = origin`;
+    await tx`set local role opengeni_app`;
+    const loaded = await steady();
+    return { base, loaded, perThread: (loaded - base) / CAUGHT_UP_THREADS };
+  });
+  // About 6 with the claim's policy first, about 21 behind the others.
+  expect(buffers.perThread).toBeLessThan(10);
+}, 120_000);
 
 test("no capability outlives a failed call, and the transaction can claim again", async () => {
   const { a, b } = await fixtures();
@@ -656,7 +711,7 @@ test("the claim policies bind only the owner and the migrations replay without c
 
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
-    .filter((name) => /^(171[6-9]|1720)_.*\.sql$/.test(name))
+    .filter((name) => /^(171[7-9]|172[01])_.*\.sql$/.test(name))
     .sort();
   expect(files).toHaveLength(5);
   const owner = postgres(shared.ownerUrl, {

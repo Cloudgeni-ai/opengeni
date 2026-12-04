@@ -1,7 +1,7 @@
 -- deployment-mode: rolling
 -- claim_slack_interaction_delivery and slack_interaction_delivery_open_v1
--- (1720) read sessions under their own 'slack_delivery' maintenance claim
--- (1716): the restrictive session_visibility_isolation policies on
+-- (1721) read sessions under their own 'slack_delivery' maintenance claim
+-- (1717): the restrictive session_visibility_isolation policies on
 -- slack_interactions and session_events admit a thread or an event of a chat
 -- only while that chat's sessions row is visible. This select policy lets the
 -- routines' owner see it without BYPASSRLS, the posture in
@@ -14,10 +14,16 @@
 -- protocol marker in application_name (the pump's connection carries it),
 -- and site_viewer_isolation hides only site-access sessions, which no Slack
 -- thread opens.
--- It is an InitPlan, evaluated once per statement, never per row, and admits
--- only a transaction holding the claim, which only those SECURITY DEFINER
--- routines open and remove before they return. An owner that bypasses row
--- security (production's) never evaluates it.
+-- Its test is an InitPlan, evaluated once per statement, and admits only a
+-- transaction holding the claim, which only those SECURITY DEFINER routines
+-- open and remove before they return. An owner that bypasses row security
+-- (production's) never evaluates it.
+-- The claim still looks up the sessions row of every open thread it scans,
+-- and PostgreSQL ORs a table's permissive policies in reverse name order. The
+-- name workspace_slack_delivery_select sorts after every other permissive
+-- policy the owner has on sessions, so each lookup passes this policy before
+-- the row-by-row capability checks of the others (about five times less work
+-- per open thread than under a maintenance_ name).
 -- One table per migration, so CREATE POLICY holds ACCESS EXCLUSIVE on this
 -- table alone. Each attempt waits at most 300 ms for the lock, so queries
 -- queued behind it stall no longer than that; a busy table is retried after a
@@ -29,6 +35,7 @@ DECLARE
   claimer constant regprocedure := 'opengeni_private.claim_slack_interaction_delivery(uuid,integer)'::regprocedure;
   operation constant text := 'slack_delivery';
   commands constant text[] := ARRAY['select'];
+  policy_prefix constant text := 'workspace';
   owner_role name;
   command text;
   policy_name name;
@@ -40,7 +47,7 @@ BEGIN
     BEGIN
       PERFORM pg_catalog.set_config('lock_timeout', '300ms', true);
       FOREACH command IN ARRAY commands LOOP
-        policy_name := pg_catalog.format('maintenance_%s_%s', operation, command);
+        policy_name := pg_catalog.format('%s_%s_%s', policy_prefix, operation, command);
         IF NOT EXISTS (
           SELECT 1 FROM pg_catalog.pg_policy policy
           WHERE policy.polrelid = target AND policy.polname = policy_name

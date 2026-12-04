@@ -13,7 +13,7 @@
 --                                     lifecycle pump waited for its idle cap
 --
 -- The two Slack routines now open their own 'slack_delivery' maintenance
--- claim (1716) for their own call, which the owner-only policies of 1717-1719
+-- claim (1717) for their own call, which the owner-only policies of 1718-1720
 -- admit on slack_interactions, session_events and sessions. The due reader's
 -- scheduled-task lifecycle branch opens the session tenancy fence inventory
 -- that list_scheduled_task_schedule_reconciliations, the same pump's own

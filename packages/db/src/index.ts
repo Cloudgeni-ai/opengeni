@@ -17109,7 +17109,7 @@ export async function claimSlackInteractionDelivery(
  * the chat writes an event, which sends no queue hint. Null when the check is
  * unavailable (a database before 1711, or before 1715 grants it, or a
  * read-only transaction under a migration owner without BYPASSRLS, where the
- * check writes its capability; see migration 1720).
+ * check writes its capability; see migration 1721).
  */
 export async function slackInteractionDeliveryOpen(db: Database): Promise<boolean | null> {
   try {

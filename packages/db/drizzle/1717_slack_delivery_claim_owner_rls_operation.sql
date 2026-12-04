@@ -5,11 +5,11 @@
 -- owner without BYPASSRLS (the posture in docs/deployment.md) FORCE ROW LEVEL
 -- SECURITY hides every row: the check says no thread is open and the claim
 -- finds nothing, so chat answers are never posted in their Slack threads.
--- 1720 gives both their own 'slack_delivery' maintenance claim; this adds that
+-- 1721 gives both their own 'slack_delivery' maintenance claim; this adds that
 -- operation to the claim table's allowed list, keeping every operation it
 -- already allows.
 -- Rolling: the list only grows, and no binary writes the new operation
--- before 1720. The table holds a row only during one routine call, so the
+-- before 1721. The table holds a row only during one routine call, so the
 -- check validates at once. ALTER TABLE holds ACCESS EXCLUSIVE on this table
 -- alone; each attempt waits at most 300 ms for it, so claimers queued behind
 -- it stall no longer than that, and a busy table is retried after a short
