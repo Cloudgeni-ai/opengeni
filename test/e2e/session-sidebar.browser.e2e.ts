@@ -308,6 +308,15 @@ test("an automation row reveals its older runs four at a time, named by when the
   expect(await reviewer.locator("span.tabular-nums").count()).toBeGreaterThan(0);
   expect(await firstRun.locator("span.tabular-nums").count()).toBe(0);
   // Forty-nine runs were read on expansion; the thirteenth step reads the rest.
+  // Nothing to collapse at the first step; then Show less goes back to it.
+  await olderRuns(4).click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await olderRuns(4).click();
+  await waitForRows("Default", 4 + 8);
+  await olderRuns(4).click({ button: "right" });
+  await showLessItem().click();
+  await waitForRows("Default", 4 + 4);
   for (let shown = 4; shown < 48; shown += 4) {
     await olderRuns(4).click();
     await waitForRows("Default", 4 + shown + 4);
@@ -1347,15 +1356,42 @@ test("the Apps section shows its first five apps and Show more for the rest", as
   expect(await appsSection().locator("[data-site-row]").count()).toBe(5);
   // Five apps and Show more stay in view below Sessions without scrolling.
   await railConversation("Slack community connection test").waitFor();
-  const more = appsSection().getByRole("button", { name: "Show 2 more", exact: true });
+  const more = appsSection().getByRole("button", { name: "Show 2 more apps", exact: true });
   const moreBox = (await more.boundingBox())!;
   expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(900);
+  expect(await more.textContent()).toBe("Show 2 more");
   await capture("apps-section-more");
-  await appsSection().getByRole("button", { name: "Show 2 more", exact: true }).click();
-  await appsSection().getByRole("button", { name: "Show less", exact: true }).waitFor();
+  const title = appsSection().locator('span[id$="-title"]');
+  // Nothing to collapse yet: neither the title nor Show more offers Show less.
+  await title.click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await more.click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await more.click();
+  await appsSection().locator("[data-site-row]").nth(6).waitFor();
   expect(await appsSection().locator("[data-site-row]").count()).toBe(7);
-  await appsSection().getByRole("button", { name: "Show less", exact: true }).click();
-  await appsSection().getByRole("button", { name: "Show 2 more", exact: true }).waitFor();
+  // Every app is shown: no visible control, and Show less is in the title's menu.
+  expect(await appsSection().getByRole("button", { name: /Show/ }).count()).toBe(0);
+  await capture("apps-section-all");
+  await title.click({ button: "right" });
+  await showLessItem().click();
+  await more.waitFor();
+  expect(await appsSection().locator("[data-site-row]").count()).toBe(5);
+  // On touch, a long-press on the title opens the same menu.
+  await more.click();
+  await appsSection().locator("[data-site-row]").nth(6).waitFor();
+  const box = (await title.boundingBox())!;
+  await title.dispatchEvent("pointerdown", {
+    pointerType: "touch",
+    isPrimary: true,
+    bubbles: true,
+    clientX: box.x + 10,
+    clientY: box.y + box.height / 2,
+  });
+  await showLessItem().click();
+  await more.waitFor();
   expect(await appsSection().locator("[data-site-row]").count()).toBe(5);
 }, 90_000);
 
