@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SESSION_GROUP_VISIBLE_STEP,
+  newSessionGroupRows,
   sessionGroupDisclosurePlan,
   sessionGroupWindowNodes,
   planSessionGroupFill,
@@ -178,4 +179,33 @@ test("archiving does not reveal a replacement row or invent a selected row in an
   );
   expect(after).toEqual(before.filter((node) => node.session.id !== "session-1"));
   expect(sessionGroupWindowNodes(rows, 0, "session-7", 0)).toEqual([]);
+});
+
+describe("rows a disclosure page adds", () => {
+  const chat = (id: string, scheduledTaskId: string | null = null, parentSessionId?: string) =>
+    ({ id, metadata: scheduledTaskId ? { scheduledTaskId } : {}, parentSessionId }) as Session;
+
+  test("runs of an automation already in the rail add no row", () => {
+    const loaded = [chat("run-1", "reviewer"), chat("chat-1")];
+    const page = [chat("run-2", "reviewer"), chat("run-3", "reviewer"), chat("run-4", "reviewer")];
+    expect(newSessionGroupRows(page, loaded)).toBe(0);
+  });
+
+  test("counts each new automation once and each new chat, never already-loaded sessions", () => {
+    const loaded = [chat("run-1", "reviewer"), chat("chat-1")];
+    const page = [
+      chat("chat-1"),
+      chat("chat-2"),
+      chat("digest-1", "digest"),
+      chat("digest-2", "digest"),
+      chat("run-2", "reviewer"),
+    ];
+    expect(newSessionGroupRows(page, loaded)).toBe(2);
+  });
+
+  test("a loaded child of an automation run does not stand for its row", () => {
+    expect(
+      newSessionGroupRows([chat("run-2", "reviewer")], [chat("worker", "reviewer", "x")]),
+    ).toBe(1);
+  });
 });

@@ -1,7 +1,44 @@
-import type { SessionTreeNode } from "./sessions-group";
+import type { RailSession as Session } from "./session-list-entry";
+import { scheduledTaskIdOf, type SessionTreeNode } from "./sessions-group";
 
 /** Display disclosure is independent of API page size and retained page caches. */
 export const SESSION_GROUP_VISIBLE_STEP = 4;
+
+/**
+ * Page size once a disclosure read is still short of rows. Repeat runs of one
+ * automation fold into a single row, so a busy automation can fill many pages
+ * before the next row appears.
+ */
+export const SESSION_GROUP_FOLDED_PAGE_SIZE = 50;
+
+/** Sessions one disclosure reads at most before showing what it found. */
+export const SESSION_GROUP_DISCLOSURE_SCAN_LIMIT = 1000;
+
+/** The rail row a root session shows as: runs of one automation share a row. */
+export function sessionRailRowKey(session: Session): string {
+  const taskId = scheduledTaskIdOf(session);
+  return taskId === null ? session.id : `scheduled-task:${taskId}`;
+}
+
+/** Rail rows the received root sessions add to those already loaded. */
+export function newSessionGroupRows(
+  received: Iterable<Session>,
+  loaded: Iterable<Session>,
+): number {
+  const loadedIds = new Set<string>();
+  const loadedRows = new Set<string>();
+  for (const session of loaded) {
+    loadedIds.add(session.id);
+    if (!session.parentSessionId) loadedRows.add(sessionRailRowKey(session));
+  }
+  const added = new Set<string>();
+  for (const session of received) {
+    if (loadedIds.has(session.id)) continue;
+    const row = sessionRailRowKey(session);
+    if (!loadedRows.has(row)) added.add(row);
+  }
+  return added.size;
+}
 
 /** One rendered, expanded session group that can use spare rail height. */
 export type SessionGroupFillCandidate = {

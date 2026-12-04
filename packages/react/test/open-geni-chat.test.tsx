@@ -123,6 +123,47 @@ describe("SessionList", () => {
       await view.unmount();
     }
   });
+
+  test("Show more keeps the shown chats and says it is loading until the next ones arrive", async () => {
+    const first = session("aaaaaaaa-0000-4000-8000-000000000001", "Quarterly report");
+    const second = session("aaaaaaaa-0000-4000-8000-000000000002", "Board deck");
+    let release!: () => void;
+    const larger = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { client } = listClient({
+      listSessionPage: async (_workspace: string, options?: { limit?: number }) => {
+        if ((options?.limit ?? 0) <= 1)
+          return { pinned: [], sessions: [first], nextCursor: "next" } as never;
+        await larger;
+        return { pinned: [], sessions: [first, second], nextCursor: null } as never;
+      },
+    });
+    const view = await renderComponent(
+      <SessionList client={client} workspaceId={WORKSPACE_ID} pageSize={1} onSelect={() => {}} />,
+    );
+    const more = () =>
+      [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+        /Show more|Loading chats/.test(button.textContent ?? ""),
+      );
+    const titles = () =>
+      [...view.container.querySelectorAll("[data-og-session-row]")].map((row) => row.textContent);
+    try {
+      await flush(50);
+      expect(titles().join()).toContain("Quarterly report");
+      await actRun(() => more()!.click());
+      await flush(20);
+      expect(titles().join()).toContain("Quarterly report");
+      expect(more()?.textContent).toBe("Loading chats…");
+      expect(more()?.disabled).toBe(true);
+      await actRun(() => release());
+      await flush(50);
+      expect(titles()).toHaveLength(2);
+      expect(more()).toBeUndefined();
+    } finally {
+      await view.unmount();
+    }
+  });
 });
 
 describe("OpenGeniChat", () => {

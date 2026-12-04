@@ -162,6 +162,29 @@ if (previewParameters.get("scenario") === "keyboard-focus") {
   );
 }
 
+if (previewParameters.get("scenario") === "automation-runs") {
+  // Default is flooded by two automations, as in a workspace whose PR reviewer
+  // runs every few minutes. Their runs fold into one row each, so the next
+  // page of Default holds no new row until the runs end; the person's own
+  // chats are older than every run.
+  const run = (number: number, title: string, taskId: string, age: number): Session => ({
+    ...session(number, title, null, age),
+    metadata: { scheduledTaskId: taskId },
+  });
+  rows.splice(
+    rows.findIndex((row) => row.channelId === null),
+    1,
+    ...Array.from({ length: 140 }, (_, index) =>
+      index % 2 === 0
+        ? run(3000 + index, "PR reviewer: When a pull request opens", "pr-reviewer", index + 1)
+        : run(3000 + index, "Shadow PR reviewer", "shadow-reviewer", index + 1),
+    ),
+    ...Array.from({ length: 10 }, (_, index) =>
+      session(3200 + index, `Planning chat ${index + 1}`, null, 400 + index * 10),
+    ),
+  );
+}
+
 const siteConversationId = (number: number) =>
   `00000000-0000-4000-9000-${String(number).padStart(12, "0")}`;
 const usageSiteHtml = `<!doctype html><html><head><style>
