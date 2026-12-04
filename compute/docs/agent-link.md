@@ -351,6 +351,17 @@ Until `opened`, the host keeps what the guest sends for the session.
   session until its next agent connects (section 6 says how a sender
   reaches it). Revoking the enrollment, when the sandbox is deleted, makes
   the gateway end it with `revoked`.
+- **One session cannot end its link.** The gateway answers each session
+  apart from the others. A session's `sub`, `unsub` and `pub` are applied
+  as they arrive; opens and closes take turns across sandboxes, one at a
+  time per link, and at most 4 opens wait for each sandbox (one more is
+  refused `unavailable`). What arrives for a session still opening waits
+  for it, up to 1024 frames and 4 MiB; past that the session is ended
+  `lost` as soon as it opens. When the host reads more slowly than the
+  gateway sends, each session's messages and errors wait in its own queue
+  and the queues are sent in turn, each up to 16 MiB (or twice the largest
+  frame, if more) and 64 MiB for the link; a session past its share is
+  ended `lost` and the link stays up. The host opens it again.
 
 What the host does, exactly (`compute-link`, its `core` module):
 
