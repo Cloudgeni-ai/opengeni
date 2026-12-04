@@ -111,6 +111,10 @@ test("long text reads as a line diff with added and removed lines counted", () =
   expect(diffStats(lines)).toEqual({ added: 2, removed: 2 });
   expect(lines.filter((line) => line.kind === "context").length).toBeGreaterThan(5);
   expect(toolReviewChangeSummary(change!)).toBe("+2 −2 lines");
+  // Both counts share one plural unit, even when each is one.
+  expect(
+    toolReviewChangeSummary({ ...change!, before: "a\nb\nc", after: "a\nB\nc" }),
+  ).toBe("+1 −1 lines");
   // A list reads one item per line, counted as items.
   const [rules] = toolReviewChanges(
     {
