@@ -26,7 +26,7 @@
 --    network velocity revisions, read by signup_network_velocity_settings
 --    and set by the audited, revision-fenced set_signup_network_velocity:
 --    farmSignalsMode (off until set, observe or enforce),
---    farmSignalsHoldMinSignals (signal kinds needed to hold, 1-4, default 1)
+--    farmSignalsHoldMinSignals (signal kinds needed to hold, 1-4, default 2)
 --    and farmSignalsExemptEmailPatterns (lowercase LIKE patterns). Setting
 --    any of them while the mode is not off sweeps every candidate now and
 --    returns the counts (farmSignalsSweep; no account ids).
@@ -113,8 +113,8 @@ RETURNS text[] LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
       pg_catalog.lower(coalesce(p_label, '')) AS label) AS parsed,
     LATERAL (VALUES
       ('tunnel_endpoint', opengeni_private.farm_signal_tunnel_suffix(parsed.host) IS NOT NULL),
-      ('pool_proxy_bridge_name', parsed.label ~ '(pool|bridge|proxy)'
-        OR coalesce(parsed.host, '') ~ '(pool|bridge|proxy)')
+      ('pool_proxy_bridge_name', parsed.label ~ '\m(pool|bridge|proxy)\M'
+        OR coalesce(parsed.host, '') ~ '\m(pool|bridge|proxy)\M')
     ) AS signal(reason, hit)
   WHERE signal.hit
 $$;
@@ -151,7 +151,7 @@ BEGIN
   settings := opengeni_private.signup_network_velocity_settings(target);
   farm_mode := coalesce(settings->>'farmSignalsMode', 'off');
   IF farm_mode = 'off' OR p_account_id IS NULL THEN RETURN 'off'; END IF;
-  min_signals := coalesce((settings->>'farmSignalsHoldMinSignals')::integer, 1);
+  min_signals := coalesce((settings->>'farmSignalsHoldMinSignals')::integer, 2);
   SELECT coalesce(pg_catalog.array_agg(pattern), '{}') INTO exempt
     FROM jsonb_array_elements_text(coalesce(settings->'farmSignalsExemptEmailPatterns', '[]')) AS pattern;
   PERFORM pg_catalog.set_config('opengeni.account_id', p_account_id::text, true);
@@ -434,7 +434,7 @@ BEGIN
         'heedeoSignupMode', coalesce((SELECT heedeo.mode FROM opengeni_private.signup_heedeo_mode_revisions heedeo
           WHERE heedeo.data_schema = p_data_schema ORDER BY heedeo.revision DESC LIMIT 1), 'off'),
         'farmSignalsMode', coalesce(current.farm_signals_mode, 'off'),
-        'farmSignalsHoldMinSignals', coalesce(current.farm_signals_hold_min_signals, 1),
+        'farmSignalsHoldMinSignals', coalesce(current.farm_signals_hold_min_signals, 2),
         'farmSignalsExemptEmailPatterns', to_jsonb(coalesce(current.farm_signals_exempt_email_patterns, '{}'::text[])),
         'operator', current.operator,
         'changedAt', current.changed_at)
@@ -582,6 +582,16 @@ BEGIN
       PERFORM opengeni_private.evaluate_farm_signals(p_account_id, false);
     EXCEPTION WHEN OTHERS THEN
       RAISE WARNING 'farm signals evaluation skipped (%)', SQLSTATE;
+      -- Keep the 6-hour cadence after a failure: the savepoint rolled back
+      -- the evaluation's own stamp, and an organization that keeps failing
+      -- must not be evaluated again on every model call.
+      BEGIN
+        INSERT INTO opengeni_private.farm_signal_evaluations (account_id, data_schema, evaluated_at)
+          VALUES (p_account_id, session_tenancy_fence_target_schema()::regnamespace::text, clock_timestamp())
+          ON CONFLICT (account_id, data_schema) DO UPDATE SET evaluated_at = excluded.evaluated_at;
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
     END;
   END IF;
   IF p_account_id IS DISTINCT FROM opengeni_private.current_account_id() THEN

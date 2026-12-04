@@ -19,12 +19,15 @@ import {
 } from "@opengeni/config";
 import type { SessionRealtimeModel } from "@opengeni/contracts";
 import {
+  ACCOUNT_DENIED_CODE,
+  ACCOUNT_DENIED_MESSAGE,
   chargeBillingOrigin,
   applyCreditDebitAfterUse,
   checkWorkspaceAllowance,
   creditDebitAttributionMetadata,
   existingUsageEventIdempotencyKeys,
   getSpendableCreditBalance,
+  isAccountDenied,
   isWorkspaceEuOnly,
   loadSessionRealtimeBillingFacts,
   recordUsageEvent,
@@ -353,6 +356,13 @@ export function createRealtimeVoiceBilling(deps: {
       attribution: CreditDebitAttribution;
       now?: Date;
     }): Promise<void> {
+      // A denied organization runs no agent work, live voice included.
+      if (await isAccountDenied(deps.db, input.accountId)) {
+        throw new HTTPException(403, {
+          message: ACCOUNT_DENIED_MESSAGE,
+          cause: { allowed: false, code: ACCOUNT_DENIED_CODE, message: ACCOUNT_DENIED_MESSAGE },
+        });
+      }
       // EU-only first, for every live-voice model (workspace-funded too),
       // before any connection to a provider is made.
       const euOnly =

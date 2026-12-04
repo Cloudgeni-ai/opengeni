@@ -29,6 +29,8 @@ import type {
   TurnInitiatorContext,
 } from "@opengeni/contracts";
 import {
+  ACCOUNT_DENIED_CODE,
+  ACCOUNT_DENIED_MESSAGE,
   checkWorkspaceAllowance,
   countActiveApiKeysForWorkspace,
   countActiveOrganizationApiKeysForAccount,
@@ -37,6 +39,7 @@ import {
   chargeBillingOrigin,
   getByokFeeSpendableBalance,
   getSpendableCreditBalance,
+  isAccountDenied,
   isCodexBilledTurn,
   readSubscriptionCoreFunding,
   recordUsageEvent,
@@ -183,7 +186,7 @@ export async function requireLimit(deps: LimitDependencies, input: LimitCheckInp
     return;
   }
   throw new HTTPException(
-    decision.code === SUBSCRIPTION_API_UNAVAILABLE_CODE
+    decision.code === SUBSCRIPTION_API_UNAVAILABLE_CODE || decision.code === ACCOUNT_DENIED_CODE
       ? 403
       : CREDIT_REFUSAL_CODES.has(decision.code) || decision.code === "allowance_exhausted"
         ? 402
@@ -199,6 +202,10 @@ export async function checkLimit(
   deps: LimitDependencies,
   input: LimitCheckInput,
 ): Promise<LimitDecision> {
+  // A denied organization runs no agent work, whoever pays for it.
+  if (isCostlyAction(input.action) && (await isAccountDenied(deps.db, input.accountId))) {
+    return { allowed: false, code: ACCOUNT_DENIED_CODE, message: ACCOUNT_DENIED_MESSAGE };
+  }
   // Refuse the route even when its connection is unavailable. A paid plan or
   // credits cannot make an API request eligible for a connected subscription.
   if (

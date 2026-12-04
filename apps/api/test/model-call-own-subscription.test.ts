@@ -197,4 +197,16 @@ describe("single model calls on the person's own model", () => {
       ownSubscription: false,
     });
   });
+
+  test("a denied organization is refused before any provider is used, even on its own key", async () => {
+    const h = harness("apiKey", undefined, "api");
+    spy(opengeniDb, "isAccountDenied", async () => true);
+    expect(await h.call()).toMatchObject({
+      status: 403,
+      type: "invalid_request_error",
+      code: "account_denied",
+      message: opengeniDb.ACCOUNT_DENIED_MESSAGE,
+    });
+    expect(h.provider).not.toHaveBeenCalled();
+  });
 });

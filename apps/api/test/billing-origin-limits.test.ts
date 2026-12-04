@@ -75,4 +75,26 @@ describe("credit admission by funding origin", () => {
     );
     expect(decision).toMatchObject({ allowed: false, code: "api_credits_required" });
   });
+
+  test("a denied organization gets a non-retryable 403 for app and API work alike", async () => {
+    const denied = spyOn(opengeniDb, "isAccountDenied").mockResolvedValue(true);
+    try {
+      for (const origin of ["app", "api"] as const) {
+        let failure: unknown;
+        try {
+          await requireLimit(deps(), run(origin));
+        } catch (error) {
+          failure = error;
+        }
+        expect((failure as HTTPException).status).toBe(403);
+        const mapped = insufficientCreditsHttpError(failure);
+        expect(mapped?.status).toBe(403);
+        expect(mapped?.retryable).toBe(false);
+        expect(mapped?.message).toBe(opengeniDb.ACCOUNT_DENIED_MESSAGE);
+        expect(mapped?.details).toEqual({ code: "account_denied" });
+      }
+    } finally {
+      denied.mockRestore();
+    }
+  });
 });

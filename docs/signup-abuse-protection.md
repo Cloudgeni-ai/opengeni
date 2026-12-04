@@ -727,7 +727,8 @@ Modes (`farmSignalsMode`, `off` until set):
 - `enforce`: as observe, and holds the organization's Free credit through the
   audited decision setter (`policy_version` and `rule_id` `farm-signals-v1`,
   actor `service:promotion-detector`) once it shows at least
-  `farmSignalsHoldMinSignals` signal kinds (1-4, default 1). It holds only
+  `farmSignalsHoldMinSignals` signal kinds (1-4, default 2, so a lone
+  frequent schedule or connection name never holds). It holds only
   organizations without a decision or that the detector itself left eligible:
   denials, manual decisions and operator releases are never overwritten, and
   a released organization is not held again.
@@ -850,6 +851,33 @@ bun scripts/operator/promotion-decisions.ts --account <uuid> --decision eligible
 
 The bounded list includes free allowance totals and current held balance. Preserve
 incident exports privately; do not commit customer identities or machine evidence.
+
+### Denied organizations run no agent work
+
+While enforcement is on, an organization whose own decision is `denied` runs no
+agent work, whatever starts it and whoever pays for it (`isAccountDenied` in
+`packages/db/src/account-denial.ts`, refusal code `account_denied`):
+
+- API turn admission (`checkLimit`: chat, Opengeni API keys, Slack and Teams,
+  triggers, Site AI) answers 403 with `details.code: "account_denied"`, not
+  retryable.
+- The worker refuses every claimed turn (`turn.failed` shows the message) and
+  stops a running one before its next model request, so a turn accepted by an
+  older API pod cannot run either.
+- Scheduled and event-triggered runs are recorded as skipped (`account_denied`)
+  without a chat or turn; the schedule keeps its status. Goal continuations
+  pause (`usage_policy`) instead of retrying. Meeting summaries do not start.
+- Direct model calls (`chat/completions`, `embeddings`) answer 403
+  `account_denied`, and live voice is refused.
+
+Nothing is revoked or changed: API keys, schedules, model connections and
+secrets stay as they are, so setting the decision back (`--decision eligible` or
+`held`) restores everything within the 30-second per-process cache. People can
+still sign in, see the restriction notice and request review. Held,
+verification-required and undecided organizations are unaffected, and so is every
+organization while enforcement is off. Only an operator denies: the automatic
+rules only hold, so a paid, Enterprise or embedded organization is affected only
+when an operator denies it explicitly. An unreadable decision admits (fail open).
 
 ## Free credit signup cutoff
 

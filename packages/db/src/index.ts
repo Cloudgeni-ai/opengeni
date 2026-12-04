@@ -1,4 +1,5 @@
 export * from "./billing-credit-notifications";
+export * from "./account-denial";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -22919,6 +22920,7 @@ export async function recordScheduledTaskAdmissionFailure(
 
 /** Reasons a scheduled occurrence is refused before accepting execution. */
 export type ScheduledTaskAdmissionRefusalReason =
+  | "account_denied"
   | "scheduled_authority_unavailable"
   | "machine_target_unavailable"
   | "machine_enrollment_inactive"

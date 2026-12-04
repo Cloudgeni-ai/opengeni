@@ -555,6 +555,8 @@ export const englishMessages = {
   "automations.rows.type": "Type",
   "automations.run.error.accessUnavailable":
     "The access it was saved with has changed. Its owner can save it again to approve it with their current access. If they've left, it can't run as them again.",
+  "automations.run.error.accountDenied":
+    "Skipped because this organization can't run agents after a review.",
   "automations.run.error.accountUnavailable":
     "A connected account it needs can no longer be used. Reconnect that account.",
   "automations.run.error.agentUnavailable": "Its agent was deleted or is no longer shared.",

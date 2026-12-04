@@ -184,6 +184,7 @@ test("the matchers flag tunnels, pool/bridge/proxy names and sub-hourly agent-tu
       ('https://openrouter.ai/api/v1', 'OpenRouter'),
       ('https://api.gateway.example/v1', 'Bridge'),
       ('https://llm-proxy.corp.example/v1', 'gateway'),
+      ('https://cambridge.example/v1', 'Liverpool pooling'),
       ('http://192.0.2.7:8080/v1', 'Self-hosted')
     ) as sample(endpoint, label)`;
   expect(rows.map((row) => [row.matches, row.host])).toEqual([
@@ -193,6 +194,8 @@ test("the matchers flag tunnels, pool/bridge/proxy names and sub-hourly agent-tu
     [[], "openrouter.ai"],
     [["pool_proxy_bridge_name"], "*.gateway.example"],
     [["pool_proxy_bridge_name"], "*.corp.example"],
+    // Whole words only: no hit inside other words.
+    [[], "cambridge.example"],
     [[], "ip-address"],
   ]);
   const [seconds] = await shared.admin`select
@@ -280,7 +283,7 @@ test("observe records each signal with masked evidence and excludes paid, Enterp
   });
   expect(result.current).toMatchObject({
     farmSignalsMode: "observe",
-    farmSignalsHoldMinSignals: 1,
+    farmSignalsHoldMinSignals: 2,
     farmSignalsExemptEmailPatterns: [`%@exempt-${run}.test`],
   });
   // The off-by-default test's farm is a candidate too.
@@ -494,6 +497,8 @@ test("evaluation fails open", async () => {
   try {
     await evaluate(farm);
     await getSpendableCreditBalance(client!.db, farm.accountId);
+    // A failed admission evaluation still keeps the 6-hour cadence.
+    expect(await stamp(farm)).not.toBeNull();
     const result = await configure({ farmSignalsMode: "observe" });
     expect(result.current.farmSignalsMode).toBe("observe");
     expect(result.farmSignalsSweep).toBeDefined();
