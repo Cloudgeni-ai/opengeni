@@ -8235,7 +8235,11 @@ export class OpenGeniClient {
     );
   }
 
-  /** Read the current organization profile plus immutable revision and activation history. */
+  /**
+   * Read the current organization profile plus immutable revision and activation history.
+   *
+   * @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead.
+   */
   async listCompanyProfile(
     workspaceId: string,
     options: CompanyProfileListOptions = {},
@@ -8251,6 +8255,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async getCompanyProfileRevision(
     workspaceId: string,
     revisionId: string,
@@ -8261,6 +8266,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async getCompanyProfileAgentPolicy(workspaceId: string): Promise<CompanyProfileAgentPolicy> {
     return await this.requestJson<CompanyProfileAgentPolicy>(
       "GET",
@@ -8268,6 +8274,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async updateCompanyProfileAgentPolicy(
     workspaceId: string,
     request: UpdateCompanyProfileAgentPolicyRequest,
@@ -8279,6 +8286,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async updateCompanyProfile(
     workspaceId: string,
     request: UpdateCompanyProfileRequest,
@@ -8290,6 +8298,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async diffCompanyProfileRevisions(
     workspaceId: string,
     request: CompanyProfileDiffRequest,
@@ -8301,6 +8310,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async activateCompanyProfileRevision(
     workspaceId: string,
     revisionId: string,
@@ -8313,6 +8323,7 @@ export class OpenGeniClient {
     );
   }
 
+  /** @deprecated The organization profile is retired and no longer reaches agents. Use workspace instructions (`listWorkspaceInstructionPolicies`) instead. */
   async rollbackCompanyProfile(
     workspaceId: string,
     request: RollbackCompanyProfileRequest,

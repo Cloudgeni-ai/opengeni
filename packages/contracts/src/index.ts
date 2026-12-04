@@ -1458,6 +1458,10 @@ export const RETIRED_AGENT_LEARNING_TOOL_NAMES = [
   "preference_propose",
   "remember",
   "remember_confirm",
+  // The organization profile (identity and mission) is retired; workspace
+  // instructions carry standing guidance instead.
+  "company_profile_propose",
+  "company_profile_confirm",
 ] as const satisfies readonly FirstPartyMcpToolName[];
 const retiredLearningTools = new Set<FirstPartyMcpToolName>(RETIRED_AGENT_LEARNING_TOOL_NAMES);
 
@@ -3688,10 +3692,12 @@ export function resolveWorkspaceAgentDefaults(settings: unknown): WorkspaceAgent
 }
 
 /**
- * The workspace default agent identity as the settings page shows it: an
- * explicit default identity, else the legacy white-label persona
- * (`agentInstructions`) with the CORE placeholder removed. Legacy personas stay
- * live at compose time; only explicit defaults are frozen into new sessions.
+ * The workspace default agent identity as the settings page used to show it:
+ * an explicit default identity, else the legacy white-label persona
+ * (`agentInstructions`) with the CORE placeholder removed.
+ *
+ * @deprecated The workspace agent identity is retired. Opengeni no longer
+ * applies it to new chats; standing guidance belongs in workspace instructions.
  */
 export function resolveWorkspaceDefaultAgentIdentity(
   settings: unknown,
@@ -3858,7 +3864,8 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       slackOrchestrationNotices: WorkspaceSlackOrchestrationNoticeSettings.optional(),
       defaultSandboxImage: WorkspaceDefaultSandboxImage.nullable().optional(),
       defaultExecutionTarget: WorkspaceDefaultExecutionTarget.nullable().optional(),
-      // Agent defaults for new sessions; null clears them.
+      // Agent defaults for new sessions; null clears them. Their `identity`
+      // is accepted but ignored (retired).
       sessionAgentDefaults: WorkspaceAgentDefaults.nullable().optional(),
       // False blocks every model billed in Opengeni credits in this workspace.
       allowCreditModels: primitives.optionalBoolean,

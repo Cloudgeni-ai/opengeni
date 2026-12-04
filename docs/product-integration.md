@@ -402,9 +402,10 @@ and privacy facts under `"none"`. `GET .../model-context` returns the latest
 request's provider body; on the native Anthropic route it also lists the
 instructions, their layers and each tool.
 
-`identity` replaces only how Opengeni introduces the agent. `instructions` is
-the session `instructions` field. The prompt order is identity, Opengeni's
-working style, organization identity, workspace instructions, session
+`identity` replaces only how Opengeni introduces the agent; set it per session
+(a workspace default identity, `sessionAgentDefaults.identity`, is deprecated
+and ignored). `instructions` is the session `instructions` field. The prompt
+order is identity, Opengeni's working style, workspace instructions, session
 instructions; instructions take priority over Opengeni's default working style,
 never over its safety rules or how it runs tools. `renderer` is `"opengeni"`
 for Opengeni's React components (`sandbox:`/`artifact:` links and inline
@@ -1172,7 +1173,8 @@ Use each prompt surface for its actual lifetime:
 
 | Information | Contract | Lifetime |
 | --- | --- | --- |
-| Stable Opengeni workspace persona | workspace `agentInstructions` | Every session in that workspace |
+| Stable Opengeni workspace persona | session `agent.identity`, or Agents | One session, or every chat of that agent |
+| Tenant-wide standing guidance | workspace instructions (earlier form: `agentInstructions`, only while no instructions are active) | Every session in that workspace |
 | One agent/session role refinement | session `instructions` | One session |
 | Selected inline capabilities or procedures | session `skills` | Fixed onto one session |
 | Current product route/selection snapshot | `modelContext` | One accepted user message |
