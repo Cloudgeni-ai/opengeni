@@ -5674,6 +5674,21 @@ function SessionTreeRow(props: {
     runsReveal?.revealed.get(node.session.id) ?? SCHEDULED_RUNS_STEP,
     props.activeSessionId,
   );
+  // Show less, in the row's and the control's context menus, goes back to the
+  // first step, and is offered only when that hides runs: the open run always
+  // stays shown, and with every run shown the control is gone.
+  const runsShowLess =
+    isExpanded &&
+    runsKey &&
+    runsReveal &&
+    expandedRowChildren(
+      node,
+      props.nestedInRunsOf ?? null,
+      SCHEDULED_RUNS_STEP,
+      props.activeSessionId,
+    ).shownRuns.length < shownRuns.length
+      ? () => runsReveal.reveal(node.session.id, SCHEDULED_RUNS_STEP)
+      : undefined;
   const renderChild = (child: SessionTreeNode) => (
     <SessionTreeRow
       key={child.session.id}
@@ -5722,6 +5737,7 @@ function SessionTreeRow(props: {
         onArchive={props.onArchive}
         onRequestDelete={props.onRequestDelete}
         nestedInSiteId={props.nestedInSiteId}
+        onShowLessRuns={runsShowLess}
       />
       {hasVisibleChildRegion ? (
         <div role="list" aria-label={`Spawned sessions from ${title}`}>
@@ -5775,6 +5791,7 @@ function SessionTreeRow(props: {
               runs={runChildren}
               shown={shownRuns}
               onReveal={(count) => runsReveal?.reveal(node.session.id, count)}
+              onShowLess={runsShowLess}
               page={runsPage}
               olderRuns={scheduledRuns?.truncated ? undefined : olderRuns}
               onLoad={(cursor) => void props.onLoadMoreChildren(runsKey, cursor)}
@@ -5834,6 +5851,8 @@ function ScheduledRunsBranch(props: {
   /** The runs revealed so far: a prefix of `runs`. */
   shown: readonly SessionTreeNode[];
   onReveal: (count: number) => void;
+  /** Back to the first step; absent when that would hide nothing. */
+  onShowLess: (() => void) | undefined;
   page: ChildPageState | undefined;
   /** Older runs the row's count stands for, unless the count is a lower bound. */
   olderRuns: number | undefined;
@@ -5863,14 +5882,7 @@ function ScheduledRunsBranch(props: {
       {offered ? (
         <div role="listitem" style={{ paddingLeft: 20 + visualTreeDepth(props.depth) * 12 }}>
           {/* Show less, back to the first step, is in its context menu. */}
-          <ShowLessContextMenu
-            onShowLess={
-              shown.length > SCHEDULED_RUNS_STEP
-                ? () => props.onReveal(SCHEDULED_RUNS_STEP)
-                : undefined
-            }
-            disabled={loading}
-          >
+          <ShowLessContextMenu onShowLess={props.onShowLess} disabled={loading}>
             <button
               type="button"
               disabled={loading}
@@ -5974,6 +5986,8 @@ function SessionRow(props: {
   nestedInSiteId?: string | undefined;
   /** Listed among its automation's runs: named by when it ran, not the automation. */
   runOfAutomation?: boolean | undefined;
+  /** Back to the first step of the automation's revealed runs, when that hides any. */
+  onShowLessRuns?: (() => void) | undefined;
 }) {
   const rail = useRail();
   const context = useAppContext();
@@ -6311,6 +6325,15 @@ function SessionRow(props: {
           contextPinSelection.current = false;
         }}
       >
+        {props.onShowLessRuns ? (
+          <>
+            <ContextMenuItem onSelect={props.onShowLessRuns}>
+              <ChevronsDownUpIcon aria-hidden="true" />
+              Show less
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        ) : null}
         <ContextMenuItem onSelect={rename.startEditing}>
           <PencilIcon className="size-4" />
           Rename
