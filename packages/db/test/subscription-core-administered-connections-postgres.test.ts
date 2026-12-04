@@ -383,7 +383,7 @@ describe("the owner-only routines' predicates (0735)", () => {
   // subscription-shared-personal-choice-postgres.test.ts exercises it.
   // 1286 drops the credential target's per-account cutover lookup with the
   // retired switch table; the provider registry check stays.
-  // 1722 lets acceptance freeze an Only me meeting summary's owner entry for
+  // 1724 lets acceptance freeze an Only me meeting summary's owner entry for
   // that chat's own owner; apps/worker/test/meeting-summary-postgres.test.ts
   // exercises it.
   // Every other authorization clause remains byte-identical to its prior body.

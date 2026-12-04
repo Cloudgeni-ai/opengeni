@@ -1013,9 +1013,9 @@ describe("missing quiescence-receipt wake repair", () => {
 
   test("owner-key, quiet-window, wake-claim and worker-death migrations change only their part and preserve routine authority on replay", async () => {
     const QUIET_WINDOW_1014 = "wake.updated_at < now() - interval '10 minutes'";
-    // 1722 adds only worker-death closures: to the recoverable outcomes, and
+    // 1724 adds only worker-death closures: to the recoverable outcomes, and
     // to the pause and blocker filters a quiesced turn already passes.
-    const WORKER_DEATH_1722: Array<[string, string]> = [
+    const WORKER_DEATH_1724: Array<[string, string]> = [
       [
         "attempt.outcome IN ('interrupted_recoverable', 'lease_lost_recoverable')",
         "attempt.outcome = 'interrupted_recoverable'",
@@ -1041,7 +1041,7 @@ describe("missing quiescence-receipt wake repair", () => {
       ],
     ];
     const withoutWorkerDeath = (body: string) => {
-      for (const [added, previous] of WORKER_DEATH_1722) {
+      for (const [added, previous] of WORKER_DEATH_1724) {
         expect(body.split(added)).toHaveLength(2);
         body = body.replace(added, previous);
       }
@@ -1115,7 +1115,7 @@ describe("missing quiescence-receipt wake repair", () => {
     );
     const workerDeathMigration = await readFile(
       new URL(
-        "../drizzle/1722_meeting_summary_owner_authority_and_worker_death_repair.sql",
+        "../drizzle/1724_meeting_summary_owner_authority_and_worker_death_repair.sql",
         import.meta.url,
       ),
       "utf8",
@@ -1224,7 +1224,7 @@ describe("missing quiescence-receipt wake repair", () => {
         ).toEqual(quietRows);
       }
 
-      // 1722 then widens only the outcome filter, idempotently, keeping the
+      // 1724 then widens only the outcome filter, idempotently, keeping the
       // owner, grants and signature.
       for (let replay = 0; replay < 2; replay++) {
         await tx.unsafe(workerDeathMigration);

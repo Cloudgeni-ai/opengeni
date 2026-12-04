@@ -285,7 +285,7 @@ close comes back, resumes the interrupted turn or claims the next queued
 input. Before the settlement runs at all, queued input wakes the session, and
 the quiescence-receipt wake repair wakes a recovering session whose attempt
 closed more than two minutes ago and that had no wake for two minutes,
-including a worker death (migration 1722).
+including a worker death (migration 1724).
 
 Everything else keeps today's gate: Pause and Steer closures and cancellation,
 whose replacement attempt resumes the same box; a closure still inside the
@@ -1745,7 +1745,7 @@ clears, and the state-derived predicate rediscovers the session as soon as it
 does. A paused turn whose projection still says `recovering` stays
 discoverable; its repair wake (`cancellation-wait` peek) runs the DB-only
 projection settlement that parks it idle, after which it leaves the inventory.
-Migration 1722 extends the inventory and its scoped recheck to worker deaths:
+Migration 1724 extends the inventory and its scoped recheck to worker deaths:
 attempts closed `lease_lost_recoverable` after the heartbeat timeout. Their
 dead worker writes no receipt, and when it left a sandbox request open the
 reconciliation right after the closure answers `pending` (the request can be

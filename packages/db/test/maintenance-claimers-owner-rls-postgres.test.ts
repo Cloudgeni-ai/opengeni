@@ -741,9 +741,9 @@ test("the claim policies bind only the owner and the migrations replay without c
 
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
-    // 1722 last rewrites the wake repair inventory after 1693, so its replay
+    // 1724 last rewrites the wake repair inventory after 1693, so its replay
     // follows theirs.
-    .filter((name) => /^(168[1-9]|169[0-3]|1722)_.*\.sql$/.test(name))
+    .filter((name) => /^(168[1-9]|169[0-3]|1724)_.*\.sql$/.test(name))
     .sort();
   expect(files).toHaveLength(14);
   const owner = postgres(shared.ownerUrl, {
