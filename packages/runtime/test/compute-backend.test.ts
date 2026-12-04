@@ -46,6 +46,8 @@ import {
   AGENT_UNRESPONSIVE_DETAIL_KEY,
   AGENT_UNRESPONSIVE_MACHINE_DETAIL_KEY,
   AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY,
+  CONNECTION_REPLACED_DETAIL_KEY,
+  NEVER_SENT_DETAIL_KEY,
   RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY,
 } from "../src/sandbox/selfhosted/control-rpc";
 import { NO_WAKE_HEADER } from "../src/sandbox/selfhosted/control-replay";
@@ -2608,9 +2610,47 @@ describe("a box restarted because its agent stopped answering", () => {
     await session.cancelExecCommand("call_stopped:0").catch(() => false);
     const stopped = await running;
     expect(stopped).toBeInstanceOf(SelfhostedControlError);
-    expect((stopped as SelfhostedControlError).neverSent).toBe(true);
+    expect((stopped as SelfhostedControlError).detail.cancelled).toBe("true");
     expect(plane.execs.filter((exec) => exec.cmd.includes("echo stopped"))).toHaveLength(0);
     // The next command runs normally on the restarted box.
+    expect((await session.exec({ cmd: "echo next" })).exitCode).toBe(0);
+  }, 30_000);
+
+  test("a command stopped while its start is in flight to a replaced agent is not started on the new one", async () => {
+    const { plane, client } = setup({ controlTimeoutMs: 500, execTimeoutMs: 30_000 });
+    plane.natsTransport = true;
+    const session = (await client.create(undefined, {
+      opengeniCreateIdentity: identity,
+    })) as ComputeSandboxSession;
+    expect((await session.exec({ cmd: "echo hi" })).exitCode).toBe(0);
+    const agentId = session.state.enrollmentId;
+    const recorded = await plane.resolveConnection({
+      workspaceId: WORKSPACE,
+      enrollmentId: agentId,
+    });
+    // The record still names the old connection, but no host serves it: the
+    // start is held in its no-responder retries.
+    let stale = true;
+    const resolve = plane.resolveConnection.bind(plane);
+    plane.resolveConnection = async (input) => (stale ? recorded : await resolve(input));
+    plane.sessions.delete(agentId);
+    const running = runWithToolCallCorrelation("call_inflight", async () => {
+      return await session.exec({ cmd: "echo stopped" });
+    }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    await Bun.sleep(300);
+    // The turn is stopped; the cancel goes to the old connection's client.
+    void session.cancelExecCommand("call_inflight:0").catch(() => false);
+    // Then the box comes back on a new agent connection: the start never
+    // reached the old one, which would admit it again on the new one.
+    plane.open(agentId);
+    stale = false;
+    const stopped = await running;
+    expect(stopped).toBeInstanceOf(SelfhostedControlError);
+    expect((stopped as SelfhostedControlError).detail.cancelled).toBe("true");
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo stopped"))).toHaveLength(0);
     expect((await session.exec({ cmd: "echo next" })).exitCode).toBe(0);
   }, 30_000);
 
@@ -2863,6 +2903,61 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(calls).toBe(1);
   }, 10_000);
 
+  test("a recovery that joins a wake in flight gets its deleted-sandbox error", async () => {
+    let fail!: () => void;
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          await new Promise<void>((resolve) => {
+            fail = resolve;
+          });
+          throw new ComputeControlError({ kind: "not_found", status: 404, message: "gone" });
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () => null,
+      probe: async () => false,
+      readyTimeoutMs: 5_000,
+    });
+    const first = gate.wake().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const joined = gate.recover().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    fail();
+    expect(await first).toBeInstanceOf(SandboxExactResumeInstanceUnavailableError);
+    expect(await joined).toBeInstanceOf(SandboxExactResumeInstanceUnavailableError);
+  }, 10_000);
+
+  test("concurrent admissions share one ping of a failed restart's connection", async () => {
+    let pings = 0;
+    const gate = new ComputeWakeGate({
+      control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "same" }) as ComputeAgentConnection,
+      probe: async () => {
+        pings += 1;
+        await Bun.sleep(50);
+        return true;
+      },
+      readyTimeoutMs: 2_000,
+    });
+    gate.verifyBeforeUse(gate.retire("same"));
+    const admitted = await Promise.all([gate.admit(), gate.admit(), gate.admit()]);
+    expect(admitted.map((connection) => connection.connectionInstanceId)).toEqual([
+      "same",
+      "same",
+      "same",
+    ]);
+    expect(pings).toBe(1);
+  }, 10_000);
+
   test("a request to a connection a restart ended is never sent there", async () => {
     let sends = 0;
     const gate = new ComputeWakeGate({
@@ -2888,7 +2983,61 @@ describe("a box restarted because its agent stopped answering", () => {
     const subject = `agent.${WORKSPACE}.agent.connection.ended.rpc`;
     const answer = await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 });
     expect(answer.error?.code).toBe(ErrorCode.ERROR_CODE_AGENT_OFFLINE);
+    // Answered as a replaced connection that never received it, so the
+    // session admits the operation again on the new agent.
+    expect(answer.error?.detail?.[CONNECTION_REPLACED_DETAIL_KEY]).toBe("1");
+    expect(answer.error?.detail?.[NEVER_SENT_DETAIL_KEY]).toBe("1");
     expect(sends).toBe(0);
+    // A look-alike connection id is not the ended connection.
+    const other = `agent.${WORKSPACE}.agent.connection.ended-not.rpc`;
+    await waking.request(other, pingRequestFor(), { timeoutMs: 1_000 });
+    expect(sends).toBeGreaterThan(0);
+  }, 10_000);
+
+  test("after a failed restart, only requests that start something are withheld from its connection", async () => {
+    let clock = 0;
+    const sent: string[] = [];
+    const gate = new ComputeWakeGate({
+      control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "refused" }) as ComputeAgentConnection,
+      probe: async () => true,
+      readyTimeoutMs: 2_000,
+      now: () => clock,
+    });
+    gate.verifyBeforeUse(gate.retire("refused"), 60_000);
+    const waking = new ComputeWakingControlRpc(
+      {
+        request: async (_subject, req) => {
+          sent.push(req.op?.$case ?? "");
+          return { requestId: req.requestId, error: undefined, result: undefined };
+        },
+      },
+      gate,
+      "agent",
+    );
+    const subject = `agent.${WORKSPACE}.agent.connection.refused.rpc`;
+    const cancel = ControlRequest.fromPartial({
+      requestId: crypto.randomUUID(),
+      op: { $case: "opCancel", opCancel: { opId: "call:0" } },
+    });
+    const start = ControlRequest.fromPartial({
+      requestId: crypto.randomUUID(),
+      op: { $case: "opStart", opStart: { opId: "call:1" } },
+    });
+    expect((await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 })).error).toBe(
+      undefined,
+    );
+    expect((await waking.request(subject, cancel, { timeoutMs: 1_000 })).error).toBe(undefined);
+    const withheld = await waking.request(subject, start, { timeoutMs: 1_000 });
+    expect(withheld.error?.detail?.[CONNECTION_REPLACED_DETAIL_KEY]).toBe("1");
+    expect(sent).toEqual(["ping", "opCancel"]);
+    // Once an admission's ping lets the connection back in, starts reach it.
+    clock += 60_000;
+    expect((await gate.admit()).connectionInstanceId).toBe("refused");
+    expect((await waking.request(subject, start, { timeoutMs: 1_000 })).error).toBe(undefined);
   }, 10_000);
 });
 

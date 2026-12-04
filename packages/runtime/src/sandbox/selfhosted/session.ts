@@ -674,9 +674,11 @@ export class SelfhostedSession {
    * durability hook; never retarget an already-admitted operation on reconnect. */
   private readonly opStreamClients = new Map<string, OpStreamExecClient>();
   private readonly inFlightOpStreamClients = new Map<string, OpStreamExecClient>();
-  /** Commands cancelled while no client held them yet (still being admitted,
-   *  for example waiting for a box's recovery): they are never started. */
-  private readonly cancelledBeforeStart = new Set<string>();
+  /** Each command of this session from its op id's mint until it settles. A
+   *  cancel aborts its entry: admission (which may wait for a box's recovery)
+   *  ends at once, and no later admission of it, after a start that reached
+   *  no agent, is made. */
+  private readonly commandsStopping = new Map<string, AbortController>();
   private readonly inFlightOpStreamOutput = new Map<
     string,
     { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation }
@@ -1331,6 +1333,22 @@ export class SelfhostedSession {
     // Mint once before local preflight so a proven refusal can settle exactly
     // this command's turn registration, including SDK-rendered error paths.
     const opId = nextDurableOpId() ?? `anon_${crypto.randomUUID()}`;
+    const stopping = new AbortController();
+    this.commandsStopping.set(opId, stopping);
+    try {
+      return await this.execAdmitted(args, allowBackground, stdin, opId, stopping.signal);
+    } finally {
+      if (this.commandsStopping.get(opId) === stopping) this.commandsStopping.delete(opId);
+    }
+  }
+
+  private async execAdmitted(
+    args: SelfhostedExecArgs,
+    allowBackground: boolean,
+    stdin: Uint8Array,
+    opId: string,
+    stopped: AbortSignal,
+  ): Promise<SelfhostedExecResult> {
     let admission: Awaited<ReturnType<SelfhostedSession["admitCommand"]>>;
     let execReq: ExecRequest;
     let opStreamClient: OpStreamExecClient | undefined;
@@ -1350,9 +1368,15 @@ export class SelfhostedSession {
     for (let readmissions = 0; ; readmissions += 1) {
       let executionTimeoutMs = 0;
       try {
+        // Stopped before this (re-)admission: never started.
+        if (stopped.aborted) throw commandCancelledBeforeStart();
         // Admission is the only mutable-policy read. Everything below retains
         // its exact connection/capability/policy snapshot through completion.
-        admission = await beforeExecDeadline(this.admitCommand(), deadlineAt, expired);
+        admission = await beforeExecDeadline(
+          untilStopped(this.admitCommand(), stopped),
+          deadlineAt,
+          expired,
+        );
         const requestedShell = args.shell?.trim();
         // Secret references (design §10.3, connected machines): splice in the
         // machine's dialect and deliver the values natively in ExecRequest.env.
@@ -1404,7 +1428,7 @@ export class SelfhostedSession {
         opStreamClient = this.opStreamClientFor(admission);
         if (!opStreamClient) throw execRequiresOpStream();
         // Stopped while it was still being admitted: never started.
-        if (this.cancelledBeforeStart.delete(opId)) throw commandCancelledBeforeStart();
+        if (stopped.aborted) throw commandCancelledBeforeStart();
       } catch (error) {
         // This region has issued no command RPC and registered no live consumer.
         // This local fact, not the error's code/shape, proves non-dispatch.
@@ -1950,15 +1974,10 @@ export class SelfhostedSession {
    * deadline rather than claiming the machine is quiescent.
    */
   async cancelExecCommand(opId: string): Promise<boolean> {
+    // A command still being admitted, or one whose start may yet reach no
+    // agent and be admitted again, is never started after this.
+    this.commandsStopping.get(opId)?.abort();
     const inFlight = this.inFlightOpStreamClients.get(opId);
-    if (!inFlight) {
-      this.cancelledBeforeStart.add(opId);
-      // Bounded: a cancel of a command that already ended is never consumed.
-      if (this.cancelledBeforeStart.size > CANCELLED_BEFORE_START_MAX) {
-        const oldest = this.cancelledBeforeStart.values().next().value;
-        if (oldest !== undefined) this.cancelledBeforeStart.delete(oldest);
-      }
-    }
     const client = inFlight ?? this.defaultOpStreamClient;
     if (!client) return false;
     await client.cancel(opId);
@@ -3279,8 +3298,6 @@ function execResultToChannelA(res: ExecResponse, execDeadlineMs: number): Selfho
   };
 }
 
-const CANCELLED_BEFORE_START_MAX = 256;
-
 /** The same refusal the runner's tombstone gives (`OpTombstonedError`), for a
  *  command cancelled before any agent was sent its start: the agent the
  *  cancel reached may not be the one it would have started on. */
@@ -3290,9 +3307,27 @@ function commandCancelledBeforeStart(): SelfhostedControlError {
     code: ErrorCode.ERROR_CODE_TIMEOUT,
     reason: null,
     retryable: false,
-    neverSent: true,
     detail: { cancelled: "true" },
   });
+}
+
+/** `work`, unless the command is stopped first. */
+async function untilStopped<T>(work: Promise<T>, stopped: AbortSignal): Promise<T> {
+  if (stopped.aborted) {
+    void work.catch(() => {});
+    throw commandCancelledBeforeStart();
+  }
+  let onAbort: (() => void) | undefined;
+  const abort = new Promise<never>((_, reject) => {
+    onAbort = () => reject(commandCancelledBeforeStart());
+    stopped.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, abort]);
+  } finally {
+    if (onAbort) stopped.removeEventListener("abort", onAbort);
+    void work.catch(() => {});
+  }
 }
 
 function execRequiresOpStream(cause?: OpStreamUnavailableError): SelfhostedControlError {
