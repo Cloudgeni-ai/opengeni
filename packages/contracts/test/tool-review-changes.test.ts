@@ -194,10 +194,26 @@ test("a nested field such as a schedule's prompt is compared by its path", () =>
       agentConfig: { prompt: "Summarize my inbox and calendar." },
     },
   };
+  // Saved with the chat, the card's lines name what changes without the
+  // values; the review fills them in for a viewer who may see the schedule.
+  // A whole agentConfig replaces the old one, so that is named too.
   expect(appActionTargetFacts(call, here, targets)).toEqual([
+    { label: "Schedule", value: "Changed" },
+    { label: "Prompt", value: "Changed" },
+    { label: "Also sets", value: "Agent config (replaced)" },
+  ]);
+  const changes = toolReviewChanges(call.body, appActionBefore(call, here, targets));
+  expect(toolReviewChangeFacts(changes)).toEqual([
     { label: "Schedule", value: "Every day at 08:00 (UTC) → Every day at 09:30 (UTC)" },
     { label: "Prompt", value: "Summarize my inbox. → Summarize my inbox and calendar." },
   ]);
+  // A patch changes only what it names.
+  expect(
+    toolReviewOtherFields(
+      { agentConfigPatch: { prompt: "x" } },
+      { values: { "agentConfigPatch.prompt": "y" } },
+    ),
+  ).toEqual([]);
 });
 
 test("a lone Created fact is dropped and creates and deletes are told apart", () => {
@@ -235,7 +251,7 @@ test("an update names every field it sets that can't be compared, so nothing is 
   const others = toolReviewOtherFields(call.body, before);
   expect(others).toHaveLength(2);
   const facts = appActionTargetFacts(call, here, task);
-  expect(facts[0]).toEqual({ label: "Name", value: "Daily digest → Morning digest" });
+  expect(facts[0]).toEqual({ label: "Name", value: "Changed" });
   expect(facts[1]).toEqual({ label: "Also sets", value: others.join(", ") });
   // Nothing read: the card still names what it sets.
   expect(

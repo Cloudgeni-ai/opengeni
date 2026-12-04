@@ -21,7 +21,6 @@ export function targetMoment(value: Date | string | null | undefined): string | 
   return `${day}, ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
 }
 
-
 const DAY_NAMES: Record<string, string> = {
   MONDAY: "Mondays",
   TUESDAY: "Tuesdays",

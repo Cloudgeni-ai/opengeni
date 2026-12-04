@@ -648,7 +648,10 @@ const scheduledTaskLookup = workspaceRow(
           visibility: schema.scheduledTasks.visibility,
           runMode: schema.scheduledTasks.runMode,
           overlapPolicy: schema.scheduledTasks.overlapPolicy,
-          agentConfig: schema.scheduledTasks.agentConfig,
+          // Its prompt and model; not read when only presence is asked.
+          agentConfig: where.values
+            ? schema.scheduledTasks.agentConfig
+            : sql<unknown>`null`.as("agent_config"),
         })
         .from(schema.scheduledTasks)
         .where(

@@ -419,7 +419,11 @@ export function appActionTargetFacts(
     const others = facts.filter(
       (fact) => !(primary?.facts ?? []).some((own) => own.label === fact.label),
     );
-    return [...toolReviewChangeFacts(changes), ...sets, ...others].slice(0, 12);
+    // Saved with the chat, so its readers see counts, not the old values.
+    return [...toolReviewChangeFacts(changes, 6, { values: false }), ...sets, ...others].slice(
+      0,
+      12,
+    );
   }
   return [...sets, ...known].slice(0, 12);
 }

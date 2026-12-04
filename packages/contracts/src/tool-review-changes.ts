@@ -29,6 +29,8 @@ export type ToolReviewBefore = {
   values: Record<string, unknown>;
   /** The record's version when read, compared with the call's expected version. */
   revision?: string | undefined;
+  /** Who it was read as. */
+  subjectId?: string | undefined;
 };
 
 /** A value larger than this (as JSON) is not snapshotted; the sent value still shows. */
@@ -257,8 +259,8 @@ export function toolReviewOtherFields(
   if (!plainObject(body)) return [];
   const read = before && plainObject(before.values) ? before.values : {};
   const labels: string[] = [];
-  const add = (key: string) => {
-    const text = clip(label(key), 64);
+  const add = (key: string, replaced = false) => {
+    const text = clip(replaced ? `${label(key)} (replaced)` : label(key), 64);
     if (!labels.includes(text) && labels.length < TOOL_REVIEW_OTHER_FIELDS_MAX) labels.push(text);
   };
   for (const [key, value] of Object.entries(body)) {
@@ -270,6 +272,9 @@ export function toolReviewOtherFields(
       add(key);
       continue;
     }
+    // A whole object sent in place of a patch replaces it: what it leaves
+    // out is cleared, and nothing compares that.
+    if (!key.endsWith("Patch")) add(key, true);
     for (const name of nested)
       if (
         !name.includes(".") &&
@@ -316,15 +321,27 @@ export function toolReviewChangeSummary(change: ToolReviewChange): string {
     : parts[0]!;
 }
 
-/** The card's lines for the changes: at most `limit`, the rest counted. */
+/** A short value's card line saved with the approval, before anyone's access is known. */
+export const TOOL_REVIEW_CHANGED = "Changed";
+
+/**
+ * The card's lines for the changes: at most `limit`, the rest counted.
+ * `values: false` keeps short values out ("Changed"), for lines saved where
+ * every reader of the chat sees them; the review fills them in for a viewer
+ * who may see the record.
+ */
 export function toolReviewChangeFacts(
   changes: readonly ToolReviewChange[],
   limit = 6,
+  options: { values?: boolean } = {},
 ): Array<{ label: string; value: string }> {
   const shown = changes.length > limit ? changes.slice(0, limit - 1) : changes;
   const facts = shown.map((change) => ({
     label: clip(change.label, 64),
-    value: toolReviewChangeSummary(change),
+    value:
+      options.values === false && change.format === "value"
+        ? TOOL_REVIEW_CHANGED
+        : toolReviewChangeSummary(change),
   }));
   if (shown.length < changes.length)
     facts.push({

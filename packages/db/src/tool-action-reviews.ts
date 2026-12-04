@@ -16,6 +16,9 @@ import {
   toolReviewChanges,
   toolReviewChangedSinceRequested,
   toolReviewOtherFields,
+  toolReviewChangeSummary,
+  TOOL_REVIEW_CHANGED,
+  type ToolReviewChange,
 } from "@opengeni/contracts";
 import {
   appActionCallPathIds,
@@ -415,27 +418,32 @@ export async function getToolActionReview(
     request.reviewArguments !== null &&
     (await sessionSharedWithWorkspace(db, scope));
   // What an update changes, against the values read when it was requested
-  // (as the person who asked), and whether the record moved on since. A
-  // viewer who can't see the record now isn't shown its values.
+  // (as the person who asked), and whether the record moved on since. The
+  // person it was read as always sees it again as it was; anyone else only
+  // while they can see the record themselves.
   const appAction = request.serverId === "opengeni" && request.toolName === "admin_action_call";
   const changeKind = appAction ? appActionChangeKind(parsed) : undefined;
-  const computed = appAction ? toolReviewChanges(parsed?.body, context?.before) : [];
+  const before = context?.before;
+  const computed = appAction ? toolReviewChanges(parsed?.body, before) : [];
+  const readAsViewer = viewerSubjectId !== undefined && before?.subjectId === viewerSubjectId;
+  // Already stale by its own snapshot: no read changes that.
+  const staleWhenAsked = toolReviewChangedSinceRequested(parsed?.body, before);
   const live =
-    computed.length > 0 && viewerSubjectId
+    computed.length > 0 &&
+    viewerSubjectId !== undefined &&
+    (!readAsViewer || (waiting && before?.revision !== undefined && !staleWhenAsked))
       ? await appActionTargetForViewer(db, scope, viewerSubjectId, parsed)
       : undefined;
-  const visible = computed.length > 0 && (viewerSubjectId === undefined || live?.visible === true);
+  const visible =
+    computed.length > 0 &&
+    (viewerSubjectId === undefined || readAsViewer || live?.visible === true);
   const checked = visible ? ToolActionReview.shape.changes.safeParse(computed) : undefined;
   const changes = checked?.success ? (checked.data ?? []) : [];
-  const otherFields =
-    changes.length > 0 ? toolReviewOtherFields(parsed?.body, context?.before) : [];
+  const otherFields = changes.length > 0 ? toolReviewOtherFields(parsed?.body, before) : [];
   const changedSinceRequested =
     changes.length > 0 &&
-    toolReviewChangedSinceRequested(
-      parsed?.body,
-      context?.before,
-      waiting ? live?.revision : undefined,
-    );
+    toolReviewChangedSinceRequested(parsed?.body, before, waiting ? live?.revision : undefined);
+  const reviewFields = toolReviewFields(args, context, request.toolName);
   return ToolActionReview.parse({
     version: 1,
     id: request.approvalId,
@@ -456,7 +464,10 @@ export async function getToolActionReview(
           }),
         }
       : {}),
-    ...toolReviewFields(args, context, request.toolName),
+    ...reviewFields,
+    // The card's saved lines say only "Changed" for a short value; this
+    // viewer may see what it changes from and to.
+    ...(changes.length > 0 ? { fields: withChangeValues(reviewFields.fields, changes) } : {}),
     ...toolReviewReason(status, request.policySource, request.agentRule),
     createdAt: request.createdAt.toISOString(),
     updatedAt: (operation?.updatedAt ?? request.updatedAt).toISOString(),
@@ -481,6 +492,20 @@ export async function getToolActionReview(
     ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
     ...(changeKind ? { changeKind } : {}),
     detailsAvailable: args !== null,
+  });
+}
+
+/** Card lines that say only "Changed", with the change's old and new value. */
+function withChangeValues<Field extends { label: string; preview: string }>(
+  fields: readonly Field[],
+  changes: readonly ToolReviewChange[],
+): Field[] {
+  return fields.map((field) => {
+    const change =
+      field.preview === TOOL_REVIEW_CHANGED
+        ? changes.find((entry) => entry.format === "value" && entry.label === field.label)
+        : undefined;
+    return change ? { ...field, preview: toolReviewChangeSummary(change) } : field;
   });
 }
 

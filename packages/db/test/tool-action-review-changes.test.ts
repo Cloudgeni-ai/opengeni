@@ -128,10 +128,14 @@ test("a waiting agent update lists its changes and notices when the agent change
     reviewContext: {
       kind: "generic",
       title: "Update agent “Engineer”?",
-      targetFacts: [{ label: "Instructions", value: "+1 line" }],
+      targetFacts: [
+        { label: "Instructions", value: "+1 line" },
+        { label: "Memory", value: "Changed" },
+      ],
       before: {
-        values: { instructions, memoryEnabled: false },
+        values: { instructions, memoryEnabled: true },
         revision: String(agent.version),
+        subjectId: alice,
       },
     },
   });
@@ -161,7 +165,7 @@ test("a waiting agent update lists its changes and notices when the agent change
     });
 
   const waiting = await review();
-  // Only what changes, old against new; the unchanged Memory isn't listed.
+  // Only what changes, old against new.
   expect(waiting?.changes).toEqual([
     {
       key: "instructions",
@@ -170,12 +174,15 @@ test("a waiting agent update lists its changes and notices when the agent change
       before: instructions,
       after: added,
     },
+    { key: "memoryEnabled", label: "Memory", format: "value", before: "On", after: "Off" },
   ]);
   expect(waiting?.changeKind).toBe("update");
   expect(waiting).not.toHaveProperty("changedSinceRequested");
-  // The card's line is the change, not when the agent was made.
+  // The card's line is the change, not when the agent was made; the saved
+  // "Changed" gets its values for the person who asked.
   expect(waiting?.fields.map((field) => [field.label, field.preview])).toEqual([
     ["Instructions", "+1 line"],
+    ["Memory", "On → Off"],
   ]);
 
   // Someone edits the agent before anyone decides: the review says so.
@@ -195,10 +202,18 @@ test("a waiting agent update lists its changes and notices when the agent change
       approvalId,
       viewerSubjectId: bob,
     });
-  expect((await asBob())?.changes).toHaveLength(1);
+  expect((await asBob())?.changes).toHaveLength(2);
   await sql`update agents set visibility = 'private', owner_subject_id = ${alice} where id = ${agent.id}`;
   const hidden = await asBob();
   expect(hidden?.changes).toBeUndefined();
   expect(hidden).not.toHaveProperty("changedSinceRequested");
-  expect((await review())?.changes).toHaveLength(1);
+  // Bob's card names what changes, never Memory's values.
+  expect(hidden?.fields.map((field) => [field.label, field.preview])).toEqual([
+    ["Instructions", "+1 line"],
+    ["Memory", "Changed"],
+  ]);
+  // Alice, whom it was read as, sees it as it was, even once she no longer could.
+  await sql`update agents set owner_subject_id = ${`user:${crypto.randomUUID()}`} where id = ${agent.id}`;
+  expect((await review())?.changes).toHaveLength(2);
+  expect((await asBob())?.changes).toBeUndefined();
 }, 180_000);
