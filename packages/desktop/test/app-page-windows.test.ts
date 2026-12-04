@@ -20,13 +20,17 @@ function accountPage() {
     contents.openWindow = handler;
   };
   window.guardNavigation(contents, "https://app.example", (path: string) => inApp.push(path));
-  return { inApp, external, contents };
+  /** The person clicks in the view. */
+  const click = () => contents.emit("input-event", {}, { type: "mouseDown" });
+  return { inApp, external, contents, click };
 }
 
 test("a chat an app or a reply opens in a new window shows in the app instead of the browser", () => {
-  const { inApp, external, contents } = accountPage();
+  const { inApp, external, contents, click } = accountPage();
   const chat = "https://app.example/workspaces/w1/sessions/s1";
+  click();
   expect(contents.openWindow({ url: chat })).toEqual({ action: "deny" });
+  click();
   expect(contents.openWindow({ url: "https://app.example/workspaces/w1/artifacts/a1" })).toEqual({
     action: "deny",
   });
@@ -34,8 +38,25 @@ test("a chat an app or a reply opens in a new window shows in the app instead of
   expect(external).toEqual([]);
 });
 
+test("without the person's click (an app's timer or script) it opens in the browser, as before", () => {
+  const { inApp, external, contents, click } = accountPage();
+  const chat = "https://app.example/workspaces/w1/sessions/s1";
+  expect(contents.openWindow({ url: chat })).toEqual({ action: "deny" });
+  // One click opens one page in the app.
+  click();
+  contents.openWindow({ url: chat });
+  contents.openWindow({ url: chat });
+  // Mouse moves and releases are not a click.
+  contents.emit("input-event", {}, { type: "mouseMove" });
+  contents.emit("input-event", {}, { type: "mouseUp" });
+  contents.openWindow({ url: chat });
+  expect(inApp).toEqual(["/workspaces/w1/sessions/s1"]);
+  expect(external).toEqual([chat, chat, chat]);
+});
+
 test("other sites and the account's browser-only pages still open in the browser", () => {
-  const { inApp, external, contents } = accountPage();
+  const { inApp, external, contents, click } = accountPage();
+  click();
   for (const url of [
     "https://github.com/Cloudgeni-ai/opengeni/pull/1",
     "https://other.example/workspaces/w1/sessions/s1",

@@ -26,6 +26,11 @@ import { grantsPermissionCheck, grantsPermissionRequest } from "./web-permission
 import { MAC_TRAFFIC_LIGHT_POSITION, WINDOW_BAR_HEIGHT } from "./window-bar";
 import { MIN_SIZE, placeWindow, type Placement, type SavedWindow } from "./window-placement";
 
+/** The person's own input in a view, which may open an account page in it. */
+const PERSON_INPUT = new Set(["mouseDown", "rawKeyDown", "keyDown", "gestureTap", "touchStart"]);
+/** How long that input stands for a new-window request, like a click's activation. */
+const NEW_WINDOW_INPUT_MS = 5000;
+
 export interface AccountTarget {
   id: string;
   baseUrl: string;
@@ -424,8 +429,12 @@ export class MainWindow {
    * Only the account's own server loads in its view; everything else opens in
    * the browser. A blank window the page reserves for a sign-in or connect
    * flow is kept hidden until it navigates, and a new window for one of the
-   * account's workspace pages or chats opens it in this view instead
-   * (`openInApp`; see `popup-routing.ts`).
+   * account's workspace pages or chats that the person's own click or key
+   * just asked for opens it in this view instead (`openInApp`; see
+   * `popup-routing.ts`). Electron has no popup blocker, so without that
+   * input (a page's timer, an app's script) it opens in the browser as before.
+   * Input inside an app's isolated frame isn't seen here; the web app opens
+   * those links in place itself.
    */
   private guardNavigation(
     contents: WebContents,
@@ -434,6 +443,10 @@ export class MainWindow {
   ): void {
     const stays = (url: string) =>
       baseUrl ? sameOrigin(url, baseUrl) : url.startsWith(`${LOCAL_ORIGIN}/`);
+    let lastInputAt = 0;
+    contents.on("input-event", (_event, input) => {
+      if (PERSON_INPUT.has(input.type)) lastInputAt = Date.now();
+    });
     contents.on("will-navigate", (event, url) => {
       if (stays(url)) return;
       event.preventDefault();
@@ -462,7 +475,8 @@ export class MainWindow {
       }
       const path =
         route === "app" && baseUrl ? workspacePagePath(url, baseUrl, this.config.webPaths) : null;
-      if (path && openInApp) {
+      if (path && openInApp && Date.now() - lastInputAt < NEW_WINDOW_INPUT_MS) {
+        lastInputAt = 0;
         openInApp(path);
         return { action: "deny" };
       }
