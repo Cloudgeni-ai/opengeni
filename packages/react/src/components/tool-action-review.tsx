@@ -417,7 +417,10 @@ function ChangedSinceNotice() {
       className="flex min-w-0 items-start gap-2 text-og-sm leading-relaxed"
       data-og-review-stale=""
     >
-      <CircleAlertIcon className="mt-[0.2em] size-4 shrink-0 text-og-status-waiting" aria-hidden="true" />
+      <CircleAlertIcon
+        className="mt-[0.2em] size-4 shrink-0 text-og-status-waiting"
+        aria-hidden="true"
+      />
       <p className="m-0 min-w-0">
         <span className="font-medium text-og-fg">
           {t("toolActionReview.changedSinceRequested")}
