@@ -680,6 +680,10 @@ test("a tool's _meta declaration is plain data, checked", () => {
   expect(toolReviewCurrentValues(ticket, { key: "Salary talk", priority: 2 })!.subject).toBe(
     undefined,
   );
+  // Nor one carrying a secret, though the call sent it.
+  const secretId = "https://example.com/private?token=abcdefghijklmnop";
+  const page = toolReviewReadPlan(worded, { id: secretId, priority: 1 })!;
+  expect(toolReviewCurrentValues(page, { key: secretId, priority: 2 })!.subject).toBe(undefined);
   expect(toolReviewChanges(ticket.sent, read.before, read.after)).toMatchObject([
     { key: "priority", before: "High", after: "Urgent" },
   ]);

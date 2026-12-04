@@ -2,6 +2,7 @@ import { secretFieldName, withoutTextSecrets } from "./tool-review-presentation"
 import {
   TOOL_REVIEW_BEFORE_FIELDS_MAX,
   TOOL_REVIEW_BEFORE_VALUE_LIMIT,
+  TOOL_REVIEW_HIDDEN,
   toolReviewBeforeValues,
   type ToolReviewAfter,
   type ToolReviewBefore,
@@ -289,6 +290,13 @@ export function toolReviewCurrentValues(
     current[key] = shapedLike(value, patch);
   }
   const values = toolReviewBeforeValues(sent, current);
+  // A value it removes that can't be shown (too large, or carrying a
+  // secret) still shows as removed, "Hidden → None": the call doesn't send
+  // it, so nothing else would name it.
+  const removed = (key: string) => {
+    values[key] = TOOL_REVIEW_HIDDEN;
+    afterValues[key] = null;
+  };
   // Writing the whole record clears what the call leaves out.
   if (read.replacesAll)
     for (const [key, path] of Object.entries(read.fields ?? {})) {
@@ -296,7 +304,10 @@ export function toolReviewCurrentValues(
       const value = valueAtPath(record, path);
       if (value === undefined || value === null || value === "" || isEmptyList(value)) continue;
       if (Object.keys(values).length >= TOOL_REVIEW_BEFORE_FIELDS_MAX) break;
-      if (jsonSize(value) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) continue;
+      if (jsonSize(value) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) {
+        removed(key);
+        continue;
+      }
       values[key] = value;
       afterValues[key] = null;
     }
@@ -312,8 +323,11 @@ export function toolReviewCurrentValues(
       derivedKeys.push(key);
       if (secretFieldName(key)) continue;
       if (Object.keys(values).length >= TOOL_REVIEW_BEFORE_FIELDS_MAX) continue;
-      if (jsonSize(value) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) continue;
       if (jsonSize(derived.after[key]) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) continue;
+      if (jsonSize(value) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) {
+        if (derived.after[key] === null) removed(key);
+        continue;
+      }
       values[key] = withoutSecrets(value);
       afterValues[key] = withoutSecrets(derived.after[key]);
     }
@@ -348,19 +362,29 @@ export function toolReviewCurrentValues(
   // Saved with the approval: names it can hold, within one budget.
   let budget = TOOL_REVIEW_CURRENT_VALUES_MAX_BYTES;
   for (const key of Object.keys(values)) {
+    if (!key || key.length > 256) {
+      delete values[key];
+      delete afterValues[key];
+      continue;
+    }
+    const removes = Object.hasOwn(afterValues, key) && afterValues[key] === null;
     const size =
       jsonSize(values[key]) + (Object.hasOwn(afterValues, key) ? jsonSize(afterValues[key]) : 0);
     // A value carrying a secret in its text (a webhook URL's token) isn't
-    // kept: the field is named, as without a read.
+    // kept: the field is named, as without a read, or shown hidden when the
+    // call removes it.
     if (
-      !key ||
-      key.length > 256 ||
       size > budget ||
       carriesTextSecret(values[key]) ||
       (Object.hasOwn(afterValues, key) && carriesTextSecret(afterValues[key]))
     ) {
-      delete values[key];
-      delete afterValues[key];
+      if (removes && budget >= 64) {
+        removed(key);
+        budget -= 64;
+      } else {
+        delete values[key];
+        delete afterValues[key];
+      }
     } else budget -= size;
   }
   // Fields a derived result stands for are named apart only while all of
@@ -386,7 +410,8 @@ export function toolReviewCurrentValues(
   const subject =
     (typeof named === "string" || typeof named === "number") &&
     !secretFieldName(lastStep(read.name!)) &&
-    sentName(String(named))
+    sentName(String(named)) &&
+    !carriesTextSecret(String(named))
       ? String(named).replace(/\s+/g, " ").trim()
       : "";
   return {

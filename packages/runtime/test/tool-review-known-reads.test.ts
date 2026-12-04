@@ -87,6 +87,21 @@ test("a draft body too long to show still shows when the update removes it", () 
   }
 });
 
+test("a draft body or subject carrying a secret still shows when the update removes it", () => {
+  const plan = toolReviewReadPlan(GMAIL_UPDATE_DRAFT_READ, { draftId: "d1", to: ["a@b.c"] })!;
+  const read = toolReviewCurrentValues(plan, {
+    toRecipients: ["a@b.c"],
+    subject: "Use Bearer abcdefghijklmnop for it",
+    plaintextBody: "Reset here: https://example.com/reset?token=abcdefghijklmnop",
+  })!;
+  const changes = toolReviewChanges(plan.sent, read.before, read.after);
+  expect(rows(changes)).toEqual([
+    ["subject", "Hidden", null],
+    ["body", "Hidden", null],
+  ]);
+  expect(JSON.stringify(read)).not.toContain("abcdefghijklmnop");
+});
+
 test("Linear's save_issue applies its description patch and label changes", () => {
   const read = knownToolReviewCurrentValueRead("www.Linear.app", "save_issue")!;
   expect(knownToolReviewCurrentValueRead("linear.app", "get_issue")).toBe(undefined);
