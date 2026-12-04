@@ -453,9 +453,12 @@ export class ComputeWakeGate {
     return retired.verifyFromMs === null ? offlineControlResponse(req.requestId, true) : null;
   }
 
-  /** Whether a restart that was made ended the agent `subject` addresses. */
+  /** Whether a restart is ending, or ended, the agent `subject` addresses:
+   *  its call is under way or it was made. Nothing is resent there. */
   ended(subject: string): boolean {
-    return addressesConnection(subject, this.retiredInstance()) && this.retired?.restarted === true;
+    return (
+      addressesConnection(subject, this.retiredInstance()) && this.retired?.verifyFromMs === null
+    );
   }
 
   /** The retirement keeping `connection` out of use, if any. It ends (and is
@@ -855,7 +858,7 @@ export class ComputeSandboxSession extends SelfhostedSession {
       // stops without waking anything: its agent is gone, and the operation is
       // admitted again on the live connection.
       onNoResponders: async (subject) => {
-        // A restart ended this connection's agent: nothing to resend to.
+        // A restart is ending or ended this connection's agent: nothing to resend to.
         if (gate.ended(subject)) return false;
         const connection = await resolveConnection().catch(() => null);
         if (
