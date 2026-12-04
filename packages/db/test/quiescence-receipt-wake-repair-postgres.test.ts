@@ -19,8 +19,9 @@ import {
   repairMissingQuiescenceReceiptWakes,
   requestSessionTurnRecovery,
   mutateSessionControlInTransaction,
-  WORKER_LOSS_RESUME_WINDOW_MS,
+  stopExpiredWorkerLoss,
   WORKER_LOST_STOPPED_ERROR,
+  workerLossResumeWindowMs,
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
@@ -531,34 +532,29 @@ describe("missing quiescence-receipt wake repair", () => {
     return row!.count;
   }
 
-  const windowSeconds = WORKER_LOSS_RESUME_WINDOW_MS / 1000;
+  const EXIT_DEADLINE_MS = 115_000;
+  const windowSeconds = workerLossResumeWindowMs(EXIT_DEADLINE_MS) / 1000;
 
-  test("a recent worker loss resumes its unfinished turn", async () => {
-    const died = await strandedRecovery({
-      closedSecondsAgo: windowSeconds - 60,
-      wakeDeliveredSecondsAgo: 1_200,
-      workerDeath: true,
-    });
-    const claimed = await claimNext(died);
-    expect(claimed.action).toBe("claimed");
-    expect(await attemptCount(died.sessionId)).toBe(2);
-    expect(await statusOf(died.sessionId)).toEqual({
-      session_status: "running",
-      turn_status: "running",
-    });
-  });
+  /** One full repair pass with worker-loss expiry, as the maintenance worker runs it. */
+  async function repairAllExpiring(
+    peek: Parameters<typeof repairMissingQuiescenceReceiptWakesWith>[0] = peekSessionWork,
+    processExitDeadlineMs = EXIT_DEADLINE_MS,
+  ) {
+    let cursor = null;
+    let stopped = 0;
+    do {
+      const lap = await repairMissingQuiescenceReceiptWakesWith(peek, client.db, 100, cursor, {
+        processExitDeadlineMs,
+        stop: stopExpiredWorkerLoss,
+      });
+      expect(lap.failed).toBe(0);
+      stopped += lap.stopped;
+      cursor = lap.cursor;
+    } while (cursor);
+    return stopped;
+  }
 
-  test("an old worker loss stops with its reason instead of running again", async () => {
-    const died = await strandedRecovery({
-      closedSecondsAgo: windowSeconds + 60,
-      wakeDeliveredSecondsAgo: 1_200,
-      workerDeath: true,
-    });
-    // The repair still wakes it, so the chat settles instead of staying recovering.
-    await repairAll();
-    expect((await wakeOf(died.sessionId)).pending).toBe(true);
-    expect(await claimNext(died)).toEqual({ action: "unclaimed", reason: "no-work" });
-    expect(await attemptCount(died.sessionId)).toBe(1);
+  async function stoppedAsWorkerLost(sessionId: string) {
     const [settled] = await shared.admin<
       { session_status: string; active_turn_id: string | null; turn_status: string }[]
     >`
@@ -566,7 +562,9 @@ describe("missing quiescence-receipt wake repair", () => {
         turn.status as turn_status
       from sessions session
       join session_turns turn on turn.session_id = session.id
-      where session.id = ${died.sessionId}
+      where session.id = ${sessionId}
+      order by turn.created_at
+      limit 1
     `;
     expect(settled).toEqual({
       session_status: "failed",
@@ -576,7 +574,7 @@ describe("missing quiescence-receipt wake repair", () => {
     const failures = await shared.admin<{ type: string; code: string; error: string }[]>`
       select type, payload->>'code' as code, payload->>'error' as error
       from session_events
-      where session_id = ${died.sessionId}
+      where session_id = ${sessionId}
         and (type = 'turn.failed'
           or (type = 'session.status.changed' and payload->>'status' = 'failed'))
       order by sequence
@@ -585,15 +583,20 @@ describe("missing quiescence-receipt wake repair", () => {
       { type: "turn.failed", code: "worker_lost", error: WORKER_LOST_STOPPED_ERROR },
       { type: "session.status.changed", code: "worker_lost", error: WORKER_LOST_STOPPED_ERROR },
     ]);
-    expect(await discovered(died.sessionId)).toBe(false);
+  }
 
-    // The person continues by sending a message, which starts a new turn.
+  async function sendMessage(target: {
+    accountId: string;
+    workspaceId: string;
+    subjectId: string;
+    sessionId: string;
+  }) {
     await enqueueSessionTurn(client.db, {
-      accountId: died.accountId,
-      workspaceId: died.workspaceId,
-      sessionId: died.sessionId,
+      accountId: target.accountId,
+      workspaceId: target.workspaceId,
+      sessionId: target.sessionId,
       triggerEventId: crypto.randomUUID(),
-      temporalWorkflowId: `session-${died.sessionId}`,
+      temporalWorkflowId: `session-${target.sessionId}`,
       source: "user",
       prompt: "keep going",
       resources: [],
@@ -603,11 +606,98 @@ describe("missing quiescence-receipt wake repair", () => {
       latencyMode: "standard",
       sandboxBackend: "none",
       metadata: {},
-      initiator: { kind: "subject", subjectId: died.subjectId },
+      initiator: { kind: "subject", subjectId: target.subjectId },
     });
+  }
+
+  test("a recent worker loss is woken and resumes its unfinished turn", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: windowSeconds - 60,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    expect(await repairAllExpiring()).toBe(0);
+    expect((await wakeOf(died.sessionId)).pending).toBe(true);
+    const claimed = await claimNext(died);
+    expect(claimed.action).toBe("claimed");
+    expect(await attemptCount(died.sessionId)).toBe(2);
+  });
+
+  test("a worker loss unresumed past its window stops instead of running again", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: windowSeconds + 60,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    // A message the person sent while it showed recovering.
+    await sendMessage(died);
+    await ageDeliveredWake(died.sessionId);
+    expect(await repairAllExpiring()).toBeGreaterThanOrEqual(1);
+    // Stopped without a wake, so no worker (of any release) can run it.
+    expect((await wakeOf(died.sessionId)).pending).toBe(false);
+    expect(await attemptCount(died.sessionId)).toBe(1);
+    await stoppedAsWorkerLost(died.sessionId);
+    expect(await discovered(died.sessionId)).toBe(false);
+
+    // The person's message then runs as a new turn.
     const next = await claimNext(died);
     expect(next.action).toBe("claimed");
     if (next.action === "claimed") expect(next.turn.prompt).toBe("keep going");
+  });
+
+  test("a long Pause does not expire a worker loss; Resume continues it", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: windowSeconds + 60,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    await sessionControl(died, "pause");
+    await ageDeliveredWake(died.sessionId);
+    expect(await repairAllExpiring()).toBe(0);
+    // Woken only to park it idle.
+    expect((await wakeOf(died.sessionId)).pending).toBe(true);
+    const [marker] = await shared.admin<{ marked: boolean }[]>`
+      select metadata ? 'workerLossResumeExpired' as marked
+      from session_turns where session_id = ${died.sessionId}`;
+    expect(marker!.marked).toBe(false);
+    await sessionControl(died, "resume");
+    expect((await claimNext(died)).action).toBe("claimed");
+  });
+
+  test("the window starts after a long configured worker exit deadline", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: windowSeconds + 60,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    expect(await repairAllExpiring(peekSessionWork, 3_600_000)).toBe(0);
+    expect((await wakeOf(died.sessionId)).pending).toBe(true);
+    expect((await claimNext(died)).action).toBe("claimed");
+  });
+
+  test("an expired worker loss with open requests is reconciled, then stopped at claim", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: windowSeconds + 60,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    // Its dead worker's requests still need the woken reconciliation.
+    const reconciling = async () => ({ kind: "cancellation-wait" });
+    expect(await repairAllExpiring(reconciling)).toBe(0);
+    expect((await wakeOf(died.sessionId)).pending).toBe(true);
+    expect(await claimNext(died)).toEqual({ action: "unclaimed", reason: "no-work" });
+    expect(await attemptCount(died.sessionId)).toBe(1);
+    await stoppedAsWorkerLost(died.sessionId);
+  });
+
+  test("without expiry the repair still wakes an old worker loss", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: windowSeconds + 60,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    await repairAll();
+    expect((await wakeOf(died.sessionId)).pending).toBe(true);
   });
 
   test("a worker death waiting on its own blocker is not woken again and again", async () => {

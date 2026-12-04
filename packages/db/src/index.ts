@@ -1446,9 +1446,15 @@ export {
   classifyQuiescenceReceiptWakeRepairFailure,
   QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
   QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS,
+  WORKER_LOSS_RESUME_WINDOW_MS,
+  WORKER_LOST_STOPPED_ERROR,
+  workerLossResumeWindowMs,
 } from "./quiescence-receipt-wake-repair";
 import {
   repairMissingQuiescenceReceiptWakesWith,
+  workerLossResumeExpiredFromTurnMetadata,
+  WORKER_LOST_STOPPED_ERROR,
+  type ExpiredWorkerLoss,
   type QuiescenceReceiptWakeRepairCursor,
 } from "./quiescence-receipt-wake-repair";
 export * from "./maintenance-work-probes";
@@ -85739,46 +85745,34 @@ export async function claimSessionWorkForAttempt(
               );
               if (denial) return await rejectScheduledTurnBeforeNewAttempt(activeTurn, denial);
             }
-            if (activeTurn.status === "recovering") {
-              // A worker loss resumes its turn only while the loss is recent.
-              // An older one (for example a chat stranded before its repair
-              // shipped) is not run again: rerunning it would repeat model
-              // spend and tool side effects nobody is waiting for. It settles
-              // as stopped, and the person continues by sending a message.
-              const [lostWorker] = await rawRows<{ stale: boolean }>(
+            if (
+              activeTurn.status === "recovering" &&
+              workerLossResumeExpiredFromTurnMetadata(activeTurn.metadata) ===
+                activeTurn.executionGeneration
+            ) {
+              // The stranded-chat repair found this worker loss unresumed past
+              // its window and woke it only so the reconciliation could
+              // settle the dead worker's requests. It is not run again: it
+              // settles as stopped, and the person continues by sending a
+              // message. Pause and blocker waits never set this marker.
+              const settled = await failSessionWorkBeforeAttemptClaim(
                 tx as unknown as Database,
-                sql`
-                  select attempt.outcome = 'lease_lost_recoverable'
-                    and attempt.closed_at is not null
-                    and attempt.closed_at < now() - make_interval(
-                      secs => ${WORKER_LOSS_RESUME_WINDOW_MS / 1000}) as stale
-                  from session_turn_attempts attempt
-                  where attempt.workspace_id = ${workspaceId}
-                    and attempt.session_id = ${sessionId}
-                    and attempt.turn_id = ${activeTurn.id}
-                  order by attempt.execution_generation desc
-                  limit 1`,
+                workspaceId,
+                {
+                  accountId: session.accountId,
+                  sessionId,
+                  workflowId,
+                  trigger: input.trigger,
+                  error: WORKER_LOST_STOPPED_ERROR,
+                  failureCode: "worker_lost",
+                },
               );
-              if (lostWorker?.stale) {
-                const settled = await failSessionWorkBeforeAttemptClaim(
-                  tx as unknown as Database,
-                  workspaceId,
-                  {
-                    accountId: session.accountId,
-                    sessionId,
-                    workflowId,
-                    trigger: input.trigger,
-                    error: WORKER_LOST_STOPPED_ERROR,
-                    failureCode: "worker_lost",
-                  },
+              if (settled.action === "stale") {
+                throw new SessionControlInvariantError(
+                  `Stale worker loss for turn ${activeTurn.id} lost its pre-attempt settlement`,
                 );
-                if (settled.action === "stale") {
-                  throw new SessionControlInvariantError(
-                    `Stale worker loss for turn ${activeTurn.id} lost its pre-attempt settlement`,
-                  );
-                }
-                return { action: "unclaimed", reason: "no-work" };
               }
+              return { action: "unclaimed", reason: "no-work" };
             }
             if (parsedDispatch.generation >= Number.MAX_SAFE_INTEGER) {
               throw new Error("Turn dispatch generation exhausted; refusing to wrap or reuse it");
@@ -89035,8 +89029,51 @@ export function repairMissingQuiescenceReceiptWakes(
   db: Database,
   limit = 100,
   after: QuiescenceReceiptWakeRepairCursor | null = null,
+  options: {
+    /** The turn worker's process-exit deadline, as reconciliation uses it.
+     * Without it the repair only wakes and never stops an expired worker loss. */
+    workerProcessExitDeadlineMs?: number;
+  } = {},
 ) {
-  return repairMissingQuiescenceReceiptWakesWith(peekSessionWork, db, limit, after);
+  return repairMissingQuiescenceReceiptWakesWith(
+    peekSessionWork,
+    db,
+    limit,
+    after,
+    options.workerProcessExitDeadlineMs === undefined
+      ? undefined
+      : {
+          processExitDeadlineMs: options.workerProcessExitDeadlineMs,
+          stop: stopExpiredWorkerLoss,
+        },
+  );
+}
+
+/**
+ * Stop a worker loss the stranded-chat repair found unresumed past its window,
+ * without running it again. Rechecks under the canonical locks that the turn
+ * is still that recovering worker loss, closed before the window, with no
+ * live attempt and no open writer, and that the session is not paused.
+ */
+export async function stopExpiredWorkerLoss(
+  db: Database,
+  input: ExpiredWorkerLoss,
+): Promise<boolean> {
+  const settled = await settleSessionWorkBeforeAttemptClaim(
+    db,
+    input.workspaceId,
+    {
+      accountId: input.accountId,
+      sessionId: input.sessionId,
+      workflowId: input.workflowId,
+      trigger: { kind: "next" },
+      error: WORKER_LOST_STOPPED_ERROR,
+      failureCode: "worker_lost",
+    },
+    undefined,
+    input,
+  );
+  return settled.action === "failed";
 }
 
 async function sessionRowExists(
@@ -90408,6 +90445,7 @@ async function settleSessionWorkBeforeAttemptClaim(
   workspaceId: string,
   input: FailSessionWorkBeforeAttemptClaimInput,
   retirement?: InterruptedTurnRetirementProof,
+  expiredWorkerLoss?: ExpiredWorkerLoss,
 ): Promise<FailSessionWorkBeforeAttemptClaimResult> {
   return await retrySessionActivityRls(
     db,
@@ -90658,6 +90696,40 @@ async function settleSessionWorkBeforeAttemptClaim(
               where sibling.workspace_id = ${workspaceId} and sibling.session_id = ${session.id}
                 and sibling.id <> ${turn.id}
                 and sibling.status in ('queued', 'running', 'requires_action', 'recovering', 'waiting_capacity')
+            ) as safe`,
+          );
+          if (!proof?.safe) return { action: "stale", turnId: null, events: [] } as const;
+        }
+        if (expiredWorkerLoss) {
+          if (
+            !turn ||
+            turn.id !== expiredWorkerLoss.turnId ||
+            turn.status !== "recovering" ||
+            turn.activeAttemptId !== null ||
+            turn.executionGeneration !== expiredWorkerLoss.executionGeneration
+          )
+            return { action: "stale", turnId: null, events: [] } as const;
+          const [proof] = await rawRows<{ safe: boolean }>(
+            tx as unknown as Database,
+            sql`
+            select exists (
+              select 1 from session_turn_attempts attempt
+              where attempt.workspace_id = ${workspaceId}
+                and attempt.session_id = ${session.id} and attempt.turn_id = ${turn.id}
+                and attempt.execution_generation = ${turn.executionGeneration}
+                and attempt.state = 'closed' and attempt.outcome = 'lease_lost_recoverable'
+                and attempt.closed_at < now() - make_interval(
+                  secs => ${expiredWorkerLoss.windowMs / 1000}::double precision)
+                and not exists (
+                  select 1 from session_turn_attempts newer
+                  where newer.workspace_id = attempt.workspace_id
+                    and newer.session_id = attempt.session_id and newer.turn_id = attempt.turn_id
+                    and newer.execution_generation > attempt.execution_generation)
+            ) and not exists (
+              select 1 from session_turn_attempts attempt
+              where attempt.workspace_id = ${workspaceId} and attempt.session_id = ${session.id}
+                and attempt.id in ${sessionPendingWriterAttemptIdsSql({ workspaceId, sessionId: session.id })}
+                and ${sessionAttemptPendingWritersSql(sql`attempt`)}
             ) as safe`,
           );
           if (!proof?.safe) return { action: "stale", turnId: null, events: [] } as const;
@@ -92493,21 +92565,6 @@ export function sessionTurnRecoveryRetryFromMetadata(
 
 /** Longest backoff a recovery may request; anything longer is a caller bug. */
 export const SESSION_TURN_RECOVERY_RETRY_MAX_MS = 15 * 60_000;
-
-/**
- * How long after its worker was lost (the attempt's `closed_at`) an
- * unfinished turn may still resume. A worker loss normally resumes within
- * minutes: the dead worker's process-exit deadline, then the receipt repair's
- * close grace and wake quiet window. The bound reuses the longest backoff any
- * recovery may request, so every normal recovery fits inside it. `closed_at`
- * is written when recovery runs, after workers are back, so an outage does
- * not count against it. An older loss settles as stopped instead of running.
- */
-export const WORKER_LOSS_RESUME_WINDOW_MS = SESSION_TURN_RECOVERY_RETRY_MAX_MS;
-
-/** Person-facing (and model-facing) reason for a turn stopped after a stale worker loss. */
-export const WORKER_LOST_STOPPED_ERROR =
-  "Stopped: its worker was lost and too much time had passed to resume it. Send a message to continue.";
 
 function providerRecoveryCountFromTurnMetadata(
   metadata: Record<string, unknown> | null | undefined,

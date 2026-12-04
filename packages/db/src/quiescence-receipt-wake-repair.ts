@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withSessionActivityRlsContext, type Database } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import {
+  evaluateSessionControl,
   lockSessionEventWriteRows,
   registerSessionWorkflowWakeInTransaction,
 } from "./session-control";
@@ -59,6 +60,58 @@ export const QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS = 120;
  */
 export const QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS = 120;
 
+/**
+ * How long, after its dead worker's process-exit deadline, a worker loss may
+ * still be resumed. Until that deadline the dead worker's requests can't be
+ * settled; after it a normal worker loss resumes within the close grace and
+ * the wake quiet window. The 15 minutes equal the longest backoff any
+ * recovery may request (`SESSION_TURN_RECOVERY_RETRY_MAX_MS`), so every normal
+ * recovery fits. Only this repair applies it, to a loss nothing else resumed:
+ * Pause, Resume and blocker waits resume through their own wakes and never
+ * count against it.
+ */
+export const WORKER_LOSS_RESUME_WINDOW_MS = 15 * 60_000;
+
+/** The window measured from the attempt's close (`closed_at`, written when the
+ * heartbeat-timeout recovery runs, so an outage does not count against it). */
+export function workerLossResumeWindowMs(processExitDeadlineMs: number): number {
+  return processExitDeadlineMs + WORKER_LOSS_RESUME_WINDOW_MS;
+}
+
+/** Person-facing (and model-facing) reason for a worker loss stopped after its window. */
+export const WORKER_LOST_STOPPED_ERROR =
+  "Stopped: this reply was cut off too long ago to resume. Send a message to continue.";
+
+/** Turn metadata the repair sets on an expired worker loss it must still wake
+ * for its reconciliation; the claim then stops the turn instead of running it. */
+export const WORKER_LOSS_RESUME_EXPIRED_METADATA_KEY = "workerLossResumeExpired";
+
+/** The execution generation the expiry marker was set for, if any. */
+export function workerLossResumeExpiredFromTurnMetadata(
+  metadata: Record<string, unknown> | null | undefined,
+): number | null {
+  const value = metadata?.[WORKER_LOSS_RESUME_EXPIRED_METADATA_KEY];
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const generation = (value as Record<string, unknown>).executionGeneration;
+  return Number.isSafeInteger(generation) ? (generation as number) : null;
+}
+
+/** One expired worker loss the repair stops: the exact recovering turn. */
+export type ExpiredWorkerLoss = Candidate & {
+  workflowId: string;
+  turnId: string;
+  executionGeneration: number;
+  windowMs: number;
+};
+
+/** Expiry of unresumed worker losses; without it the repair only wakes. */
+export type WorkerLossExpiry = {
+  /** The turn worker's process-exit deadline, as reconciliation uses it. */
+  processExitDeadlineMs: number;
+  /** The root's stopExpiredWorkerLoss, injected like the peek. */
+  stop: (db: Database, loss: ExpiredWorkerLoss) => Promise<boolean>;
+};
+
 /** The root's peekSessionWork, injected so this module never imports the root
  * barrel that re-exports it. */
 export type QuiescenceRepairWorkPeek = (
@@ -108,7 +161,10 @@ async function repairCandidate(
   db: Database,
   peekSessionWork: QuiescenceRepairWorkPeek,
   candidate: Candidate,
-): Promise<boolean> {
+  expiry: WorkerLossExpiry | undefined,
+): Promise<{ registered: boolean; stop: ExpiredWorkerLoss | null }> {
+  const none = { registered: false, stop: null };
+  const windowMs = expiry ? workerLossResumeWindowMs(expiry.processExitDeadlineMs) : null;
   return withSessionActivityRlsContext(db, candidate, (scoped) =>
     scoped.transaction(async (tx) => {
       // A busy target is retried on the next inventory lap rather than holding
@@ -121,7 +177,15 @@ async function repairCandidate(
       });
       const session = locks.sessions[0];
       if (!session || session.accountId !== candidate.accountId || session.activeTurnId === null)
-        return false;
+        return none;
+      const turnLocks = await lockSessionEventWriteRows(tx as unknown as Database, {
+        workspaceId: candidate.workspaceId,
+        controlLock: "already_locked",
+        workspaceLock: "already_locked",
+        turnIds: [session.activeTurnId],
+      });
+      const turn = turnLocks.turns[0];
+      if (!turn || turn.sessionId !== session.id) return none;
       // Serialize with wake producers and the dispatcher before deciding.
       await tx
         .select({ sessionId: schema.sessionWorkflowWakeOutbox.sessionId })
@@ -138,6 +202,7 @@ async function repairCandidate(
         eligible: boolean;
         receipt_missing: boolean;
         worker_death: boolean;
+        loss_expired: boolean;
       }>(
         tx as unknown as Database,
         sql`
@@ -186,11 +251,14 @@ async function repairCandidate(
               or wake.updated_at >= now() - make_interval(secs => ${QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS}))
         ) as eligible,
         coalesce(latest.receipt_missing, false) as receipt_missing,
-        coalesce(latest.worker_death, false) as worker_death
+        coalesce(latest.worker_death, false) as worker_death,
+        coalesce(latest.worker_death and latest.closed_at < now() - make_interval(
+          secs => ${windowMs === null ? null : windowMs / 1000}::double precision), false) as loss_expired
         from (select 1) one
         left join lateral (
           select attempt.quiesced_at is null as receipt_missing,
-            attempt.outcome = 'lease_lost_recoverable' as worker_death
+            attempt.outcome = 'lease_lost_recoverable' as worker_death,
+            attempt.closed_at
           from session_turn_attempts attempt
           where attempt.workspace_id = ${candidate.workspaceId}
             and attempt.session_id = ${candidate.sessionId}
@@ -199,7 +267,7 @@ async function repairCandidate(
           limit 1
         ) latest on true`,
       );
-      if (!eligible?.eligible) return false;
+      if (!eligible?.eligible) return none;
       // An interrupted attempt's missing receipt must still be reconciled
       // under Pause. A durable receipt, however, permits execution only
       // through ordinary admission; do not wake intentionally paused or
@@ -208,19 +276,65 @@ async function repairCandidate(
       // woken only when the peek routes it somewhere: to its reconciliation
       // (open requests, or Pause) or to admission. Otherwise it waits on a
       // blocker whose own clearing wakes it.
+      const peekKind =
+        !eligible.receipt_missing || eligible.worker_death
+          ? (
+              await peekSessionWork(
+                tx as unknown as Database,
+                candidate.workspaceId,
+                candidate.sessionId,
+              )
+            ).kind
+          : null;
+      if (peekKind !== null && !ACTIONABLE_RECOVERY_PEEK_KINDS.has(peekKind)) return none;
+      // A worker loss nothing resumed within its window is not run again.
+      // Pause is the person's own wait: a paused one still parks idle and
+      // Resume continues it.
       if (
-        (!eligible.receipt_missing || eligible.worker_death) &&
-        !ACTIONABLE_RECOVERY_PEEK_KINDS.has(
-          (
-            await peekSessionWork(
-              tx as unknown as Database,
-              candidate.workspaceId,
-              candidate.sessionId,
-            )
-          ).kind,
-        )
-      )
-        return false;
+        expiry &&
+        windowMs !== null &&
+        eligible.loss_expired &&
+        (
+          await evaluateSessionControl(
+            tx as unknown as Database,
+            candidate.workspaceId,
+            candidate.sessionId,
+            { workspaceControl: locks.control ?? undefined },
+          )
+        ).state === "active"
+      ) {
+        const loss: ExpiredWorkerLoss = {
+          ...candidate,
+          workflowId: session.temporalWorkflowId ?? `session-${session.id}`,
+          turnId: turn.id,
+          executionGeneration: turn.executionGeneration,
+          windowMs,
+        };
+        // Nothing left to settle: stop it now, without a wake that a worker
+        // still on the previous release could claim.
+        if (peekKind === "runnable") return { registered: false, stop: loss };
+        // Its dead worker's requests still need this wake's reconciliation;
+        // the marker makes the claim after it stop the turn instead.
+        await tx
+          .update(schema.sessionTurns)
+          .set({
+            metadata: {
+              ...turn.metadata,
+              [WORKER_LOSS_RESUME_EXPIRED_METADATA_KEY]: {
+                executionGeneration: turn.executionGeneration,
+              },
+            },
+            version: turn.version + 1,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(schema.sessionTurns.workspaceId, candidate.workspaceId),
+              eq(schema.sessionTurns.sessionId, candidate.sessionId),
+              eq(schema.sessionTurns.id, turn.id),
+            ),
+          );
+      }
       await registerSessionWorkflowWakeInTransaction(tx as unknown as Database, {
         accountId: candidate.accountId,
         workspaceId: candidate.workspaceId,
@@ -228,7 +342,7 @@ async function repairCandidate(
         temporalWorkflowId: session.temporalWorkflowId ?? `session-${session.id}`,
         reason: eligible.receipt_missing ? "attempt_quiescence_repair" : "turn_recovery_repair",
       });
-      return true;
+      return { registered: true, stop: null };
     }),
   );
 }
@@ -241,9 +355,12 @@ export async function repairMissingQuiescenceReceiptWakesWith(
   db: Database,
   limit = 100,
   after: QuiescenceReceiptWakeRepairCursor | null = null,
+  expiry?: WorkerLossExpiry,
 ): Promise<{
   examined: number;
   registered: number;
+  /** Expired worker losses stopped instead of woken. */
+  stopped: number;
   failed: number;
   /** One entry per failed candidate, in inventory order. */
   failures: QuiescenceReceiptWakeRepairFailure[];
@@ -257,17 +374,24 @@ export async function repairMissingQuiescenceReceiptWakesWith(
       ${batchLimit}, ${after?.workspaceId ?? null}::uuid, ${after?.sessionId ?? null}::uuid)`,
   );
   let registered = 0;
+  let stopped = 0;
   const failures: QuiescenceReceiptWakeRepairFailure[] = [];
   for (const row of rows) {
     try {
-      if (
-        await repairCandidate(db, peekSessionWork, {
+      const outcome = await repairCandidate(
+        db,
+        peekSessionWork,
+        {
           accountId: row.account_id,
           workspaceId: row.workspace_id,
           sessionId: row.session_id,
-        })
-      )
-        registered++;
+        },
+        expiry,
+      );
+      if (outcome.registered) registered++;
+      // Its own transaction, after the repair's locks are released; it
+      // rechecks every condition under the canonical settlement locks.
+      if (outcome.stop && expiry && (await expiry.stop(db, outcome.stop))) stopped++;
     } catch (error) {
       // Lock conflicts are safely retryable on the next lap; anything else
       // stays visible to the caller.
@@ -279,6 +403,7 @@ export async function repairMissingQuiescenceReceiptWakesWith(
   return {
     examined: rows.length,
     registered,
+    stopped,
     failed: failures.length,
     failures,
     cursor:
