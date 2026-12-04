@@ -81,6 +81,10 @@ const group = (name: string) => page.getByRole("group", { name, exact: true });
 const rows = (folder: Locator) => folder.locator("a[data-session-row]");
 const showMore = (name: string, count = 4) =>
   group(name).getByRole("button", { name: `Show ${count} more sessions in ${name}`, exact: true });
+// Show less is not a visible control: it is in the context menu of a group's
+// Show more control and header (right-click, control-click or long-press).
+const showLessItem = () => page.getByRole("menuitem", { name: "Show less", exact: true });
+const header = (name: string) => group(name).locator("[aria-expanded]").first();
 
 async function waitForRows(name: string, count: number) {
   await page.waitForFunction(
@@ -259,7 +263,10 @@ test("Show more reveals four new rows when the next chats are folded automation 
   await waitForRows("Default", 10);
   await capture("automation-runs-expanded");
 
-  await group("Default").getByRole("button", { name: "Show less in Default" }).click();
+  expect(await group("Default").getByRole("button", { name: /Show less/ }).count()).toBe(0);
+  await showMore("Default").click({ button: "right" });
+  await capture("automation-runs-show-less-menu");
+  await showLessItem().click();
   await waitForRows("Default", 4);
   await showMore("Default").click();
   await waitForRows("Default", 8);
@@ -267,21 +274,41 @@ test("Show more reveals four new rows when the next chats are folded automation 
 
 test("Show less collapses a project the person expanded, also once every row is shown", async () => {
   await openActive();
-  const less = group("Website redesign").getByRole("button", {
-    name: "Show less in Website redesign",
-  });
-  expect(await less.count()).toBe(0);
+  // Nothing to collapse yet: the header keeps the browser's own menu.
+  await header("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
   await showMore("Website redesign").click();
   await waitForRows("Website redesign", 8);
   expect(await showMore("Website redesign").count()).toBe(0);
-  await less.click();
+  // With no Show more left, the header's context menu still collapses it.
+  await header("Website redesign").click({ button: "right" });
+  await showLessItem().click();
   await waitForRows("Website redesign", 4);
-  expect(await less.count()).toBe(0);
+  await header("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
   // The loaded rows come back at once, without another read.
   const before = (await listCalls()).length;
   await showMore("Website redesign").click();
   await waitForRows("Website redesign", 8);
   expect((await listCalls()).length).toBe(before);
+
+  // The project's actions menu offers it too.
+  await group("Website redesign")
+    .getByRole("button", { name: "Actions for Website redesign" })
+    .click({ force: true });
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+
+  // On touch, a long-press opens the same menu.
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  const box = (await header("Website redesign").boundingBox())!;
+  const touch = { pointerType: "touch", isPrimary: true, bubbles: true };
+  const point = { clientX: box.x + 20, clientY: box.y + box.height / 2 };
+  await header("Website redesign").dispatchEvent("pointerdown", { ...touch, ...point });
+  await showLessItem().waitFor();
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
 }, 30_000);
 
 test("keyboard navigation follows only rendered rows and exhaustion restores folder focus", async () => {

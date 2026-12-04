@@ -59,6 +59,7 @@ import {
   Trash2Icon,
   UsersIcon,
   LinkIcon,
+  ChevronsDownUpIcon,
 } from "lucide-react";
 import { ChatAvatar } from "../session/chat-avatar";
 import { ProjectGlyph } from "./project-glyph";
@@ -83,6 +84,7 @@ import {
   type ComponentPropsWithoutRef,
   type MouseEvent,
   type DragEvent,
+  type ReactElement,
   type ReactNode,
 } from "react";
 
@@ -4873,81 +4875,82 @@ function SessionGroupPaginationControl(
   const isActiveGroup = group.kind === "activity" && group.group === "active";
 
   const action = loading ? "Loading" : failed ? "Retry" : "Load";
-  const showLess = onShowLess
-    ? (event: MouseEvent<HTMLButtonElement>) => {
-        const hadFocus = document.activeElement === event.currentTarget;
-        onShowLess();
-        // Keep the reader at this group: its rows shrink above the control.
-        requestAnimationFrame(() => {
-          const target =
-            buttonRef.current ??
-            (fallbackFocusId ? document.getElementById(fallbackFocusId) : null);
-          if (!target?.isConnected) return;
-          if (hadFocus) target.focus({ preventScroll: true });
-          target.scrollIntoView?.({ block: "nearest" });
-        });
-      }
-    : undefined;
+  // A fully shown group has no control; its header still offers Show less.
+  if (!hasMore && !loading && !failed) return null;
   return (
     <div className={cn("px-2 py-1 text-center", props.className)}>
-      <div className="flex flex-wrap items-center justify-center gap-x-1">
-        {hasMore || loading ? (
-          <button
-            ref={buttonRef}
-            type="button"
-            disabled={loading || !hasMore}
-            aria-label={
-              revealCount !== undefined
-                ? loading
-                  ? `Loading sessions in ${group.label}`
-                  : failed
-                    ? `Retry sessions in ${group.label}`
-                    : `Show ${revealCount} more sessions in ${group.label}`
-                : `${action} older sessions in ${group.label}`
-            }
-            onClick={() => void loadWithFocus()}
-            className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
-          >
-            {revealCount !== undefined
+      <ShowLessContextMenu label={group.label} onShowLess={onShowLess} disabled={loading}>
+        <button
+          ref={buttonRef}
+          type="button"
+          disabled={loading || !hasMore}
+          data-show-more-for={fallbackFocusId}
+          aria-label={
+            revealCount !== undefined
               ? loading
-                ? "Loading…"
+                ? `Loading sessions in ${group.label}`
                 : failed
-                  ? "Retry"
-                  : `Show ${revealCount} more`
-              : isActiveGroup
-                ? loading
-                  ? "Checking older active sessions…"
-                  : `${action} older active sessions`
-                : loading
-                  ? "Loading older…"
-                  : failed
-                    ? "Retry older"
-                    : group.kind === "creatorDiscovery"
-                      ? "Show more creators"
-                      : group.kind === "results"
-                        ? "Load older sessions"
-                        : "Load older"}
-          </button>
-        ) : null}
-        {showLess ? (
-          <button
-            type="button"
-            aria-label={`Show less in ${group.label}`}
-            // A Show more still loading would reopen the window it collapses.
-            disabled={loading}
-            onClick={showLess}
-            className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
-          >
-            Show less
-          </button>
-        ) : null}
-      </div>
+                  ? `Retry sessions in ${group.label}`
+                  : `Show ${revealCount} more sessions in ${group.label}`
+              : `${action} older sessions in ${group.label}`
+          }
+          onClick={() => void loadWithFocus()}
+          className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
+        >
+          {revealCount !== undefined
+            ? loading
+              ? "Loading…"
+              : failed
+                ? "Retry"
+                : `Show ${revealCount} more`
+            : isActiveGroup
+              ? loading
+                ? "Checking older active sessions…"
+                : `${action} older active sessions`
+              : loading
+                ? "Loading older…"
+                : failed
+                  ? "Retry older"
+                  : group.kind === "creatorDiscovery"
+                    ? "Show more creators"
+                    : group.kind === "results"
+                      ? "Load older sessions"
+                      : "Load older"}
+        </button>
+      </ShowLessContextMenu>
       {failed ? (
         <p role="status" className="mt-1 text-2xs text-status-failed">
           Older sessions in this group didn&apos;t load.
         </p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Show less lives in a context menu (right-click, control-click or a touch
+ * long-press) on a group's Show more control and header, so the list keeps a
+ * single visible control. The menu is offered only when collapsing hides rows.
+ */
+function ShowLessContextMenu(props: {
+  label: string;
+  onShowLess?: (() => void) | undefined;
+  // A Show more still loading would reopen the window this collapses.
+  disabled?: boolean | undefined;
+  children: ReactElement;
+}) {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild disabled={!props.onShowLess || Boolean(props.disabled)}>
+        {props.children}
+      </ContextMenuTrigger>
+      <ContextMenuContent aria-label={`${props.label} view`}>
+        <ContextMenuItem onSelect={() => props.onShowLess?.()}>
+          <ChevronsDownUpIcon aria-hidden="true" />
+          Show less
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
@@ -5029,6 +5032,21 @@ function SessionGroup(props: {
   const treeExpanded = sectionExpanded ? props.expanded : EMPTY_SESSION_IDS;
   const projectDescription = props.project?.description?.trim() || null;
   const projectDescriptionId = useId();
+  const paginationShowLess = props.pagination?.onShowLess;
+  const showLessDisabled = Boolean(props.pagination?.loading);
+  const showLess = paginationShowLess
+    ? () => {
+        paginationShowLess();
+        // Keep the reader at this group: its rows shrink above the control.
+        requestAnimationFrame(() => {
+          const target =
+            document.querySelector<HTMLElement>(
+              `[data-show-more-for="${CSS.escape(sectionId)}"]`,
+            ) ?? document.getElementById(sectionId);
+          target?.scrollIntoView?.({ block: "nearest" });
+        });
+      }
+    : undefined;
   const sectionToggle = (
     <button
       id={sectionId}
@@ -5069,161 +5087,171 @@ function SessionGroup(props: {
   return (
     <div role="group" aria-label={props.label} className="mb-1.5 min-w-0">
       {props.channelHeader ? (
-        <div
-          draggable={Boolean(props.project)}
-          onDragStart={(event: DragEvent<HTMLDivElement>) => {
-            if (!props.project) return;
-            event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData(PROJECT_DRAG_TYPE, props.project.id);
-            props.onProjectDragStart?.(props.project.id);
-          }}
-          onDragOver={(event: DragEvent<HTMLDivElement>) => {
-            if (
-              event.dataTransfer.types.includes(SESSION_DRAG_TYPE) ||
-              (moveSite && event.dataTransfer.types.includes(SITE_DRAG_TYPE))
-            ) {
-              if (props.allowNewSession === false) return;
+        <ShowLessContextMenu label={props.label} onShowLess={showLess} disabled={showLessDisabled}>
+          <div
+            draggable={Boolean(props.project)}
+            onDragStart={(event: DragEvent<HTMLDivElement>) => {
+              if (!props.project) return;
+              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.setData(PROJECT_DRAG_TYPE, props.project.id);
+              props.onProjectDragStart?.(props.project.id);
+            }}
+            onDragOver={(event: DragEvent<HTMLDivElement>) => {
+              if (
+                event.dataTransfer.types.includes(SESSION_DRAG_TYPE) ||
+                (moveSite && event.dataTransfer.types.includes(SITE_DRAG_TYPE))
+              ) {
+                if (props.allowNewSession === false) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                setSessionDragOver(true);
+                return;
+              }
+              if (!props.project || !event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) return;
               event.preventDefault();
               event.dataTransfer.dropEffect = "move";
-              setSessionDragOver(true);
-              return;
-            }
-            if (!props.project || !event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "move";
-            props.onProjectDragOver?.(props.project.id);
-          }}
-          onDrop={(event: DragEvent<HTMLDivElement>) => {
-            setSessionDragOver(false);
-            if (moveSite && event.dataTransfer.types.includes(SITE_DRAG_TYPE)) {
-              event.preventDefault();
-              event.stopPropagation();
-              if (props.allowNewSession === false) return;
-              const dragged = readSiteRowDragPayload(event.dataTransfer.getData(SITE_DRAG_TYPE));
-              const destination = props.channelId ?? null;
-              if (dragged && dragged.channelId !== destination)
-                moveSite(
-                  { siteId: dragged.siteId, title: dragged.title },
-                  dragged.channelId,
-                  destination,
-                );
-              return;
-            }
-            if (event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) {
-              event.preventDefault();
-              event.stopPropagation();
-              if (props.allowNewSession === false) return;
-              const session = props.flat.find(
-                (candidate) => candidate.id === event.dataTransfer.getData(SESSION_DRAG_TYPE),
-              );
-              if (session && session.parentSessionId === null && !session.archived) {
-                void props.onMoveToChannel(session, props.channelId ?? null, "row");
+              props.onProjectDragOver?.(props.project.id);
+            }}
+            onDrop={(event: DragEvent<HTMLDivElement>) => {
+              setSessionDragOver(false);
+              if (moveSite && event.dataTransfer.types.includes(SITE_DRAG_TYPE)) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (props.allowNewSession === false) return;
+                const dragged = readSiteRowDragPayload(event.dataTransfer.getData(SITE_DRAG_TYPE));
+                const destination = props.channelId ?? null;
+                if (dragged && dragged.channelId !== destination)
+                  moveSite(
+                    { siteId: dragged.siteId, title: dragged.title },
+                    dragged.channelId,
+                    destination,
+                  );
+                return;
               }
-              return;
-            }
-            if (!props.project || !event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) return;
-            event.preventDefault();
-            const sourceProjectId = event.dataTransfer.getData(PROJECT_DRAG_TYPE);
-            if (sourceProjectId) props.onProjectDrop?.(sourceProjectId, props.project.id);
-          }}
-          onDragEnd={props.onProjectDragEnd}
-          onDragLeave={() => setSessionDragOver(false)}
-          className={cn(
-            sessionDragOver && "bg-accent ring-1 ring-ring",
-            "group/section relative flex h-8 w-full min-w-0 items-center rounded-md pr-1 text-fg hover:bg-hover pointer-coarse:h-11",
-            props.project && "cursor-grab active:cursor-grabbing",
-            props.project && props.draggedProjectId === props.project.id && "opacity-45",
-            props.project &&
-              props.dragOverProjectId === props.project.id &&
-              props.draggedProjectId !== props.project.id &&
-              "ring-1 ring-inset ring-accent",
-          )}
-        >
-          {projectDescription ? (
-            <Tooltip delayDuration={400}>
-              <TooltipTrigger asChild>{sectionToggle}</TooltipTrigger>
-              <TooltipContent side="right" className="max-w-72 whitespace-pre-line text-pretty">
+              if (event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (props.allowNewSession === false) return;
+                const session = props.flat.find(
+                  (candidate) => candidate.id === event.dataTransfer.getData(SESSION_DRAG_TYPE),
+                );
+                if (session && session.parentSessionId === null && !session.archived) {
+                  void props.onMoveToChannel(session, props.channelId ?? null, "row");
+                }
+                return;
+              }
+              if (!props.project || !event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) return;
+              event.preventDefault();
+              const sourceProjectId = event.dataTransfer.getData(PROJECT_DRAG_TYPE);
+              if (sourceProjectId) props.onProjectDrop?.(sourceProjectId, props.project.id);
+            }}
+            onDragEnd={props.onProjectDragEnd}
+            onDragLeave={() => setSessionDragOver(false)}
+            className={cn(
+              sessionDragOver && "bg-accent ring-1 ring-ring",
+              "group/section relative flex h-8 w-full min-w-0 items-center rounded-md pr-1 text-fg hover:bg-hover pointer-coarse:h-11",
+              props.project && "cursor-grab active:cursor-grabbing",
+              props.project && props.draggedProjectId === props.project.id && "opacity-45",
+              props.project &&
+                props.dragOverProjectId === props.project.id &&
+                props.draggedProjectId !== props.project.id &&
+                "ring-1 ring-inset ring-accent",
+            )}
+          >
+            {projectDescription ? (
+              <Tooltip delayDuration={400}>
+                <TooltipTrigger asChild>{sectionToggle}</TooltipTrigger>
+                <TooltipContent side="right" className="max-w-72 whitespace-pre-line text-pretty">
+                  {projectDescription}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              sectionToggle
+            )}
+            {projectDescription ? (
+              <span id={projectDescriptionId} hidden>
                 {projectDescription}
-              </TooltipContent>
-            </Tooltip>
-          ) : (
-            sectionToggle
-          )}
-          {projectDescription ? (
-            <span id={projectDescriptionId} hidden>
-              {projectDescription}
-            </span>
-          ) : null}
-          {props.project ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={`Actions for ${props.label}`}
-                  className={cn(
-                    "absolute top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded text-fg-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent group-hover/section:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100",
-                    props.allowNewSession !== false ? "right-7" : "right-0.5",
-                  )}
-                >
-                  <EllipsisIcon aria-hidden="true" className="size-3.5" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" side="right">
-                <DropdownMenuItem onSelect={() => props.onEditProject?.(props.project!)}>
-                  <PencilIcon aria-hidden="true" />
-                  Edit project…
-                </DropdownMenuItem>
-                {props.project.visibility === "private" && props.onShareProject ? (
-                  <DropdownMenuItem onSelect={() => props.onShareProject?.(props.project!)}>
-                    <UsersIcon aria-hidden="true" />
-                    Share with workspace…
+              </span>
+            ) : null}
+            {props.project ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={`Actions for ${props.label}`}
+                    className={cn(
+                      "absolute top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded text-fg-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent group-hover/section:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100",
+                      props.allowNewSession !== false ? "right-7" : "right-0.5",
+                    )}
+                  >
+                    <EllipsisIcon aria-hidden="true" className="size-3.5" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" side="right">
+                  <DropdownMenuItem onSelect={() => props.onEditProject?.(props.project!)}>
+                    <PencilIcon aria-hidden="true" />
+                    Edit project…
                   </DropdownMenuItem>
-                ) : null}
-                <DropdownMenuItem onSelect={() => props.onToggleProjectPin?.(props.project!)}>
-                  <PinIcon
-                    aria-hidden="true"
-                    className={props.project.pinned ? "size-4 fill-current" : "size-4"}
-                  />
-                  {props.project.pinned ? "Unpin project" : "Pin project"}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
-                  onSelect={() => props.onDeleteProject?.(props.project!)}
-                >
-                  <Trash2Icon aria-hidden="true" />
-                  Delete project
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-          {props.allowNewSession !== false ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <NewSessionLink
-                  channelId={props.channelId}
-                  aria-label={`New chat in ${props.label}`}
-                  className="absolute right-0.5 top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded text-fg-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent group-hover/section:opacity-100 pointer-coarse:right-0 pointer-coarse:size-9 pointer-coarse:opacity-100"
-                >
-                  <PlusIcon aria-hidden="true" className="size-3.5" />
-                </NewSessionLink>
-              </TooltipTrigger>
-              <TooltipContent side="right">New chat in {props.label}</TooltipContent>
-            </Tooltip>
-          ) : null}
-        </div>
+                  {props.project.visibility === "private" && props.onShareProject ? (
+                    <DropdownMenuItem onSelect={() => props.onShareProject?.(props.project!)}>
+                      <UsersIcon aria-hidden="true" />
+                      Share with workspace…
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuItem onSelect={() => props.onToggleProjectPin?.(props.project!)}>
+                    <PinIcon
+                      aria-hidden="true"
+                      className={props.project.pinned ? "size-4 fill-current" : "size-4"}
+                    />
+                    {props.project.pinned ? "Unpin project" : "Pin project"}
+                  </DropdownMenuItem>
+                  {showLess && !showLessDisabled ? (
+                    <DropdownMenuItem onSelect={showLess}>
+                      <ChevronsDownUpIcon aria-hidden="true" />
+                      Show less
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => props.onDeleteProject?.(props.project!)}
+                  >
+                    <Trash2Icon aria-hidden="true" />
+                    Delete project
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+            {props.allowNewSession !== false ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <NewSessionLink
+                    channelId={props.channelId}
+                    aria-label={`New chat in ${props.label}`}
+                    className="absolute right-0.5 top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded text-fg-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent group-hover/section:opacity-100 pointer-coarse:right-0 pointer-coarse:size-9 pointer-coarse:opacity-100"
+                  >
+                    <PlusIcon aria-hidden="true" className="size-3.5" />
+                  </NewSessionLink>
+                </TooltipTrigger>
+                <TooltipContent side="right">New chat in {props.label}</TooltipContent>
+              </Tooltip>
+            ) : null}
+          </div>
+        </ShowLessContextMenu>
       ) : (
-        <p
-          id={sectionId}
-          tabIndex={-1}
-          className={
-            props.hideHeading
-              ? "sr-only"
-              : "px-1.5 pb-0.5 pt-2 text-2xs font-normal uppercase tracking-wider text-fg-muted"
-          }
-        >
-          {props.label}
-        </p>
+        <ShowLessContextMenu label={props.label} onShowLess={showLess} disabled={showLessDisabled}>
+          <p
+            id={sectionId}
+            tabIndex={-1}
+            className={
+              props.hideHeading
+                ? "sr-only"
+                : "px-1.5 pb-0.5 pt-2 text-2xs font-normal uppercase tracking-wider text-fg-muted"
+            }
+          >
+            {props.label}
+          </p>
+        </ShowLessContextMenu>
       )}
       {renderedNodes.length > 0 ? (
         <div
@@ -5261,7 +5289,11 @@ function SessionGroup(props: {
         <p className="px-6 py-2 text-xs text-fg-subtle">{props.emptyLabel}</p>
       ) : null}
       {sectionExpanded && props.pagination ? (
-        <SessionGroupPaginationControl {...props.pagination} fallbackFocusId={sectionId} />
+        <SessionGroupPaginationControl
+          {...props.pagination}
+          onShowLess={showLess}
+          fallbackFocusId={sectionId}
+        />
       ) : null}
     </div>
   );
