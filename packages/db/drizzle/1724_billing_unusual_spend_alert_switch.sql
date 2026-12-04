@@ -1,5 +1,5 @@
 -- deployment-mode: rolling
--- Organization owners and admins can turn off the unusual credit spending
+-- Organization owners can turn off the unusual credit spending
 -- alert. It stays on for every organization until someone turns it off.
 --
 -- `funded` remembers that the account's ledger has held unrestricted funding.

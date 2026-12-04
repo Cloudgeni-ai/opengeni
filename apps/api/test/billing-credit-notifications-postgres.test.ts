@@ -6,6 +6,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  accountPermissionsForOrganizationRole,
   createDb,
   ensureManagedAccessForUser,
   enqueueBillingCreditNotification,
@@ -147,12 +148,7 @@ test("real billing HTTP settings require current organization billing authority 
   // Admins read billing alert settings but, like the threshold, can't change the switch.
   await fixture!
     .admin`update organization_memberships set role='admin' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
-  const adminPermissions: Permission[] = [
-    "account:read",
-    "members:manage",
-    "workspace:create",
-    "billing:read",
-  ];
+  const adminPermissions = accountPermissionsForOrganizationRole("admin");
   expect((await call("GET", path, adminPermissions)).status).toBe(200);
   expect(
     (

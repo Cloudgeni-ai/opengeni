@@ -671,6 +671,36 @@ test("a late sample judges every hour that ended since the previous one", async 
   expect(await unusualNotices(ordinary.accountId)).toHaveLength(0);
 });
 
+test("an hour judged late is compared with its own seven days", async () => {
+  if (!client) return;
+  // A weekly job: $30 in the hour that ended 48 minutes ago, judged by a sample
+  // an hour after the previous one. Its week reaches back to the same hour a
+  // week earlier, which held last week's run.
+  const weekly = async (lastWeekDollars: number) => {
+    const a = await account();
+    await ledger(a.accountId, 5_000_000_000, "grant", 200);
+    await usage(a.accountId, [
+      ...Array.from({ length: 190 }, (_, hour) => [3.5 + hour, 1] as [number, number]),
+      ...[1.6, 1.2, 0.8].map((ago) => [168 + ago, lastWeekDollars / 3] as [number, number]),
+      ...[1.6, 1.2, 0.8].map((ago) => [ago, 10] as [number, number]),
+    ]);
+    await evaluateBillingCreditAlerts(client!.db, a.accountId);
+    await sampledAgo(a.accountId, 60);
+    return [a.accountId, await evaluateBillingCreditAlerts(client!.db, a.accountId)] as const;
+  };
+  // Last week's run was as big: an ordinary week. Measured from 169 hours
+  // before the sample instead, the week would hold only part of it.
+  const [, same] = await weekly(30);
+  expect(same).toEqual([]);
+  // Last week's run was under half: unusual, against last week's whole hour.
+  const [smaller, alerts] = await weekly(13.5);
+  expect(alerts).toHaveLength(1);
+  expect((await unusualNotices(smaller))[0]?.details).toMatchObject({
+    lastHourSpendMicros: 30_000_000,
+    baselineHourlySpendMicros: 14_500_000, // last week's run and a $1 hour's entry
+  });
+});
+
 test("excluded reversals, recovery and rolling-day suppression", async () => {
   if (!client) return;
   const a = await account();

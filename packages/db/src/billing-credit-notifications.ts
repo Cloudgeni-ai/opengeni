@@ -245,39 +245,45 @@ export async function listBillingCreditAlertAccounts(
  *
  * Accounts are sampled in turns, so samples can be many minutes apart; every
  * hour that ended in between is judged by the same rule. The busiest 60
- * minutes always end at a spend entry, so a running one-hour sum over the
- * week's entries (read once through the (account_id, created_at) index) gives
- * every hour. Before `since` minus an hour, the busiest hour is one maximum
- * shared by every hour judged; after it, a running maximum adds the hours that
- * ended up to an hour before each judged hour.
+ * minutes of a week end at a spend entry, or, against the week's start, begin
+ * at one; running one-hour sums over the week's entries (read once through the
+ * (account_id, created_at) index) give them all. Each judged hour's week is
+ * three parts: the hours that ended from 168 hours before now to an hour
+ * before `since`, one maximum shared by every judged hour; after that, a
+ * running maximum of the hours that ended up to an hour before it; and its
+ * oldest hours, a week before the hours judged, which a running maximum taken
+ * newest first and shifted forward a week gives.
  *
  * `peak` is the biggest hour judged. Most weeks hold an hour over half of it,
  * which rules every judged hour out; that is asked first, newest hours first
  * (a backward index scan), and stops at the first such hour, so only a real
- * spike reads the whole week. */
+ * spike reads the whole week. During an incident already reported it rarely
+ * rules anything out, so it is skipped. */
 async function unusualSpendHour(
   tx: Database,
   accountId: string,
-  input: { now: string; since: string; peak: number },
+  input: { now: string; since: string; peak: number; incidentOpen: boolean },
 ) {
   const { now, since, peak } = input;
-  const [ordinary] = await rawRows<{ ruled_out: boolean }>(
-    tx,
-    sql`
+  if (!input.incidentOpen) {
+    const [ordinary] = await rawRows<{ ruled_out: boolean }>(
+      tx,
+      sql`
     select exists(select 1 from (
       select sum(-amount_micros) over (order by created_at desc range between current row and interval '1 hour' following) as hour
       from credit_ledger_entries where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
         and created_at>=${now}::timestamptz-interval '169 hours' and created_at<${since}::timestamptz-interval '1 hour'
     ) hours where ${UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE}::numeric*hour>${peak}::numeric) as ruled_out`,
-  );
-  if (ordinary?.ruled_out) return null;
+    );
+    if (ordinary?.ruled_out) return null;
+  }
   const [row] = await rawRows<{ hour: string; busiest: string }>(
     tx,
     sql`
     with spend as (
       select created_at,-amount_micros as micros from credit_ledger_entries
       where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
-        and created_at>=${now}::timestamptz-interval '169 hours' and created_at<=${now}::timestamptz
+        and created_at>=${since}::timestamptz-interval '169 hours' and created_at<=${now}::timestamptz
       union all select ${now}::timestamptz,0
     ), hours as (
       select created_at,sum(micros) over (order by created_at range between interval '1 hour' preceding and current row) as hour
@@ -286,14 +292,30 @@ async function unusualSpendHour(
       select created_at,hour,
         max(hour) over (order by created_at range between unbounded preceding and interval '1 hour' preceding) as near
       from hours where created_at>=${since}::timestamptz-interval '1 hour'
+    ), oldest as (
+      select created_at+interval '169 hours' as created_at,hour from (
+        select created_at,sum(-amount_micros) over (order by created_at range between current row and interval '1 hour' following) as hour
+        from credit_ledger_entries where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+          and created_at>=${since}::timestamptz-interval '169 hours' and created_at<=${now}::timestamptz-interval '167 hours') starting
+      where created_at<=${now}::timestamptz-interval '168 hours'
+      union all select created_at+interval '168 hours',hour from hours
+      where created_at>=${since}::timestamptz-interval '168 hours' and created_at<${now}::timestamptz-interval '168 hours'
+    ), weeks as (
+      select created_at,hour,near,
+        max(oldest) over (order by created_at desc,oldest is null rows unbounded preceding) as oldest
+      from (select created_at,hour,null::numeric as oldest,near from judged
+          where created_at>${since}::timestamptz or created_at=${now}::timestamptz
+        union all select created_at,null,hour,null from oldest) parts
+    ), busiest as (
+      select created_at,hour,greatest(b.base,coalesce(near,0),coalesce(oldest,0)) as busiest
+      from weeks,(select coalesce(max(hour),0) as base from hours
+        where created_at>=${now}::timestamptz-interval '168 hours' and created_at<${since}::timestamptz-interval '1 hour') b
+      where hour is not null
     )
-    select j.hour::text,greatest(b.base,coalesce(j.near,0))::text as busiest
-    from judged j,(select coalesce(max(hour),0) as base from hours
-      where created_at<${since}::timestamptz-interval '1 hour') b
-    where (j.created_at>${since}::timestamptz or j.created_at=${now}::timestamptz)
-      and j.hour>=${UNUSUAL_SPEND_MIN_HOUR_MICROS}::numeric
-      and j.hour>=${UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE}::numeric*greatest(b.base,coalesce(j.near,0))
-    order by j.created_at desc limit 1`,
+    select hour::text,busiest::text from busiest
+    where hour>=${UNUSUAL_SPEND_MIN_HOUR_MICROS}::numeric
+      and hour>=${UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE}::numeric*busiest
+    order by created_at desc limit 1`,
   );
   return row ? { hour: Number(row.hour), busiest: Number(row.busiest) } : null;
 }
@@ -389,7 +411,12 @@ export async function evaluateBillingCreditAlerts(
       historyHours >= UNUSUAL_SPEND_MIN_HISTORY_HOURS &&
       peak >= UNUSUAL_SPEND_MIN_HOUR_MICROS &&
       peak >= UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE * Number(usage?.previous ?? 0)
-        ? await unusualSpendHour(tx, accountId, { now: state.now, since: state.since, peak })
+        ? await unusualSpendHour(tx, accountId, {
+            now: state.now,
+            since: state.since,
+            peak,
+            incidentOpen: state.unusual_active,
+          })
         : null;
     const unusual =
       candidate !== null &&

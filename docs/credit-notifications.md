@@ -70,9 +70,10 @@ not start this organization-wide scan; embedding hosts own background jobs.
   is still searched every sample, as before. The week is read only when one of
   those hours could be unusual and a notice could follow (alert on, a day of
   history, at least $20, at least twice the hour before them, and not in the
-  cooldown without an open incident). Even then it is first scanned newest
-  hour first and stops at an hour over half the biggest new one, which rules
-  them all out; only a real spike reads the whole week.
+  cooldown without an open incident). Even then, unless an incident is
+  already open, it is first scanned newest hour first and stops at an hour
+  over half the biggest new one, which rules them all out; only a real spike
+  reads the whole week.
 
 Each deployment replica walks a keyset page of 50 organizations per minute.
 The account/credit fences plus persisted sample time make concurrent evaluations
