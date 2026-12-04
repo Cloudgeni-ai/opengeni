@@ -279,7 +279,10 @@ test("Show more reveals four new rows when the next chats are folded automation 
   await page.keyboard.press("Shift+F10");
   await showLessItem().press("Enter");
   await waitForRows("Default", 4);
-  expect(await showMore("Default").evaluate((node) => node === document.activeElement)).toBe(true);
+  // Focus returns to Show more once the menu's exit animation ends.
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "Show 4 more sessions in Default",
+  );
 }, 30_000);
 
 test("Show less collapses a project the person expanded, also once every row is shown", async () => {
