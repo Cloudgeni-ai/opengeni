@@ -4,6 +4,7 @@ import {
   unsupportedProtocolValueFailure,
 } from "./protocol-value-failure";
 import { recordSessionUsageLimitEvent } from "@opengeni/core";
+import { ACCOUNT_REFUSED_GOAL_PAUSED_REASON } from "@opengeni/contracts";
 import { reportSessionPersistenceFailure } from "./persistence-diagnostic";
 import { shouldFallbackModelSocket } from "./persistent-transport-recovery";
 import {
@@ -1109,6 +1110,12 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   ) {
     await flushRuntimeBatcher();
     await historySink.reconcileConversationTruth();
+    // A definitive account refusal repeats on every automatic continuation
+    // until a person fixes the model or account, so a refused goal
+    // continuation also pauses its goal, once, with the same copy. The
+    // database applies it only to a goal-owned turn; a person's own message
+    // fails as before and leaves the goal alone.
+    const accountRefused = coreTurnFailure.payload.code === "subscription_account_refused";
     if (
       !(await eventing.settle!({
         events: [
@@ -1121,6 +1128,14 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         turnStatus: "failed",
         sessionStatus: "idle",
         activeTurnId: null,
+        ...(accountRefused
+          ? {
+              goalContinuationFailurePause: {
+                reason: ACCOUNT_REFUSED_GOAL_PAUSED_REASON,
+                rationale: coreTurnFailure.payload.error,
+              },
+            }
+          : {}),
       }))
     ) {
       return claimedResult({ status: "cancelled" });

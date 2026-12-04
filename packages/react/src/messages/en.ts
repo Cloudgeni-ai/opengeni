@@ -5102,6 +5102,8 @@ export const englishMessages = {
     "Paused manually by a person or an API call. Resume to let the goal continue on its own.",
   // The goal pill's short pause reasons, shown after "Paused · ". Keep each to a word or two:
   // the goal panel carries the full explanation.
+  /** The model account refused the goal's automatic work (sign-in, access or plan). */
+  "sessionChrome.pausedReasonAccount": "account",
   /** The agent paused its own goal to wait for a person's decision. */
   "sessionChrome.pausedReasonAgent": "agent",
   /** The deployment's usage allowance ran out. */
@@ -5182,6 +5184,8 @@ export const englishMessages = {
     "The agent reads this message as soon as it can, usually within seconds. Running tools aren't cut off.",
   "sessionChrome.theApplicationSUsagePolicy":
     "The application's usage policy blocks another run. Resume when it allows.",
+  "sessionChrome.theModelAccountRefusedThisGoal":
+    "The model account refused this goal's work. Fix the account or choose another model, then resume.",
   "sessionChrome.theSelectedModelIsBlocked":
     "The selected model is blocked by policy. Choose an allowed model before resuming.",
   "sessionChrome.theSelectedModelIsUnavailable":

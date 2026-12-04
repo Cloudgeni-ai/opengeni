@@ -9661,6 +9661,14 @@ export type GoalAdmissionPausedReason =
   | "allowance"
   | "session_usage_limit";
 
+/**
+ * An automatic goal continuation failed because the model account definitively
+ * refused it (sign-in, access, or a plan without the model). Every later
+ * continuation would be refused the same way, so the goal pauses until a person
+ * fixes the model or account and resumes it. New input never resumes it.
+ */
+export const ACCOUNT_REFUSED_GOAL_PAUSED_REASON = "account_refused" as const;
+
 export const SessionGoal = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,

@@ -63,6 +63,7 @@ export type TurnSettleInput = {
   activeTurnId: string | null;
   suppressGoalContinuation?: boolean;
   allowanceGoalPause?: ApplySessionTurnSettlementInput["allowanceGoalPause"];
+  goalContinuationFailurePause?: ApplySessionTurnSettlementInput["goalContinuationFailurePause"];
   consumeRequestedCompactionFailure?: boolean;
   /** Drop a pending `proactive` compaction request with this settlement. */
   dropProactiveCompactionRequest?: boolean;

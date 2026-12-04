@@ -1297,6 +1297,7 @@ describe("SessionChrome goal pill reasons", () => {
     for (const [reason, label] of [
       ["model_unavailable", "model"],
       ["model_policy", "policy"],
+      ["account_refused", "account"],
       ["credits", "credits"],
       ["budget", "budget"],
       ["usage_limit", "usage limit"],
@@ -1336,6 +1337,9 @@ describe("SessionChrome goal pill reasons", () => {
     expect(sessionChromeGoalPillExplanation(englishText, "paused", paused("agent").goal)).toContain(
       "human decision",
     );
+    expect(
+      sessionChromeGoalPillExplanation(englishText, "paused", paused("account_refused").goal),
+    ).toContain("model account refused");
     expect(sessionChromeGoalPillExplanation(englishText, "pursuing", goal().goal)).toBeNull();
   });
 
