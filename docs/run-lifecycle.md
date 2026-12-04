@@ -1760,10 +1760,20 @@ before its receipt, and the scoped repair wakes it only when the peek routes
 it to that reconciliation or to admission; one waiting on its own blocker is
 woken by that blocker's clearing. A late worker whose fenced activity drains after
 the heartbeat timeout may also write its own attempt's receipt, the same
-drain-backed receipt an interrupted attempt writes. Existing stranded
-sessions are found the same way after deploy, so an unpaused one resumes
-its turn as after any worker restart. The backlog gauges above still count
-only `interrupted_recoverable` closures.
+drain-backed receipt an interrupted attempt writes. A worker death resumes
+its turn only while the loss is recent: the claim admits it again only if
+the attempt closed within `WORKER_LOSS_RESUME_WINDOW_MS` (15 minutes, the
+longest backoff any recovery may request). A normal worker death resumes
+well inside it: the process-exit deadline, then the close grace and the
+wake quiet window. `closed_at` is written when the recovery runs, after
+workers are back, so an outage does not count. An older one, such as a
+chat stranded before this repair shipped, is not run again: the claim
+settles it as failed with code `worker_lost` and the person-facing reason
+"Stopped: its worker was lost…", and the person continues by sending a
+message. Its parent gets the ordinary failed-child notice. A paused
+stranded chat parks idle as above; resuming it reaches the same claim
+check. The backlog gauges above still count only `interrupted_recoverable`
+closures.
 
 Historical retirement is an explicit operator operation, never a reaper age
 heuristic. Supply `MigrationRuntimeOptions.interruptedTurnRetirement` or a private

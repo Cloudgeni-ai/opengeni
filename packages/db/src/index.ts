@@ -85739,6 +85739,47 @@ export async function claimSessionWorkForAttempt(
               );
               if (denial) return await rejectScheduledTurnBeforeNewAttempt(activeTurn, denial);
             }
+            if (activeTurn.status === "recovering") {
+              // A worker loss resumes its turn only while the loss is recent.
+              // An older one (for example a chat stranded before its repair
+              // shipped) is not run again: rerunning it would repeat model
+              // spend and tool side effects nobody is waiting for. It settles
+              // as stopped, and the person continues by sending a message.
+              const [lostWorker] = await rawRows<{ stale: boolean }>(
+                tx as unknown as Database,
+                sql`
+                  select attempt.outcome = 'lease_lost_recoverable'
+                    and attempt.closed_at is not null
+                    and attempt.closed_at < now() - make_interval(
+                      secs => ${WORKER_LOSS_RESUME_WINDOW_MS / 1000}) as stale
+                  from session_turn_attempts attempt
+                  where attempt.workspace_id = ${workspaceId}
+                    and attempt.session_id = ${sessionId}
+                    and attempt.turn_id = ${activeTurn.id}
+                  order by attempt.execution_generation desc
+                  limit 1`,
+              );
+              if (lostWorker?.stale) {
+                const settled = await failSessionWorkBeforeAttemptClaim(
+                  tx as unknown as Database,
+                  workspaceId,
+                  {
+                    accountId: session.accountId,
+                    sessionId,
+                    workflowId,
+                    trigger: input.trigger,
+                    error: WORKER_LOST_STOPPED_ERROR,
+                    failureCode: "worker_lost",
+                  },
+                );
+                if (settled.action === "stale") {
+                  throw new SessionControlInvariantError(
+                    `Stale worker loss for turn ${activeTurn.id} lost its pre-attempt settlement`,
+                  );
+                }
+                return { action: "unclaimed", reason: "no-work" };
+              }
+            }
             if (parsedDispatch.generation >= Number.MAX_SAFE_INTEGER) {
               throw new Error("Turn dispatch generation exhausted; refusing to wrap or reuse it");
             }
@@ -90091,6 +90132,9 @@ export type FailSessionWorkBeforeAttemptClaimInput = {
   workflowId: string;
   trigger: SessionWorkTrigger;
   error: string;
+  /** Recorded instead of `pre_claim_failure` when the failure has its own
+   * person-facing text, such as a turn stopped after its worker was lost. */
+  failureCode?: "worker_lost";
   /** Already-classified admission facts from the failed worker activity. */
   admissionFailure?: {
     disposition: "retryable" | "permanent";
@@ -90772,7 +90816,9 @@ async function settleSessionWorkBeforeAttemptClaim(
                   type: "turn.failed" as const,
                   payload: {
                     triggerEventId: turn.triggerEventId,
-                    code: retirement ? "interrupted_turn_retired" : "pre_claim_failure",
+                    code: retirement
+                      ? "interrupted_turn_retired"
+                      : (input.failureCode ?? "pre_claim_failure"),
                     error: input.error,
                     ...(retirement
                       ? {
@@ -90800,7 +90846,9 @@ async function settleSessionWorkBeforeAttemptClaim(
             type: "session.status.changed" as const,
             payload: {
               status: "failed",
-              code: retirement ? "interrupted_turn_retired" : "pre_claim_failure",
+              code: retirement
+                ? "interrupted_turn_retired"
+                : (input.failureCode ?? "pre_claim_failure"),
               error: input.error,
               ...(retirement
                 ? {
@@ -92445,6 +92493,21 @@ export function sessionTurnRecoveryRetryFromMetadata(
 
 /** Longest backoff a recovery may request; anything longer is a caller bug. */
 export const SESSION_TURN_RECOVERY_RETRY_MAX_MS = 15 * 60_000;
+
+/**
+ * How long after its worker was lost (the attempt's `closed_at`) an
+ * unfinished turn may still resume. A worker loss normally resumes within
+ * minutes: the dead worker's process-exit deadline, then the receipt repair's
+ * close grace and wake quiet window. The bound reuses the longest backoff any
+ * recovery may request, so every normal recovery fits inside it. `closed_at`
+ * is written when recovery runs, after workers are back, so an outage does
+ * not count against it. An older loss settles as stopped instead of running.
+ */
+export const WORKER_LOSS_RESUME_WINDOW_MS = SESSION_TURN_RECOVERY_RETRY_MAX_MS;
+
+/** Person-facing (and model-facing) reason for a turn stopped after a stale worker loss. */
+export const WORKER_LOST_STOPPED_ERROR =
+  "Stopped: its worker was lost and too much time had passed to resume it. Send a message to continue.";
 
 function providerRecoveryCountFromTurnMetadata(
   metadata: Record<string, unknown> | null | undefined,

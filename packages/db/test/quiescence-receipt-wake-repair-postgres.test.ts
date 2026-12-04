@@ -6,6 +6,7 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  enqueueSessionTurn,
   getSessionAttemptActivityRef,
   initializeSessionStartAtomically,
   markSessionAttemptQuiesced,
@@ -18,6 +19,8 @@ import {
   repairMissingQuiescenceReceiptWakes,
   requestSessionTurnRecovery,
   mutateSessionControlInTransaction,
+  WORKER_LOSS_RESUME_WINDOW_MS,
+  WORKER_LOST_STOPPED_ERROR,
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
@@ -508,6 +511,103 @@ describe("missing quiescence-receipt wake repair", () => {
     expect((await peekSessionWork(client.db, died.workspaceId, died.sessionId)).kind).toBe(
       "runnable",
     );
+  });
+
+  async function claimNext(target: { workspaceId: string; sessionId: string }) {
+    return await claimSessionWorkForAttempt(client.db, target.workspaceId, {
+      sessionId: target.sessionId,
+      workflowId: `session-${target.sessionId}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+  }
+
+  async function attemptCount(sessionId: string) {
+    const [row] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_turn_attempts where session_id = ${sessionId}
+    `;
+    return row!.count;
+  }
+
+  const windowSeconds = WORKER_LOSS_RESUME_WINDOW_MS / 1000;
+
+  test("a recent worker loss resumes its unfinished turn", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: windowSeconds - 60,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    const claimed = await claimNext(died);
+    expect(claimed.action).toBe("claimed");
+    expect(await attemptCount(died.sessionId)).toBe(2);
+    expect(await statusOf(died.sessionId)).toEqual({
+      session_status: "running",
+      turn_status: "running",
+    });
+  });
+
+  test("an old worker loss stops with its reason instead of running again", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: windowSeconds + 60,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    // The repair still wakes it, so the chat settles instead of staying recovering.
+    await repairAll();
+    expect((await wakeOf(died.sessionId)).pending).toBe(true);
+    expect(await claimNext(died)).toEqual({ action: "unclaimed", reason: "no-work" });
+    expect(await attemptCount(died.sessionId)).toBe(1);
+    const [settled] = await shared.admin<
+      { session_status: string; active_turn_id: string | null; turn_status: string }[]
+    >`
+      select session.status as session_status, session.active_turn_id::text,
+        turn.status as turn_status
+      from sessions session
+      join session_turns turn on turn.session_id = session.id
+      where session.id = ${died.sessionId}
+    `;
+    expect(settled).toEqual({
+      session_status: "failed",
+      active_turn_id: null,
+      turn_status: "failed",
+    });
+    const failures = await shared.admin<{ type: string; code: string; error: string }[]>`
+      select type, payload->>'code' as code, payload->>'error' as error
+      from session_events
+      where session_id = ${died.sessionId}
+        and (type = 'turn.failed'
+          or (type = 'session.status.changed' and payload->>'status' = 'failed'))
+      order by sequence
+    `;
+    expect(failures.map((row) => ({ ...row }))).toEqual([
+      { type: "turn.failed", code: "worker_lost", error: WORKER_LOST_STOPPED_ERROR },
+      { type: "session.status.changed", code: "worker_lost", error: WORKER_LOST_STOPPED_ERROR },
+    ]);
+    expect(await discovered(died.sessionId)).toBe(false);
+
+    // The person continues by sending a message, which starts a new turn.
+    await enqueueSessionTurn(client.db, {
+      accountId: died.accountId,
+      workspaceId: died.workspaceId,
+      sessionId: died.sessionId,
+      triggerEventId: crypto.randomUUID(),
+      temporalWorkflowId: `session-${died.sessionId}`,
+      source: "user",
+      prompt: "keep going",
+      resources: [],
+      tools: [],
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      metadata: {},
+      initiator: { kind: "subject", subjectId: died.subjectId },
+    });
+    const next = await claimNext(died);
+    expect(next.action).toBe("claimed");
+    if (next.action === "claimed") expect(next.turn.prompt).toBe("keep going");
   });
 
   test("a worker death waiting on its own blocker is not woken again and again", async () => {
