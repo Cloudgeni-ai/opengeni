@@ -181,7 +181,7 @@ export type SiteDataCollectionDefinition = {
   indexedFields?: string[];
   uniqueFields?: string[][];
   /** The app's sidebar badge rule; omitted keeps the current one, null removes it. */
-  badge?: SiteDataBadgeRule | null;
+  badge?: SiteDataBadgeRuleInput | null;
 };
 
 /**
@@ -193,6 +193,12 @@ export type SiteDataCollectionDefinition = {
 export type SiteDataBadgeRule = {
   count?: { where: SiteDataFilter[] };
   dot?: true;
+};
+
+/** A badge rule as callers give it; it is validated and normalized on define. */
+export type SiteDataBadgeRuleInput = {
+  count?: { where?: SiteDataFilter[] };
+  dot?: boolean;
 };
 
 export type SiteDataCollection = {
