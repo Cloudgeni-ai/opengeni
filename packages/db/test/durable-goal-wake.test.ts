@@ -782,6 +782,71 @@ describe("durable active-goal wake", () => {
     );
   });
 
+  test("the message that resumes a cap-paused goal freezes it as active; other pauses stay paused", async () => {
+    const cases = [
+      { pausedReason: "max_auto_continuations", delivery: "send" },
+      // Steer into the running turn: it supersedes that turn after the resume.
+      { pausedReason: "max_auto_continuations", delivery: "steer" },
+      { pausedReason: "user_pause", delivery: "send" },
+      { pausedReason: "api", delivery: "send" },
+      { pausedReason: "agent", delivery: "send" },
+    ] as const;
+    for (const { pausedReason, delivery } of cases) {
+      const ctx = await runningGoalFixture();
+      if (delivery === "send") await settleIdle(ctx);
+      await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {
+        status: "paused",
+        rationale: `paused: ${pausedReason}`,
+        pausedReason,
+        event: { type: "goal.paused", actor: "api", reason: pausedReason },
+      });
+      const submitted = await withWorkspaceSubjectRls(
+        client.db,
+        ctx.grant.workspaceId!,
+        ctx.grant.subjectId,
+        (db) =>
+          db.transaction((tx) =>
+            submitHumanPromptInTransaction(tx as unknown as typeof db, {
+              accountId: ctx.grant.accountId,
+              workspaceId: ctx.grant.workspaceId!,
+              sessionId: ctx.session.id,
+              subjectId: ctx.grant.subjectId,
+              actor: { type: "human", subjectId: ctx.grant.subjectId },
+              operationKey: crypto.randomUUID(),
+              delivery,
+              text: "is it done yet?",
+              resources: [],
+              reasoningEffortFallback: "low",
+              source: "user",
+            }),
+          ),
+      );
+      const resumes = pausedReason === "max_auto_continuations";
+      const state = resumes ? "active" : "paused";
+      const [turn] = await shared.admin<Array<{ goal_snapshot: Record<string, unknown> }>>`
+        select goal_snapshot from session_turns where id = ${submitted.turnId}`;
+      expect({ pausedReason, delivery, snapshot: turn?.goal_snapshot?.state }).toEqual({
+        pausedReason,
+        delivery,
+        snapshot: state,
+      });
+      const [goal] = await shared.admin<Array<{ status: string }>>`
+        select status from session_goals where session_id = ${ctx.session.id}`;
+      expect(goal?.status).toBe(state);
+      const types = submitted.events.map((event) => event.type);
+      expect(types.filter((type) => type === "goal.resumed")).toHaveLength(resumes ? 1 : 0);
+      if (resumes) {
+        expect(types.indexOf("goal.resumed")).toBeGreaterThan(types.indexOf("turn.queued"));
+        expect(
+          submitted.events.find((event) => event.type === "goal.resumed")?.payload,
+        ).toMatchObject({
+          reason: "external_input",
+          cause: { kind: "human_prompt", turnId: submitted.turnId },
+        });
+      }
+    }
+  });
+
   test("API redirect wakes an idle goal while policy-controlled agent changes remain fenced", async () => {
     const ctx = await runningGoalFixture();
     await settleIdle(ctx);
