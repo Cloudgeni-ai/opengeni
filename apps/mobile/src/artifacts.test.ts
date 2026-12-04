@@ -147,6 +147,16 @@ test("download is offered only in a format the server can make", () => {
   expect(downloadFormat({ kind: "image" }, false)).toBe("original");
 });
 
+test("Office download follows the formats the server reports", () => {
+  expect(downloadFormat({ kind: "document", exportFormats: ["docx"] })).toBe("docx");
+  expect(downloadFormat({ kind: "presentation", exportFormats: ["pptx"] })).toBe("pptx");
+  expect(downloadFormat({ kind: "spreadsheet", exportFormats: ["xlsx"] })).toBe("xlsx");
+  expect(downloadFormat({ kind: "spreadsheet", exportFormats: [] })).toBeNull();
+  expect(downloadFormat({ kind: "document", exportFormats: [] })).toBeNull();
+  expect(downloadFormat({ kind: "document", exportFormats: ["xlsx"] })).toBeNull();
+  expect(downloadFormat({ kind: "document", exportFormats: ["docx"] }, false)).toBeNull();
+});
+
 test("a download's file name is the title, safe to save, with its extension once", () => {
   expect(downloadFilename("Q3 report", "docx")).toBe("Q3 report.docx");
   expect(downloadFilename("Q3 report.PPTX", "pptx")).toBe("Q3 report.PPTX");

@@ -42,8 +42,8 @@ export const EDITABLE_ARTIFACT_EXPORT_FORMATS: Readonly<
   Record<EditableArtifactModality, readonly EditableArtifactMaterializationFormat[]>
 > = Object.freeze({
   spreadsheet: Object.freeze(["xlsx"] as const),
-  document: Object.freeze([] as const),
-  presentation: Object.freeze([] as const),
+  document: Object.freeze(["docx"] as const),
+  presentation: Object.freeze(["pptx"] as const),
 });
 
 /** Human/agent-readable summary of {@link EDITABLE_ARTIFACT_EXPORT_FORMATS}. */
@@ -68,7 +68,7 @@ export function describeConfiguredExportFormats(
       ? `Supported exports: ${supported.join("; ")}.`
       : "No exports are available.",
     none.length > 0
-      ? `${none.join(" and ")} artifacts cannot be exported yet (no PDF, DOCX, PPTX, or image export); share the live artifact with its artifactReference link instead.`
+      ? `${none.join(" and ")} artifacts cannot be exported on this deployment; share the live artifact with its artifactReference link instead.`
       : "",
   ]
     .filter(Boolean)
@@ -311,6 +311,16 @@ const PROFILE_TEXT = /^[\x21-\x7e]+$/u;
 
 export class EditableArtifactDurableExportService {
   constructor(private readonly dependencies: EditableArtifactDurableExportServiceDependencies) {}
+
+  /**
+   * Formats this deployment serves for one artifact type, or undefined when a
+   * custom profile resolves support only per request.
+   */
+  supportedFormats(
+    modality: EditableArtifactModality,
+  ): readonly EditableArtifactMaterializationFormat[] | undefined {
+    return this.dependencies.profiles.supportedFormats?.[modality];
+  }
 
   describeFormats(): string {
     const formats = this.dependencies.profiles.supportedFormats;

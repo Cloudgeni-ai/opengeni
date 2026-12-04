@@ -1483,13 +1483,15 @@ file with `fsRead(workspaceId, sessionId, { path, encoding: "base64" })`.
 
 Editable artifacts are live collaborative objects, not files. The artifact
 export tool advertises the formats the deployment serves in its description;
-the stock deployment serves spreadsheet XLSX only. Custom exporters supply
+the stock deployment serves spreadsheet XLSX, document DOCX and presentation
+PPTX. Each editable artifact result and artifact catalog item reports the same
+list for its type in `exportFormats` (empty when it can't be downloaded; absent
+from older servers), so a host offers only downloads that work. Custom exporters supply
 their own supported formats; the exact profile and options are preflighted
 before any snapshot or version pin. Unsupported requests are refused with
 `unsupported_format` and configured-format guidance. Agents are told
-to share the live artifact link instead of promising a PDF or DOCX, so a host
-that needs file delivery of documents should plan on the artifact page rather
-than an export.
+to share the live artifact link instead of promising an unlisted format such as
+PDF.
 
 ## Live browser and computer viewers
 
