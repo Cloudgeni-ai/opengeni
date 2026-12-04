@@ -60,6 +60,8 @@ export async function resolveAppActionTargets(
      * version: not the values an approval compares, some of them large.
      */
     values?: boolean;
+    /** Read only this path parameter's target. */
+    only?: string;
   },
   args: unknown,
 ): Promise<AppActionTargets> {
@@ -91,6 +93,7 @@ export async function resolveAppActionTargets(
     Object.entries(call.ids).map(async ([parameter, id]) => {
       // The chat's own workspace reads as "this workspace"; nothing to look up.
       if (parameter === "workspaceId" && id === scope.workspaceId) return null;
+      if (scope.only !== undefined && parameter !== scope.only) return null;
       const lookup = lookupFor(segments, parameter);
       if (!lookup) return null;
       let timer: ReturnType<typeof setTimeout> | undefined;
