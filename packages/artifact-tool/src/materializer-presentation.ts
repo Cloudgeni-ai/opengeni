@@ -430,7 +430,7 @@ function writeNode(slide: PptxSlideRuntime, placed: PlacedNode) {
   const { rotation, flipH, flipV } = placed.placement;
   const placement = {
     ...inches(target.box),
-    objectName: node.name,
+    objectName: xmlSafe(node.name),
     ...(rotation !== 0 ? { rotate: rotation } : {}),
     ...(flipH ? { flipH: true } : {}),
     ...(flipV ? { flipV: true } : {}),
@@ -464,7 +464,7 @@ function writeNode(slide: PptxSlideRuntime, placed: PlacedNode) {
         flipH: end.x < start.x,
         flipV: end.y < start.y,
         line: pptxLine(content.line),
-        objectName: node.name,
+        objectName: xmlSafe(node.name),
       });
       return;
     }
@@ -510,7 +510,7 @@ function writeNode(slide: PptxSlideRuntime, placed: PlacedNode) {
     case "chart": {
       const scatter = content.chartType === "scatter" || content.chartType === "bubble";
       const seriesName = (name: string): string =>
-        content.chartType === "bubble" ? pptxBubbleSeriesName(name) : name;
+        content.chartType === "bubble" ? pptxBubbleSeriesName(xmlSafe(name)) : xmlSafe(name);
       const data = scatter
         ? [
             { name: "X Values", values: [...(content.series[0]?.xValues ?? [])] },
@@ -521,8 +521,8 @@ function writeNode(slide: PptxSlideRuntime, placed: PlacedNode) {
             })),
           ]
         : content.series.map((series) => ({
-            name: series.name,
-            labels: [...series.categories],
+            name: seriesName(series.name),
+            labels: series.categories.map(xmlSafe),
             values: [...series.values],
           }));
       const title = richTextString(content.title, " ");
