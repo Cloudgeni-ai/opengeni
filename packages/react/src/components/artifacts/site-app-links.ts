@@ -12,8 +12,9 @@
  * and are never taken.
  *
  * When the host refuses a link (it can't tell the click came from the Site, or
- * its own check differs), it says so and the script opens the link in a new
- * tab as the browser would have, so a link never does nothing.
+ * its own check differs), it says so, with the page's address for a
+ * `session:`/`meeting:` reference, and the script opens it in a new tab as the
+ * browser would have, so a link never does nothing.
  */
 export const SITE_APP_LINK_MESSAGE = "opengeni.site.open-link";
 export const SITE_APP_LINK_REFUSED = "opengeni.site.open-link.refused";
@@ -66,7 +67,8 @@ export function siteAppLinksScript(appOrigin: string): string | null {
     `const data=event.data;`,
     `if(event.source!==P||event.origin!==O||!data||data.type!==R||data.version!==V||typeof data.href!=="string")return;`,
     `const sent=pending.get(data.href);pending.delete(data.href);`,
-    `if(sent!==undefined&&Date.now()-sent<5000&&/^https?:/i.test(data.href))open.call(window,data.href,"_blank","noopener");});`,
+    `const to=typeof data.url==="string"&&link(data.url)===data.url?data.url:data.href;`,
+    `if(sent!==undefined&&Date.now()-sent<5000&&/^https?:/i.test(to))open.call(window,to,"_blank","noopener");});`,
     // While the click bubbles, so the Site's own handlers run first and keep it with preventDefault.
     `addEventListener("click",(event)=>{`,
     `if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;`,

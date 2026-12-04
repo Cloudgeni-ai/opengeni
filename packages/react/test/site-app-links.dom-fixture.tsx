@@ -43,11 +43,11 @@ function runSiteScript(parentOrigin: string) {
     taken.set(event, event.defaultPrevented);
     event.preventDefault();
   });
-  /** The host's reply that it refused `href`. */
-  const refuse = (href: string, source: unknown = parent, origin = parentOrigin) =>
+  /** The host's reply that it refused `href` (with the page's `url` for a reference). */
+  const refuse = (href: string, source: unknown = parent, origin = parentOrigin, url?: string) =>
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { type: SITE_APP_LINK_REFUSED, version: 1, href },
+        data: { type: SITE_APP_LINK_REFUSED, version: 1, href, ...(url ? { url } : {}) },
         source: source as Window,
         origin,
       }),
@@ -187,6 +187,12 @@ test("where a tap doesn't focus the Site (WebKit), a click in it still opens in 
     expect(opened).toEqual([]);
     // Later, the page is active with no input of its own: the click was in the Site.
     Date.now = () => realNow() + 6000;
+    // Unless another frame is on the page: the click may have been in that one.
+    const other = document.createElement("iframe");
+    document.body.append(other);
+    await post();
+    expect(opened).toEqual([]);
+    other.remove();
     await post();
     expect(opened).toEqual([`/workspaces/${ws}/sessions/${chat}`]);
     await post();
@@ -264,6 +270,14 @@ test("a Site posts a plain click on a link to the app's own pages to the host", 
   refuse(appUrl);
   expect(popups).toEqual([[appUrl, "_blank", "noopener"]]);
   popups.length = 0;
+  // A refused `session:` reference opens the page the host names; a foreign address doesn't.
+  clickLink(`session:${chat}`);
+  refuse(`session:${chat}`, undefined, undefined, "https://evil.example/x");
+  clickLink(`session:${chat}`);
+  refuse(`session:${chat}`, undefined, undefined, appUrl);
+  expect(popups).toEqual([[appUrl, "_blank", "noopener"]]);
+  popups.length = 0;
+  posted.length = 0;
 
   // Everything else keeps the browser's handling: external links, the API,
   // the Site's own relative pages, modified clicks, downloads, links the Site handles.

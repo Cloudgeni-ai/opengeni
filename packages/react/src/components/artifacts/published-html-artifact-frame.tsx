@@ -199,11 +199,12 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   // in it. The page's user activation alone is not enough (typing in the
   // composer sets it too), so either the frame holds the focus a click in it
   // gives it, or (where a tap doesn't focus the frame, as in WebKit) the page
-  // is active while the person did nothing on the page itself, so the click
-  // was in a frame. One click opens one page: the host takes the focus back
-  // and refuses the frame's links until that click's activation has passed;
-  // a second link clicked in that time opens in a new tab. A refused link
-  // goes back to the Site, which opens it in a new tab as before.
+  // is active while the person did nothing on the page itself and this is
+  // the page's only frame, so the click was in it. One click opens at most
+  // one page in place: the host takes the focus back and refuses the frame's
+  // links until that click's activation has passed. A refused link goes back
+  // to the Site (with its address, for a `session:` reference), which opens
+  // it in a new tab as before.
   const lastAppLinkOpenRef = useRef(0);
   const lastHostInputRef = useRef(0);
   useEffect(() => {
@@ -219,15 +220,25 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
       const activation = (navigator as { userActivation?: { isActive: boolean } }).userActivation;
       const now = Date.now();
       const focused = document.activeElement === frame && (!activation || activation.isActive);
+      const onlyFrame = Array.from(document.querySelectorAll("iframe")).every(
+        (other) => other === frame,
+      );
       const activeFromFrame =
-        activation?.isActive === true && now - lastHostInputRef.current > SITE_APP_LINK_CLICK_MS;
+        activation?.isActive === true &&
+        onlyFrame &&
+        now - lastHostInputRef.current > SITE_APP_LINK_CLICK_MS;
       const clicked =
         (focused || activeFromFrame) && now - lastAppLinkOpenRef.current > SITE_APP_LINK_CLICK_MS;
-      const path = clicked ? appLinkPath(href, window.location) : null;
-      if (!path) {
+      const path = appLinkPath(href, window.location);
+      if (!path || !clicked) {
         try {
           frame.contentWindow?.postMessage(
-            { type: SITE_APP_LINK_REFUSED, version: SITE_APP_LINK_VERSION, href },
+            {
+              type: SITE_APP_LINK_REFUSED,
+              version: SITE_APP_LINK_VERSION,
+              href,
+              ...(path ? { url: new URL(path, window.location.origin).href } : {}),
+            },
             "*",
           );
         } catch {
