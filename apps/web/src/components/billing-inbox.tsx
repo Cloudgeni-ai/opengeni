@@ -1,124 +1,49 @@
 import type { BillingCreditNotification, Workspace } from "@opengeni/sdk";
 import { CreditCardIcon } from "lucide-react";
-import { useState } from "react";
-import { toast } from "sonner";
-import { billingInboxActionPath, billingInboxCopy } from "@opengeni/react/app/lib/inbox-billing";
+import {
+  billingInboxActionPath,
+  billingInboxCopy,
+  type BillingNoticeGroup,
+} from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
-import { userErrorText } from "@opengeni/react/ui/api-error";
-import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
-import { LogoTile } from "@opengeni/react/ui/logo-tile";
-import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
-import { RelativeTime } from "@opengeni/react/ui/relative-time";
-import { Section } from "@opengeni/react/ui/section";
+import { InboxRow } from "./inbox-row";
 
-/** Real organization notices, kept separate from chat rows and chat actions. */
-export function BillingInboxSection({
-  notifications,
+/**
+ * One organization notice, or repeats of it, as an inbox row: the latest copy
+ * and date with a quiet count. The row opens billing; there is no separate
+ * button. Kept apart from chat rows and chat actions.
+ */
+export function BillingInboxRow({
+  group,
   workspaces,
-  markRead,
-  onManageBilling,
+  unread,
+  onOpen,
+  onDismiss,
 }: {
-  notifications: BillingCreditNotification[];
+  group: BillingNoticeGroup;
   workspaces: Pick<Workspace, "id" | "accountId">[];
-  markRead: (notice: BillingCreditNotification) => Promise<void>;
-  onManageBilling: (path: string) => void;
+  unread: boolean;
+  onOpen: (path: string, notices: BillingCreditNotification[]) => void;
+  onDismiss: (group: BillingNoticeGroup) => void;
 }) {
   const showPurchasePrompts = useShowPurchasePrompts();
-  if (notifications.length === 0) return null;
-  return (
-    <Section title="Billing">
-      <ul
-        aria-label="Billing notifications"
-        className="-mx-3 my-0 flex min-w-0 list-none flex-col p-0 [&>li+li]:before:absolute [&>li+li]:before:inset-x-3 [&>li+li]:before:top-0 [&>li+li]:before:h-px [&>li+li]:before:bg-border [&>li+li]:before:content-['']"
-      >
-        {notifications.map((notice) => (
-          <BillingInboxRow
-            key={notice.id}
-            notice={notice}
-            path={showPurchasePrompts ? billingInboxActionPath(notice, workspaces) : null}
-            markRead={markRead}
-            onManageBilling={onManageBilling}
-          />
-        ))}
-      </ul>
-    </Section>
-  );
-}
-
-function BillingInboxRow({
-  notice,
-  path,
-  markRead,
-  onManageBilling,
-}: {
-  notice: BillingCreditNotification;
-  path: string | null;
-  markRead: (notice: BillingCreditNotification) => Promise<void>;
-  onManageBilling: (path: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const showPurchasePrompts = useShowPurchasePrompts();
-  const copy = billingInboxCopy(notice, showPurchasePrompts);
-  const read = async () => {
-    if (busy || notice.read) return;
-    setBusy(true);
-    try {
-      await markRead(notice);
-    } catch (error) {
-      toast.error(userErrorText(error, "Couldn't mark this notice read. Try again."));
-    } finally {
-      setBusy(false);
-    }
+  const copy = billingInboxCopy(group.latest, showPurchasePrompts);
+  const path = showPurchasePrompts ? billingInboxActionPath(group.latest, workspaces) : null;
+  const open = () => {
+    if (path) onOpen(path, group.notices);
   };
   return (
-    <li className="relative flex min-w-0 gap-3 rounded-[10px] px-3 py-3.5 hover:bg-hover">
-      <span className="relative mt-0.5 shrink-0 self-start">
-        <LogoTile icon={<CreditCardIcon />} />
-        {!notice.read ? (
-          <span
-            aria-label="Unread billing notice"
-            className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-status-waiting ring-2 ring-canvas"
-          />
-        ) : null}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium leading-5 text-fg">{copy.title}</p>
-        <p className="mt-0.5 text-sm leading-5 text-fg-muted">{copy.body}</p>
-        <div className="mt-1 text-xs text-fg-subtle">
-          <RelativeTime date={notice.createdAt} />
-        </div>
-        {path ? (
-          <RowButton asChild className="mt-3">
-            <a
-              href={path}
-              onClick={(event) => {
-                void read();
-                if (
-                  event.button !== 0 ||
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.altKey
-                )
-                  return;
-                // Keep ordinary navigation in the app so unloading the document
-                // cannot cancel the billing acknowledgement request.
-                event.preventDefault();
-                onManageBilling(path);
-              }}
-            >
-              Manage billing
-            </a>
-          </RowButton>
-        ) : null}
-      </div>
-      {!notice.read ? (
-        <div className="shrink-0 self-start">
-          <MoreMenu label={`More actions for ${copy.title}`} quiet disabled={busy}>
-            <DropdownMenuItem onSelect={() => void read()}>Mark as read</DropdownMenuItem>
-          </MoreMenu>
-        </div>
-      ) : null}
-    </li>
+    <InboxRow
+      icon={<CreditCardIcon />}
+      unread={unread}
+      title={copy.title}
+      body={copy.body}
+      meta={group.notices.length > 1 ? [`${group.notices.length} notices`] : []}
+      when={group.latest.createdAt}
+      onOpen={open}
+      openLabel="Open billing"
+      canOpen={path !== null}
+      dismiss={{ label: "Dismiss", pending: false, onDismiss: () => onDismiss(group) }}
+    />
   );
 }
