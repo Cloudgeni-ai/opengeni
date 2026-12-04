@@ -45,7 +45,7 @@ export function sessionUnattendedNow(session: Pick<Session, "unattended">): bool
  * whose setting matches how it started gets none.
  */
 export const ATTENDED_AGAIN_NOTE =
-  "A person is now present in this chat and will see and can answer questions, so the unattended-session guidance no longer applies. Follow the ordinary guidance on when to ask, asking in your reply.";
+  "A person is now present in this chat and will see and can answer questions, so the unattended-session guidance no longer applies. Follow the ordinary guidance on when to ask, asking in your reply. They wait on your reply, so keep checks proportionate to the request.";
 
 export function attendanceChangeNote(
   session: Pick<Session, "metadata" | "unattended">,

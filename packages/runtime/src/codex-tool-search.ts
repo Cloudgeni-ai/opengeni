@@ -96,7 +96,7 @@ const INTERACTION_TOOL_FAMILIES: readonly (readonly string[])[] = [
 ];
 
 /** The interaction tool's name after its server prefix, or null for any other tool. */
-function interactionToolName(name: string): string | null {
+export function interactionToolName(name: string): string | null {
   const prefix = `${INTERACTION_MCP_SERVER_ID}${MCP_TOOL_NAME_SEPARATOR}`;
   return name.startsWith(prefix) ? name.slice(prefix.length) : null;
 }

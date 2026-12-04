@@ -3264,6 +3264,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             run_as: link.platform.run_as_supported(),
             // OpRelease is served: a release is confirmed in its answer.
             op_release: true,
+            browser_engine_missing: crate::browser_sidecar::browser_engine_missing(),
         }
     }
 

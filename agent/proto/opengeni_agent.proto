@@ -228,6 +228,12 @@ message Capabilities {
   // keep the fire-and-forget final OpAck, which they apply at their next
   // housekeeping pass.
   bool op_release = 20;
+  // The runner found no browser engine its managed browser controller could
+  // launch (Linux: no configured executable, headless shell or Lightpanda, and
+  // no google-chrome or chromium on PATH). The control plane then keeps
+  // browser_open out of the first request on this placement. False (absent)
+  // means an engine was found or the runner does not check.
+  bool browser_engine_missing = 21;
 }
 
 // The three macOS Privacy & Security grants desktop capture and input need.

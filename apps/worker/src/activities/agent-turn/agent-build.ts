@@ -78,6 +78,7 @@ import { withSandboxStartupPhases } from "./sandbox-startup-phase";
 import {
   VideoGenerationRejectedResult,
   resolveAgentToolFamilies,
+  sessionMetadataReplyAwaited,
   type VideoGenerationPolicy,
 } from "@opengeni/contracts";
 import { sessionStartedUnattended, sessionUnattendedNow } from "./unattended";
@@ -969,8 +970,13 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         humanInputEnabled: agentHumanInputEnabled,
         // Frozen at create: only a child session has a parent agent to answer.
         subSession: session.nestedAgentDepth > 0,
+        // What the active machine reported: entry tools it cannot open stay searchable.
+        ...(activeSandboxBackend === "selfhosted" && sandboxState.machineClosedEntryTools.length > 0
+          ? { searchableInteractionEntryTools: sandboxState.machineClosedEntryTools }
+          : {}),
         // Frozen at create: what the model is told and which tools it has.
         ...(sessionStartedUnattended(session) ? { unattended: true } : {}),
+        ...(sessionMetadataReplyAwaited(session.metadata) ? { replyAwaited: true } : {}),
         // The current setting: approvals and questions are refused, not awaited.
         ...(sessionUnattendedNow(session) ? { unattendedNow: true } : {}),
         secrets: {

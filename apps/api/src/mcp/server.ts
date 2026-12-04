@@ -642,6 +642,7 @@ import {
   sessionMessageStatusSummary,
   sessionCreateMutationReceipt,
 } from "./receipts";
+import { goalCompletionEvidence } from "./goal-completion-evidence";
 import {
   boundScheduledTaskDetailMcp,
   boundScheduledTaskMcpPage,
@@ -4329,13 +4330,23 @@ function registerGoalTools(
     "goal_complete",
     {
       description:
-        "Mark the session goal as completed with short concrete proof for the goal ledger (evidence: at most 8192 characters). Evidence is not the deliverable; do not squeeze a report into it or remove spaces to fit. Put your final answer to the user in reply (the requested deliverable, or its summary and retained artifact link): it is shown exactly as written and the runtime ends the turn after this tool batch, so call this tool on its own after you have seen your last results. Without reply, reply to the user after this tool succeeds. Completion stops automatic goal continuations. Every persisted report requirement must have a matching reportDeliveries entry with a native document artifactId and its server-issued inspectionReceiptId from a post-edit body inspection; missing, stale, inaccessible or summary-only proof fails, so inspect again after an edit. Omit reportDeliveries only when no reports were declared.",
+        "Mark the session goal as completed with short concrete proof for the goal ledger (evidence: at most 8192 characters). List each stated requirement or success criterion in requirementChecks with how you checked it against the final state. Evidence is not the deliverable; do not squeeze a report into it or remove spaces to fit. Put your final answer to the user in reply (the requested deliverable, or its summary and retained artifact link): it is shown exactly as written and the runtime ends the turn after this tool batch, so call this tool on its own after you have seen your last results. Without reply, reply to the user after this tool succeeds. Completion stops automatic goal continuations. Every persisted report requirement must have a matching reportDeliveries entry with a native document artifactId and its server-issued inspectionReceiptId from a post-edit body inspection; missing, stale, inaccessible or summary-only proof fails, so inspect again after an edit. Omit reportDeliveries only when no reports were declared.",
       inputSchema: {
         evidence: z4
           .string()
           .min(1)
           .max(8192)
           .describe("Short ledger proof; not the final answer."),
+        requirementChecks: z4
+          .array(
+            z4.object({
+              requirement: z4.string().min(1).max(1024),
+              check: z4.string().min(1).max(2048),
+            }),
+          )
+          .max(64)
+          .optional()
+          .describe("One entry per stated requirement or success criterion: how it was checked."),
         // Read by the runtime, which ends the turn with it as the final
         // answer once the completion succeeds; the ledger never stores it.
         reply: z4
@@ -4347,13 +4358,14 @@ function registerGoalTools(
         reportDeliveries: SessionGoalReportDeliveries.optional(),
       },
     },
-    async ({ evidence, reply, reportDeliveries }) => {
+    async ({ evidence: summary, requirementChecks, reply, reportDeliveries }) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
       await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (!existing) {
         throw new Error("this session has no goal; use goal_set first");
       }
+      const evidence = goalCompletionEvidence(existing, summary, requirementChecks);
       const context = exactAgentCommandContext(grant, sessionId);
       const reportArtifactActor = editableArtifactActorForGrant(grant, "0000000000000001");
       if (reportArtifactActor.kind !== "agent")

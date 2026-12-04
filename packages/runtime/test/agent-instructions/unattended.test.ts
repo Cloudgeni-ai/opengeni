@@ -81,11 +81,55 @@ describe("unattended sessions (model-free)", () => {
     };
     const interactive = composed(base);
     const unattended = composed({ ...base, unattended: true });
+    // A child session has nobody waiting on its replies either, but no module.
+    const noPersonWaiting = composed({ ...base, subSession: true });
     expect(interactive).not.toContain(UNATTENDED_SESSION_GUIDANCE);
     expect(composed({ ...base, unattended: false })).toBe(interactive);
+    expect(noPersonWaiting).not.toBe(interactive);
     expect(
       unattended.replace(`\n\n# Unattended session\n\n${UNATTENDED_SESSION_GUIDANCE}`, ""),
+    ).toBe(noPersonWaiting);
+    // An unattended chat whose asker waits on each reply (an open Slack agent)
+    // keeps the interactive effort guidance.
+    expect(
+      composed({ ...base, unattended: true, replyAwaited: true }).replace(
+        `\n\n# Unattended session\n\n${UNATTENDED_SESSION_GUIDANCE}`,
+        "",
+      ),
     ).toBe(interactive);
+  });
+
+  test("modular: with nobody waiting, the stated requirements set the verification bar", () => {
+    const latency = [
+      "fewest tool calls",
+      "Waiting is the user's main cost.",
+      "Stop optional verification once sufficiently verified",
+      "about 20 seconds",
+      "Web searches take several seconds",
+    ];
+    const requirementCheck =
+      "before finishing, check every stated requirement and the goal's success criteria against the final state.";
+    const interactive = composed({ agentConfig: modularConfig });
+    for (const text of latency) expect(interactive).toContain(text);
+    expect(interactive).not.toContain(requirementCheck);
+    for (const options of [{ unattended: true }, { subSession: true }]) {
+      const prompt = composed({ agentConfig: modularConfig, ...options });
+      for (const text of latency) expect(prompt).not.toContain(text);
+      expect(prompt).toContain(requirementCheck);
+    }
+    // Without goals the check names only the stated requirements.
+    const goalFree = composed({
+      agentConfig: {
+        ...modularConfig,
+        capabilities: { ...allAgentCapabilities(), goals: false },
+      },
+      subSession: true,
+    });
+    expect(goalFree).toContain(
+      "before finishing, check every stated requirement against the final state.",
+    );
+    // The legacy composition (sessions without an agent config) is unchanged.
+    expect(composed({ subSession: true })).toBe(composed({}));
   });
 
   test("modular: no clause offers request_human_input when unattended", () => {
@@ -108,8 +152,10 @@ describe("unattended sessions (model-free)", () => {
       return [...promptSentences(after)].filter((sentence) => !kept.has(sentence)).sort();
     };
     const legacy = added(composed({}), composed({ unattended: true }));
+    // Measured from a child session, which already has the unattended effort
+    // profile; the legacy composition has no effort profile to swap.
     const modular = added(
-      composed({ agentConfig: modularConfig }),
+      composed({ agentConfig: modularConfig, subSession: true }),
       composed({ agentConfig: modularConfig, unattended: true }),
     );
     expect(legacy.length).toBeGreaterThan(0);

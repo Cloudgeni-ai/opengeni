@@ -3603,6 +3603,9 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
     // The chat runs on the agent's own Instructions (a prompt layer of its
     // own); a chat for an agent deleted meanwhile starts as a plain chat.
     const boundAgent = openAgent ?? routedAgent;
+    const routedAgentMetadata = routedAgent
+      ? { [SESSION_SLACK_AGENT_METADATA_KEY]: { id: routedAgent.id, name: routedAgent.name } }
+      : undefined;
     const createSlackSession = async (agentId: string | null) =>
       createSessionForRequest(
         await withCatalogSettings(deps, grant),
@@ -3632,15 +3635,7 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
                 })}`.slice(0, SESSION_INSTRUCTIONS_MAX_CHARACTERS)
               : SLACK_SESSION_INSTRUCTIONS,
           ...(routedAgent
-            ? {
-                metadata: {
-                  [SESSION_SLACK_AGENT_METADATA_KEY]: {
-                    id: routedAgent.id,
-                    name: routedAgent.name,
-                  },
-                },
-                profile: { avatar: routedAgent.avatar },
-              }
+            ? { metadata: routedAgentMetadata, profile: { avatar: routedAgent.avatar } }
             : {}),
           // The session follows the workspace's built-in defaults, including
           // tools added later, with the Slack read tools guaranteed on top. Only
@@ -3651,7 +3646,7 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
               : undefined,
           resources: [...defaults.resources, ...preparedAttachments.resources],
           ...(!defaults.model && preferredModel ? { model: preferredModel } : {}),
-          ...(openAgent ? openSlackAgentSessionOptions(deps.settings) : {}),
+          ...(openAgent ? openSlackAgentSessionOptions(deps.settings, routedAgentMetadata) : {}),
           idempotencyKey: `slack:${entry.connectionId}:${entry.providerEventId}`,
           clientEventId: `slack:${entry.providerEventId}`,
         },

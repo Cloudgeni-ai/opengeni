@@ -31,6 +31,8 @@ import { MODULAR_PARITY_CASES, PARITY_SETTINGS } from "./modular-parity-cases";
  * no-sudo bullet (the prompt changelog); nothing else changed.
  * Cases with Knowledge later pinned the retrieval guidance production
  * already sent before its setting was retired (the prompt changelog).
+ * Unattended cases later got the effort profile for work no person waits on
+ * (the prompt changelog); nothing else changed.
  */
 const LOCKED: Record<string, string> = {
   "all/none": "31433:bfd6320a23550f11f777aaad2bf115ac125fc8fa5deaf2a47acbdf1c57b276a7",
@@ -40,10 +42,10 @@ const LOCKED: Record<string, string> = {
   "all/markdown/docker": "34814:fee658000206b519af86896ac490067549e84e3c0f5f2baa41c55c098f1c44b8",
   "all/markdown/selfhosted":
     "36465:69c8e4f35f8d82c741f9d6e91bc98e85c87264e94e67adb12476f087567c0264",
-  "all/unattended/none": "31840:4cf5598ac61055d4141b9107443f08a8063d098c4942e30c96373e7f90f60185",
-  "all/unattended/docker": "37408:034a4d32934054b4f82d881d9b420ffb4b624c6dc3d64d210919386cc06aa028",
+  "all/unattended/none": "31348:85b1362e67d7a0b6e4782526b79bf06f51b862ea8d126163f839c48b1cb478fc",
+  "all/unattended/docker": "36916:fa08ff71495abd0efb09cc1cc6e09c9df64fc1258004446dac9cbab85a399b63",
   "all/unattended/selfhosted":
-    "39206:d45995558e8b88c36295551692fcb1213a101deca629c10cd2c60802058b0d84",
+    "38714:49f40ec5e61e481cbd143c28b3578c8ad4d19bd95de946b6138cb9171e5d6f8b",
   "all/secret-references/none":
     "33054:37a6f130b10398c9828b7d44d0071f5bf9de536080c3f6579197e21411ed1bc3",
   "all/secret-references/docker":

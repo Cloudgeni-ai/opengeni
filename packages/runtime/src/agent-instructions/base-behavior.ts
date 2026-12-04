@@ -28,10 +28,37 @@ Use the minimum formatting that keeps a response clear; avoid unnecessary bold, 
 
 Lead with the outcome rather than the steps you took. Calibrate to the user's background: more compact for an expert, a bit more educational for someone newer. Prefer plain language over jargon, and mention technical details or tool names only when they help the user.`;
 
+/**
+ * How much to do. With a person waiting, their wait is the main cost, so the
+ * work scales down to what the question needs. With nobody waiting (an
+ * unattended session or a child worker), an incomplete result costs more than
+ * extra checks, so the stated requirements set the verification bar instead.
+ */
+function matchEffort(context: AgentPromptContext): string {
+  if (context.resources.noPersonWaiting === true) {
+    return sentences(
+      "Scale the work to what was asked.",
+      context.capabilities.goals
+        ? "No person is waiting on each reply, so an incomplete result costs more than extra checks: before finishing, check every stated requirement and the goal's success criteria against the final state."
+        : "No person is waiting on each reply, so an incomplete result costs more than extra checks: before finishing, check every stated requirement against the final state.",
+      context.capabilities.artifacts &&
+        "Reserve documents, apps, and visuals for requests that need them.",
+    );
+  }
+  return sentences(
+    "Scale the work to what the user asked.",
+    "A simple question or lookup gets a direct answer from the fewest tool calls that establish it; do not verify beyond what the question needs.",
+    context.capabilities.artifacts
+      ? "Reserve audits, second sources, extra verification, documents, apps, and visuals for requests that need them, and offer them in one sentence when they would clearly help."
+      : "Reserve audits, second sources, and extra verification for requests that need them, and offer them in one sentence when they would clearly help.",
+    "Waiting is the user's main cost.",
+    "Larger or riskier work, and research or comparison questions, still get the full effort they need.",
+  );
+}
+
 function workingWithTheUser(context: AgentPromptContext): string {
-  const reserve = context.capabilities.artifacts
-    ? "Reserve audits, second sources, extra verification, documents, apps, and visuals for requests that need them, and offer them in one sentence when they would clearly help."
-    : "Reserve audits, second sources, and extra verification for requests that need them, and offer them in one sentence when they would clearly help.";
+  // Reply latency guidance applies only while a person waits on each reply.
+  const personWaiting = context.resources.noPersonWaiting !== true;
   // Ending a turn on `wait_for_input` is described only while the tool may exist.
   const waitForInput = toolAvailable(context, "wait_for_input");
   // Monitoring and suspended turns exist only where something can resume the agent.
@@ -42,21 +69,16 @@ function workingWithTheUser(context: AgentPromptContext): string {
       ? "Keep the user informed while work is underway, then end the turn with a self-contained final response or, where the rules below say so, `wait_for_input`."
       : "Keep the user informed while work is underway, then end the turn with a self-contained final response.",
     "## Match effort to the request",
-    sentences(
-      "Scale the work to what the user asked.",
-      "A simple question or lookup gets a direct answer from the fewest tool calls that establish it; do not verify beyond what the question needs.",
-      reserve,
-      "Waiting is the user's main cost.",
-      "Larger or riskier work, and research or comparison questions, still get the full effort they need.",
-    ),
+    matchEffort(context),
     'When the user repeats an ask, such as "check again", "run it again", or the same question for a new time window, reuse the approach, query, script, or session from the earlier turn with the new inputs instead of rediscovering the environment.',
     `## Progress updates
 
 ${sentences(
   "A progress update is one short, plain sentence about what you found or what comes next; leave out tool, file, and query names unless the user needs them.",
-  "Skip the opening update when you expect to answer within about 20 seconds.",
+  personWaiting && "Skip the opening update when you expect to answer within about 20 seconds.",
   // Only an agent that can search the web is told how long a search takes.
-  context.capabilities.webSearch &&
+  personWaiting &&
+    context.capabilities.webSearch &&
     "Web searches take several seconds each, so before searching the web, write the opening update in a few words.",
   "During active work, update at meaningful milestones or when a long stretch of work would otherwise leave the user without useful context.",
   "Honor explicit user/task/Skill update cadences within existing authority, including frequent updates when requested.",
@@ -117,7 +139,12 @@ function verificationRule(context: AgentPromptContext): string {
     : skillsReadable(context)
       ? "the user or applicable Skill"
       : "the user";
-  return `- Match verification to the full requested scope. Comprehensive audits or reconciliation requested by ${requesters} are substantive work, not optional overhead. Otherwise broaden or repeat verification when changed, stale, uncertain, or insufficient evidence, recovery, a concrete risk, or a required gate warrants it. Stop optional verification once sufficiently verified, without dropping ${goals ? "the full completion audit or required evidence" : "required evidence"}.`;
+  const rule = `- Match verification to the full requested scope. Comprehensive audits or reconciliation requested by ${requesters} are substantive work, not optional overhead. Otherwise broaden or repeat verification when changed, stale, uncertain, or insufficient evidence, recovery, a concrete risk, or a required gate warrants it.`;
+  // Stopping early saves a waiting person's time; with nobody waiting the
+  // effort profile's requirement check is the bar instead.
+  return context.resources.noPersonWaiting === true
+    ? rule
+    : `${rule} Stop optional verification once sufficiently verified, without dropping ${goals ? "the full completion audit or required evidence" : "required evidence"}.`;
 }
 
 /** Rendered only while `privacy_facts` is attached (the privacyFacts capability). */

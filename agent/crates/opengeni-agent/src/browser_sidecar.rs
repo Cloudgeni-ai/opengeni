@@ -1592,9 +1592,110 @@ fn write_owner_only(destination: &Path, body: &[u8]) -> PlatformResult<()> {
 
 static TOKEN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// The browser executable the controller is configured to launch.
+const BROWSER_EXECUTABLE_ENV: &str = "OPENGENI_BROWSERD_BROWSER_EXECUTABLE";
+/// The Chrome headless shell the controller launches headless sessions from
+/// (`selectManagedChromiumExecutable` in packages/browserd/src/headless-shell.ts).
+const HEADLESS_SHELL_DIRECTORY_ENV: &str = "OPENGENI_BROWSERD_HEADLESS_SHELL_DIRECTORY";
+/// Any of these set names an engine the controller launches as is.
+const CONFIGURED_ENGINE_ENVS: [&str; 3] = [
+    BROWSER_EXECUTABLE_ENV,
+    HEADLESS_SHELL_DIRECTORY_ENV,
+    LIGHTPANDA_BINARY_ENV,
+];
+/// What the controller's Linux launcher looks for on PATH
+/// (`linuxChromeExecutable` in packages/browserd/src/runner.ts).
+const LINUX_CHROME_EXECUTABLES: [&str; 4] = [
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium-browser",
+    "chromium",
+];
+
+/// True only when this Linux runner provably has no browser engine the managed
+/// browser controller could launch: no configured executable, headless shell
+/// or Lightpanda, and no Chrome or Chromium on PATH. Other platforms report
+/// false (unknown), so a managed browser is never hidden on a guess. Read at
+/// every Hello, so installing a browser applies on the next connection.
+pub(crate) fn browser_engine_missing() -> bool {
+    cfg!(target_os = "linux") && browser_engine_missing_in(&|name| std::env::var_os(name))
+}
+
+fn browser_engine_missing_in(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    if CONFIGURED_ENGINE_ENVS
+        .iter()
+        .any(|name| set(name).is_some())
+    {
+        return false;
+    }
+    let on_path = set("PATH").is_some_and(|path| {
+        std::env::split_paths(&path)
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .any(|directory| {
+                LINUX_CHROME_EXECUTABLES
+                    .iter()
+                    .any(|name| is_executable_file(&directory.join(name)))
+            })
+    });
+    !on_path
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn engine_missing_with(vars: &[(&str, &Path)]) -> bool {
+        let vars: HashMap<String, std::ffi::OsString> = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), value.as_os_str().to_owned()))
+            .collect();
+        browser_engine_missing_in(&|name| vars.get(name).cloned())
+    }
+
+    #[test]
+    fn browser_engine_missing_only_when_nothing_could_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let empty_bin = root.path().join("empty-bin");
+        std::fs::create_dir_all(&empty_bin).unwrap();
+        let path = ("PATH", empty_bin.as_path());
+        assert!(engine_missing_with(&[path]));
+        assert!(engine_missing_with(&[]));
+
+        // A configured executable, headless shell or Lightpanda counts as is.
+        let configured = Path::new("/opt/custom/chrome");
+        for name in CONFIGURED_ENGINE_ENVS {
+            assert!(!engine_missing_with(&[path, (name, configured)]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_engine_found_on_path_only_when_executable() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let chromium = bin.join("chromium");
+        std::fs::write(&chromium, b"#!/bin/sh\n").unwrap();
+        let vars = [("PATH", bin.as_path())];
+        std::fs::set_permissions(&chromium, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(engine_missing_with(&vars));
+        std::fs::set_permissions(&chromium, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!engine_missing_with(&vars));
+    }
 
     #[test]
     fn screen_control_turned_off_starts_controllers_without_a_computer_backend() {

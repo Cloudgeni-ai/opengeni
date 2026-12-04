@@ -3,7 +3,11 @@
 // tests ("Open Slack agents").
 import { describe, expect, test } from "bun:test";
 import { personalConnectionDelegationSourceForGrant } from "@opengeni/core";
-import { slackAgentNameKey, slackAgentOpenDisclosure } from "@opengeni/contracts";
+import {
+  SESSION_REPLY_AWAITED_METADATA_KEY,
+  slackAgentNameKey,
+  slackAgentOpenDisclosure,
+} from "@opengeni/contracts";
 import type { SlackRoutingAgent } from "../src/integrations/slack-agent-address";
 import {
   OPEN_SLACK_AGENT_GRANT_PERMISSIONS,
@@ -154,6 +158,10 @@ describe("an open chat's grant", () => {
       rigId: null,
       vaultPolicy: { mode: "selected", vaultIds: [] },
     });
+    // Nobody can approve, but the asker waits on each reply.
+    expect(openSlackAgentSessionOptions({} as never, { slackAgent: { id: "a" } }).metadata).toEqual(
+      { slackAgent: { id: "a" }, [SESSION_REPLY_AWAITED_METADATA_KEY]: true },
+    );
   });
 
   test("holds no secret, write, schedule or admin permission", () => {

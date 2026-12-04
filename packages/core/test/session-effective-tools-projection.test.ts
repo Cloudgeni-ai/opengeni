@@ -13,6 +13,7 @@ import * as db from "@opengeni/db";
 import * as catalog from "../src/model-catalog";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  interactionEntryToolsPlacementCannotOpen,
   sessionEffectiveToolProjectionInput,
   sessionWithEffectiveToolPolicy,
   workspaceSessionEffectiveToolsContext,
@@ -347,6 +348,46 @@ describe("server effectiveTools environment projection", () => {
     }
   });
 
+  test.each([true, false])(
+    "entry tools the active machine cannot open are searchable with lazy=%s",
+    (lazy) => {
+      const sandboxId = "55555555-5555-4555-8555-555555555555";
+      const env = context({
+        settings: { ...settings, lazyToolSearchEnabled: lazy },
+        activeSandboxBackends: new Map([[sandboxId, "selfhosted"]]),
+        activeSandboxClosedEntryTools: new Map([[sandboxId, ["computer_open"]]]),
+      });
+      const row = session("all", {
+        activeSandboxId: sandboxId,
+        firstPartyMcpTools: ["browser_open", "computer_open"],
+        tools: [{ id: "opengeni", eager: true }],
+        toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+      });
+      const tools = projected(row, env).effectiveTools!.tools;
+      const visibility = (name: string) =>
+        tools.find((tool) => tool.name === `interaction__${name}`)?.visibility;
+      expect(visibility("browser_open")).toBe("upfront");
+      expect(visibility("computer_open")).toBe(lazy ? "search" : "upfront");
+    },
+  );
+
+  test("entry tools a Connected Machine cannot open follow what it reported", () => {
+    expect(interactionEntryToolsPlacementCannotOpen(null)).toEqual([]);
+    expect(
+      interactionEntryToolsPlacementCannotOpen({ hasDisplay: true, agentCapabilities: {} }),
+    ).toEqual([]);
+    expect(
+      interactionEntryToolsPlacementCannotOpen({
+        hasDisplay: false,
+        agentCapabilities: { browserEngineMissing: true },
+      }),
+    ).toEqual(["browser_open", "computer_open"]);
+    // An older agent never reports the browser engine: the browser stays.
+    expect(interactionEntryToolsPlacementCannotOpen({ hasDisplay: false })).toEqual([
+      "computer_open",
+    ]);
+  });
+
   test("native computer projection matches eager and deferred interaction tools", () => {
     for (const lazy of [true, false]) {
       const env = context({ settings: { ...settings, lazyToolSearchEnabled: lazy } });
@@ -610,7 +651,15 @@ describe("server effectiveTools environment projection", () => {
     const skills = spyOn(db, "hasWorkspaceManagedSkill").mockResolvedValue(true);
     const sandbox = spyOn(db, "getSandbox").mockResolvedValue({
       kind: "selfhosted",
+      enrollmentId: "66666666-6666-4666-8666-666666666666",
     } as NonNullable<Awaited<ReturnType<typeof db.getSandbox>>>);
+    const enrollment = spyOn(db, "listEnrollments").mockResolvedValue([
+      {
+        id: "66666666-6666-4666-8666-666666666666",
+        hasDisplay: false,
+        agentCapabilities: { browserEngineMissing: true },
+      },
+    ] as unknown as Awaited<ReturnType<typeof db.listEnrollments>>);
     const history = spyOn(db, "sessionsWithToolRouterHistory").mockResolvedValue(new Set([row.id]));
     try {
       const result = await workspaceSessionEffectiveToolsContext(
@@ -623,6 +672,13 @@ describe("server effectiveTools environment projection", () => {
       expect(result.hasWorkspaceSkills).toBe(true);
       expect(result.objectStorageAvailable).toBe(true);
       expect(result.activeSandboxBackends?.get(sandboxId)).toBe("selfhosted");
+      expect(result.activeSandboxClosedEntryTools?.get(sandboxId)).toEqual([
+        "browser_open",
+        "computer_open",
+      ]);
+      expect(enrollment.mock.calls[0]?.slice(1)).toEqual([
+        { accountId: row.accountId, workspaceId: row.workspaceId, subjectId: "human" },
+      ]);
       expect(result.routerHistorySessionIds?.has(row.id)).toBe(true);
       expect(models).toHaveBeenCalledTimes(1);
       expect(skills).toHaveBeenCalledTimes(1);
@@ -645,10 +701,67 @@ describe("server effectiveTools environment projection", () => {
       });
     } finally {
       history.mockRestore();
+      enrollment.mockRestore();
       sandbox.mockRestore();
       skills.mockRestore();
       models.mockRestore();
       workspace.mockRestore();
+    }
+  });
+
+  test("a machine enrolled in another workspace is read once, scoped to the subject", async () => {
+    // An organization or personal machine is enrolled elsewhere: only the
+    // subject-scoped read finds it, so its capabilities reach the projection.
+    const [first, second] = [
+      "44444444-4444-4444-8444-444444444444",
+      "55555555-5555-4555-8555-555555555555",
+    ];
+    const rows = [
+      session("none", { activeSandboxId: first }),
+      session("none", { id: "77777777-7777-4777-8777-777777777777", activeSandboxId: second }),
+    ];
+    const envSettings = { ...settings, sandboxSelfhostedEnabled: true };
+    const spies = [
+      spyOn(db, "requireWorkspace").mockResolvedValue({
+        settings: {},
+      } as Awaited<ReturnType<typeof db.requireWorkspace>>),
+      spyOn(catalog, "resolveWorkspaceCatalogSettings").mockResolvedValue({
+        settings: envSettings,
+        source: "code",
+        version: null,
+        modelNotes: {},
+      }),
+      spyOn(db, "getSandbox").mockResolvedValue({
+        kind: "selfhosted",
+        enrollmentId: "66666666-6666-4666-8666-666666666666",
+      } as NonNullable<Awaited<ReturnType<typeof db.getSandbox>>>),
+      spyOn(db, "sessionsWithToolRouterHistory").mockResolvedValue(new Set()),
+      spyOn(db, "hasWorkspaceManagedSkill").mockResolvedValue(false),
+    ];
+    const enrollment = spyOn(db, "listEnrollments").mockImplementation(async (_db, access) =>
+      typeof access === "string"
+        ? []
+        : ([
+            {
+              id: "66666666-6666-4666-8666-666666666666",
+              hasDisplay: false,
+              agentCapabilities: {},
+            },
+          ] as unknown as Awaited<ReturnType<typeof db.listEnrollments>>),
+    );
+    try {
+      const result = await workspaceSessionEffectiveToolsContext(
+        { db: {} as db.Database, settings: envSettings },
+        rows[0]!.workspaceId,
+        "human",
+        rows,
+      );
+      expect(result.activeSandboxClosedEntryTools?.get(first)).toEqual(["computer_open"]);
+      expect(result.activeSandboxClosedEntryTools?.get(second)).toEqual(["computer_open"]);
+      expect(enrollment).toHaveBeenCalledTimes(1);
+    } finally {
+      enrollment.mockRestore();
+      for (const spy of spies) spy.mockRestore();
     }
   });
 

@@ -62,6 +62,14 @@ export type AgentPromptResources = {
    */
   unattended?: boolean | undefined;
   /**
+   * No person waits on each reply (frozen at session create): the session
+   * started unattended, or it is a child session whose parent agent takes its
+   * result. Selects the unattended effort profile, where the stated
+   * requirements, not reply speed, set the verification bar; omitted keeps
+   * prompts unchanged.
+   */
+  noPersonWaiting?: boolean | undefined;
+  /**
    * Personal GitHub sign-in ("Your GitHub") is enabled on this deployment.
    * Gates personal-identity guidance; omitted keeps prompts unchanged.
    */

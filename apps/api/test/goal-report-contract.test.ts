@@ -118,6 +118,20 @@ describe("goal MCP report field contracts", () => {
     expect(description).toContain("on its own");
     expect(description).toContain("Without reply, reply to the user after this tool succeeds");
   });
+  test("completion lists each requirement with how it was checked", () => {
+    const registered = tools();
+    const schema = registered.goal_complete!.inputSchema;
+    const requirementChecks = [{ requirement: "Tests pass", check: "bun test: 0 fail" }];
+    expect(schema.safeParse({ evidence: "Done.", requirementChecks }).data).toEqual({
+      evidence: "Done.",
+      requirementChecks,
+    });
+    expect(
+      schema.safeParse({ evidence: "Done.", requirementChecks: [{ requirement: "Tests pass" }] })
+        .success,
+    ).toBe(false);
+    expect(registered.goal_complete!.description).toContain("requirementChecks");
+  });
   test("evidence has an explicit character cap without stripping spaces", () => {
     const schema = tools().goal_complete!.inputSchema;
     const evidence = " normal proof ".repeat(500);
