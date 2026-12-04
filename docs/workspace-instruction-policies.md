@@ -314,7 +314,7 @@ Per-message `modelContext` is outside this authority block. It enters only as or
 The organization identity (company profile, [`company-profile.md`](company-profile.md))
 is retired and never rendered. The workspace agent identity
 (`settings.sessionAgentDefaults.identity`) is retired too: new chats take no
-identity from the workspace, and migration 1725 moved each workspace's identity
+identity from the workspace, and migration 1742 moved each workspace's identity
 text into its global workspace instructions as a new activated revision
 (provenance `legacy_import`, actor
 `service:migration:retire-workspace-agent-identity`). The setting is still

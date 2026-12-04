@@ -15,7 +15,7 @@ import {
   getWorkspaceInstructionPolicyBaseline,
 } from "../src/workspace-instruction-policies";
 
-const MIGRATION = "1725_move_workspace_agent_identity_into_instructions.sql";
+const MIGRATION = "1742_move_workspace_agent_identity_into_instructions.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const subjectId = "user:retire-agent-identity";
 const ACTOR = "service:migration:retire-workspace-agent-identity";
@@ -27,7 +27,7 @@ let before: string | null = null;
 beforeAll(async () => {
   owned = await acquireOwnerMigratedTestDatabase("move-workspace-agent-identity");
   if (!owned) {
-    if (requireRealDatabase) throw new Error("1725 PostgreSQL fixture is unavailable");
+    if (requireRealDatabase) throw new Error("1742 PostgreSQL fixture is unavailable");
     return;
   }
   const source = join(import.meta.dir, "../drizzle");
@@ -134,7 +134,7 @@ async function revisionCount(target: Workspace): Promise<number> {
   return row!.count;
 }
 
-describe("1725 moves the workspace agent identity into the instructions (real PostgreSQL)", () => {
+describe("1742 moves the workspace agent identity into the instructions (real PostgreSQL)", () => {
   test("appends the identity to the active instructions, clears the setting, and reruns as a no-op", async () => {
     if (!owned || !client) return;
     // A: active instructions and an identity, plus capabilities to keep.
