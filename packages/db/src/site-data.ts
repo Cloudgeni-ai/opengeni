@@ -691,6 +691,18 @@ function normalizeBadge(input: unknown): SiteDataBadgeRule | null {
   };
 }
 
+/**
+ * A badge rule as it would be stored, to compare with a stored one; undefined
+ * when it is not a valid rule (defining it reports why).
+ */
+export function normalizedSiteDataBadge(input: unknown): SiteDataBadgeRule | null | undefined {
+  try {
+    return normalizeBadge(input);
+  } catch {
+    return undefined;
+  }
+}
+
 // --- query building --------------------------------------------------------
 
 type SortKey = {
