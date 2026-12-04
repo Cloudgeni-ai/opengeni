@@ -1859,8 +1859,8 @@ export function SessionList() {
   const appsSectionNodes = useMemo(() => {
     if (!appNodes) return null;
     const all = [...appNodes.pinned, ...appNodes.rest];
-    if (all.length <= APPS_SECTION_ROWS) return { shown: all, hidden: 0, more: false };
-    if (appsShowAll) return { shown: all, hidden: 0, more: true };
+    if (all.length <= APPS_SECTION_ROWS)
+      return { shown: all, hidden: 0, more: false, collapsible: false };
     const shown = all.slice(0, APPS_SECTION_ROWS);
     const open = all
       .slice(APPS_SECTION_ROWS)
@@ -1870,7 +1870,9 @@ export function SessionList() {
           findSessionTreeNode([node], activeSessionId) !== null,
       );
     const hidden = all.length - shown.length - (open ? 1 : 0);
-    return { shown: open ? [...shown, open] : shown, hidden, more: hidden > 0 };
+    // Expanded, Show less is offered only when collapsing would hide apps.
+    if (appsShowAll) return { shown: all, hidden: 0, more: false, collapsible: hidden > 0 };
+    return { shown: open ? [...shown, open] : shown, hidden, more: hidden > 0, collapsible: false };
   }, [appNodes, appsShowAll, activeSessionId, openSiteId]);
   // ⌘1 to ⌘9 and next/previous chat open chats; a pinned Site row is not one.
   const pinnedChatNodes = useMemo(
@@ -4380,6 +4382,9 @@ export function SessionList() {
     onArchive,
     onRequestDelete: setSessionPendingDelete,
   };
+  // Show less is in the Apps title's context menu, so the section keeps one
+  // visible control.
+  const appsShowLess = appsSectionNodes?.collapsible ? () => setAppsShowAll(false) : undefined;
   const appsSectionView =
     appsSectionShown && appsSectionNodes ? (
       <section
@@ -4388,12 +4393,16 @@ export function SessionList() {
         className="min-w-0 shrink-0"
       >
         <div className="mb-1 flex min-w-0 items-center gap-1 pl-[18px] pr-3 pt-1">
-          <span
-            id={`${appsSectionId}-title`}
-            className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label"
-          >
-            Apps
-          </span>
+          <ShowLessContextMenu onShowLess={appsShowLess}>
+            <span
+              id={`${appsSectionId}-title`}
+              // Reachable by Tab only while its menu has something to offer.
+              tabIndex={appsShowLess ? 0 : -1}
+              className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label"
+            >
+              Apps
+            </span>
+          </ShowLessContextMenu>
         </div>
         <div ref={appsListRef} onKeyDown={onKeyDown} className="min-w-0 pl-2 pr-3">
           <SessionGroup
@@ -4407,11 +4416,12 @@ export function SessionList() {
             <div className="px-2 text-center">
               <button
                 type="button"
-                aria-expanded={appsShowAll}
-                onClick={() => setAppsShowAll((current) => !current)}
+                aria-expanded={false}
+                aria-label={`Show ${appsSectionNodes.hidden} more apps`}
+                onClick={() => setAppsShowAll(true)}
                 className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
               >
-                {appsShowAll ? "Show less" : `Show ${appsSectionNodes.hidden} more`}
+                {`Show ${appsSectionNodes.hidden} more`}
               </button>
             </div>
           ) : null}
@@ -5852,26 +5862,36 @@ function ScheduledRunsBranch(props: {
       {shown.map(props.renderRun)}
       {offered ? (
         <div role="listitem" style={{ paddingLeft: 20 + visualTreeDepth(props.depth) * 12 }}>
-          <button
-            type="button"
-            disabled={loading}
-            aria-label={
-              loading
-                ? `Loading runs of ${props.title}`
-                : failed
-                  ? `Retry runs of ${props.title}`
-                  : `Show ${count} more runs of ${props.title}`
+          {/* Show less, back to the first step, is in its context menu. */}
+          <ShowLessContextMenu
+            onShowLess={
+              shown.length > SCHEDULED_RUNS_STEP
+                ? () => props.onReveal(SCHEDULED_RUNS_STEP)
+                : undefined
             }
-            onClick={() => {
-              if (failed) return props.onLoad(page?.retryCursor ?? undefined);
-              props.onReveal(shown.length + count);
-              if (props.runs.length < shown.length + count && moreToRead)
-                props.onLoad(page?.nextCursor ?? undefined);
-            }}
-            className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
+            disabled={loading}
           >
-            {loading ? "Loading…" : failed ? "Retry" : `Show ${count} more`}
-          </button>
+            <button
+              type="button"
+              disabled={loading}
+              aria-label={
+                loading
+                  ? `Loading runs of ${props.title}`
+                  : failed
+                    ? `Retry runs of ${props.title}`
+                    : `Show ${count} more runs of ${props.title}`
+              }
+              onClick={() => {
+                if (failed) return props.onLoad(page?.retryCursor ?? undefined);
+                props.onReveal(shown.length + count);
+                if (props.runs.length < shown.length + count && moreToRead)
+                  props.onLoad(page?.nextCursor ?? undefined);
+              }}
+              className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
+            >
+              {loading ? "Loading…" : failed ? "Retry" : `Show ${count} more`}
+            </button>
+          </ShowLessContextMenu>
         </div>
       ) : null}
     </>
