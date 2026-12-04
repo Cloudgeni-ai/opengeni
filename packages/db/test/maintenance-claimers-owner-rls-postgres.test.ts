@@ -676,7 +676,7 @@ test("no claim outlives a failed call, and the transaction can claim again", asy
 }, 60_000);
 
 test("each claim's grants and the owner-only policies that test them are in place", async () => {
-  // 1724-1772 replaced the per-operation policies (1681-1693) with a grant per
+  // The maintenance_claim_* migrations replaced the per-operation policies (1681-1693) with a grant per
   // operation, table and command, tested by one owner-only policy per table and
   // command (packages/db/test/owner-rls-maintenance-definers-postgres.test.ts
   // checks the mechanism itself and replays it).

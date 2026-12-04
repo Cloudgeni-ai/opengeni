@@ -631,7 +631,7 @@ test("a held claim admits only the transaction that opened it, and only its tabl
 }, 60_000);
 
 test("the claim's grants and the owner-only policies that test them are in place", async () => {
-  // 1724-1772 replaced the per-operation policies (1717-1721) with a grant per
+  // The maintenance_claim_* migrations replaced the per-operation policies (1717-1721) with a grant per
   // table and command, tested by one owner-only policy per table and command.
   const policies = await shared.admin<
     { table: string; policy: string; command: string; roles: string[]; permissive: boolean }[]

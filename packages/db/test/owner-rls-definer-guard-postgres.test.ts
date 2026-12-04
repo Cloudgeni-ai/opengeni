@@ -1,26 +1,39 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { OWNER_RLS_DEFINERS_REVIEWED } from "./fixtures/owner-rls-definers-reviewed";
+import {
+  OWNER_CLAIM_ROUTINES_TENANT_ACCESS,
+  OWNER_DEFINERS_TEMP_PATH_PENDING,
+  OWNER_RLS_DEFINERS_REVIEWED,
+} from "./fixtures/owner-rls-definers-reviewed";
 
 // A SECURITY DEFINER routine runs as the migration owner. Production's owner
 // bypasses row security, but the owner docs/deployment.md describes for other
 // installs (NOSUPERUSER NOBYPASSRLS, FORCE RLS) does not: there a routine that
 // reads row-secured tables sees only what a policy admits the owner to, which
 // is nothing outside a tenant's scope unless it opens a capability that admits
-// those tables (1775 fixed twenty-two routines and triggers that did not).
+// those tables (owner_rls_maintenance_definers fixed the routines that did not).
 // Tests run with production's posture, so they cannot see this. This guard
-// reads the migrated catalog instead: every definer (trigger functions too)
-// the owner owns that names a row-secured table must open a capability, or be
-// listed, with the reason it is safe, in fixtures/owner-rls-definers-reviewed.ts;
-// and a routine that opens only a maintenance claim or the session tenancy
-// fence must name only tables that claim or fence admits.
+// reads the migrated catalog instead, for definers (trigger functions too) the
+// owner owns in any schema:
+//   1. one that names a row-secured table, or runs dynamic SQL, must open a
+//      capability, or be listed with the reason it is safe in
+//      fixtures/owner-rls-definers-reviewed.ts;
+//   2. it opens a maintenance claim only for an operation named literally,
+//      and that operation is granted something;
+//   3. one that opens only a maintenance claim or the session tenancy fence
+//      inventory may read and write only what they admit, per command;
+//   4. its search_path is pinned and lists pg_temp last, so a caller's
+//      temporary table cannot stand in for one it names.
 //
 // A table needs no capability when a policy admits its owner outright
-// (USING (true) for the owner, or exactly CURRENT_USER = <owner>). A routine
-// opens one when it calls maintenance_claim_open (register the operation's
-// grants in maintenance_claim_grants, as 1724 does), writes or checks a
-// *_capability/*_capabilities helper or table, takes the session tenancy
-// fence, or sets the opengeni.* tenant settings itself.
+// (USING (true) for the owner or PUBLIC, or exactly CURRENT_USER = <owner>).
+// A routine opens one when it calls maintenance_claim_open (register the
+// operation's grants in maintenance_claim_grants), inserts into a
+// *_capabilities table, calls an open_/grant_ *_capability helper or a
+// *_capability_open one, takes the session tenancy fence, or sets an
+// opengeni.* tenant setting to a value. Checking a capability, or clearing a
+// setting, opens nothing. Comments are ignored; string literals are not,
+// since dynamic SQL names its tables in them.
 
 let shared: SharedTestDatabase;
 
@@ -34,8 +47,29 @@ afterAll(async () => {
   await shared?.release();
 });
 
-const OPENS_CAPABILITY =
-  /maintenance_claim_open|[a-z_]*_capabilit(?:y|ies)[a-z_]*|session_tenancy_fence|set_config\(\s*'opengeni\./i;
+/** Source without comments; string literals stay, since dynamic SQL names tables in them. */
+function code(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, "");
+}
+
+/** Call or write sites that open a capability, never checks of one. */
+const CLAIM = /\bmaintenance_claim_open\s*\(/i;
+const FENCE =
+  /\b(?:open_session_tenancy_fence[a-z_]*|acquire_[a-z_]*session_tenancy_fences?)\s*\(/i;
+const OTHER_OPENERS = [
+  /\binsert\s+into\s+(?:[a-z_"]+\.)?[a-z_]*_capabilities\b/i,
+  /\b(?:open|grant)_[a-z_]*capabilit(?:y|ies)[a-z_]*\s*\(/i,
+  /\b[a-z_]*_capability_open\s*\(/i,
+  // Setting a tenant setting (not clearing one) scopes the owner to it.
+  /\bset_config\(\s*'opengeni\.[a-z0-9_.]+'\s*,\s*(?!''|null\b)/i,
+];
+function opensOther(source: string): boolean {
+  return OTHER_OPENERS.some((pattern) => pattern.test(source));
+}
+function opensCapability(source: string): boolean {
+  return CLAIM.test(source) || FENCE.test(source) || opensOther(source);
+}
+const DYNAMIC_SQL = /\bexecute\s+(?!function\b|procedure\b)/i;
 
 async function catalog() {
   const [data] = await shared.admin<{ schema: string; owner: string }[]>`
@@ -43,41 +77,78 @@ async function catalog() {
     from pg_class where relname = 'sessions' and relkind in ('r', 'p')
       and relnamespace <> 'opengeni_private'::regnamespace`;
   const schema = data!.schema;
-  // Row-secured tables no policy admits the owner to outright.
+  // Row-secured tables, in any schema, that no policy admits the owner to
+  // outright: USING (true) for the owner or PUBLIC, or exactly CURRENT_USER =
+  // the owner (by name, or read from the table's own pg_class row).
   const hidden = await shared.admin<{ name: string }[]>`
     select c.relname as name from pg_class c
-    where c.relnamespace = ${schema}::regnamespace and c.relrowsecurity
-      and c.relkind in ('r', 'p')
+    where c.relowner = (select relowner from pg_class where oid = ${`${schema}.sessions`}::regclass)
+      and c.relrowsecurity and c.relkind in ('r', 'p')
       and not exists (
-        select 1 from pg_policy p
+        select 1 from pg_policy p, lateral (select pg_get_expr(p.polqual, p.polrelid) as qual) q
         where p.polrelid = c.oid and p.polpermissive and p.polcmd in ('*', 'r')
-          and (
-            (pg_get_expr(p.polqual, p.polrelid) = 'true'
-              and p.polroles = array[c.relowner])
-            or (pg_get_expr(p.polqual, p.polrelid) ~ '^\\(CURRENT_USER = '
-              and pg_get_expr(p.polqual, p.polrelid) !~ ' (AND|OR) ')))`;
-  const routines = await shared.admin<{ signature: string; source: string }[]>`
+          and p.polroles && array[c.relowner, 0::oid]
+          and (q.qual = 'true'
+            or substring(q.qual from '^\\(CURRENT_USER = ''([^'']+)''::name\\)$')
+              = pg_get_userbyid(c.relowner)
+            or to_regclass(substring(q.qual from
+              '^\\(CURRENT_USER = \\( SELECT pg_get_userbyid\\([a-z_]+\\.relowner\\) AS pg_get_userbyid\\s+FROM pg_class(?: [a-z_]+)?\\s+WHERE \\([a-z_]+\\.oid = \\(''([^'']+)''::regclass\\)::oid\\)\\)\\)$'))
+              = c.oid))`;
+  // Every schema but the system ones: a definer anywhere runs as the owner.
+  const routines = await shared.admin<
+    { signature: string; source: string; searchPath: string | null }[]
+  >`
     select format('%s.%s(%s)',
         case n.nspname when ${schema} then '<data>' else n.nspname end, p.proname,
         array_to_string(array(select format_type(t, null) from unnest(p.proargtypes) t), ','))
         as signature,
-      p.prosrc as source
+      p.prosrc as source,
+      (select setting from unnest(p.proconfig) setting where setting like 'search_path=%')
+        as "searchPath"
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where p.prosecdef and n.nspname in ('opengeni_private', ${schema})
+    where p.prosecdef and n.nspname not in ('pg_catalog', 'information_schema')
+      and p.prolang in (select oid from pg_language where lanname in ('sql', 'plpgsql'))
       and p.prorettype <> 'event_trigger'::regtype
       and p.proowner = (select relowner from pg_class where oid = ${`${schema}.sessions`}::regclass)
     order by 1`;
-  // Hidden tables the session tenancy fence admits the owner to.
-  const fenced = await shared.admin<{ name: string }[]>`
-    select distinct c.relname as name from pg_policy p join pg_class c on c.oid = p.polrelid
-    where c.relnamespace = ${schema}::regnamespace and p.polpermissive and p.polcmd in ('*', 'r')
-      and pg_get_expr(p.polqual, p.polrelid) like '%session_tenancy_fence%'`;
-  return {
-    schema,
-    hidden: new Set(hidden.map((table) => table.name)),
-    fenced: new Set(fenced.map((table) => table.name)),
-    routines,
-  };
+  // Hidden tables the session tenancy fence admits the owner to, per command.
+  const fenced = await shared.admin<{ name: string; command: string }[]>`
+    select distinct c.relname as name, p.polcmd::text as command
+    from pg_policy p join pg_class c on c.oid = p.polrelid
+    where c.relnamespace = ${schema}::regnamespace and p.polpermissive
+      and pg_get_expr(coalesce(p.polqual, p.polwithcheck), p.polrelid) like '%session_tenancy_fence%'`;
+  const fencedFor = (table: string, command: string) =>
+    fenced.some(
+      (row) =>
+        row.name === table &&
+        (row.command === "*" ||
+          row.command === { select: "r", insert: "a", update: "w", delete: "d" }[command]),
+    );
+  return { schema, hidden: new Set(hidden.map((table) => table.name)), fencedFor, routines };
+}
+
+function hiddenTables(source: string, hidden: Set<string>): string[] {
+  const words = new Set(
+    code(source)
+      .toLowerCase()
+      .match(/\b[a-z_][a-z0-9_]*\b/g) ?? [],
+  );
+  return [...words].filter((word) => hidden.has(word)).sort();
+}
+
+/** The commands a routine's source runs on a table: select, plus any write verb naming it. */
+function commandsOn(source: string, table: string): string[] {
+  const commands = new Set(["select"]);
+  const target = `(?:only\\s+)?(?:[a-z_"{}]+\\.)?"?${table}"?\\b`;
+  const verbs: [string, string][] = [
+    ["insert", `\\binsert\\s+into\\s+${target}`],
+    ["update", `\\bupdate\\s+${target}`],
+    ["delete", `\\bdelete\\s+from\\s+${target}`],
+  ];
+  for (const [command, pattern] of verbs) {
+    if (new RegExp(pattern, "i").test(source)) commands.add(command);
+  }
+  return [...commands];
 }
 
 test("every owner definer that reads row-secured tables opens a capability or is reviewed", async () => {
@@ -85,17 +156,18 @@ test("every owner definer that reads row-secured tables opens a capability or is
   expect(routines.length).toBeGreaterThan(500);
   const unopened: Record<string, string[]> = {};
   for (const routine of routines) {
-    const words = new Set(routine.source.toLowerCase().match(/\b[a-z_][a-z0-9_]*\b/g) ?? []);
-    const tables = [...words].filter((word) => hidden.has(word)).sort();
-    if (tables.length > 0 && !OPENS_CAPABILITY.test(routine.source)) {
-      unopened[routine.signature] = tables;
-    }
+    const source = code(routine.source);
+    if (opensCapability(source)) continue;
+    const tables = hiddenTables(source, hidden);
+    // Dynamic SQL can name any table.
+    if (DYNAMIC_SQL.test(source)) tables.push("<dynamic SQL>");
+    if (tables.length > 0) unopened[routine.signature] = tables;
   }
   const added = Object.keys(unopened).filter((name) => !(name in OWNER_RLS_DEFINERS_REVIEWED));
   const gone = Object.keys(OWNER_RLS_DEFINERS_REVIEWED).filter((name) => !(name in unopened));
   // A new definer reads these tables without a capability. Under an owner
   // without BYPASSRLS it sees nothing outside its caller's tenant scope: open
-  // a maintenance claim (see 1774), or, if its callers always run it in the
+  // a maintenance claim (see owner_rls_maintenance_definers), or, if its callers always run it in the
   // tenant's own scope, list it with that reason.
   expect(Object.fromEntries(added.map((name) => [name, unopened[name]]))).toEqual({});
   // A reviewed routine now opens a capability or is gone: drop its entry.
@@ -105,14 +177,22 @@ test("every owner definer that reads row-secured tables opens a capability or is
   }
 }, 60_000);
 
-test("every maintenance operation a routine opens is granted something", async () => {
-  const { schema } = await catalog();
-  const opened = await shared.admin<{ signature: string; operation: string }[]>`
-    select p.oid::regprocedure::text as signature, match[1] as operation
-    from pg_proc p,
-      lateral regexp_matches(p.prosrc, 'maintenance_claim_open\\(''([^'']*)''\\)', 'g') match
-    where p.pronamespace in ('opengeni_private'::regnamespace, ${schema}::regnamespace)
-    order by 1, 2`;
+test("every maintenance operation a routine opens is named and granted something", async () => {
+  const { schema, routines } = await catalog();
+  // An operation passed as a variable cannot be checked against its grants.
+  const unnamed = routines
+    .filter((routine) =>
+      [...code(routine.source).matchAll(/\bmaintenance_claim_open\s*\(\s*([^)]*)\)/gi)].some(
+        (match) => !/^'[a-z_0-9]+'$/.test(match[1]!.trim()),
+      ),
+    )
+    .map((routine) => routine.signature);
+  expect(unnamed).toEqual([]);
+  const opened = routines.flatMap((routine) =>
+    [...code(routine.source).matchAll(/maintenance_claim_open\('([a-z_0-9]+)'\)/g)].map(
+      (match) => ({ signature: routine.signature, operation: match[1]! }),
+    ),
+  );
   expect(opened.length).toBeGreaterThan(0);
   const grants = await shared.admin<{ operation: string; capability: string }[]>`
     select operation, capability from opengeni_private.maintenance_claim_grants`;
@@ -135,39 +215,71 @@ test("every maintenance operation a routine opens is granted something", async (
   }
 }, 60_000);
 
-test("a routine that opens a maintenance claim or the fence reads only what they admit", async () => {
-  const { hidden, fenced, routines } = await catalog();
+test("a routine that opens a maintenance claim or the fence reads and writes only what they admit", async () => {
+  const { hidden, fencedFor, routines } = await catalog();
   const grants = await shared.admin<{ operation: string; capability: string }[]>`
     select operation, capability from opengeni_private.maintenance_claim_grants
     where capability !~ '^visibility:'`;
   const uncovered: Record<string, string[]> = {};
   for (const routine of routines) {
-    // Comments may name any table.
-    const source = routine.source.replace(/--[^\n]*/g, "");
-    const fence = source.includes("open_session_tenancy_fence_inventory");
+    const source = code(routine.source);
+    const fence = /\bopen_session_tenancy_fence_inventory\s*\(/i.test(source);
     const operations = [...source.matchAll(/maintenance_claim_open\('([a-z_0-9]+)'\)/g)].map(
       (match) => match[1]!,
     );
     if (!fence && operations.length === 0) continue;
-    // A routine that also opens another capability is judged by the first test.
-    const rest = source.replace(/maintenance_claim_open|[a-z_]*session_tenancy_fence[a-z_]*/g, "");
-    if (OPENS_CAPABILITY.test(rest)) continue;
-    const words = new Set(source.toLowerCase().match(/\b[a-z_][a-z0-9_]*\b/g) ?? []);
-    const missing = [...words]
-      .filter((word) => hidden.has(word))
-      .filter((table) => !(fence && fenced.has(table)))
+    // A routine that also opens another capability, or a single workspace's
+    // fence, is judged by the first test.
+    if (
+      opensOther(source) ||
+      FENCE.test(source.replace(/open_session_tenancy_fence_inventory/gi, ""))
+    ) {
+      continue;
+    }
+    const missing = hiddenTables(source, hidden)
+      .flatMap((table) => commandsOn(source, table).map((command) => ({ table, command })))
+      .filter(({ table, command }) => !(fence && fencedFor(table, command)))
       .filter(
-        (table) =>
+        ({ table, command }) =>
           !grants.some(
             (grant) =>
-              operations.includes(grant.operation) && grant.capability.endsWith(`.${table}`),
+              operations.includes(grant.operation) &&
+              grant.capability.startsWith(`${command}:`) &&
+              grant.capability.endsWith(`.${table}`),
           ),
       )
+      .map(({ table, command }) => `${command}:${table}`)
       .sort();
     if (missing.length > 0) uncovered[routine.signature] = missing;
   }
-  // Each of these tables hides every other tenant's rows from the routine:
-  // grant its operation the table in maintenance_claim_grants (and give the
-  // table its zz_maintenance_claim_ policy, as 1725-1772 do).
-  expect(uncovered).toEqual({});
+  // Each of these hides every other tenant's rows from the routine: grant its
+  // operation the command on the table in maintenance_claim_grants (and give
+  // the table its zz_maintenance_claim_ policy, as the per-table migrations
+  // do), or, if it reaches them only in its caller's own tenant scope, list
+  // exactly these in OWNER_CLAIM_ROUTINES_TENANT_ACCESS with the reason.
+  expect(uncovered).toEqual(
+    Object.fromEntries(
+      Object.entries(OWNER_CLAIM_ROUTINES_TENANT_ACCESS).map(([name, entry]) => [
+        name,
+        [...entry.access],
+      ]),
+    ),
+  );
+}, 60_000);
+
+test("owner definers never resolve a name through the caller's temporary schema", async () => {
+  const { routines } = await catalog();
+  // Unless search_path is pinned and lists pg_temp last, PostgreSQL searches
+  // the session's temporary schema first (or the caller's path) for tables
+  // and types, so a caller could put its own temp table or view in place of
+  // one the routine names and have it read or written as the owner.
+  const unsafe = routines
+    .filter((routine) => !/(?:^|, )pg_temp$/.test(routine.searchPath ?? ""))
+    .map((routine) => routine.signature);
+  const added = unsafe.filter((name) => !OWNER_DEFINERS_TEMP_PATH_PENDING.has(name));
+  const fixed = [...OWNER_DEFINERS_TEMP_PATH_PENDING].filter((name) => !unsafe.includes(name));
+  // A new or rewritten definer: give it SET search_path TO 'pg_catalog', '<schema>', 'pg_temp'.
+  expect(added).toEqual([]);
+  // A pending routine was fixed or dropped: remove it from the list.
+  expect(fixed).toEqual([]);
 }, 60_000);

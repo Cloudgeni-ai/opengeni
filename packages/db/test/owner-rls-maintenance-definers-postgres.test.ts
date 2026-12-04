@@ -10,17 +10,19 @@ import { bootstrapWorkspace, createDb, createSession, type DbClient } from "../s
 // Twenty-three SECURITY DEFINER routines read (and the claimers update) every
 // tenant's rows without opening a capability, or without one that admits
 // every table they read. Under the owner posture docs/deployment.md describes
-// (NOSUPERUSER NOBYPASSRLS, FORCE RLS) they found nothing before 1775: Slack
-// events were refused, machines could not enroll, chats were never archived,
-// and so on. Each now opens a maintenance claim for its operation (1775), or
-// its tables admit the owner outright (1778-1780), and 1724-1774 replaced the
-// per-operation policies with one registry of what each operation may do. These tests call every routine as
-// the restricted runtime role, under that owner and under one that bypasses
-// row security (production's), and require the same answer from both, no
-// leftover claim, and no write at all under production's owner. Removing a
-// workspace member likewise left the member's pins and drafts behind (1776,
-// 1777), and the editable artifact projection trigger, deferred to commit,
-// found no artifact to check a write against (1778-1780).
+// (NOSUPERUSER NOBYPASSRLS, FORCE RLS) they found nothing: Slack events were
+// refused, machines could not enroll, chats were never archived, and so on.
+// Each now opens a maintenance claim for its operation
+// (owner_rls_maintenance_definers), or its tables admit the owner outright
+// (editable_artifact*_owner_read), and the maintenance_claim_* migrations
+// replaced the per-operation policies with one registry of what each
+// operation may do. These tests call every routine as the restricted runtime
+// role, under that owner and under one that bypasses row security
+// (production's), and require the same answer from both, no leftover claim,
+// and no write at all under production's owner. Removing a workspace member
+// likewise left the member's pins and drafts behind (member_removal_*), and
+// the editable artifact projection trigger, deferred to commit, found no
+// artifact to check a write against.
 
 let shared: RestrictedRuntimeTestDatabase;
 let client: DbClient;
@@ -567,7 +569,7 @@ function calls({ a, b }: { a: Tenant; b: Tenant }): Call[] {
       routine: "claim_editable_artifact_materializations",
       // Only the materializer's own role may call it; a definer runs as its
       // owner whoever calls it. The artifacts and snapshots it reads admit
-      // the owner outright (1778-1780), as its other tables already did.
+      // the owner outright (editable_artifact*_owner_read), as its other tables already did.
       setup: "reset role",
       sql: `select account_id::text, workspace_id::text, artifact_id, job_id, attempt_count
         from opengeni_private.claim_editable_artifact_materializations(
@@ -663,6 +665,11 @@ function calls({ a, b }: { a: Tenant; b: Tenant }): Call[] {
         from opengeni_private.summarize_session_recovery_backlog() order by 1`,
     },
     {
+      routine: "count_session_recovery_backlog",
+      sql: `select state, count::int
+        from opengeni_private.count_session_recovery_backlog() order by 1`,
+    },
+    {
       routine: "credit_balance_by_account",
       sql: `select account_id::text, balance_micros::text
         from opengeni_private.credit_balance_by_account()
@@ -672,11 +679,12 @@ function calls({ a, b }: { a: Tenant; b: Tenant }): Call[] {
 }
 
 /** Each call's answer, and the claims left in its transaction, one rolled-back transaction each. */
-async function answers(list: Call[]) {
+async function answers(list: Call[], prepare?: (tx: postgres.TransactionSql) => Promise<void>) {
   const results: { routine: string; rows: unknown[]; claims: number }[] = [];
   for (const call of list) {
     results.push(
       await rolledBack(async (tx) => {
+        if (prepare) await prepare(tx);
         if (call.setup) await tx.unsafe(call.setup);
         const rows = [...(await tx.unsafe(call.sql))];
         await tx`reset role`;
@@ -699,7 +707,7 @@ test("every fixed routine finds the same rows under either owner posture", async
   const rows = Object.fromEntries(
     results.nobypassrls.map((result, index) => [`${index} ${result.routine}`, result.rows]),
   );
-  // Before 1775 each of these found nothing (or a wrong answer) under the
+  // Before owner_rls_maintenance_definers each of these found nothing (or a wrong answer) under the
   // owner without BYPASSRLS.
   expect(rows).toEqual({
     "0 resolve_slack_installation": [
@@ -774,13 +782,67 @@ test("every fixed routine finds the same rows under either owner posture", async
       { state: "projection_stale", count: 0, scheduled: 0 },
       { state: "quiescence_missing", count: 2, scheduled: 0 },
     ],
-    "20 credit_balance_by_account": sorted([a.accountId, b.accountId]).map((account_id) => ({
+    "20 count_session_recovery_backlog": [
+      { state: "projection_stale", count: 0 },
+      { state: "quiescence_missing", count: 2 },
+    ],
+    "21 credit_balance_by_account": sorted([a.accountId, b.accountId]).map((account_id) => ({
       account_id,
       balance_micros: "1000000",
     })),
   });
   // Both tenants' first turns are still queued.
   expect((rows["18 count_queued_turns"]![0] as { count: number }).count).toBeGreaterThanOrEqual(2);
+}, 180_000);
+
+/**
+ * Makes both tenants' chats private to a subject other than the transaction's
+ * own, and their files private to that subject, as the superuser; then sets
+ * the runtime role back with that other subject. The restrictive visibility
+ * policies on sessions and files then hide every fixture row from an owner
+ * that does not bypass row security, unless its claim holds the visibility
+ * capability.
+ */
+function privately({ a, b }: { a: Tenant; b: Tenant }) {
+  return async (tx: postgres.TransactionSql) => {
+    const workspaces = [a.workspaceId, b.workspaceId];
+    await tx`reset role`;
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set visibility = 'user_private',
+        owner_organization_membership_id = gen_random_uuid(),
+        owner_subject_id = 'definer-rls-owner'
+      where workspace_id = any(${workspaces}::uuid[])`;
+    await tx`update files set private_owner_subject_ids = '{definer-rls-owner}'
+      where workspace_id = any(${workspaces}::uuid[])`;
+    await tx`set local session_replication_role = origin`;
+    await tx`set local role opengeni_app`;
+    await tx`select set_config('opengeni.subject_id', 'definer-rls-intruder', true)`;
+  };
+}
+
+test("the claim sees chats and files private to another subject", async () => {
+  const { a, b } = await fixtures();
+  const list = calls({ a, b });
+  const hide = privately({ a, b });
+  // Without a claim, the owner itself sees none of them.
+  const seen = await rolledBack(async (tx) => {
+    await hide(tx);
+    await tx.unsafe(`set local role "${shared.ownerRole}"`);
+    return [
+      ...(await tx<{ sessions: number; files: number }[]>`
+        select
+          (select count(*)::int from sessions
+            where workspace_id = any(${[a.workspaceId, b.workspaceId]}::uuid[])) as sessions,
+          (select count(*)::int from files
+            where workspace_id = any(${[a.workspaceId, b.workspaceId]}::uuid[])) as files`),
+    ];
+  });
+  expect(seen).toEqual([{ sessions: 0, files: 0 }]);
+  const ordinary = await underEachPosture(() => answers(list));
+  const hidden = await underEachPosture(() => answers(list, hide));
+  expect(hidden.nobypassrls).toEqual(hidden.bypassrls);
+  expect(hidden.nobypassrls).toEqual(ordinary.bypassrls);
+  for (const result of hidden.nobypassrls) expect(result.claims).toBe(0);
 }, 180_000);
 
 function sorted(values: string[]) {
@@ -949,7 +1011,7 @@ test("removing a member reaches the member's own pins and drafts under the visib
   const { a } = await fixtures();
   // workspace_membership_removal_command deletes the removed member's pins
   // and drafts while an admin's settings are in force and the session
-  // visibility write capability is held (1776, 1777).
+  // visibility write capability is held (member_removal_*).
   const member = `member-${crypto.randomUUID()}`;
   await shared.admin.begin(async (tx) => {
     await tx`set local session_replication_role = replica`;
@@ -1113,7 +1175,7 @@ test("the Slack binding trigger and the browser hold listers see every tenant's 
 
   // The deferred editable artifact projection trigger checks a write against
   // the artifact's own rows at commit, with no tenant scope set; the owner
-  // reads them outright (1778-1780). The runtime role still reads none.
+  // reads them outright (editable_artifact*_owner_read). The runtime role still reads none.
   const artifactTables = [
     "editable_artifacts",
     "editable_artifact_snapshots",
@@ -1216,18 +1278,44 @@ async function mechanism() {
             or p.proname in ('maintenance_claim_active', 'maintenance_claim_open'))
         order by 1`),
     ],
-    constraint: (
-      await shared.admin<{ count: number }[]>`
-        select count(*)::int as count from pg_constraint
-        where conname = 'maintenance_claim_capabilities_operation_check'`
-    )[0]!.count,
+    constraints: [
+      ...(await shared.admin<{ name: string; definition: string }[]>`
+        select conname::text as name, pg_get_constraintdef(oid) as definition from pg_constraint
+        where conrelid = 'opengeni_private.maintenance_claim_capabilities'::regclass
+          and contype = 'c'
+        order by 1`),
+    ],
+    indexes: [
+      ...(await shared.admin<{ definition: string }[]>`
+        select pg_get_indexdef(indexrelid) as definition from pg_index
+        where indrelid = 'opengeni_private.maintenance_claim_capabilities'::regclass
+        order by 1`),
+    ].map((index) => index.definition),
     owner,
   };
 }
 
 test("one owner-only policy per table and command tests the registry", async () => {
   const before = await mechanism();
-  expect(before.constraint).toBe(0);
+  // An operation is a name, never a capability string, and every
+  // maintenance_claim_active call finds its transaction's claims by index.
+  expect(before.constraints).toEqual([
+    {
+      name: "maintenance_claim_capabilities_operation_format",
+      definition: "CHECK ((operation ~ '^[a-z][a-z0-9_]*$'::text))",
+    },
+  ]);
+  expect(before.indexes).toContainEqual(
+    expect.stringContaining("USING btree (backend_pid, transaction_id)"),
+  );
+  await expect(
+    rolledBack(async (tx) => {
+      await tx`reset role`;
+      await tx`insert into opengeni_private.maintenance_claim_capabilities
+        values (gen_random_uuid(), pg_backend_pid(), pg_current_xact_id(),
+          ${`select:${SCHEMA}.sessions`})`;
+    }),
+  ).rejects.toThrow(/maintenance_claim_capabilities_operation_format/);
   const capability = new RegExp(
     `^\\( SELECT opengeni_private\\.maintenance_claim_active\\(\\(CURRENT_USER\\)::text, '(select|insert|update|delete):${SCHEMA}\\.([a-z_0-9]+)'::text\\) AS maintenance_claim_active\\)$`,
   );
@@ -1265,14 +1353,25 @@ test("one owner-only policy per table and command tests the registry", async () 
   const others = before.policies.filter(
     (policy) => !policy.policy.startsWith("zz_maintenance_claim_"),
   );
+  // Only the owner can hold a claim, so it binds the owner alone.
   for (const policy of others.filter((candidate) => candidate.permissive)) {
-    expect([policy.table, policy.policy]).toEqual(["session_events", "maintenance_titles_select"]);
+    expect([policy.table, policy.policy, policy.roles]).toEqual([
+      "session_events",
+      "maintenance_titles_select",
+      [before.owner],
+    ]);
   }
-  // The restrictive visibility policies test one capability each.
+  // The restrictive visibility policies test one capability each. Those
+  // added to a per-row test put it first, for the owner alone.
   for (const policy of others.filter((candidate) => !candidate.permissive)) {
-    expect(["sessions", "files"]).toContain(policy.table);
+    expect(["sessions", "files", "session_title_operations"]).toContain(policy.table);
     expect(policy.expression).toContain(`'visibility:${SCHEMA}.${policy.table}'::text`);
     expect(policy.expression.match(/maintenance_claim_active\(/g)).toHaveLength(1);
+    if (policy.table !== "sessions") {
+      expect(policy.expression.replace(/^\(+/, "")).toStartWith(
+        `CURRENT_USER = '${before.owner}'::name) AND ( SELECT opengeni_private.maintenance_claim_active((CURRENT_USER)::text, 'visibility:${SCHEMA}.${policy.table}'::text)`,
+      );
+    }
   }
   expect(others.filter((policy) => !policy.permissive).map((policy) => policy.policy)).toEqual(
     expect.arrayContaining([
@@ -1302,12 +1401,16 @@ test("one owner-only policy per table and command tests the registry", async () 
   const granted = new Set(before.grants.map((grant) => grant.operation));
   for (const operation of opened) expect(granted).toContain(operation);
 
-  // Rerunning 1724-1780 changes nothing.
+  // Rerunning this change's migrations changes nothing.
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
-    .filter((name) => /^(172[4-9]|17[3-7][0-9]|1780)_.*\.sql$/.test(name))
+    .filter((name) =>
+      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read)/.test(
+        name,
+      ),
+    )
     .sort();
-  expect(files).toHaveLength(57);
+  expect(files).toHaveLength(58);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,
@@ -1330,25 +1433,16 @@ function buffersOf(plan: unknown): number {
   return (top["Shared Hit Blocks"] ?? 0) + (top["Shared Read Blocks"] ?? 0);
 }
 
-test("the claim policies cost hot routines nothing more as their tables grow", async () => {
-  const { a, b } = await fixtures();
-  const hot = calls({ a, b }).filter((call) =>
-    [
-      "resolve_slack_installation",
-      "resolve_slack_interaction_tenancy",
-      "count_queued_turns",
-      "claim_session_title_workflows",
-      "claim_expired_file_upload_cleanup",
-      "list_meterable_warm_leases",
-      "session_archive_unfinished",
-      "session_archive_candidates",
-      "cold_sandboxes_of_archived_chats_v1",
-    ].includes(call.routine),
-  );
-  // One connection, so each routine's plans are cached once per posture
-  // before it is measured. A cached plan can still be invalidated at any time
-  // (autovacuum analyzes the grown tables), and replanning reads the catalog,
-  // so each call is measured three times and its least is kept.
+/**
+ * Buffers each call touches with an owner that does not bypass row security,
+ * minus those it touches with one that does (production's).
+ *
+ * One connection, so each routine's plans are cached once per posture
+ * before it is measured. A cached plan can still be invalidated at any time
+ * (autovacuum analyzes grown tables), and replanning reads the catalog, so
+ * each call is measured three times and its least is kept.
+ */
+async function overheadsOf(list: Call[]): Promise<Record<string, number>> {
   const single = postgres(shared.adminUrl, {
     max: 1,
     onnotice: () => undefined,
@@ -1356,7 +1450,7 @@ test("the claim policies cost hot routines nothing more as their tables grow", a
   });
   const measure = async () => {
     const spent: Record<string, number> = {};
-    for (const [index, call] of hot.entries()) {
+    for (const [index, call] of list.entries()) {
       let measured = Number.POSITIVE_INFINITY;
       for (const pass of ["warm", "measure", "measure", "measure"] as const) {
         await single
@@ -1383,7 +1477,7 @@ test("the claim policies cost hot routines nothing more as their tables grow", a
     }
     return spent;
   };
-  const overheads = async () => {
+  try {
     const results = await underEachPosture(measure);
     return Object.fromEntries(
       Object.entries(results.bypassrls).map(([call, production]) => [
@@ -1391,73 +1485,269 @@ test("the claim policies cost hot routines nothing more as their tables grow", a
         results.nobypassrls[call]! - production,
       ]),
     );
-  };
-  let atSeed!: Record<string, number>;
-  let atVolume!: Record<string, number>;
-  try {
-    atSeed = await overheads();
-    // Thousands of rows the routines must pass over (other tenants' chats,
-    // settled turns and titles, cold sandboxes, finished uploads, other teams).
-    await shared.admin.begin(async (tx) => {
-      await tx`set local session_replication_role = replica`;
-      // Copies one seeded row count times, each copy with its own overridden
-      // columns (expressions may use the generate_series value "series").
-      const clone = async (
-        table: string,
-        id: string,
-        count: number,
-        overrides: Record<string, string>,
-      ) => {
-        const attributes = await tx<{ name: string }[]>`
-          select attname::text as name from pg_attribute
-          where attrelid = ${`${SCHEMA}.${table}`}::regclass
-            and attnum > 0 and not attisdropped and attgenerated = ''
-          order by attnum`;
-        const names = attributes.map((column) => `"${column.name}"`).join(", ");
-        const values = attributes
-          .map((column) => overrides[column.name] ?? `source."${column.name}"`)
-          .join(", ");
-        await tx.unsafe(
-          `insert into ${table} (${names})
-            select ${values} from ${table} source, generate_series(1, ${count}) series
-            where source.id = '${id}'::uuid`,
-        );
-      };
-      const fresh = { id: "gen_random_uuid()" };
-      await clone("sessions", a.live, 5000, fresh);
-      await clone("session_turns", a.turn, 5000, { ...fresh, status: "'completed'" });
-      await clone("session_title_operations", a.title, 3000, {
-        ...fresh,
-        source_turn_id: "gen_random_uuid()",
-        state: "'completed'",
-      });
-      await clone("file_uploads", a.upload, 3000, {
-        ...fresh,
-        file_id: "gen_random_uuid()",
-        status: "'completed'",
-      });
-      const [lease] = await tx<{ id: string }[]>`
-        select id::text from sandbox_leases where sandbox_group_id = ${a.warmGroup}::uuid`;
-      await clone("sandbox_leases", lease!.id, 3000, {
-        ...fresh,
-        sandbox_group_id: "gen_random_uuid()",
-        liveness: "'cold'",
-      });
-      const [binding] = await tx<{ id: string }[]>`
-        select id::text from slack_installation_bindings where slack_team_id = ${a.slackTeam}`;
-      await clone("slack_installation_bindings", binding!.id, 2000, {
-        ...fresh,
-        connection_id: "gen_random_uuid()",
-        slack_team_id: `'T' || series || '${hex(8)}'`,
-      });
-      await tx.unsafe(
-        "analyze sessions, session_turns, session_title_operations, file_uploads, sandbox_leases, slack_installation_bindings",
-      );
-    });
-    atVolume = await overheads();
   } finally {
     await single.end();
   }
+}
+
+/**
+ * Copies one seeded row count times, each copy with its own overridden
+ * columns (expressions may use the generate_series value "series"). Run with
+ * session_replication_role = replica.
+ */
+async function cloneRows(
+  tx: postgres.TransactionSql,
+  table: string,
+  id: string,
+  count: number,
+  overrides: Record<string, string>,
+): Promise<void> {
+  const attributes = await tx<{ name: string }[]>`
+    select attname::text as name from pg_attribute
+    where attrelid = ${`${SCHEMA}.${table}`}::regclass
+      and attnum > 0 and not attisdropped and attgenerated = ''
+    order by attnum`;
+  const names = attributes.map((column) => `"${column.name}"`).join(", ");
+  const values = attributes
+    .map((column) => overrides[column.name] ?? `source."${column.name}"`)
+    .join(", ");
+  await tx.unsafe(
+    `insert into ${table} (${names})
+      select ${values} from ${table} source, generate_series(1, ${count}) series
+      where source.id = '${id}'::uuid`,
+  );
+}
+
+test("each row a hot claimer matches costs the claim policies a few buffers at most", async () => {
+  const { a, b } = await fixtures();
+  const matching = calls({ a, b }).filter((call) =>
+    [
+      "count_queued_turns",
+      "claim_session_title_workflows",
+      "claim_expired_file_upload_cleanup",
+    ].includes(call.routine),
+  );
+  // Each step adds count chats of tenant A, each with a queued turn and a
+  // pending title, and count expired uploads: rows the routines return or
+  // count, so each pays the restrictive visibility tests (under the claims'
+  // limit of 100).
+  const added: { salt: string; count: number }[] = [];
+  const grow = async (count: number) => {
+    const salt = crypto.randomUUID();
+    added.push({ salt, count });
+    const chat = `md5(series || '${salt}')::uuid`;
+    const file = `md5(series || '${salt}-file')::uuid`;
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await cloneRows(tx, "sessions", a.live, count, { id: chat });
+      await cloneRows(tx, "session_turns", a.turn, count, {
+        id: "gen_random_uuid()",
+        session_id: chat,
+      });
+      await cloneRows(tx, "session_title_operations", a.title, count, {
+        id: "gen_random_uuid()",
+        session_id: chat,
+        source_turn_id: "gen_random_uuid()",
+      });
+      await cloneRows(tx, "files", a.uploadFile, count, {
+        id: file,
+        object_key: `'upload-' || ${file}`,
+      });
+      await cloneRows(tx, "file_uploads", a.upload, count, {
+        id: "gen_random_uuid()",
+        file_id: file,
+      });
+      await tx.unsafe(
+        "analyze sessions, session_turns, session_title_operations, files, file_uploads",
+      );
+    });
+  };
+  const step = 50;
+  let few!: Record<string, number>;
+  let many!: Record<string, number>;
+  try {
+    await grow(10);
+    few = await overheadsOf(matching);
+    await grow(step);
+    many = await overheadsOf(matching);
+  } finally {
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      for (const { salt, count } of added) {
+        const chats = `(select md5(series || '${salt}')::uuid from generate_series(1, ${count}) series)`;
+        const files = `(select md5(series || '${salt}-file')::uuid from generate_series(1, ${count}) series)`;
+        await tx.unsafe(`delete from session_title_operations where session_id in ${chats}`);
+        await tx.unsafe(`delete from session_turns where session_id in ${chats}`);
+        await tx.unsafe(`delete from sessions where id in ${chats}`);
+        await tx.unsafe(`delete from file_uploads where file_id in ${files}`);
+        await tx.unsafe(`delete from files where id in ${files}`);
+      }
+    });
+  }
+  // A per-row test that runs a query of its own (session_reference_visible
+  // on titles, session_file_read_allowed on files) costs several buffers a
+  // row; the claim's one-time test placed before it costs none.
+  const perRow = Object.fromEntries(
+    Object.entries(many).map(([call, overhead]) => [call, (overhead - few[call]!) / step]),
+  );
+  expect(Object.keys(perRow)).toHaveLength(matching.length);
+  for (const [call, cost] of Object.entries(perRow)) {
+    expect({ call, cost }).toEqual({ call, cost: expect.any(Number) });
+    expect(cost).toBeLessThanOrEqual(PER_ROW_BUFFERS[call.replace(/^\d+ /, "")]!);
+  }
+}, 300_000);
+
+/**
+ * Buffers per matching row an owner without BYPASSRLS may add. count_queued_turns
+ * pays the restrictive session_turns policy's index probe of sessions per
+ * queued turn; the claimers' rows are admitted by one-time tests.
+ */
+const PER_ROW_BUFFERS: Record<string, number> = {
+  count_queued_turns: 5,
+  claim_session_title_workflows: 3,
+  claim_expired_file_upload_cleanup: 3,
+};
+
+test("a claim table full of dead rows still answers each policy test in a few buffers", async () => {
+  const holder = postgres(shared.adminUrl, { max: 1, onnotice: () => undefined });
+  const single = postgres(shared.adminUrl, { max: 1, onnotice: () => undefined });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let holding: Promise<unknown> | undefined;
+  try {
+    const [backend] = await single<{ pid: number }[]>`select pg_backend_pid() as pid`;
+    const pid = backend!.pid;
+    // An older snapshot keeps every deleted claim row from being pruned,
+    // as a long report or backup does while claims come and go.
+    let held!: () => void;
+    const snapshot = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    holding = holder.begin("isolation level repeatable read", async (tx) => {
+      await tx`select 1`;
+      held();
+      await released;
+    });
+    await snapshot;
+    await shared.admin`
+      insert into opengeni_private.maintenance_claim_capabilities
+      select gen_random_uuid(), ${pid}::int, (1000000000 + series)::text::xid8, 'titles'
+      from generate_series(1, 10000) series`;
+    await shared.admin`
+      delete from opengeni_private.maintenance_claim_capabilities where backend_pid = ${pid}::int`;
+    const spent = await single.begin(async (tx) => {
+      // Without a transaction id the test answers before looking.
+      await tx`select pg_current_xact_id()`;
+      let least = Number.POSITIVE_INFINITY;
+      for (const pass of [0, 1, 2, 3]) {
+        const [row] = await tx.unsafe(
+          `explain (analyze, buffers, format json)
+            select opengeni_private.maintenance_claim_active(
+              '${shared.ownerRole}', 'visibility:${SCHEMA}.sessions')`,
+        );
+        if (pass > 0) {
+          least = Math.min(least, buffersOf((row as Record<string, unknown>)["QUERY PLAN"]));
+        }
+      }
+      return least;
+    });
+    expect(spent).toBeLessThanOrEqual(5);
+  } finally {
+    release();
+    await holding;
+    await holder.end();
+    await single.end();
+  }
+}, 120_000);
+
+test("opening a claim under an owner that bypasses row security reads a few buffers and writes nothing", async () => {
+  const single = postgres(shared.adminUrl, {
+    max: 1,
+    onnotice: () => undefined,
+    connection: { search_path: SCHEMA },
+  });
+  try {
+    await shared.admin.unsafe(`alter role "${shared.ownerRole}" bypassrls`);
+    const result = await single.begin(async (tx) => {
+      await tx.unsafe(`set local role "${shared.ownerRole}"`);
+      let least = Number.POSITIVE_INFINITY;
+      for (const pass of [0, 1, 2, 3]) {
+        const [row] = await tx.unsafe(
+          `explain (analyze, buffers, format json)
+            select opengeni_private.maintenance_claim_open('session_archive')`,
+        );
+        if (pass > 0) {
+          least = Math.min(least, buffersOf((row as Record<string, unknown>)["QUERY PLAN"]));
+        }
+      }
+      const [opened] = await tx<{ claim: string | null; xid: string | null }[]>`
+        select opengeni_private.maintenance_claim_open('session_archive')::text as claim,
+          pg_current_xact_id_if_assigned()::text as xid`;
+      return { buffers: least, ...opened! };
+    });
+    expect(result.claim).toBeNull();
+    expect(result.xid).toBeNull();
+    expect(result.buffers).toBeLessThanOrEqual(3);
+  } finally {
+    await shared.admin.unsafe(`alter role "${shared.ownerRole}" nobypassrls`);
+    await single.end();
+  }
+}, 120_000);
+
+test("the claim policies cost hot routines nothing more as their tables grow", async () => {
+  const { a, b } = await fixtures();
+  const hot = calls({ a, b }).filter((call) =>
+    [
+      "resolve_slack_installation",
+      "resolve_slack_interaction_tenancy",
+      "count_queued_turns",
+      "claim_session_title_workflows",
+      "claim_expired_file_upload_cleanup",
+      "list_meterable_warm_leases",
+      "session_archive_unfinished",
+      "session_archive_candidates",
+      "cold_sandboxes_of_archived_chats_v1",
+    ].includes(call.routine),
+  );
+  const atSeed = await overheadsOf(hot);
+  // Thousands of rows the routines must pass over (other tenants' chats,
+  // settled turns and titles, cold sandboxes, finished uploads, other teams).
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    const fresh = { id: "gen_random_uuid()" };
+    await cloneRows(tx, "sessions", a.live, 5000, fresh);
+    await cloneRows(tx, "session_turns", a.turn, 5000, { ...fresh, status: "'completed'" });
+    await cloneRows(tx, "session_title_operations", a.title, 3000, {
+      ...fresh,
+      source_turn_id: "gen_random_uuid()",
+      state: "'completed'",
+    });
+    await cloneRows(tx, "file_uploads", a.upload, 3000, {
+      ...fresh,
+      file_id: "gen_random_uuid()",
+      status: "'completed'",
+    });
+    const [lease] = await tx<{ id: string }[]>`
+        select id::text from sandbox_leases where sandbox_group_id = ${a.warmGroup}::uuid`;
+    await cloneRows(tx, "sandbox_leases", lease!.id, 3000, {
+      ...fresh,
+      sandbox_group_id: "gen_random_uuid()",
+      liveness: "'cold'",
+    });
+    const [binding] = await tx<{ id: string }[]>`
+        select id::text from slack_installation_bindings where slack_team_id = ${a.slackTeam}`;
+    await cloneRows(tx, "slack_installation_bindings", binding!.id, 2000, {
+      ...fresh,
+      connection_id: "gen_random_uuid()",
+      slack_team_id: `'T' || series || '${hex(8)}'`,
+    });
+    await tx.unsafe(
+      "analyze sessions, session_turns, session_title_operations, file_uploads, sandbox_leases, slack_installation_bindings",
+    );
+  });
+  const atVolume = await overheadsOf(hot);
   // Under an owner without BYPASSRLS each call pays a fixed amount (writing
   // and removing the claim, the policies' one-time tests) plus the restrictive
   // visibility test of each row it returns or updates. Nothing is checked for
