@@ -10009,10 +10009,11 @@ function mcpServerOriginFor(
 }
 
 /**
- * Who answers a tool call already sent to this server. Our broker only takes
- * part in getting the credential (connect, and a call that needs a sign-in,
- * which stays `serverOrigin`); a dropped, failed or timed-out call after that
- * comes from the server itself, so a brokered customer server is theirs here.
+ * Who answers a tool call sent to this server. Our broker takes part in
+ * connecting (`serverOrigin`); a call's outcome, including a sign-in the
+ * account needs, belongs to the server, so a brokered customer server is
+ * theirs here. A broker fault across many customers shows in the customer
+ * tool-failure safety-net alert.
  */
 function mcpToolCallOriginFor(
   config: Settings["mcpServers"][number],
@@ -11923,7 +11924,7 @@ export class PrefixedMcpServer implements MCPServer {
         outcome,
         mcpToolMetricLabel({ firstParty: this.firstPartyCatalog, toolName: unprefixed }),
         startedAt,
-        outcome === "auth_needed" ? this.serverOrigin : this.toolCallOrigin,
+        this.toolCallOrigin,
       );
     };
     const operationId =

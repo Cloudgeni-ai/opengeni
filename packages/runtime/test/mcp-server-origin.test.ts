@@ -409,7 +409,7 @@ describe("MCP server origin", () => {
     ]);
   });
 
-  test("calls to a customer's server reached through our broker are theirs, except a needed sign-in", async () => {
+  test("calls to a customer's server reached through our broker are theirs", async () => {
     const observations: ToolCallObservation[] = [];
     const lifecycle: LifecycleObservation[] = [];
     configureRuntimeMetricsHooks({
@@ -446,7 +446,7 @@ describe("MCP server origin", () => {
     expect(observations.map(({ outcome, origin }) => ({ outcome, origin }))).toEqual([
       { outcome: "success", origin: "customer" },
       { outcome: expect.not.stringMatching(/^(success|auth_needed)$/), origin: "customer" },
-      { outcome: "auth_needed", origin: "platform" },
+      { outcome: "auth_needed", origin: "customer" },
     ]);
   });
 });
