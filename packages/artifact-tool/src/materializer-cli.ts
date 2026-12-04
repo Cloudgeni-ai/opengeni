@@ -375,7 +375,11 @@ async function writeModality(write: () => Promise<Uint8Array>): Promise<Uint8Arr
   try {
     return await write();
   } catch (error) {
-    if (error instanceof TypeError) throw unsupported();
+    if (error instanceof TypeError) {
+      // stderr keeps why, so a bug in our own writer code stays diagnosable.
+      process.stderr.write(`${JSON.stringify({ writerFailure: error.message.slice(0, 1_024) })}\n`);
+      throw unsupported();
+    }
     throw classifyModalityError(error);
   }
 }

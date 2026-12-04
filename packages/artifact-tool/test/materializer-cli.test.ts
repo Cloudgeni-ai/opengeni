@@ -1109,9 +1109,10 @@ function layeredPresentationFixture(): Fixture {
 
 /**
  * Decks the PPTX writer cannot carry: per-series scatter X values (it writes
- * one shared X vector, and Y only where X is), a pie with several series (it
- * writes the first), a chart with no series, and a table or chart turned or
- * mirrored by its group (it writes no transform on tables and charts).
+ * one shared X vector, and Y only where X is), bubbles without a positive size
+ * (Office draws none), a pie with several series (it writes the first), a
+ * chart with no series, and a table or chart turned or mirrored by its group
+ * (it writes no transform on tables and charts).
  */
 function unsupportedPresentationFixtures(): readonly Fixture[] {
   configureNativeFacade();
@@ -1136,6 +1137,19 @@ function unsupportedPresentationFixtures(): readonly Fixture[] {
       build((slide) => {
         slide.charts.add("scatter", {
           title: "Spread",
+          series,
+          position: { left: 40, top: 40, width: 400, height: 300 },
+        });
+      }),
+    ),
+    // Office draws no bubble without a positive size.
+    ...[
+      [{ name: "Sizeless", xValues: [1, 2], values: [3, 4] }],
+      [{ name: "Zero", xValues: [1, 2], values: [3, 4], bubbleSizes: [5, 0] }],
+    ].map((series) =>
+      build((slide) => {
+        slide.charts.add("bubble", {
+          title: "Bubbles",
           series,
           position: { left: 40, top: 40, width: 400, height: 300 },
         });
@@ -1209,11 +1223,7 @@ function hostilePresentationFixture(fontFamily: string): Fixture {
     });
     slide.charts.add("bubble", {
       title: "Bubbles",
-      // The second series has no sizes, which the writer must still carry.
-      series: [
-        { name: 'R&D "<x>"', xValues: [1, 2], values: [3, 4], bubbleSizes: [5, 6] },
-        { name: "Sizeless", xValues: [1, 2], values: [7, 8] },
-      ],
+      series: [{ name: 'R&D "<x>"', xValues: [1, 2], values: [3, 4], bubbleSizes: [5, 6] }],
       position: { left: 40, top: 140, width: 400, height: 300 },
     });
     const diagnostics = getArtifactCompositeDiagnostics(deck);

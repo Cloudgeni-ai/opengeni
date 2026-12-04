@@ -466,6 +466,17 @@ function written(
         );
         if (!fitsX) throw unsupported();
       }
+      // Office draws no bubble without a positive size; the editor still does.
+      if (
+        content.chartType === "bubble" &&
+        content.series.some(
+          (series) =>
+            series.bubbleSizes.length < series.values.length ||
+            series.bubbleSizes.some((size) => !(size > 0)),
+        )
+      ) {
+        throw unsupported();
+      }
       return { kind: "chart", box: placement.box, transform: untransformed() };
     }
     case "media":
@@ -485,11 +496,10 @@ function chartData(
         trimPoints(series.values.map(chartPoint)),
       ]);
     case "bubble":
-      // A zero size is written blank; both draw no bubble.
       return content.series.flatMap((series) => [
         trimPoints(shared),
         trimPoints(series.values.map(chartPoint)),
-        trimPoints(series.bubbleSizes.map((size) => (size === 0 ? null : chartPoint(size)))),
+        trimPoints(series.bubbleSizes.map(chartPoint)),
       ]);
     default:
       return content.series.map((series) => trimPoints(series.values.map(chartPoint)));
