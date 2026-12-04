@@ -2860,8 +2860,39 @@ canary and release-candidate workload image carries
 `org.opencontainers.image.source` label; inspect those labels together with the
 immutable digest when diagnosing a deployed image.
 Each attempt refuses pre-existing run-scoped tags and builds the complete image
-set from scratch. A retry receives a different tag, so an interrupted attempt's
+set from scratch, except the images it promotes as described next. A retry
+receives a different tag, so an interrupted attempt's
 partial registry state can never be mistaken for the next attempt's output.
+
+**Promoted main CI images (lane=release).** With the repository variable
+`RELEASE_REUSE_MAIN_CI_IMAGES=true`, a lane=release candidate reuses the
+`canary-sha-<source_sha>` digests of the sandbox, relay and desktop images
+instead of rebuilding them. The API, worker, web and artifact images bake the
+release version and are always rebuilt, as is every image of a hotfix. An image
+is reused only when the source's `ci.yml` builds it with the same content
+inputs (Dockerfile, context, platforms, build arguments, labels) as the
+controller's `release-candidate.yml`, compared when the candidate plans, and
+GitHub build provenance signed by `.github/workflows/ci.yml`
+for a `push` to `refs/heads/main` at exactly `source_sha`, on a GitHub-hosted
+runner, in this repository (pinned by its numeric id), names that image and
+digest (`gh attestation verify` plus a re-check of every certificate field), and
+the index has the candidate's platforms. Main CI's `Attest reusable canary
+images` job creates that provenance; nothing waits on it and its failure never
+fails main CI. Any doubt about an image (no canary, no or mismatched provenance,
+other platforms, a different build recipe, a lookup error or a failed promotion
+attestation) rebuilds that image as before. The candidate
+publishes `release-candidate-reuse.json` (`kind: main-ci-promotion`: each
+promoted digest with its build recipe and verified provenance bundle) with its
+release, attests it from its own run, and still proves anonymous pull of every
+digest. One difference from a rebuild: main CI builds read the main-branch
+GitHub Actions layer cache, which any workflow running on `main` can write,
+while a rebuilt candidate starts from an empty cache. The recipe comparison
+catches drift between the two workflows; it is not a security boundary (the
+reviewed source controls the Dockerfiles either way). Rollback:
+unset `RELEASE_REUSE_MAIN_CI_IMAGES` (or set it to anything but `true`) and every
+image is rebuilt; reverting the change that added it does the same. See
+`scripts/release/plan-main-image-reuse.ts`.
+
 Before acceptance, the same workflow packages the Helm chart twice through the
 deterministic release packager, requires byte-for-byte equality, and freezes the
 resulting `.tgz` and SHA-256 in the candidate Actions artifact. It does **not**
