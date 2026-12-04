@@ -1,0 +1,285 @@
+import { scheduleSummary } from "./target-wording";
+import { diffLines, diffStats } from "./text-diff";
+import { secretFieldName, toolReviewFieldLabel } from "./tool-review-presentation";
+
+/**
+ * What an update's approval changes: each field it sets that differs from the
+ * value the server read when the approval was prepared, as display text, so
+ * every surface shows the same old → new and line diff. Values come from the
+ * server's records ("before") and the call's arguments ("after"); nothing is
+ * guessed. Fields whose names hold secrets are never read or shown.
+ */
+export type ToolReviewChange = {
+  /** The argument name, so a host can word it. */
+  key: string;
+  label: string;
+  /**
+   * `text`: long or multi-line text, read as a line diff. `list`: one item
+   * per line, read the same way. `value`: a short value, read as old → new.
+   */
+  format: "text" | "list" | "value";
+  /** The value now; null when it has none. */
+  before: string | null;
+  /** The value the call sets; null when it clears it. */
+  after: string | null;
+};
+
+/** What the server read before an update, saved with its approval. */
+export type ToolReviewBefore = {
+  values: Record<string, unknown>;
+  /** The record's version when read, compared with the call's expected version. */
+  revision?: string | undefined;
+};
+
+/** A value larger than this (as JSON) is not snapshotted; the sent value still shows. */
+export const TOOL_REVIEW_BEFORE_VALUE_LIMIT = 65_536;
+/** At most this many fields are snapshotted for one approval. */
+export const TOOL_REVIEW_BEFORE_FIELDS_MAX = 32;
+/** Text past this many characters (or with a line break) reads as a line diff. */
+const SHORT_VALUE_LIMIT = 120;
+
+// Bookkeeping the person never checks: the version check, ids, keys.
+const BOOKKEEPING_KEY =
+  /^(id|operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag)$|Ids?$/;
+
+/** Names a person reads, where the argument name alone isn't one. */
+const CHANGE_LABELS: Readonly<Record<string, string>> = {
+  memoryEnabled: "Memory",
+  toolPermissions: "Can use",
+  editAccess: "Who can edit it",
+  runMode: "Where it runs",
+  overlapPolicy: "If the last run is still going",
+  "agentConfig.prompt": "Prompt",
+};
+
+/** Coded values in words. */
+const CODED_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  visibility: { private: "Only me", workspace: "Workspace", organization: "Organization" },
+  editAccess: { creator_and_admins: "Its creator and admins", everyone: "Everyone" },
+  permission: { allow: "Allow", ask: "Ask", block: "Block" },
+  runMode: {
+    new_session_per_run: "A new chat each run",
+    reusable_session: "The same chat each run",
+    existing_session: "An existing chat",
+  },
+  overlapPolicy: {
+    allow_concurrent: "Run alongside it",
+    skip: "Skip the new run",
+    buffer_one: "Run it after",
+    steer: "Send it to the running chat",
+  },
+};
+
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+function jsonBytes(value: unknown): number {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value) ?? "").length;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/**
+ * The fields a call sets, by name, and one level down by path
+ * ("agentConfig.prompt"), in the order it sets them.
+ */
+function sentFields(body: Record<string, unknown>): Array<[string, unknown]> {
+  const fields: Array<[string, unknown]> = [];
+  for (const [key, value] of Object.entries(body)) {
+    fields.push([key, value]);
+    if (plainObject(value) && !secretFieldName(key))
+      for (const [name, entry] of Object.entries(value)) fields.push([`${key}.${name}`, entry]);
+  }
+  return fields;
+}
+
+const lastName = (path: string) => path.slice(path.lastIndexOf(".") + 1);
+
+/**
+ * The current values of exactly the fields `body` sets, from `current` (what
+ * the server read): never a secret, never bookkeeping, never a field the
+ * server didn't read, and never an oversized value.
+ */
+export function toolReviewBeforeValues(
+  body: unknown,
+  current: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  if (!plainObject(body)) return values;
+  for (const [key] of sentFields(body)) {
+    if (Object.keys(values).length >= TOOL_REVIEW_BEFORE_FIELDS_MAX) break;
+    const name = lastName(key);
+    if (!Object.hasOwn(current, key) || BOOKKEEPING_KEY.test(name) || secretFieldName(name))
+      continue;
+    const value = current[key] === undefined ? null : current[key];
+    if (jsonBytes(value) <= TOOL_REVIEW_BEFORE_VALUE_LIMIT) values[key] = value;
+  }
+  return values;
+}
+
+function scalarText(value: unknown, key: string): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") {
+    const coded = Object.hasOwn(CODED_VALUES, key) ? CODED_VALUES[key] : undefined;
+    return coded && Object.hasOwn(coded, value) ? coded[value]! : value;
+  }
+  if (typeof value === "boolean") return key === "memoryEnabled" ? (value ? "On" : "Off") : value ? "Yes" : "No";
+  if (typeof value === "number" || typeof value === "bigint") return String(value);
+  return null;
+}
+
+/** One item of a list, or a small object, on one line. */
+function itemText(value: unknown, key = ""): string {
+  const scalar = scalarText(value, key);
+  if (scalar !== null) return scalar;
+  if (Array.isArray(value)) return value.map((entry) => itemText(entry)).join(", ");
+  if (!plainObject(value)) return "";
+  // A Can use rule reads as what it covers and the choice.
+  if (
+    typeof value.connector === "string" &&
+    typeof value.tool === "string" &&
+    typeof value.permission === "string"
+  ) {
+    const tool = value.tool === "*" ? "every tool" : value.tool;
+    const connector = value.connector === "*" ? "Every connection" : value.connector;
+    return `${connector} · ${tool}: ${scalarText(value.permission, "permission")}`;
+  }
+  // An emoji picture reads as its emoji.
+  if (value.kind === "emoji" && typeof value.emoji === "string") return value.emoji;
+  const named = typeof value.name === "string" ? value.name : undefined;
+  if (named !== undefined && Object.keys(value).length === 1) return named;
+  return Object.entries(value)
+    .filter(([name, entry]) => entry !== null && entry !== undefined && !secretFieldName(name))
+    .map(([name, entry]) => `${toolReviewFieldLabel(name)}: ${itemText(entry, name)}`)
+    .join(", ");
+}
+
+function changeText(value: unknown, key: string): { text: string | null; list: boolean } {
+  if (value === null || value === undefined) return { text: null, list: false };
+  // A schedule reads as when it runs ("Mondays at 08:00 (Europe/Oslo)").
+  const schedule = key === "schedule" ? scheduleSummary(value) : undefined;
+  if (schedule) return { text: schedule, list: false };
+  if (Array.isArray(value))
+    return {
+      text: value.length === 0 ? null : value.map((entry) => itemText(entry)).join("\n"),
+      list: true,
+    };
+  if (plainObject(value) && !(value.kind === "emoji" && typeof value.emoji === "string"))
+    return {
+      text:
+        Object.entries(value)
+          .filter(([name, entry]) => entry !== null && entry !== undefined && !secretFieldName(name))
+          .map(([name, entry]) => `${toolReviewFieldLabel(name)}: ${itemText(entry, name)}`)
+          .join("\n") || null,
+      list: true,
+    };
+  return { text: itemText(value, key), list: false };
+}
+
+/**
+ * Each field `body` sets whose value differs from `before`, in the order the
+ * call sets them. Fields the server didn't read are left out: there is
+ * nothing to compare them with, and the sent values stay in Details.
+ */
+export function toolReviewChanges(
+  body: unknown,
+  before: ToolReviewBefore | undefined,
+): ToolReviewChange[] {
+  if (!before || !plainObject(body) || !plainObject(before.values)) return [];
+  const changes: ToolReviewChange[] = [];
+  for (const [key, sent] of sentFields(body)) {
+    const name = lastName(key);
+    if (
+      !Object.hasOwn(before.values, key) ||
+      secretFieldName(name) ||
+      BOOKKEEPING_KEY.test(name)
+    )
+      continue;
+    const now = changeText(before.values[key], name);
+    const next = changeText(sent, name);
+    if (now.text === next.text) continue;
+    const long = [now.text, next.text].some(
+      (text) => text !== null && (text.includes("\n") || text.length > SHORT_VALUE_LIMIT),
+    );
+    changes.push({
+      key,
+      label: Object.hasOwn(CHANGE_LABELS, key) ? CHANGE_LABELS[key]! : toolReviewFieldLabel(name),
+      format: now.list || next.list ? "list" : long ? "text" : "value",
+      before: now.text,
+      after: next.text,
+    });
+  }
+  return changes;
+}
+
+const plural = (count: number, one: string, many: string) =>
+  `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
+
+function clip(text: string, limit: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (line.length <= limit) return line;
+  let cut = "";
+  for (const point of line) {
+    if (cut.length + point.length > limit - 1) break;
+    cut += point;
+  }
+  return `${cut.trimEnd()}…`;
+}
+
+/**
+ * One short line saying how a field changes: "+6 −2 lines" for text,
+ * "+1 item" for a list, "Off → On" for a short value.
+ */
+export function toolReviewChangeSummary(change: ToolReviewChange): string {
+  if (change.format === "value")
+    return `${clip(change.before ?? "None", 110)} → ${clip(change.after ?? "None", 110)}`;
+  const { added, removed } = diffStats(diffLines(change.before ?? "", change.after ?? ""));
+  const [one, many] = change.format === "list" ? ["item", "items"] : ["line", "lines"];
+  const parts = [
+    ...(added > 0 ? [`+${plural(added, one, many)}`] : []),
+    ...(removed > 0 ? [`−${plural(removed, one, many)}`] : []),
+  ];
+  if (parts.length === 0) return "Changed";
+  // "+6 −2 lines": the unit once, after the last count.
+  return parts.length === 2
+    ? `+${added.toLocaleString("en-US")} −${plural(removed, one, many)}`
+    : parts[0]!;
+}
+
+/** The card's lines for the changes: at most `limit`, the rest counted. */
+export function toolReviewChangeFacts(
+  changes: readonly ToolReviewChange[],
+  limit = 6,
+): Array<{ label: string; value: string }> {
+  const shown = changes.length > limit ? changes.slice(0, limit - 1) : changes;
+  const facts = shown.map((change) => ({
+    label: clip(change.label, 64),
+    value: toolReviewChangeSummary(change),
+  }));
+  if (shown.length < changes.length)
+    facts.push({
+      label: "More",
+      value: `${plural(changes.length - shown.length, "more change", "more changes")} in Details`,
+    });
+  return facts;
+}
+
+/**
+ * Whether the record moved on from the version the call expects: when the
+ * approval was prepared (`before.revision`) or now (`liveRevision`). Allowing
+ * it then fails its version check, and the diff may not match what it
+ * replaces. Unknown when the call names no version.
+ */
+export function toolReviewChangedSinceRequested(
+  body: unknown,
+  before: ToolReviewBefore | undefined,
+  liveRevision?: string | undefined,
+): boolean {
+  if (!plainObject(body) || !before?.revision) return false;
+  const expected = body.expectedVersion ?? body.expectedRevision;
+  if (typeof expected !== "number" && typeof expected !== "string") return false;
+  const want = String(expected);
+  return want !== before.revision || (liveRevision !== undefined && liveRevision !== want);
+}

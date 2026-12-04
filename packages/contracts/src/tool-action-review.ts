@@ -95,6 +95,19 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
         .max(TOOL_REVIEW_SELECTION_LABELS_MAX)
         .optional(),
       accessNeeded: ToolReviewAccessNeeded.optional(),
+      /**
+       * An update's current values, read by the server from its own records
+       * when the approval was prepared: only the fields the call sets, never
+       * a secret. With the call's values they show what changes
+       * (`ToolActionReview.changes`). `revision` is the record's version then.
+       */
+      before: z
+        .object({
+          values: z.record(primitives.string, z.unknown()),
+          revision: z.string().max(64).optional(),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
 );
@@ -285,6 +298,18 @@ export const ToolReviewAgentRule = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ToolReviewAgentRule = z.infer<typeof ToolReviewAgentRule>;
+/** One field an update changes; see `ToolReviewChange`. */
+export const ToolReviewChangeSchema = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      key: z.string().max(256),
+      label: z.string().max(256),
+      format: z.enum(["text", "list", "value"]),
+      before: z.string().max(262_144).nullable(),
+      after: z.string().max(262_144).nullable(),
+    })
+    .strict(),
+);
 export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -335,6 +360,19 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
        * It stays after the decision, so a review rendered again looks the same.
        */
       accessNeeded: ToolReviewAccessNeeded.optional(),
+      /**
+       * What an update changes: each field it sets that differs from the
+       * value the server read when it was requested, old and new as display
+       * text (see `toolReviewChanges`). Absent when nothing was read.
+       */
+      changes: z.array(ToolReviewChangeSchema).max(32).optional(),
+      /**
+       * The record changed after the version the call expects, so allowing it
+       * fails its version check and the changes may not match what it replaces.
+       */
+      changedSinceRequested: primitives.optionalBoolean,
+      /** For an app action: whether it creates, updates or removes something. */
+      changeKind: z.enum(["create", "update", "delete"]).optional(),
       detailsAvailable: primitives.boolean,
     })
     .strict(),
@@ -366,6 +404,15 @@ export const ToolReviewDetailsPage = /* @__PURE__ */ defineSchema(() =>
 );
 export type ToolReviewDetailsPage = z.infer<typeof ToolReviewDetailsPage>;
 
+export {
+  toolReviewBeforeValues,
+  toolReviewChangeFacts,
+  toolReviewChangeSummary,
+  toolReviewChangedSinceRequested,
+  toolReviewChanges,
+  type ToolReviewBefore,
+  type ToolReviewChange,
+} from "./tool-review-changes";
 export {
   decodeReviewArguments,
   safeReviewValue,

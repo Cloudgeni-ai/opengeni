@@ -13,8 +13,16 @@ import {
   toolReviewFields,
   type ToolReviewStatus,
   decodeReviewArguments,
+  toolReviewChanges,
+  toolReviewChangedSinceRequested,
 } from "@opengeni/contracts";
-import { findAppAction } from "@opengeni/contracts/app-actions";
+import {
+  appActionCallPathIds,
+  appActionChangeKind,
+  appActionTargetParameter,
+  findAppAction,
+} from "@opengeni/contracts/app-actions";
+import { resolveAppActionTargets } from "./app-action-targets";
 import { type Database, withRlsContext } from "./database";
 import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
@@ -405,6 +413,18 @@ export async function getToolActionReview(
     accountOwner === viewerSubjectId &&
     request.reviewArguments !== null &&
     (await sessionSharedWithWorkspace(db, scope));
+  // What an update changes, against the values read when it was requested,
+  // and whether the record moved on since: read again while it still waits.
+  const appAction = request.serverId === "opengeni" && request.toolName === "admin_action_call";
+  const changeKind = appAction ? appActionChangeKind(parsed) : undefined;
+  const changes = appAction ? toolReviewChanges(parsed?.body, context?.before) : [];
+  const liveRevision =
+    waiting && changes.length > 0 && context?.before?.revision && viewerSubjectId
+      ? await currentAppActionRevision(db, scope, viewerSubjectId, parsed)
+      : undefined;
+  const changedSinceRequested =
+    changes.length > 0 &&
+    toolReviewChangedSinceRequested(parsed?.body, context?.before, liveRevision);
   return ToolActionReview.parse({
     version: 1,
     id: request.approvalId,
@@ -445,8 +465,37 @@ export async function getToolActionReview(
     ...(!viewerIsNotAccountOwner && request.reviewArguments !== null && context?.accessNeeded
       ? { accessNeeded: context.accessNeeded }
       : {}),
+    ...(changes.length > 0 ? { changes } : {}),
+    ...(changedSinceRequested ? { changedSinceRequested: true } : {}),
+    ...(changeKind ? { changeKind } : {}),
     detailsAvailable: args !== null,
   });
+}
+
+/**
+ * The version an app action's target has now, read as the viewer; undefined
+ * when it can't be read, so nothing is claimed about it.
+ */
+async function currentAppActionRevision(
+  db: Database,
+  scope: ReviewScope,
+  viewerSubjectId: string,
+  args: Record<string, unknown> | null,
+): Promise<string | undefined> {
+  const call = appActionCallPathIds(args, scope.workspaceId);
+  const parameter = call ? appActionTargetParameter(call.entry) : undefined;
+  if (!parameter) return undefined;
+  const targets = await resolveAppActionTargets(
+    db,
+    {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      subjectId: viewerSubjectId,
+      timeoutMs: 1_500,
+    },
+    args,
+  ).catch(() => undefined);
+  return targets?.[parameter]?.current?.revision;
 }
 
 /**

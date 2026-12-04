@@ -2,11 +2,13 @@ import {
   APP_ACTION_CALL_TOOL_NAME,
   appActionCallNeedsConfirmation,
   appActionCallHandlesSecrets,
+  appActionBefore,
   appActionConfirmationTitle,
   appActionTargetFacts,
   type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
 import type { Settings } from "@opengeni/config";
+import type { ToolReviewBefore } from "@opengeni/contracts";
 import {
   prefixedMcpToolName,
   type ConnectorActionPolicyHooks,
@@ -36,6 +38,8 @@ type AppActionChat = { workspaceId: string; sessionId: string; settings?: Settin
 export type AppActionApprovalCard = {
   title: string;
   targetFacts: Array<{ label: string; value: string }>;
+  /** An update's current values, so its review shows what changes. */
+  before?: ToolReviewBefore | undefined;
 };
 
 /**
@@ -150,8 +154,9 @@ export function withAppActionConfirmation(
     }
     const card = await pending;
     if (card) {
-      // The card's own facts only: none when it has none.
-      const { targetFacts: _earlier, ...context } = call.reviewContext ?? {};
+      // The card's own facts and values only: none when it has none.
+      const { targetFacts: _earlier, before: _earlierBefore, ...context } =
+        call.reviewContext ?? {};
       return {
         ...call,
         approvalMode: "session_mcp",
@@ -161,6 +166,7 @@ export function withAppActionConfirmation(
           ...context,
           title: card.title,
           ...(card.targetFacts.length > 0 ? { targetFacts: card.targetFacts } : {}),
+          ...(card.before ? { before: card.before } : {}),
         },
       };
     }
@@ -177,9 +183,11 @@ export function withAppActionConfirmation(
       chat.targets && authority.subjectId
         ? await chat.targets(args, { subjectId: authority.subjectId }).catch(() => undefined)
         : undefined;
+    const before = appActionBefore(args, chat, targets);
     return {
       title: confirmationTitle(args, chat, targets),
       targetFacts: appActionTargetFacts(args, chat, targets),
+      ...(before ? { before } : {}),
     };
   };
   return {

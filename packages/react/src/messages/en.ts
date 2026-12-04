@@ -6787,6 +6787,11 @@ export const englishMessages = {
   "toolActionReview.approving": "Approving…",
   "toolActionReview.backTo": "Back to",
   "toolActionReview.backToReview": "Back to review",
+  "toolActionReview.changedSinceRequested": "Changed since this was requested",
+  "toolActionReview.changedSinceRequestedDetail":
+    "It was edited after the agent read it, so allowing this won't apply. Ask the agent to try again.",
+  "toolActionReview.changeKind.create": "New",
+  "toolActionReview.changeKind.delete": "Removes",
   "toolActionReview.blocked": "Blocked",
   "toolActionReview.cancelled": "Cancelled",
   "toolActionReview.couldnTLoadTheseDetails": "Couldn't load these details.",
@@ -6820,6 +6825,8 @@ export const englishMessages = {
   "toolActionReview.reason.blockedByDefault": "This action is blocked by default.",
   "toolActionReview.previous": "Previous",
   "toolActionReview.reasonItDidNotRun": "{reason} It did not run.",
+  "toolActionReview.showSentValues": "Show the values sent",
+  "toolActionReview.hideSentValues": "Hide the values sent",
   "toolActionReview.someOfItRanCheck": "Some of it ran. Check the result before continuing.",
   "toolActionReview.theActionRanButReturned": "The action ran but returned an error.",
   "toolActionReview.onlyTheAccountOwnerCanApprove":
@@ -6843,6 +6850,7 @@ export const englishMessages = {
   "toolActionReview.viewAllLocalestringNoun": "View all {localeString} {noun}",
   "toolActionReview.viewLabelPreview": "View {label}: {preview}",
   "toolActionReview.viewTheNoun": "View the {noun}",
+  "toolActionReview.whatChanges": "What changes, compared with now. Passwords and keys stay hidden.",
   "toolActionReview.yes": "Yes",
   "toolActionReview.yourPermissionSettingsBlockThis": "Your permission settings block this action.",
   "usage.allowanceCopy.anOrganizationAdminCanRaise":
