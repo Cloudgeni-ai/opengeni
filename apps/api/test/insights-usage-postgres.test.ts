@@ -788,6 +788,57 @@ test("inventory includes zero-use and terminal runs; the shared metric increment
     const receipt = await recordScheduledTaskAdmissionRefusal(client.db, input);
     expect((await recordScheduledTaskAdmissionRefusal(client.db, input)).id).toBe(receipt.id);
   }
+  // A model call one of its runs made, attributed to the automation.
+  const actors = { subjectId: scope.subjectId };
+  const costSession = await withSessionRlsActorContext(actors, () =>
+    createSession(client.db, {
+      ...scope,
+      initialMessage: "Automation cost",
+      resources: [],
+      metadata: {},
+      model: "fixture-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      createdBy: { kind: "subject", subjectId: scope.subjectId },
+      createdByContext: {},
+    }),
+  );
+  const costTurn = await withSessionRlsActorContext(actors, () =>
+    enqueueSessionTurn(client.db, {
+      ...scope,
+      sessionId: costSession.id,
+      triggerEventId: crypto.randomUUID(),
+      temporalWorkflowId: crypto.randomUUID(),
+      source: "user",
+      surface: "scheduled",
+      prompt: "Cost fixture",
+      resources: [],
+      tools: [],
+      model: "fixture-model",
+      reasoningEffort: "medium",
+      sandboxBackend: "none",
+      metadata: {},
+      initiator: { kind: "subject", subjectId: scope.subjectId },
+    }),
+  );
+  const costFact = await withSessionRlsActorContext(actors, () =>
+    recordModelCallFact(client.db, {
+      ...scope,
+      sessionId: costSession.id,
+      turnId: costTurn.id,
+      sourceKey: crypto.randomUUID(),
+      provider: "openai",
+      providerApi: "responses",
+      model: "fixture-model",
+      billingPath: "opengeni_credits",
+      pricedCostMicros: 5,
+      estimatedProviderCostMicros: 1_250,
+      pricingSource: "configured_list_price",
+    }),
+  );
+  await shared.admin`update model_call_facts set scheduled_task_id=${ran.id}::uuid
+    where id=${costFact.id}::uuid`;
   const after = await metrics();
   expect(count(after, "once", "failed")).toBe(count(before, "once", "failed") + 1);
   expect(count(after, "event", "skipped")).toBe(count(before, "event", "skipped") + 1);
@@ -800,7 +851,7 @@ test("inventory includes zero-use and terminal runs; the shared metric increment
   });
   expect(response.status, await response.clone().text()).toBe(200);
   const snapshot = InsightsUsageResponse.parse(await response.json());
-  expect(snapshot.totals.calls).toBe(0);
+  expect(snapshot.totals.calls).toBe(1);
   expect(new Map(snapshot.automations?.map((row) => [row.id, row.fires]))).toEqual(
     new Map([
       [privateTask.id, 0],
@@ -808,6 +859,23 @@ test("inventory includes zero-use and terminal runs; the shared metric increment
       [unused.id, 0],
     ]),
   );
+  const ranRow = snapshot.automations?.find((row) => row.id === ran.id);
+  expect(ranRow).toMatchObject({
+    triggerKind: "once",
+    status: "active",
+    ownerSubjectId: ran.ownerSubjectId,
+    createdByKind: "subject",
+    chatId: null,
+  });
+  expect(ranRow?.lastRunAt).toBeString();
+  for (const window of ["24h", "7d", "30d"] as const) {
+    expect(ranRow?.recent[window]).toEqual({ runs: 2, failures: 1, providerCostMicros: 1_250 });
+  }
+  expect(snapshot.automations?.find((row) => row.id === unused.id)?.recent["30d"]).toEqual({
+    runs: 0,
+    failures: 0,
+    providerCostMicros: 0,
+  });
   const page = async (cursor?: string) => {
     const params = new URLSearchParams({ range: "24h", limit: "2" });
     if (cursor) params.set("automationCursor", cursor);

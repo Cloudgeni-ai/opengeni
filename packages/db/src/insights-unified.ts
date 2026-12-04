@@ -458,6 +458,66 @@ export async function readInsightsUsage(
   } as InsightsUsageResponse;
 }
 
+type AutomationInventoryRow = {
+  id: string;
+  name: string;
+  status: string;
+  owner_subject_id: string | null;
+  created_by_kind: string;
+  chat_id: string | null;
+  trigger_kind: string;
+  fires: number;
+  last_run_at: Date | string | null;
+  runs_24h: number;
+  failures_24h: number;
+  runs_7d: number;
+  failures_7d: number;
+  runs_30d: number;
+  failures_30d: number;
+  cost_24h: string;
+  cost_7d: string;
+  cost_30d: string;
+};
+
+type AutomationInventoryEntry = NonNullable<InsightsUsageResponse["automations"]>[number];
+
+function automationInventoryEntry(
+  row: AutomationInventoryRow,
+  workspace: { id: string; name: string },
+): AutomationInventoryEntry {
+  const lastRunAt = row.last_run_at === null ? null : new Date(row.last_run_at).toISOString();
+  return {
+    id: row.id,
+    name: row.name,
+    workspaceId: workspace.id,
+    workspaceName: workspace.name,
+    fires: row.fires,
+    triggerKind: row.trigger_kind as AutomationInventoryEntry["triggerKind"],
+    status: row.status as AutomationInventoryEntry["status"],
+    ownerSubjectId: row.owner_subject_id,
+    createdByKind: row.created_by_kind,
+    chatId: row.chat_id,
+    lastRunAt,
+    recent: {
+      "24h": {
+        runs: row.runs_24h,
+        failures: row.failures_24h,
+        providerCostMicros: Number(row.cost_24h),
+      },
+      "7d": {
+        runs: row.runs_7d,
+        failures: row.failures_7d,
+        providerCostMicros: Number(row.cost_7d),
+      },
+      "30d": {
+        runs: row.runs_30d,
+        failures: row.failures_30d,
+        providerCostMicros: Number(row.cost_30d),
+      },
+    },
+  };
+}
+
 async function readOrganizationAutomationInventory(
   db: Database,
   input: Scope & { query: InsightsUsageQuery },
@@ -471,6 +531,8 @@ async function readOrganizationAutomationInventory(
     return { automations: inventory, automationNextCursor: null };
   const [afterWorkspace, afterTask] = input.query.automationCursor?.split(".") ?? [];
   const pageSize = Math.min(50, input.query.limit);
+  // The rolling 24 h / 7 d / 30 d windows end at the request's clock.
+  const now = input.now.toISOString();
   const selected = input.query.workspaceId && new Set(input.query.workspaceId);
   const workspaces = rows<{ id: string; name: string }>(
     await db.execute(sql`
@@ -489,24 +551,59 @@ async function readOrganizationAutomationInventory(
       db,
       { accountId: input.accountId, workspaceId: workspace.id },
       async (scoped) =>
-        rows<{ id: string; name: string; fires: number }>(
+        rows<AutomationInventoryRow>(
           await scoped.execute(sql`
         with page as materialized (
-          select id,name,workspace_id from scheduled_tasks t where t.account_id=${input.accountId}::uuid
+          select id,name,workspace_id,status,schedule,owner_subject_id,created_by_kind,reusable_session_id
+          from scheduled_tasks t where t.account_id=${input.accountId}::uuid
             and t.workspace_id=${workspace.id}::uuid and t.deleted_at is null
             and (t.visibility='workspace_shared' or t.owner_subject_id=${subject})
             ${afterTask && workspace.id === afterWorkspace ? sql`and t.id>${afterTask}::uuid` : sql``}
           order by t.id limit ${pageSize + 1 - inventory.length}
         )
-        select t.id::text,t.name,(select count(*)::int from scheduled_task_runs r
+        select t.id::text,t.name,t.status,t.owner_subject_id,t.created_by_kind,
+          t.reusable_session_id::text as chat_id,
+          case when exists(select 1 from scheduled_task_event_settings e
+              where e.workspace_id=t.workspace_id and e.task_id=t.id) then 'event'
+            when t.schedule->>'type' in ('once','manual') then t.schedule->>'type'
+            else 'clock' end as trigger_kind,
+          (select count(*)::int from scheduled_task_runs r
+            where r.workspace_id=t.workspace_id and r.task_id=t.id
+              and r.created_at>=${window.since.toISOString()}::timestamptz
+              and r.created_at<${window.until.toISOString()}::timestamptz) as fires,
+          runs.last_run_at,runs.runs_24h,runs.failures_24h,runs.runs_7d,runs.failures_7d,
+          runs.runs_30d,runs.failures_30d,
+          cost.cost_24h::text,cost.cost_7d::text,cost.cost_30d::text
+        from page t
+        cross join lateral (
+          select max(r.created_at) as last_run_at,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '24 hours')::int as runs_24h,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '24 hours'
+              and r.status='failed')::int as failures_24h,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '7 days')::int as runs_7d,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '7 days'
+              and r.status='failed')::int as failures_7d,
+            count(*) filter (where r.created_at>=${now}::timestamptz-interval '30 days')::int as runs_30d,
+            count(*) filter (where r.status='failed')::int as failures_30d
+          from scheduled_task_runs r
           where r.workspace_id=t.workspace_id and r.task_id=t.id
-            and r.created_at>=${window.since.toISOString()}::timestamptz
-            and r.created_at<${window.until.toISOString()}::timestamptz) as fires
-        from page t order by t.id`),
+            and r.created_at>=${now}::timestamptz-interval '30 days'
+        ) runs
+        cross join lateral (
+          select
+            coalesce(sum(f.estimated_provider_cost_micros) filter (
+              where f.occurred_at>=${now}::timestamptz-interval '24 hours'),0) as cost_24h,
+            coalesce(sum(f.estimated_provider_cost_micros) filter (
+              where f.occurred_at>=${now}::timestamptz-interval '7 days'),0) as cost_7d,
+            coalesce(sum(f.estimated_provider_cost_micros),0) as cost_30d
+          from model_call_facts f
+          where f.workspace_id=t.workspace_id and f.scheduled_task_id=t.id
+            and f.occurred_at>=${now}::timestamptz-interval '30 days'
+        ) cost
+        order by t.id`),
         ),
     );
-    for (const task of tasks)
-      inventory.push({ ...task, workspaceId: workspace.id, workspaceName: workspace.name });
+    for (const task of tasks) inventory.push(automationInventoryEntry(task, workspace));
     if (inventory.length > pageSize) break;
   }
   const hasMore = inventory.length > pageSize;

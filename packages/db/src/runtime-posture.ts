@@ -80,7 +80,9 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * the deployment-wide checks for connections sharing one provider OAuth
  * grant (1611, granted with the Google family pinned by 1694), and the
  * Slack answer pump's check whether any thread waits for an answer (1711),
- * and the idle pumps' read of when their work next comes due (1714).
+ * and the idle pumps' read of when their work next comes due (1714), and
+ * the control worker's content-free count of automations by trigger kind
+ * and status (1746).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -134,6 +136,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
   "slack_interaction_delivery_open_v1()",
   "queue_earliest_due_v1(text)",
+  "summarize_automation_inventory_v1()",
 ] as const;
 
 /**
@@ -191,6 +194,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1711 withheld the check whether any Slack thread waits for its chat's
  * answer and 1714 the idle pumps' read of when their work next comes due;
  * 1715 granted both.
+ * 1746 withholds the automation inventory summary; until it is granted, the
+ * control worker does not export the opengeni_automations gauge.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -203,6 +208,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "sync_subscription_relogin_notice_v1(uuid)",
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
+  "summarize_automation_inventory_v1()",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -354,6 +360,7 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "scheduled_task_schedule_outbox",
   ],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
+  "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",

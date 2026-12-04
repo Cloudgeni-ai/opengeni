@@ -134,11 +134,28 @@ describe("expanded shared Insights SDK requests", () => {
     const cursor = `${id}.${secondId}`;
     const { client, requests, result } = fixture({
       automations: [
-        { id: secondId, name: "Periodic task", workspaceId: id, workspaceName: "Team", fires: 0 },
+        {
+          id: secondId,
+          name: "Periodic task",
+          workspaceId: id,
+          workspaceName: "Team",
+          fires: 0,
+          triggerKind: "clock",
+          status: "active",
+          ownerSubjectId: null,
+          createdByKind: "subject",
+          chatId: null,
+          lastRunAt: null,
+          recent: {
+            "24h": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "7d": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "30d": { runs: 0, failures: 0, providerCostMicros: 0 },
+          },
+        },
       ],
       automationNextCursor: cursor,
     });
-    const received = await client.getOrganizationInsightsUsage(id, {
+    const received: unknown = await client.getOrganizationInsightsUsage(id, {
       range: "custom",
       from: "2026-10-01",
       to: "2026-10-02",

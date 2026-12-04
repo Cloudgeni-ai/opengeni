@@ -58,6 +58,26 @@ rows per response). Pass `automationNextCursor` as `automationCursor` with the
 same range and workspace filter to continue; `null` means the last page. The
 cursor does not change usage totals or groups. Older servers omit the inventory.
 
+Each inventory row also describes the automation and its recent activity:
+
+- `triggerKind`: `event` for an automation with event triggers, otherwise its
+  schedule type, `once`, `manual` or `clock` (interval and calendar schedules).
+- `status` (`active` or `paused`), `ownerSubjectId`, `createdByKind`
+  (`subject` or `service`), and `chatId`, the chat every run continues, or
+  `null` when each run starts a new chat.
+- `lastRunAt`: when its newest run in the last 30 days was created, or `null`.
+- `recent`: `runs`, `failures` and `providerCostMicros` for the rolling `24h`,
+  `7d` and `30d` windows ending at the request, independent of the selected
+  range. Runs count every persisted run, whatever its outcome; failures count
+  runs that ended `failed`. `providerCostMicros` is the estimated provider cost
+  of model calls attributed to the automation that the caller can see, the same
+  estimate `opengeni_model_provider_cost_micros_total` exports.
+
+Deployment-wide totals without per-automation detail are in the
+`opengeni_automations{trigger_kind,status}` gauge and the
+`opengeni_automation_runs_total{trigger_kind,outcome}` counter
+([deployment guide](deployment.md)).
+
 Charged amounts come only from negative `model_usage_debit` / `model_response`
 credit-ledger entries, matched by `turnId:sourceKey`. Requested fact prices are
 not actual debits. Unmatched workspace/account charges retain their money in

@@ -401,6 +401,18 @@ export const WorkspaceInsightsUsageQuery = /* @__PURE__ */ defineSchema(() =>
 export type WorkspaceInsightsUsageQuery = z.infer<typeof WorkspaceInsightsUsageQuery>;
 export type WorkspaceInsightsUsageQueryInput = z.input<typeof WorkspaceInsightsUsageQuery>;
 
+/** One automation's runs and model spend in a rolling window. */
+const AutomationRecentActivity = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      runs: SafeCount,
+      failures: SafeCount,
+      /** Estimated provider cost of the model calls its runs made that the reader can see. */
+      providerCostMicros: SafeCount,
+    })
+    .strict(),
+);
+
 const AutomationInventoryCursor = /* @__PURE__ */ defineSchema(() =>
   primitives.string.regex(
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
@@ -733,7 +745,25 @@ export const InsightsUsageResponse = /* @__PURE__ */ defineSchema(() =>
               name: z.string(),
               workspaceId: Identifier,
               workspaceName: z.string(),
+              /** Runs started in the requested window. */
               fires: SafeCount,
+              /** `event` for event triggers, otherwise the schedule type; interval and calendar are `clock`. */
+              triggerKind: z.enum(["clock", "event", "manual", "once"]),
+              status: z.enum(["active", "paused"]),
+              ownerSubjectId: z.string().nullable(),
+              /** Who created the automation: a `subject` (person or key) or the `service`. */
+              createdByKind: z.string(),
+              /** The chat every run continues, or null when each run starts a new chat. */
+              chatId: Identifier.nullable(),
+              lastRunAt: UtcDateTime.nullable(),
+              /** Rolling windows ending now, independent of the requested range. */
+              recent: z
+                .object({
+                  "24h": AutomationRecentActivity,
+                  "7d": AutomationRecentActivity,
+                  "30d": AutomationRecentActivity,
+                })
+                .strict(),
             })
             .strict(),
         )

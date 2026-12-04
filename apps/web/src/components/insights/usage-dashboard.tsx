@@ -1181,8 +1181,8 @@ function AutomationInventory({
           nameLabel="Automation"
           columns={AUTOMATION_COLUMNS}
         >
-          {page.automations
-            .toSorted((a, b) => b.fires - a.fires)
+          {[...page.automations]
+            .sort((a, b) => b.fires - a.fires)
             .map((task) => (
               <ListRow
                 key={task.id}

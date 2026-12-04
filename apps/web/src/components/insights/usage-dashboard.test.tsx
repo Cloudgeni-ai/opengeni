@@ -543,7 +543,7 @@ describe("Insights usage dashboard", () => {
   test("Organization Insights shows zero-use automations even with no model calls", async () => {
     const scope = {
       kind: "organization",
-      accountId: WORKSPACE.accountId,
+      accountId: WORKSPACE.accountId!,
       workspaceId: null,
     } as const;
     const usage = fixtureUsage({ scope, groupBy: "workspace" });
@@ -558,6 +558,17 @@ describe("Insights usage dashboard", () => {
           workspaceId: WORKSPACE.workspaceId,
           workspaceName: "Support",
           fires: 0,
+          triggerKind: "clock",
+          status: "active",
+          ownerSubjectId: null,
+          createdByKind: "subject",
+          chatId: null,
+          lastRunAt: null,
+          recent: {
+            "24h": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "7d": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "30d": { runs: 0, failures: 0, providerCostMicros: 0 },
+          },
         },
         {
           id: "second",
@@ -565,6 +576,17 @@ describe("Insights usage dashboard", () => {
           workspaceId: WORKSPACE.workspaceId,
           workspaceName: "Support",
           fires: 3,
+          triggerKind: "clock",
+          status: "active",
+          ownerSubjectId: null,
+          createdByKind: "subject",
+          chatId: null,
+          lastRunAt: null,
+          recent: {
+            "24h": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "7d": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "30d": { runs: 0, failures: 0, providerCostMicros: 0 },
+          },
         },
       ],
     };
@@ -585,6 +607,17 @@ describe("Insights usage dashboard", () => {
           workspaceId: WORKSPACE.workspaceId,
           workspaceName: "Support",
           fires: 1,
+          triggerKind: "clock",
+          status: "active",
+          ownerSubjectId: null,
+          createdByKind: "subject",
+          chatId: null,
+          lastRunAt: null,
+          recent: {
+            "24h": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "7d": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "30d": { runs: 0, failures: 0, providerCostMicros: 0 },
+          },
         },
       ],
       automationNextCursor: null,

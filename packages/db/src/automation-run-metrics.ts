@@ -3,8 +3,53 @@ import { withDatabaseStatementTimeout, type Database } from "./database";
 
 export type AutomationRunCount = { trigger_kind: string; outcome: string; runs: string };
 
+/** Trigger kinds of an automation as it exists (1746); runs add `initial`, `retry` and `repair`. */
+export const AUTOMATION_INVENTORY_TRIGGER_KINDS = ["clock", "event", "manual", "once"] as const;
+export type AutomationInventoryTriggerKind = (typeof AUTOMATION_INVENTORY_TRIGGER_KINDS)[number];
+export const AUTOMATION_INVENTORY_STATUSES = ["active", "paused"] as const;
+export type AutomationInventoryStatus = (typeof AUTOMATION_INVENTORY_STATUSES)[number];
+export type AutomationInventoryCount = {
+  triggerKind: AutomationInventoryTriggerKind;
+  status: AutomationInventoryStatus;
+  count: number;
+};
+
+const AUTOMATION_INVENTORY_SUMMARY = "opengeni_private.summarize_automation_inventory_v1()";
+
 function rows<T>(result: T[] | { rows: T[] }): T[] {
   return Array.isArray(result) ? result : result.rows;
+}
+
+/**
+ * Deployment-wide automations by trigger kind and status, through the
+ * content-free definer (1746). Null while its runtime EXECUTE is withheld or
+ * the routine is absent: a separate statement, because EXECUTE is checked
+ * when a statement starts.
+ */
+export async function summarizeAutomationInventory(
+  db: Database,
+): Promise<AutomationInventoryCount[] | null> {
+  const [grant] = rows<{ granted: boolean | null }>(
+    await db.execute<{ granted: boolean | null }>(
+      sql`select has_function_privilege(to_regprocedure(${AUTOMATION_INVENTORY_SUMMARY})::oid, 'EXECUTE') as granted`,
+    ),
+  );
+  if (grant?.granted !== true) return null;
+  const counts = rows<{ trigger_kind: string; status: string; count: string | number }>(
+    await withDatabaseStatementTimeout(db, 5_000, (bounded) =>
+      bounded.execute<{ trigger_kind: string; status: string; count: string | number }>(
+        sql`select trigger_kind, status, count from opengeni_private.summarize_automation_inventory_v1()`,
+      ),
+    ),
+  );
+  const known = new Map(counts.map((row) => [`${row.trigger_kind}:${row.status}`, row.count]));
+  return AUTOMATION_INVENTORY_TRIGGER_KINDS.flatMap((triggerKind) =>
+    AUTOMATION_INVENTORY_STATUSES.map((status) => ({
+      triggerKind,
+      status,
+      count: Number(known.get(`${triggerKind}:${status}`) ?? 0),
+    })),
+  );
 }
 
 /** Pending receipts and their folded totals share one MVCC snapshot. */

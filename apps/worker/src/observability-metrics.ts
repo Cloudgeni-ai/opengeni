@@ -20,6 +20,7 @@ import {
   CAPACITY_WAITING_TURN_PROVIDERS,
   QUEUED_TURN_HOLDS,
   type ActiveUserWindow,
+  type AutomationInventoryCount,
   type CapacityWaitingTurnProvider,
   type CapacityWaitingTurnSummary,
   type CreditGrantTotals,
@@ -959,6 +960,25 @@ export function recordQueuedTurnHoldGauges(
       help: "Age in seconds of the oldest durable queued session turn in each hold class; 0 when the class is empty.",
       labels: { hold },
       value: nonnegativeFinite(entry?.oldestAgeSeconds ?? 0),
+    });
+  }
+}
+
+/**
+ * Automations that exist right now, deployment-wide, by trigger kind and
+ * status (deleted ones are not counted). The summary always carries every
+ * kind and status, so an emptied class drops to 0.
+ */
+export function recordAutomationInventoryGauges(
+  observability: Observability,
+  counts: readonly AutomationInventoryCount[],
+): void {
+  for (const entry of counts) {
+    observability.setGauge({
+      name: "opengeni_automations",
+      help: "Automations (scheduled tasks) that exist right now across the deployment, by trigger kind (clock, event, manual, once) and status (active, paused). Deleted automations are not counted.",
+      labels: { trigger_kind: entry.triggerKind, status: entry.status },
+      value: nonnegativeFinite(entry.count),
     });
   }
 }

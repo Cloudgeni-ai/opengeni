@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { expandAlertAnnotations } from "./prometheus-alert-template";
 import { testTool } from "./queue-demand-tooling";
 
 test("automation rules deduplicate API replicas and sum only this deployment's automation spend", async () => {
@@ -27,16 +28,42 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
   type Group = {
     name: string;
     labels: Record<string, string>;
-    rules: Array<{ record?: string; expr: string }>;
+    rules: Array<{
+      record?: string;
+      alert?: string;
+      expr: string;
+      labels?: Record<string, string>;
+      annotations?: Record<string, string>;
+    }>;
   };
   const manifest = Bun.YAML.parse(rendered) as { spec: { groups: Group[] } };
   const groups = manifest.spec.groups
     .map((group) => ({
       ...group,
-      rules: group.rules.filter((rule) => rule.record?.startsWith("opengeni:automation_")),
+      rules: group.rules.filter(
+        (rule) =>
+          rule.record?.startsWith("opengeni:automation_") ||
+          rule.alert?.startsWith("OpenGeniAutomation"),
+      ),
     }))
     .filter((group) => group.rules.length);
-  expect(groups.flatMap((group) => group.rules)).toHaveLength(3);
+  expect(groups.flatMap((group) => group.rules)).toHaveLength(5);
+  const alerts = new Map(
+    groups
+      .flatMap((group) => group.rules)
+      .flatMap((rule) => (rule.alert ? [[rule.alert, rule]] : [])),
+  );
+  for (const rule of alerts.values()) {
+    // Never pages; thresholds are relative to the deployment's own baseline.
+    expect(rule.labels).toEqual({ severity: "warning", notification_policy: "investigate" });
+  }
+  const scope = { environment: "production", namespace: "fixture", release: "fixture" };
+  const firing = (alert: string, value: number) => [
+    {
+      exp_labels: { ...scope, ...alerts.get(alert)!.labels },
+      exp_annotations: expandAlertAnnotations(alerts.get(alert)!.annotations!, { value }),
+    },
+  ];
   const labels = 'environment="production",namespace="fixture",release="fixture"';
   const runSeries = (instance: string, release = "fixture") =>
     `opengeni_automation_runs_total{environment="production",namespace="fixture",release="${release}",outcome="ok",trigger_kind="event",instance="${instance}"}`;
@@ -88,6 +115,48 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
                   },
                 ],
               },
+            ],
+          },
+          {
+            // A steady day of 1 run and 0.06 USD a minute, then two hours at
+            // ten times that: both ramps fire. Another release's ramp does not.
+            name: "a ramp against the deployment's own trailing day warns",
+            interval: "1m",
+            input_series: [
+              { series: runSeries("api-a"), values: "0+1x1440 1450+10x120" },
+              { series: runSeries("api-b"), values: "0+1x1440 1450+10x120" },
+              { series: runSeries("api-other", "another"), values: "0+1x1440 1450+100x120" },
+              {
+                series: costSeries("worker-a", "schedule"),
+                values: "0+60000x1440 86460000+600000x120",
+              },
+            ],
+            alert_rule_test: [
+              {
+                eval_time: "25h50m",
+                alertname: "OpenGeniAutomationRunsRamp",
+                // The recorded hour extrapolates across the one-minute recording grid.
+                exp_alerts: firing("OpenGeniAutomationRunsRamp", 605),
+              },
+              {
+                eval_time: "25h50m",
+                alertname: "OpenGeniAutomationCostRamp",
+                exp_alerts: firing("OpenGeniAutomationCostRamp", 36),
+              },
+            ],
+          },
+          {
+            // The same day at a steady rate never warns, and a ramp below the
+            // absolute floors (20 runs, 5 USD an hour) stays quiet.
+            name: "steady or small automation activity stays quiet",
+            interval: "1m",
+            input_series: [
+              { series: runSeries("api-a"), values: "0+0x1440 0+0.1x120" },
+              { series: costSeries("worker-a", "schedule"), values: "0+1000x1560" },
+            ],
+            alert_rule_test: [
+              { eval_time: "25h50m", alertname: "OpenGeniAutomationRunsRamp", exp_alerts: [] },
+              { eval_time: "25h50m", alertname: "OpenGeniAutomationCostRamp", exp_alerts: [] },
             ],
           },
         ],
