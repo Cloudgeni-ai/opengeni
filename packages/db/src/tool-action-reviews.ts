@@ -419,8 +419,8 @@ export async function getToolActionReview(
     (await sessionSharedWithWorkspace(db, scope));
   // What an update changes, against the values read when it was requested
   // (as the person who asked), and whether the record moved on since. The
-  // person it was read as always sees it again as it was; anyone else only
-  // while they can see the record themselves.
+  // person it was read as always sees it again as it was; another person
+  // only while they can see the record themselves.
   const appAction = request.serverId === "opengeni" && request.toolName === "admin_action_call";
   const changeKind = appAction ? appActionChangeKind(parsed) : undefined;
   const before = context?.before;
@@ -434,9 +434,9 @@ export async function getToolActionReview(
     (!readAsViewer || (waiting && before?.revision !== undefined && !staleWhenAsked))
       ? await appActionTargetForViewer(db, scope, viewerSubjectId, parsed)
       : undefined;
-  const visible =
-    computed.length > 0 &&
-    (viewerSubjectId === undefined || readAsViewer || live?.visible === true);
+  // Without a person looking (a Slack thread, an API key), nobody's access
+  // is known: the card's saved counts and "Changed" are all it says.
+  const visible = computed.length > 0 && (readAsViewer || live?.visible === true);
   const checked = visible ? ToolActionReview.shape.changes.safeParse(computed) : undefined;
   const changes = checked?.success ? (checked.data ?? []) : [];
   const otherFields = changes.length > 0 ? toolReviewOtherFields(parsed?.body, before) : [];

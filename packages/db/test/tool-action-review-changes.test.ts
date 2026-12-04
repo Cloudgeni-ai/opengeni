@@ -216,4 +216,15 @@ test("a waiting agent update lists its changes and notices when the agent change
   await sql`update agents set owner_subject_id = ${`user:${crypto.randomUUID()}`} where id = ${agent.id}`;
   expect((await review())?.changes).toHaveLength(2);
   expect((await asBob())?.changes).toBeUndefined();
+  // Fetched with nobody looking (a Slack thread): counts and "Changed" only.
+  const unseen = await getToolActionReview(client.db, {
+    ...scope,
+    sessionId: session.id,
+    approvalId,
+  });
+  expect(unseen?.changes).toBeUndefined();
+  expect(unseen?.fields.map((field) => [field.label, field.preview])).toEqual([
+    ["Instructions", "+1 line"],
+    ["Memory", "Changed"],
+  ]);
 }, 180_000);
