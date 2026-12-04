@@ -674,6 +674,9 @@ export class SelfhostedSession {
    * durability hook; never retarget an already-admitted operation on reconnect. */
   private readonly opStreamClients = new Map<string, OpStreamExecClient>();
   private readonly inFlightOpStreamClients = new Map<string, OpStreamExecClient>();
+  /** Commands cancelled while no client held them yet (still being admitted,
+   *  for example waiting for a box's recovery): they are never started. */
+  private readonly cancelledBeforeStart = new Set<string>();
   private readonly inFlightOpStreamOutput = new Map<
     string,
     { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation }
@@ -1400,6 +1403,8 @@ export class SelfhostedSession {
         };
         opStreamClient = this.opStreamClientFor(admission);
         if (!opStreamClient) throw execRequiresOpStream();
+        // Stopped while it was still being admitted: never started.
+        if (this.cancelledBeforeStart.delete(opId)) throw commandCancelledBeforeStart();
       } catch (error) {
         // This region has issued no command RPC and registered no live consumer.
         // This local fact, not the error's code/shape, proves non-dispatch.
@@ -1945,7 +1950,16 @@ export class SelfhostedSession {
    * deadline rather than claiming the machine is quiescent.
    */
   async cancelExecCommand(opId: string): Promise<boolean> {
-    const client = this.inFlightOpStreamClients.get(opId) ?? this.defaultOpStreamClient;
+    const inFlight = this.inFlightOpStreamClients.get(opId);
+    if (!inFlight) {
+      this.cancelledBeforeStart.add(opId);
+      // Bounded: a cancel of a command that already ended is never consumed.
+      if (this.cancelledBeforeStart.size > CANCELLED_BEFORE_START_MAX) {
+        const oldest = this.cancelledBeforeStart.values().next().value;
+        if (oldest !== undefined) this.cancelledBeforeStart.delete(oldest);
+      }
+    }
+    const client = inFlight ?? this.defaultOpStreamClient;
     if (!client) return false;
     await client.cancel(opId);
     return true;
@@ -3263,6 +3277,22 @@ function execResultToChannelA(res: ExecResponse, execDeadlineMs: number): Selfho
     timedOut: res.timedOut,
     ...(res.backgroundChildrenStopped ? { backgroundChildrenStopped: true } : {}),
   };
+}
+
+const CANCELLED_BEFORE_START_MAX = 256;
+
+/** The same refusal the runner's tombstone gives (`OpTombstonedError`), for a
+ *  command cancelled before any agent was sent its start: the agent the
+ *  cancel reached may not be the one it would have started on. */
+function commandCancelledBeforeStart(): SelfhostedControlError {
+  return new SelfhostedControlError({
+    message: "The command was cancelled before the machine admitted it.",
+    code: ErrorCode.ERROR_CODE_TIMEOUT,
+    reason: null,
+    retryable: false,
+    neverSent: true,
+    detail: { cancelled: "true" },
+  });
 }
 
 function execRequiresOpStream(cause?: OpStreamUnavailableError): SelfhostedControlError {

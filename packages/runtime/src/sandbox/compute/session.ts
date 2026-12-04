@@ -60,6 +60,7 @@ import {
   NEVER_SENT_DETAIL_KEY,
   RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY,
   SelfhostedControlError,
+  offlineControlResponse,
   subjectFor,
   type ControlRpc,
   type UnresponsiveAgentRecovery,
@@ -195,9 +196,12 @@ const RETIRED_CONNECTION_MS = 10 * 60_000;
 
 /** After a restart call that failed unclearly (a `503`, a lost answer), how
  *  long its connection stays fully out of use before an agent answering a
- *  ping there may have it back. A restart made after all ends that agent
- *  within this, so a later answer proves the box was not restarted. */
-const UNCLEAR_RESTART_GRACE_MS = 30_000;
+ *  ping there may have it back. The control service may still be restarting
+ *  the box after the call failed: it waits up to 120 s for an in-place
+ *  restart and 300 s for a hand-off (`RESTART_WAIT`, `HAND_OFF_WAIT`). A
+ *  restart made in that time ends the agent, so a later answer shows the box
+ *  was not restarted. */
+const UNCLEAR_RESTART_GRACE_MS = 6 * 60_000;
 
 /** A refusal that proves the control service restarted nothing. Any other
  *  failure (`503 unavailable`, a lost answer, a transport error) may follow a
@@ -300,6 +304,11 @@ export class ComputeWakeGate {
 
   get readyTimeoutMs(): number {
     return this.deps.readyTimeoutMs;
+  }
+
+  /** Whether a recovery of the box's unresponsive agent is under way. */
+  recovering(): boolean {
+    return this.unresponsiveRecovery !== null;
   }
 
   /** The agent's live connection as recorded now, or null; never wakes. */
@@ -411,9 +420,10 @@ export class ComputeWakeGate {
   }
 
   /** Ask the control service to wake the sandbox, at most once per interval
-   *  and one call at a time: a caller while a wake is in flight joins it. */
+   *  and never while an earlier call is still in flight; a caller then
+   *  returns at once, as a throttled one does, and waits for the agent. */
   async wake(): Promise<void> {
-    if (this.wakeInFlight) return await this.wakeInFlight;
+    if (this.wakeInFlight) return;
     if (this.now() - this.lastWakeAtMs < WAKE_INTERVAL_MS) return;
     this.lastWakeAtMs = this.now();
     const waking = (async () => {
@@ -562,6 +572,11 @@ export class ComputeWakingControlRpc implements ControlRpc {
     req: ControlRequest,
     opts: { timeoutMs: number },
   ): Promise<ControlResponse> {
+    // Admitted before a restart ended its connection's agent: never sent there.
+    const endedFirst = this.gate.retiredInstance();
+    if (endedFirst && subject.includes(`.connection.${endedFirst}.`)) {
+      return offlineControlResponse(req.requestId, true);
+    }
     let response = await this.inner.request(subject, req, opts);
     if (!isNoResponder(response)) return response;
     const deadline = this.now() + this.gate.readyTimeoutMs;
@@ -580,7 +595,11 @@ export class ComputeWakingControlRpc implements ControlRpc {
         return response;
       }
       // Never delivered: safe to resend once a host serves the sandbox again.
-      await this.gate.wake();
+      // A recovery under way owns waking the box; otherwise wake it, within
+      // this request's deadline.
+      if (!this.gate.recovering()) {
+        await withinMs(Math.max(1, deadline - this.now()), async () => await this.gate.wake());
+      }
       const connection = await withinMs(
         Math.max(1, deadline - this.now()),
         async () => await this.gate.admit(),
@@ -756,7 +775,7 @@ export class ComputeSandboxSession extends SelfhostedSession {
         ) {
           return false;
         }
-        await gate.wake();
+        if (!gate.recovering()) await gate.wake();
         return true;
       },
     });

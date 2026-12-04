@@ -49,6 +49,7 @@ import {
   RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY,
 } from "../src/sandbox/selfhosted/control-rpc";
 import { NO_WAKE_HEADER } from "../src/sandbox/selfhosted/control-replay";
+import { runWithToolCallCorrelation } from "../src/sandbox/op-correlation";
 import { selfhostedFaultContext } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
 import { Manifest } from "@openai/agents/sandbox";
@@ -2587,6 +2588,32 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(plane.execs.filter((exec) => exec.cmd.includes("echo probe"))).toHaveLength(1);
   }, 30_000);
 
+  test("a command stopped while it waits for the recovery is never started", async () => {
+    const { plane, session } = await restartedBox(
+      async (machine) => {
+        await Bun.sleep(700);
+        await machine.restartMachine();
+        return "restarted";
+      },
+      { unresponsiveRecoveryMs: 100 },
+    );
+    const running = runWithToolCallCorrelation("call_stopped", async () => {
+      return await session.exec({ cmd: "echo stopped" });
+    }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    // The turn is stopped while the command still waits to be admitted.
+    await Bun.sleep(100);
+    await session.cancelExecCommand("call_stopped:0").catch(() => false);
+    const stopped = await running;
+    expect(stopped).toBeInstanceOf(SelfhostedControlError);
+    expect((stopped as SelfhostedControlError).neverSent).toBe(true);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo stopped"))).toHaveLength(0);
+    // The next command runs normally on the restarted box.
+    expect((await session.exec({ cmd: "echo next" })).exitCode).toBe(0);
+  }, 30_000);
+
   test("a restart that was refused keeps the box's connection in use", async () => {
     const { plane, control, session, old, first } = await restartedBox(
       async (machine) => {
@@ -2805,7 +2832,7 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(refused).toBeInstanceOf(SelfhostedControlError);
   }, 10_000);
 
-  test("a wake already in flight is joined, not sent again", async () => {
+  test("a wake already in flight is not sent again", async () => {
     let clock = 0;
     let calls = 0;
     let finish: () => void = () => {};
@@ -2836,7 +2863,7 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(calls).toBe(1);
   }, 10_000);
 
-  test("a never-delivered request to a connection a restart ended is not sent there again", async () => {
+  test("a request to a connection a restart ended is never sent there", async () => {
     let sends = 0;
     const gate = new ComputeWakeGate({
       control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
@@ -2861,7 +2888,7 @@ describe("a box restarted because its agent stopped answering", () => {
     const subject = `agent.${WORKSPACE}.agent.connection.ended.rpc`;
     const answer = await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 });
     expect(answer.error?.code).toBe(ErrorCode.ERROR_CODE_AGENT_OFFLINE);
-    expect(sends).toBe(1);
+    expect(sends).toBe(0);
   }, 10_000);
 });
 
