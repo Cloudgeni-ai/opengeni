@@ -39,9 +39,18 @@ not start this organization-wide scan; embedding hosts own background jobs.
   current hour). Funding, plan expiry, refunds, and dispute holds/releases are
   excluded, even if negative. Refunds do not cancel the fact that usage occurred.
   This is an explainable spending alert, not fraud detection.
+- Organizations are sampled in turns (see below), so samples can be many minutes
+  apart, while a runaway stays unusual only until it becomes the week's busiest
+  hour (about an hour and a half). Each sample therefore judges every hour that
+  ended since the previous sample (at most six hours back), and the hour ending
+  now, each against the busiest hour of the seven days before it. The notice
+  reports the latest unusual one: `lastHourSpendMicros` is that hour and
+  `baselineHourlySpendMicros` the busiest hour before it.
 - Unusual spend sends once per sustained incident. It must recover below the rule
   and at least 24 hours must pass since the last notice before another can send.
-  A new incident beginning during the cooldown becomes eligible when it ends.
+  A new incident that is still unusual when the cooldown ends is reported then.
+  One that started during the cooldown usually isn't, because by then it has
+  become the week's busiest hour.
 - Organization owners (and API keys granted `billing:manage`) can turn the
   unusual-spend alert off per organization, like the low-balance threshold;
   admins see it but can't change it (`unusual_spend_alerts_enabled`, migration
@@ -50,11 +59,13 @@ not start this organization-wide scan; embedding hosts own background jobs.
   `unusual_spend` notice is created and the hour is not read; low-balance,
   exhausted, top-up and cap notices are unaffected. Turning it back on during an
   unusual hour reports that hour at the next sample (subject to the 24-hour
-  cooldown).
-- The sample reads the oldest ledger entry, the first funding entry and the last
-  hour through the `(account_id, created_at)` ledger index. The week's busiest
-  hour is read only when the last hour could be unusual (alert on, a day of
-  history, at least $20), so most samples never read the week.
+  cooldown). A notice created before the switch was turned off is still
+  delivered.
+- The sample reads the oldest ledger entry, the first funding entry and the
+  hours since the previous sample through the `(account_id, created_at)` ledger
+  index. The week is read, once, only when one of those hours could be unusual
+  (alert on, a day of history, at least $20, and at least twice the hour before
+  them), so most samples never read it.
 
 Each deployment replica walks a keyset page of 50 organizations per minute.
 The account/credit fences plus persisted sample time make concurrent evaluations

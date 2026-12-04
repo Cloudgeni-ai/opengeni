@@ -80,6 +80,14 @@ async function due(accountId: string) {
     );
   });
 }
+/** The previous sample was `minutes` ago, as when accounts are sampled in turns. */
+async function sampledAgo(accountId: string, minutes: number) {
+  await withRlsContext(client!.db, { accountId }, async (tx) => {
+    await tx.execute(
+      sql`update billing_credit_alert_settings set checked_at=clock_timestamp()-${minutes}*interval '1 minute' where account_id=${accountId}::uuid`,
+    );
+  });
+}
 /** Usage debits as [hours ago, dollars], in one statement. */
 async function usage(accountId: string, entries: [agoHours: number, dollars: number][]) {
   await fixture!
@@ -619,6 +627,48 @@ test("steady heavy use is never unusual, and a spike over it is", async () => {
     lastHourSpendMicros: 50_000_000,
     baselineHourlySpendMicros: 25_000_000,
   });
+});
+
+test("a late sample judges every hour that ended since the previous one", async () => {
+  if (!client) return;
+  // $5 hours for a day and a half, then a runaway of $3 every 7 minutes
+  // (about $26 an hour) that began 105 minutes ago.
+  const ledgerOf = async (accountId: string) => {
+    await ledger(accountId, 5_000_000_000, "grant", 48);
+    await usage(
+      accountId,
+      Array.from({ length: 36 }, (_, hour) => [3.2 + hour * 1.05, 5] as [number, number]),
+    );
+    await usage(
+      accountId,
+      Array.from({ length: 15 }, (_, step) => [(105 - step * 7) / 60, 3] as [number, number]),
+    );
+  };
+  // Judged only at this instant the runaway is no longer unusual: the hour
+  // ending now ($24) is under twice the hour ending an hour ago ($21).
+  const instant = await account();
+  await ledgerOf(instant.accountId);
+  expect(await evaluateBillingCreditAlerts(client.db, instant.accountId)).toEqual([]);
+  // Sampled an hour ago, before it reached $20, and now: the hours that ended
+  // in between were unusual, and the latest of them is reported.
+  const late = await account();
+  await ledgerOf(late.accountId);
+  await evaluateBillingCreditAlerts(client.db, late.accountId);
+  await sampledAgo(late.accountId, 60);
+  expect(await evaluateBillingCreditAlerts(client.db, late.accountId)).toHaveLength(1);
+  expect((await unusualNotices(late.accountId))[0]?.details).toMatchObject({
+    lastHourSpendMicros: 27_000_000, // the hour ending 21 minutes ago
+    baselineHourlySpendMicros: 12_000_000, // the busiest hour before it
+  });
+  // Ordinary working hours sampled late stay ordinary: a $22 hour between
+  // samples is under twice the week's $15 hour.
+  const ordinary = await account();
+  await ledger(ordinary.accountId, 5_000_000_000, "grant", 200);
+  await usage(ordinary.accountId, [...workingWeek(), [0.9, 12], [0.5, 10]]);
+  await evaluateBillingCreditAlerts(client.db, ordinary.accountId);
+  await sampledAgo(ordinary.accountId, 45);
+  expect(await evaluateBillingCreditAlerts(client.db, ordinary.accountId)).toEqual([]);
+  expect(await unusualNotices(ordinary.accountId)).toHaveLength(0);
 });
 
 test("excluded reversals, recovery and rolling-day suppression", async () => {
