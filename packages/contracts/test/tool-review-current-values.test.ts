@@ -373,7 +373,7 @@ test("connector permissions read the tools' permissions now", () => {
     },
   ]);
   expect(tools.otherFields).toEqual([]);
-  // A tool whose permission in effect stays the same isn't a change.
+  // When nothing changes in effect, pinning a tool to what it follows still shows.
   const already = review(
     {
       id: "updateConnectorToolPermissions",
@@ -387,7 +387,15 @@ test("connector permissions read the tools' permissions now", () => {
     },
     permissions,
   );
-  expect(already.changes).toEqual([]);
+  expect(already.changes).toEqual([
+    {
+      key: "List labels",
+      label: "List labels",
+      format: "value",
+      before: "Ask (default)",
+      after: "Ask",
+    },
+  ]);
   const fallback = review(
     {
       id: "updateConnectorToolPermissions",
@@ -483,6 +491,10 @@ test("many tools, or a name that can't be a row's label, read as one list", () =
       before: "Rotate token: Ask\nList repos: Ask",
       after: "Rotate token: Allow\nList repos: Allow",
     },
+  ]);
+  // Nor does a tool named like another field take that field's label.
+  expect(change([{ name: "layout", title: "layout" }])).toMatchObject([
+    { key: "tools", before: "layout: Ask", after: "layout: Allow" },
   ]);
 });
 
@@ -660,6 +672,10 @@ test("a tool's _meta declaration is plain data, checked", () => {
   const ticket = toolReviewReadPlan(worded, { id: "T-1", priority: 1 })!;
   const read = toolReviewCurrentValues(ticket, { key: "T-1", priority: 2 })!;
   expect(read.subject).toBe("T-1");
+  // A name only the read found (not what the call sends) never reaches the title.
+  expect(toolReviewCurrentValues(ticket, { key: "Salary talk", priority: 2 })!.subject).toBe(
+    undefined,
+  );
   expect(toolReviewChanges(ticket.sent, read.before, read.after)).toMatchObject([
     { key: "priority", before: "High", after: "Urgent" },
   ]);

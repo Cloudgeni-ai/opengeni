@@ -10,6 +10,7 @@ import {
   type StoredSidebarItem,
 } from "./sidebar-layout";
 import type { ToolReviewCurrentValueRead, ToolReviewReadPlan } from "./tool-review-current-values";
+import { toolReviewChangeLabel } from "./tool-review-changes";
 import { secretFieldName } from "./tool-review-presentation";
 
 /**
@@ -333,13 +334,14 @@ const PERMISSION_ROWS_MAX = 24;
 /**
  * A tool's own row key: its title as people see it, used as the row's label.
  * Undefined for a title that wouldn't read as itself there (a path-like dot,
- * an id-like or secret-like name, a field the call also sends).
+ * an id-like or secret-like name, a field the call also sends, a name that
+ * reads as another field's label).
  */
 function permissionRowKey(title: string, sent: Record<string, unknown>): string | undefined {
   const key = title.trim();
   if (!key || key.length > 128 || key.includes(".") || Object.hasOwn(sent, key)) return undefined;
   if (/^(id|operationId|idempotencyKey)$|Ids?$/.test(key) || secretFieldName(key)) return undefined;
-  return key;
+  return toolReviewChangeLabel(key) === key ? key : undefined;
 }
 
 /**
@@ -375,7 +377,7 @@ function connectorPermissionsDerive(
   // it has one; else each tool's own recommended one, known only while it
   // already follows it.
   const connectorDefault = permissionWord(record.defaultPermission);
-  const rows: Array<{ label: string; now: string; next: string }> = [];
+  const rows: Array<{ label: string; now: string; next: string; pinned: string }> = [];
   const names =
     sent.target === "tools" && Array.isArray(sent.toolNames)
       ? sent.toolNames.filter((name): name is string => typeof name === "string")
@@ -401,6 +403,7 @@ function connectorPermissionsDerive(
         now:
           own ?? (next !== undefined && next === toolInEffect ? next : `${toolInEffect} (default)`),
         next: next ?? `${toolInEffect} (default)`,
+        pinned: own ?? `${toolInEffect} (default)`,
       });
     } else {
       const word = permissionWord(sent.permission);
@@ -409,9 +412,12 @@ function connectorPermissionsDerive(
         (connectorDefault ? `${connectorDefault} (default)` : tool.inherited ? toolNow : "Default");
       // Following a default that already gives what it sets: in effect, the same.
       const same = tool.inherited && word !== undefined && word === permissionWord(tool.permission);
-      rows.push({ label: tool.title, now: same ? next : toolNow, next });
+      rows.push({ label: tool.title, now: same ? next : toolNow, next, pinned: toolNow });
     }
   }
+  // When nothing changes in effect, it still pins each one to what it gives
+  // now: shown as that ("Ask (default) → Ask"), never as nothing at all.
+  if (rows.every((row) => row.now === row.next)) for (const row of rows) row.now = row.pinned;
   const keys = rows.map((row) => permissionRowKey(row.label, sent));
   if (
     rows.length <= PERMISSION_ROWS_MAX &&

@@ -7,6 +7,7 @@ import {
 import { toolReviewChanges, toolReviewOtherFields } from "@opengeni/contracts";
 import {
   applyLinearContentPatch,
+  GMAIL_BODY_NOT_SHOWN,
   GMAIL_UPDATE_DRAFT_READ,
   knownToolReviewCurrentValueRead,
 } from "../src/tool-review-known-reads";
@@ -36,7 +37,8 @@ test("Gmail's update_draft writes the whole draft: what it leaves out is removed
     contentSha256: "a".repeat(64),
   })!;
   expect(read.before.revision).toBe("a".repeat(64));
-  expect(read.subject).toBe("Q3 plan");
+  // The draft's subject is a read value: it never names the draft in the title.
+  expect(read.subject).toBeUndefined();
   const changes = toolReviewChanges(plan.sent, read.before, read.after);
   expect(rows(changes)).toEqual([
     ["subject", "Q3 plan", "Q4 plan"],
@@ -68,6 +70,19 @@ test("a draft body get_draft cut short isn't compared", () => {
   });
   expect(read?.before.values.body).toBeUndefined();
   expect(toolReviewOtherFields(plan.sent, read?.before, read?.after)).toContain("Body");
+});
+
+test("a draft body too long to show still shows when the update removes it", () => {
+  const plan = toolReviewReadPlan(GMAIL_UPDATE_DRAFT_READ, { draftId: "d1", subject: "Hi" })!;
+  for (const record of [
+    { subject: "Hi", plaintextBody: "x".repeat(70_000) },
+    { subject: "Hi", plaintextBody: "Cut…", contentTruncated: true },
+  ]) {
+    const read = toolReviewCurrentValues(plan, record)!;
+    expect(rows(toolReviewChanges(plan.sent, read.before, read.after))).toEqual([
+      ["body", GMAIL_BODY_NOT_SHOWN, null],
+    ]);
+  }
 });
 
 test("Linear's save_issue applies its description patch and label changes", () => {

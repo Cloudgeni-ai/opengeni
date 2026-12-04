@@ -198,8 +198,14 @@ export function withAppActionConfirmation(
         },
       };
     }
-    const { approvalMode: _approvalMode, ...rest } = call;
-    return { ...rest, defaultDecision: "allow" };
+    // No card: nothing the runtime read joins the call unmarked.
+    const { approvalMode: _approvalMode, reviewContext, ...rest } = call;
+    const { before: _before, after: _after, ...plain } = reviewContext ?? {};
+    return {
+      ...rest,
+      ...(reviewContext ? { reviewContext: { kind: "generic", ...plain } } : {}),
+      defaultDecision: "allow",
+    };
   };
   const withPairedRead = (
     args: unknown,

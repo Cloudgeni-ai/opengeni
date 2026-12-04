@@ -246,6 +246,9 @@ function changeText(value: unknown, key: string): { text: string | null; list: b
 const label = (key: string) =>
   Object.hasOwn(CHANGE_LABELS, key) ? CHANGE_LABELS[key]! : toolReviewFieldLabel(lastName(key));
 
+/** The label a change row under `key` reads with. */
+export const toolReviewChangeLabel = (key: string): string => label(key);
+
 const clipText = (text: string | null) =>
   text === null || text.length <= TOOL_REVIEW_CHANGE_TEXT_LIMIT
     ? text

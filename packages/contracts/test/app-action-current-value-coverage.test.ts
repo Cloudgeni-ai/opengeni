@@ -211,7 +211,7 @@ function shapeOf(schema: unknown): Record<string, Schema> | undefined {
   return undefined;
 }
 
-/** What a field holds, as JSON: string, number, boolean, array or object. */
+/** What a field holds, as JSON: string, number, boolean, object, or an array of one of them. */
 function jsonKind(schema: Schema | undefined, depth = 0): string {
   const def = schema?._zod?.def;
   if (!def || depth > 8) return "unknown";
@@ -231,7 +231,7 @@ function jsonKind(schema: Schema | undefined, depth = 0): string {
     case "boolean":
       return "boolean";
     case "array":
-      return "array";
+      return `array of ${jsonKind(def.element as Schema | undefined, depth + 1)}`;
     case "object":
     case "record":
       return "object";

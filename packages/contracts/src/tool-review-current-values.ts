@@ -375,9 +375,18 @@ export function toolReviewCurrentValues(
   );
   const revision = read.revision ? valueAtPath(record, read.revision) : undefined;
   const named = read.name ? valueAtPath(record, read.name) : undefined;
+  // The title every viewer sees names the record only by what the call
+  // itself sends to name it (an issue key), never by a value the read found
+  // (a draft's subject): read values show only to the person read as.
+  const sentName = (value: string) =>
+    Object.entries(read.arguments).some(([name, argument]) => {
+      const given = "from" in argument ? plan.arguments[name] : undefined;
+      return (typeof given === "string" || typeof given === "number") && String(given) === value;
+    });
   const subject =
     (typeof named === "string" || typeof named === "number") &&
-    !secretFieldName(lastStep(read.name!))
+    !secretFieldName(lastStep(read.name!)) &&
+    sentName(String(named))
       ? String(named).replace(/\s+/g, " ").trim()
       : "";
   return {

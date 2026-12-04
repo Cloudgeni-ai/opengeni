@@ -236,6 +236,10 @@ function addresses(value: unknown): string[] | undefined {
 
 const bodyText = (value: unknown) =>
   typeof value === "string" ? value.replace(/\r\n?/g, "\n").replace(/\n+$/, "") : null;
+/** A body longer than this isn't compared line by line (an approval saves at most 64 KB a value). */
+const BODY_COMPARED_MAX = 30_000;
+/** What a body too long to compare reads as when the update removes it. */
+export const GMAIL_BODY_NOT_SHOWN = "Long text, not shown";
 
 /** A header's value from get_draft's headers. */
 function header(record: Record<string, unknown>, name: string): string | undefined {
@@ -266,8 +270,9 @@ const GMAIL_DRAFT_FIELDS = [
  * Gmail's update_draft, read with get_draft: it writes the whole draft, so
  * what it leaves out is removed (recipients, attachments, a reply-to, the
  * formatted version). Recipients compare by address. A body get_draft cut
- * short isn't compared; the sender is compared only when the call sets one,
- * since Gmail fills in the account's own.
+ * short, or too long, isn't compared, but its removal still shows; the
+ * sender is compared only when the call sets one, since Gmail fills in the
+ * account's own.
  */
 export const GMAIL_UPDATE_DRAFT_READ: ToolReviewCurrentValueRead = {
   tool: "get_draft",
@@ -276,7 +281,6 @@ export const GMAIL_UPDATE_DRAFT_READ: ToolReviewCurrentValueRead = {
     messageFormat: { value: "FULL_CONTENT" },
   },
   revision: "contentSha256",
-  name: "subject",
   derive: (record, sent) => {
     const before: Record<string, unknown> = {};
     const after: Record<string, unknown> = {};
@@ -297,10 +301,14 @@ export const GMAIL_UPDATE_DRAFT_READ: ToolReviewCurrentValueRead = {
     const nextSubject = typeof sent.subject === "string" ? sent.subject : null;
     if (subject || nextSubject) compare("subject", subject, nextSubject);
     const cut = record.contentTruncated === true;
-    if (!cut) {
-      const body = bodyText(record.plaintextBody);
-      const nextBody = bodyText(sent.body);
+    const body = bodyText(record.plaintextBody);
+    const nextBody = bodyText(sent.body);
+    const comparable = (text: string | null) => text === null || text.length <= BODY_COMPARED_MAX;
+    if (!cut && comparable(body) && comparable(nextBody)) {
       if (body || nextBody) compare("body", body, nextBody);
+    } else if (!nextBody && (cut || body)) {
+      // Sent without a body, it removes one too long to show: said, not hidden.
+      compare("body", GMAIL_BODY_NOT_SHOWN, null);
     }
     const html = typeof record.htmlBody === "string" && record.htmlBody.trim() !== "";
     if (sent.htmlBody !== undefined) {

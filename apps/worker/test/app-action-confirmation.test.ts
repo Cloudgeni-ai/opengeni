@@ -105,6 +105,19 @@ test("reads, full access, and whatever the API refuses run without a card", asyn
   }
 });
 
+test("a call that runs without a card keeps no values the runtime read", async () => {
+  const { seen, hooks } = wrapped("full_access");
+  const call = { ...appCall("call-2", invite), approvalMode: "session_mcp" as const };
+  call.reviewContext = {
+    kind: "generic",
+    title: "Run an app action",
+    before: { values: { email: "old@example.com" } },
+    after: { values: {}, replaces: ["id"] },
+  };
+  await hooks.prepare(call);
+  expect(seen[0]!.call.reviewContext).toEqual({ kind: "generic", title: "Run an app action" });
+});
+
 test("one call keeps its first decision through preview, prepare and begin", async () => {
   const { seen, hooks, checks } = wrapped("confirm");
   const call = appCall("call-1", invite);
