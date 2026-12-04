@@ -126,6 +126,59 @@ and pages keep their timed checks.
 Live hints do not cover Site SQL writes (the Durable Object commit is not
 atomic with Postgres, so no hint is published).
 
+## Sidebar badges
+
+A collection may carry a `badge` rule (`app_data_define_collection`, `PUT
+/data/collections/:name`, or an app package's `collections`), and the app's
+sidebar row then shows each person a count, a dot, or nothing, in the Inbox
+count's style, on web, desktop and the phone app.
+
+- `count: {where}` counts the records matching `where`, the query filter
+  language minus `$now` and `$owner: "me"` (each person already counts only
+  what they read). It is for things that need the person, so it goes down
+  as they act.
+- `dot: true` shows a dot when someone other than the person (an agent, a
+  schedule, another viewer) wrote the collection's records after the person
+  last opened the app (`site_opens`). Opening the app clears it; an app left
+  open records the open again when it changes, at most every 10 seconds.
+- Omitting `badge` keeps the current rule; `null` removes it.
+
+**Counts kept on write.** `site_data_badge_matches` holds one row per record
+that matches its collection's count rule, keyed by record and carrying only
+the owner principal (no data). Every write transaction re-evaluates the
+rule for the records it touched, with the same compiled filter as queries,
+and defining a rule resyncs the whole collection. Rows go with their records
+(foreign key cascade), so deletes, resets and collection deletes need no
+extra work. A sidebar read is then one statement per person
+(`GET /v1/workspaces/:workspaceId/app-badges`, `listAppBadges`): for each
+active app they can open with a badge rule, at most 100 index entries per
+collection, reach-filtered as the app's page reads (every record of a
+`shared` or `shared_read` collection, otherwise only their own), with the
+dot from `records_changed_at`/`records_changed_by` (written beside the
+Site's write counter, which already serializes its writes) or, for own-reach
+collections, the person's own records updated by someone else since they
+opened it. Counts past 99 show as 99+.
+
+**Updates.** A write that touches a badged collection, a rule change, a
+reset or delete, and a person's own open or mute send `pg_notify` on
+`opengeni_session_lists` (`appBadges`, no counts). Each workspace live stream
+checks that its viewer can see one of the named apps, coalesces hints for a
+second, and sends `workspace.apps.badges.changed` (no app id, no count);
+clients read the badges again once per hint for the whole sidebar. They also
+read on focus, on reconnect and every 60 seconds, so a missed hint heals.
+A server without badges answers 404 and clients stop asking.
+
+**Per person.** `site_sidebar_states.badge_muted_at` mutes one app's badge for
+one person (`PUT /v1/workspaces/:workspaceId/published-artifacts/:artifactId/sidebar` with
+`badgeMuted`); the web menu of the
+app's sidebar row says Mute badge or Unmute badge. Nothing goes to the
+Inbox.
+
+**Rollout.** All columns and the table are new and optional, so earlier API
+replicas ignore them and earlier clients show no badge. A write served by an
+earlier replica after a rule exists leaves that record's match stale until
+it is written again or the rule is defined again.
+
 ### Webhook writes
 
 App webhooks ([app-webhooks.md](app-webhooks.md)) write deliveries from other

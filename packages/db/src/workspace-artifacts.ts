@@ -19,6 +19,7 @@ import * as schema from "./schema";
 import { hydrateStoredAttemptToolCatalog } from "./session-content-blobs";
 import { parseAcceptedMcpAccountBindings } from "./mcp-account-bindings";
 import { sameSitePublicationRequest, sitePublicationRequest } from "./site-publication-request";
+import { notifyAppBadgesChanged } from "./session-list-notifications";
 
 type ArtifactRow = typeof schema.workspaceArtifacts.$inferSelect;
 
@@ -247,6 +248,12 @@ export async function recordSiteOpened(
           sql`${schema.siteSidebarStates.archivedAt} is not null`,
         ),
       );
+    // The person's other devices clear the app's badge dot.
+    await notifyAppBadgesChanged(scoped, {
+      workspaceId: input.workspaceId,
+      siteId: input.siteId,
+      subjectId: input.subjectId,
+    });
     return { openedAt: row!.openedAt.toISOString() };
   });
 }
@@ -258,15 +265,17 @@ export type SiteSidebarState = {
   pinnedAt: string | null;
   archived: boolean;
   archivedAt: string | null;
+  /** This person muted the app's sidebar badge. */
+  badgeMuted: boolean;
 };
 
 /**
- * Pins or archives a Site row in one person's sidebar. Personal like session
- * pins: it never changes the Site, its publication or its audience, and only
- * a Site this viewer can see is recorded. Archiving hides the row (and the
- * conversations listed under it) until it is restored or the Site is opened
- * again; a pin survives archive and returns with the row. Repeating a state
- * keeps its original time.
+ * Pins, archives or mutes the badge of a Site row in one person's sidebar.
+ * Personal like session pins: it never changes the Site, its publication or
+ * its audience, and only a Site this viewer can see is recorded. Archiving
+ * hides the row (and the conversations listed under it) until it is restored
+ * or the Site is opened again; a pin survives archive and returns with the
+ * row. Repeating a state keeps its original time.
  */
 export async function setSiteSidebarState(
   db: Database,
@@ -277,6 +286,7 @@ export async function setSiteSidebarState(
     siteId: string;
     pinned?: boolean | undefined;
     archived?: boolean | undefined;
+    badgeMuted?: boolean | undefined;
   },
 ): Promise<SiteSidebarState> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (scoped) => {
@@ -292,7 +302,10 @@ export async function setSiteSidebarState(
       )
       .limit(1);
     if (!site) throw new WorkspaceArtifactNotFoundError("App not found");
-    const stamp = (next: boolean | undefined, column: "pinned_at" | "archived_at") =>
+    const stamp = (
+      next: boolean | undefined,
+      column: "pinned_at" | "archived_at" | "badge_muted_at",
+    ) =>
       next === undefined
         ? sql.raw(`site_sidebar_states.${column}`)
         : next
@@ -307,6 +320,7 @@ export async function setSiteSidebarState(
         siteId: input.siteId,
         pinnedAt: input.pinned ? sql`now()` : null,
         archivedAt: input.archived ? sql`now()` : null,
+        badgeMutedAt: input.badgeMuted ? sql`now()` : null,
       })
       .onConflictDoUpdate({
         target: [
@@ -317,12 +331,20 @@ export async function setSiteSidebarState(
         set: {
           pinnedAt: stamp(input.pinned, "pinned_at"),
           archivedAt: stamp(input.archived, "archived_at"),
+          badgeMutedAt: stamp(input.badgeMuted, "badge_muted_at"),
           updatedAt: sql`now()`,
         },
       })
       .returning({
         pinnedAt: schema.siteSidebarStates.pinnedAt,
         archivedAt: schema.siteSidebarStates.archivedAt,
+        badgeMutedAt: schema.siteSidebarStates.badgeMutedAt,
+      });
+    if (input.badgeMuted !== undefined)
+      await notifyAppBadgesChanged(scoped, {
+        workspaceId: input.workspaceId,
+        siteId: input.siteId,
+        subjectId: input.subjectId,
       });
     return {
       siteId: input.siteId,
@@ -330,6 +352,7 @@ export async function setSiteSidebarState(
       pinnedAt: row!.pinnedAt?.toISOString() ?? null,
       archived: row!.archivedAt !== null,
       archivedAt: row!.archivedAt?.toISOString() ?? null,
+      badgeMuted: row!.badgeMutedAt !== null,
     };
   });
 }

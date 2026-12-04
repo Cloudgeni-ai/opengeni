@@ -338,3 +338,84 @@ test("a draft change reaches the author promptly, as one hint per burst, without
     hints.stop();
   }
 });
+
+function badgeFixture(visible: (ids: string[]) => boolean) {
+  let listener: ((event: SessionListNotification) => void) | undefined;
+  const source: SessionListChangeSource = {
+    subscribe(fn) {
+      listener = fn;
+      fn({ type: "connected" });
+      return () => {
+        listener = undefined;
+      };
+    },
+    async close() {},
+  };
+  const frames: unknown[] = [];
+  const checks: string[][] = [];
+  const stop = subscribeSessionListHints({
+    source,
+    workspaceId: "workspace",
+    subjectId: "viewer",
+    intervalMs: 60_000,
+    badgeFlushDelayMs: 5,
+    authorizeIds: async (ids) => ids,
+    authorizeBadgeApps: async (ids) => {
+      checks.push(ids);
+      return visible(ids);
+    },
+    write: async (hint) => {
+      if ((hint as { type?: string }).type === "workspace.apps.badges.changed") frames.push(hint);
+    },
+    fail: () => undefined,
+  });
+  const badge = (appId: string, subjectId: string | null = null) =>
+    listener?.({
+      type: "change",
+      change: {
+        schema: "public",
+        workspaceId: "workspace",
+        subjectId,
+        sessionId: null,
+        all: false,
+        appBadges: appId,
+      },
+    });
+  return { frames, checks, stop, badge };
+}
+
+test("app badge changes coalesce into one hint for a viewer who sees the app", async () => {
+  const f = badgeFixture((ids) => ids.includes("visible"));
+  f.badge("visible");
+  f.badge("visible");
+  f.badge("hidden");
+  await waitFor(() => f.frames.length === 1);
+  expect(f.checks).toEqual([["visible", "hidden"]]);
+  expect(f.frames).toEqual([{ type: "workspace.apps.badges.changed", workspaceId: "workspace" }]);
+  // An app they don't see sends nothing; another person's mute or open neither.
+  f.badge("hidden");
+  f.badge("visible", "someone-else");
+  await waitFor(() => f.checks.length === 2);
+  await Bun.sleep(20);
+  expect(f.checks[1]).toEqual(["hidden"]);
+  expect(f.frames).toHaveLength(1);
+  // Their own open or mute on another device does.
+  f.badge("visible", "viewer");
+  await waitFor(() => f.frames.length === 2);
+  f.stop();
+});
+
+test("app badge changes never become a session-list hint", async () => {
+  const f = fixture();
+  f.change(null, { all: false, appBadges: "app" } as never);
+  await Bun.sleep(30);
+  expect(f.frames).toEqual([
+    {
+      type: "workspace.sessions.changed",
+      workspaceId: "workspace",
+      available: true,
+      sessionIds: null,
+    },
+  ]);
+  f.stop();
+});

@@ -36,6 +36,11 @@ export const siteDataCollections = pgTable(
     uniqueFields: jsonb("unique_fields").$type<string[][]>().notNull().default([]),
     recordCount: bigint("record_count", { mode: "number" }).notNull().default(0),
     recordBytes: bigint("record_bytes", { mode: "number" }).notNull().default(0),
+    /** The collection's sidebar badge rule (migration 1722). */
+    badge: jsonb("badge"),
+    /** When and by whom a record of a collection with a dot rule was last written. */
+    recordsChangedAt: timestamp("records_changed_at", { withTimezone: true }),
+    recordsChangedBy: text("records_changed_by"),
     createdBy: text("created_by").notNull(),
     updatedBy: text("updated_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -56,6 +61,9 @@ export const siteDataCollections = pgTable(
       table.siteId,
       table.name,
     ),
+    badgeApps: index("site_data_collections_badge_idx")
+      .on(table.workspaceId, table.siteId)
+      .where(sql`${table.badge} is not null`),
   }),
 );
 
@@ -122,6 +130,29 @@ export const siteDataRecordValues = pgTable(
     workspaceRecord: index("site_data_record_values_workspace_record_idx").on(
       table.workspaceId,
       table.recordId,
+    ),
+  }),
+);
+
+/**
+ * Records that match their collection's badge count rule (migration 1722),
+ * kept in each write transaction so a sidebar read counts index entries.
+ */
+export const siteDataBadgeMatches = pgTable(
+  "site_data_badge_matches",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    collectionId: uuid("collection_id").notNull(),
+    recordId: uuid("record_id").notNull(),
+    ownerPrincipal: text("owner_principal").notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.workspaceId, table.recordId] }),
+    collectionOwner: index("site_data_badge_matches_collection_owner_idx").on(
+      table.workspaceId,
+      table.collectionId,
+      table.ownerPrincipal,
     ),
   }),
 );

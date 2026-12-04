@@ -5767,6 +5767,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listAppBadges",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/app-badges",
+    "request": [],
+    "response": [
+      "AppBadgesResponse"
+    ],
+    "permission": "artifacts:read"
+  },
+  {
     "id": "listAppPackageStatus",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/app-packages/status",

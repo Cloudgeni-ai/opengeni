@@ -833,6 +833,7 @@ export { streamWorkspaceInteractionRevisions } from "./interaction-revision-stre
 export type { WorkspaceInteractionRevisionStreamTransport } from "./interaction-revision-stream";
 export { parseWorkspaceLiveEvent, streamWorkspaceLiveEvents } from "./workspace-live-stream";
 export type {
+  WorkspaceAppBadgesChangedEvent,
   WorkspaceDraftsChangedEvent,
   WorkspaceLiveEvent,
   WorkspaceSessionListEvent,
@@ -840,6 +841,8 @@ export type {
   WorkspaceLiveStreamTransport,
 } from "./workspace-live-stream";
 export type {
+  AppBadge,
+  AppBadgesResponse,
   CreateWorkspaceArtifactRequest,
   DuplicateWorkspaceArtifactRequest,
   PublishWorkspaceArtifactVersionRequest,

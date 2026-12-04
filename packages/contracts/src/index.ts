@@ -266,6 +266,8 @@ export * from "./secret-totp";
 export * from "./credential-profiles";
 
 export {
+  AppBadge,
+  AppBadgesResponse,
   CreateWorkspaceArtifactRequest,
   DuplicateWorkspaceArtifactRequest,
   PublishWorkspaceArtifactVersionRequest,

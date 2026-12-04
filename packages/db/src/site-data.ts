@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { recordAppRecordChangesInTransaction, type AppRecordChange } from "./app-activity-events";
 import { rawRows, withRlsContext, type Database } from "./database";
+import { notifyAppBadgesChanged } from "./session-list-notifications";
 import {
   isPlainJsonObject,
   parseSiteDataPath,
@@ -179,6 +180,19 @@ export type SiteDataCollectionDefinition = {
   jsonSchema?: Record<string, unknown> | null;
   indexedFields?: string[];
   uniqueFields?: string[][];
+  /** The app's sidebar badge rule; omitted keeps the current one, null removes it. */
+  badge?: SiteDataBadgeRule | null;
+};
+
+/**
+ * A collection's sidebar badge rule. `count` counts the records the person can
+ * read that match `where` (the query filter language, without `$now` or
+ * `$owner: "me"`, so matches can be kept on write). `dot` marks the app when
+ * someone else wrote a record since the person last opened it.
+ */
+export type SiteDataBadgeRule = {
+  count?: { where: SiteDataFilter[] };
+  dot?: true;
 };
 
 export type SiteDataCollection = {
@@ -190,6 +204,7 @@ export type SiteDataCollection = {
   jsonSchema: Record<string, unknown> | null;
   indexedFields: string[];
   uniqueFields: string[][];
+  badge: SiteDataBadgeRule | null;
   recordCount: number;
   recordBytes: number;
   createdAt: string;
@@ -422,6 +437,7 @@ type CollectionRow = {
   json_schema: Record<string, unknown> | null;
   indexed_fields: string[];
   unique_fields: string[][];
+  badge?: SiteDataBadgeRule | null;
   created_at: string | Date;
   updated_at: string | Date;
   record_count?: string | number | null;
@@ -484,6 +500,7 @@ function toCollection(row: CollectionRow): SiteDataCollection {
     jsonSchema: row.json_schema ?? null,
     indexedFields: Array.isArray(row.indexed_fields) ? row.indexed_fields : [],
     uniqueFields: Array.isArray(row.unique_fields) ? row.unique_fields : [],
+    badge: row.badge ?? null,
     recordCount: num(row.record_count),
     recordBytes: num(row.record_bytes),
     createdAt: iso(row.created_at),
@@ -557,8 +574,9 @@ function validationError(message: string, details: Record<string, unknown> = {})
 /** Validate and normalize a collection definition. */
 export function normalizeSiteDataCollectionDefinition(
   definition: SiteDataCollectionDefinition,
-): Required<Omit<SiteDataCollectionDefinition, "guestAccess">> & {
+): Required<Omit<SiteDataCollectionDefinition, "guestAccess" | "badge">> & {
   guestAccess?: SiteDataGuestAccess;
+  badge?: SiteDataBadgeRule | null;
 } {
   if (!SITE_DATA_COLLECTION_NAME.test(definition.name ?? ""))
     throw validationError(
@@ -596,6 +614,7 @@ export function normalizeSiteDataCollectionDefinition(
     for (const field of set)
       if (!parseSiteDataPath(field)) throw validationError(`Invalid unique field: ${field}`);
   }
+  const badge = definition.badge === undefined ? undefined : normalizeBadge(definition.badge);
   return {
     name: definition.name,
     accessMode: definition.accessMode,
@@ -604,6 +623,57 @@ export function normalizeSiteDataCollectionDefinition(
     jsonSchema,
     indexedFields,
     uniqueFields,
+    ...(badge === undefined ? {} : { badge }),
+  };
+}
+
+/**
+ * Validate a badge rule: its filters must compile like a query's, and must not
+ * depend on the time or on who reads (their matches are kept on write). A rule
+ * that asks for nothing is no rule.
+ */
+function normalizeBadge(input: unknown): SiteDataBadgeRule | null {
+  if (input === null) return null;
+  if (!isPlainJsonObject(input)) throw validationError("badge must be an object or null");
+  const { count, dot, ...rest } = input;
+  const unknown = Object.keys(rest)[0];
+  if (unknown !== undefined) throw validationError(`Unknown badge setting: ${unknown}`);
+  if (dot !== undefined && typeof dot !== "boolean")
+    throw validationError("badge.dot must be true or false");
+  let where: SiteDataFilter[] | undefined;
+  if (count !== undefined && count !== null) {
+    if (!isPlainJsonObject(count)) throw validationError("badge.count must be an object");
+    const { where: filters = [], ...countRest } = count;
+    const unknownCount = Object.keys(countRest)[0];
+    if (unknownCount !== undefined)
+      throw validationError(`Unknown badge.count setting: ${unknownCount}`);
+    if (!Array.isArray(filters) || filters.length > SITE_DATA_MAX_FILTERS)
+      throw validationError(`badge.count.where has at most ${SITE_DATA_MAX_FILTERS} filters`);
+    where = filters.map((filter: unknown) => {
+      if (!isPlainJsonObject(filter) || typeof filter.field !== "string")
+        throw validationError("Each badge filter needs a field and an op");
+      const normalized = {
+        field: filter.field,
+        op: filter.op as SiteDataFilterOp,
+        ...(filter.value === undefined ? {} : { value: filter.value }),
+      };
+      const values = Array.isArray(normalized.value) ? normalized.value : [normalized.value];
+      if (values.some((value) => siteDataNowOffsetMs(value) !== null))
+        throw validationError("Badge filters cannot use $now; the count is kept as records change");
+      if (normalized.field === "$owner" && values.includes("me"))
+        throw validationError(
+          'Badge filters cannot use $owner "me"; each person already counts only what they can read',
+        );
+      assertFilterValue(normalized);
+      // Compiling checks the field, operator and value exactly as a query does.
+      compileFilter(BADGE_FILTER_CALLER, BADGE_FILTER_COLLECTION, normalized);
+      return normalized;
+    });
+  }
+  if (where === undefined && dot !== true) return null;
+  return {
+    ...(where === undefined ? {} : { count: { where } }),
+    ...(dot === true ? { dot: true as const } : {}),
   };
 }
 
@@ -890,6 +960,83 @@ function dataFilter(collection: SiteDataCollection, filter: SiteDataFilter): SQL
     default:
       throw validationError(`Unknown filter operator: ${String((filter as SiteDataFilter).op)}`);
   }
+}
+
+/** One query filter as SQL on the record alias `r`. */
+function compileFilter(
+  caller: SiteDataCaller,
+  collection: SiteDataCollection,
+  filter: SiteDataFilter,
+): SQL {
+  return filter.field.startsWith("$")
+    ? systemFilter(caller, filter)
+    : dataFilter(collection, filter);
+}
+
+/**
+ * Badge filters never read the caller (`$owner: "me"` is refused) and only
+ * read a collection's indexed fields, which change the plan, not the result.
+ */
+const BADGE_FILTER_CALLER = { principal: "" } as SiteDataCaller;
+const BADGE_FILTER_COLLECTION = { indexedFields: [] as string[] } as SiteDataCollection;
+
+/** What a record must match to count toward its collection's badge, or null without a count rule. */
+function badgeCountSql(collection: SiteDataCollection): SQL | null {
+  const count = collection.badge?.count;
+  if (!count) return null;
+  const parts = count.where.map((filter) => compileFilter(BADGE_FILTER_CALLER, collection, filter));
+  return parts.length ? sql.join(parts, sql` and `) : sql`true`;
+}
+
+function uuidArray(ids: readonly string[]): SQL {
+  return sql`${`{${ids.join(",")}}`}::uuid[]`;
+}
+
+/**
+ * Recompute which records count toward a collection's badge: the given
+ * records after a write, or every record (null) after the rule changed.
+ * Runs in the write transaction, under the Site's usage lock.
+ */
+async function syncBadgeMatches(
+  tx: Database,
+  scope: SiteDataScope,
+  collection: SiteDataCollection,
+  recordIds: readonly string[] | null,
+): Promise<void> {
+  if (recordIds !== null && recordIds.length === 0) return;
+  await tx.execute(
+    recordIds === null
+      ? sql`delete from site_data_badge_matches
+          where workspace_id = ${scope.workspaceId} and collection_id = ${collection.id}`
+      : sql`delete from site_data_badge_matches
+          where workspace_id = ${scope.workspaceId} and record_id = any(${uuidArray(recordIds)})`,
+  );
+  const predicate = badgeCountSql(collection);
+  if (!predicate) return;
+  await tx.execute(
+    sql`insert into site_data_badge_matches
+        (account_id, workspace_id, collection_id, record_id, owner_principal)
+      select r.account_id, r.workspace_id, r.collection_id, r.id, r.owner_principal
+      from site_data_records r
+      where r.workspace_id = ${scope.workspaceId} and r.collection_id = ${collection.id}
+        ${recordIds === null ? sql`` : sql`and r.id = any(${uuidArray(recordIds)})`}
+        and (${predicate})
+      on conflict do nothing`,
+  );
+}
+
+/** Note that someone wrote records of these dot-rule collections, for the badge dot. */
+async function markBadgeRecordsChanged(
+  tx: Database,
+  caller: SiteDataCaller,
+  collectionIds: readonly string[],
+): Promise<void> {
+  if (collectionIds.length === 0) return;
+  await tx.execute(
+    sql`update site_data_collections set
+        records_changed_at = now(), records_changed_by = left(${caller.actor}, 300)
+      where workspace_id = ${caller.workspaceId} and id = any(${uuidArray(collectionIds)})`,
+  );
 }
 
 // --- change events ---------------------------------------------------------
@@ -1591,13 +1738,15 @@ export function createPostgresSiteDataStore(
             tx,
             sql`insert into site_data_collections
                 (account_id, workspace_id, site_id, name, access_mode, private_records, guest_access,
-                 json_schema, indexed_fields, unique_fields, created_by, updated_by)
+                 json_schema, indexed_fields, unique_fields, badge, created_by, updated_by)
               values (${caller.accountId}, ${caller.workspaceId}, ${caller.siteId}, ${definition.name},
                 ${definition.accessMode}, ${definition.privateRecords},
                 ${definition.guestAccess ?? "none"},
                 ${definition.jsonSchema === null ? null : JSON.stringify(definition.jsonSchema)}::jsonb,
                 ${JSON.stringify(definition.indexedFields)}::jsonb,
-                ${JSON.stringify(definition.uniqueFields)}::jsonb, ${caller.actor}, ${caller.actor})
+                ${JSON.stringify(definition.uniqueFields)}::jsonb,
+                ${definition.badge ? JSON.stringify(definition.badge) : null}::jsonb,
+                ${caller.actor}, ${caller.actor})
               returning *`,
           );
           await applyUsage(
@@ -1606,6 +1755,7 @@ export function createPostgresSiteDataStore(
             { collections: 1 },
             { changes, fact: { kind: "collection", collections: [definition.name] } },
           );
+          if (definition.badge) await notifyAppBadgesChanged(tx, caller);
           return { collection: toCollection(row!), created: true };
         }
         if (
@@ -1618,6 +1768,7 @@ export function createPostgresSiteDataStore(
             "Change who can read and write a collection only while it is empty",
             { reason: "access_mode_locked" },
           );
+        const badge = definition.badge === undefined ? existing.badge : definition.badge;
         const [row] = await rawRows<CollectionRow>(
           tx,
           sql`update site_data_collections set
@@ -1627,6 +1778,7 @@ export function createPostgresSiteDataStore(
               json_schema = ${definition.jsonSchema === null ? null : JSON.stringify(definition.jsonSchema)}::jsonb,
               indexed_fields = ${JSON.stringify(definition.indexedFields)}::jsonb,
               unique_fields = ${JSON.stringify(definition.uniqueFields)}::jsonb,
+              badge = ${badge ? JSON.stringify(badge) : null}::jsonb,
               updated_by = ${caller.actor},
               updated_at = now()
             where workspace_id = ${caller.workspaceId} and id = ${existing.id}
@@ -1650,6 +1802,14 @@ export function createPostgresSiteDataStore(
           if (conflict)
             throw uniqueConflict(conflict, "Existing records repeat %s, so it cannot be unique");
         }
+        // Giving a badge rule recounts every record once, here (so defining
+        // it again also repairs it); writes then keep the count current.
+        const badgeGiven = definition.badge !== undefined;
+        if (badgeGiven && (existing.badge?.count || updated.badge?.count))
+          await syncBadgeMatches(tx, caller, updated, null);
+        // Access decides who reads which records, so it changes counts too.
+        if (badgeGiven || (updated.badge && existing.accessMode !== updated.accessMode))
+          await notifyAppBadgesChanged(tx, caller);
         await applyUsage(
           tx,
           caller,
@@ -1669,6 +1829,7 @@ export function createPostgresSiteDataStore(
         await tx.execute(
           sql`delete from site_data_collections where workspace_id = ${caller.workspaceId} and id = ${collection.id}`,
         );
+        if (collection.badge) await notifyAppBadgesChanged(tx, caller);
         await applyUsage(
           tx,
           caller,
@@ -1696,6 +1857,9 @@ export function createPostgresSiteDataStore(
           sql`update site_data_collections set record_count = 0, record_bytes = 0
             where workspace_id = ${caller.workspaceId} and id = ${collection.id}`,
         );
+        // Its badge matches went with the records.
+        if (collection.badge?.dot) await markBadgeRecordsChanged(tx, caller, [collection.id]);
+        if (collection.badge) await notifyAppBadgesChanged(tx, caller);
         await applyUsage(
           tx,
           caller,
@@ -1729,9 +1893,7 @@ export function createPostgresSiteDataStore(
             if (!filter || typeof filter.field !== "string")
               throw validationError("Each filter needs a field and an op");
             assertFilterValue(filter);
-            return filter.field.startsWith("$")
-              ? systemFilter(caller, filter)
-              : dataFilter(collection, filter);
+            return compileFilter(caller, collection, filter);
           }),
         ];
         const sorts = query.sort?.length
@@ -1852,6 +2014,12 @@ export function createPostgresSiteDataStore(
         const changedIdSet = new Set<string>();
         // Per-record changes, for App change events (app.record.*).
         const appChanges: AppRecordChange[] = [];
+        // Collections with a badge rule this write touched, and the records
+        // whose badge match must be recomputed (a delete's goes with it).
+        const badgeTouched = new Map<
+          string,
+          { collection: SiteDataCollection; ids: Set<string> }
+        >();
         const changed = (
           collection: SiteDataCollection,
           op: string,
@@ -1861,6 +2029,14 @@ export function createPostgresSiteDataStore(
           changedCollections.add(collection.name);
           opCounts[op] = (opCounts[op] ?? 0) + 1;
           if (changedIdSet.size <= SITE_DATA_CHANGE_RECORD_IDS) changedIdSet.add(id);
+          if (collection.badge) {
+            let touched = badgeTouched.get(collection.id);
+            if (!touched) {
+              touched = { collection, ids: new Set() };
+              badgeTouched.set(collection.id, touched);
+            }
+            if (op !== "delete") touched.ids.add(id);
+          }
           if (app)
             appChanges.push({
               change: app.change,
@@ -2224,6 +2400,18 @@ export function createPostgresSiteDataStore(
                 record_bytes = greatest(0, record_bytes + ${delta.bytes})
               where workspace_id = ${caller.workspaceId} and id = ${collection.id}`,
           );
+        }
+        if (badgeTouched.size > 0) {
+          for (const { collection, ids } of badgeTouched.values())
+            if (collection.badge?.count) await syncBadgeMatches(tx, caller, collection, [...ids]);
+          await markBadgeRecordsChanged(
+            tx,
+            caller,
+            [...badgeTouched.values()]
+              .filter(({ collection }) => collection.badge?.dot)
+              .map(({ collection }) => collection.id),
+          );
+          await notifyAppBadgesChanged(tx, caller);
         }
         if (summary.byteDelta > 0) {
           if (usage.recordBytes + summary.byteDelta > options.limits.recordBytesPerSite)

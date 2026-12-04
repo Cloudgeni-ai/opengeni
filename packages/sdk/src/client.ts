@@ -260,6 +260,7 @@ import type {
   AgentInstructionReviewListResponse,
 } from "./knowledge";
 import type {
+  AppBadgesResponse,
   DuplicateWorkspaceArtifactRequest,
   SiteOpenedResponse,
   SiteProjectResponse,
@@ -2606,6 +2607,16 @@ export class OpenGeniClient {
     )
       throw unsupportedSessionPage("app access-filtered session lists");
     return response;
+  }
+
+  /**
+   * The signed-in person's app sidebar badges: each app with badge rules they
+   * can see, with its count, its changed-since-opened dot and their mute.
+   * Counts cover only records the person can read. Needs `artifacts:read`;
+   * servers without app badges answer 404.
+   */
+  async listAppBadges(workspaceId: string): Promise<AppBadgesResponse> {
+    return this.requestJson("GET", `/v1/workspaces/${encodeURIComponent(workspaceId)}/app-badges`);
   }
 
   /**
