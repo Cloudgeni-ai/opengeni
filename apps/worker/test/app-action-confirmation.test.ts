@@ -495,7 +495,12 @@ test("values the runtime's paired read found join the card once, as read for the
   };
   await hooks.prepare(read);
   const context = seen.find((entry) => entry.stage === "prepare")!.call.reviewContext!;
-  expect(context.before).toEqual({ values: { memoryEnabled: true }, subjectId: "user:bendik" });
+  // Marked as a paired read: only the person it was read as ever sees it.
+  expect(context.before).toEqual({
+    values: { memoryEnabled: true },
+    subjectId: "user:bendik",
+    source: "paired_read",
+  });
   expect(context.targetFacts).toEqual([{ label: "Memory", value: "Changed" }]);
   expect(cards.get("call-9")).toMatchObject({ before: { values: { memoryEnabled: true } } });
   // Begin keeps the same card; nothing is looked up again.

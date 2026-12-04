@@ -1,8 +1,10 @@
 import {
-  GOOGLE_CALENDAR_UPDATE_EVENT_READ,
   toolReviewCurrentValues,
   toolReviewReadPlan,
+  type ToolReviewCurrentValueRead,
+  type ToolReviewDerived,
 } from "@opengeni/contracts/tool-review-current-values";
+import { listNames, stringList, withAddedAndRemoved } from "./tool-review-known-reads";
 import type { McpServerConnectionRef, ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
   defineLocalMcpBridgeDescriptor,
@@ -1379,14 +1381,27 @@ function projectWrittenEvent(event: CalendarEvent, zone: string) {
   };
 }
 
-/** An update's current values, as get_event reads them; a cut description isn't compared. */
+/**
+ * An update's current values, from the event the review just read (no
+ * second read): its fields as get_event reads them, and the times and
+ * guests as update_event will leave them. A cut description isn't compared.
+ */
 function eventCurrentValues(
   event: CalendarEvent,
   zone: string,
   args: Record<string, unknown>,
 ): Pick<import("@opengeni/contracts").ToolReviewContext, "before" | "after"> {
   try {
-    const plan = toolReviewReadPlan(GOOGLE_CALENDAR_UPDATE_EVENT_READ, args);
+    const declared: ToolReviewCurrentValueRead = {
+      tool: "get_event",
+      arguments: {
+        eventId: { from: "eventId" },
+        calendarId: { from: "calendarId", optional: true },
+      },
+      at: "event",
+      derive: (record, sent) => eventDerived(event, zone, record, sent),
+    };
+    const plan = toolReviewReadPlan(declared, args);
     if (!plan) return {};
     const { description, descriptionTruncated, ...detail } = projectEventDetail(event, zone);
     const read = toolReviewCurrentValues(plan, {
@@ -1396,6 +1411,64 @@ function eventCurrentValues(
   } catch {
     return {};
   }
+}
+
+/**
+ * What update_event does to the times and guests, as it does it: moving
+ * only the start keeps the event's length; each time reads as get_event
+ * shows it. Guests aren't compared when the event has more than are read.
+ */
+function eventDerived(
+  event: CalendarEvent,
+  zone: string,
+  record: Record<string, unknown>,
+  sent: Record<string, unknown>,
+): ToolReviewDerived | undefined {
+  const before: Record<string, unknown> = {};
+  const after: Record<string, unknown> = {};
+  const replaces: string[] = [];
+  const omit: string[] = [];
+  const given = (value: unknown) => value !== undefined && value !== "";
+  // An empty time leaves it as it is.
+  for (const key of ["start", "end"]) if (sent[key] === "") omit.push(key);
+  if (given(sent.start) || given(sent.end)) {
+    try {
+      const oldStart = eventTimeInput(event.start, "start");
+      const oldEnd = eventTimeInput(event.end, "end");
+      const start = given(sent.start) ? parseTime(sent.start, "start", zone) : oldStart;
+      const end = given(sent.end)
+        ? parseTime(sent.end, "end", zone)
+        : defaultEnd(start, { start: oldStart, end: oldEnd });
+      const startZone = validZone(event.start?.timeZone) ?? zone;
+      const times = eventTimes(start, end, startZone, validZone(event.end?.timeZone) ?? startZone);
+      before.start = record.start ?? null;
+      before.end = record.end ?? null;
+      after.start = projectTime(times.start, zone) ?? null;
+      after.end = projectTime(times.end, zone) ?? null;
+      replaces.push("start", "end", "timeZone");
+    } catch {
+      // update_event will refuse it and say why; nothing to compare.
+      omit.push("start", "end");
+    }
+  }
+  if (sent.addAttendees !== undefined || sent.removeAttendees !== undefined) {
+    const add = stringList(sent.addAttendees);
+    const remove = stringList(sent.removeAttendees);
+    const capped = (event.attendees?.length ?? 0) > MAX_ATTENDEES;
+    if (
+      !capped &&
+      (sent.addAttendees === undefined || add) &&
+      (sent.removeAttendees === undefined || remove)
+    ) {
+      const current = listNames(record.guests, "email");
+      before.guests = current;
+      after.guests = withAddedAndRemoved(current, add, remove);
+      replaces.push("addAttendees", "removeAttendees");
+    }
+  }
+  return Object.keys(before).length > 0 || omit.length > 0
+    ? { before, after, replaces, omit }
+    : undefined;
 }
 
 function projectEventDetail(event: CalendarEvent, zone: string) {

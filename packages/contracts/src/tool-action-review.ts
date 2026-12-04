@@ -107,6 +107,12 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
           revision: z.string().max(64).optional(),
           /** Who it was read as: they see it again without another read. */
           subjectId: z.string().max(256).optional(),
+          /**
+           * `paired_read`: read with a paired read as `subjectId`, possibly of
+           * their own data (a draft), so only they see it again; nobody else
+           * by their own access to the record.
+           */
+          source: z.literal("paired_read").optional(),
         })
         .strict()
         .optional(),
@@ -314,8 +320,13 @@ export const ToolReviewAgentRule = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ToolReviewAgentRule = z.infer<typeof ToolReviewAgentRule>;
-/** One field an update changes; see `ToolReviewChange`. */
-export const ToolReviewChangeSchema = /* @__PURE__ */ defineSchema(() =>
+/**
+ * One field an update changes, as display text, so every surface shows the
+ * same old → new and line diff. `format`: `text` for long or multi-line text
+ * and `list` for one item per line (both read as a line diff), `value` for a
+ * short value (read as old → new). `before`/`after` are null when it has none.
+ */
+export const ToolReviewChange = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       key: z.string().max(256),
@@ -326,6 +337,7 @@ export const ToolReviewChangeSchema = /* @__PURE__ */ defineSchema(() =>
     })
     .strict(),
 );
+export type ToolReviewChange = z.infer<typeof ToolReviewChange>;
 export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -381,7 +393,7 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
        * value the server read when it was requested, old and new as display
        * text (see `toolReviewChanges`). Absent when nothing was read.
        */
-      changes: z.array(ToolReviewChangeSchema).max(32).optional(),
+      changes: z.array(ToolReviewChange).max(32).optional(),
       /**
        * With `changes`: the other fields the update sets, by label, whose
        * current value wasn't read, so they show only as sent.
@@ -427,6 +439,7 @@ export type ToolReviewDetailsPage = z.infer<typeof ToolReviewDetailsPage>;
 
 export {
   TOOL_REVIEW_CHANGED,
+  TOOL_REVIEW_HIDDEN,
   toolReviewBeforeValues,
   toolReviewChangeFacts,
   toolReviewChangeSummary,
@@ -435,7 +448,6 @@ export {
   toolReviewOtherFields,
   type ToolReviewAfter,
   type ToolReviewBefore,
-  type ToolReviewChange,
 } from "./tool-review-changes";
 export {
   decodeReviewArguments,

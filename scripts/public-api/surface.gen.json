@@ -34772,7 +34772,7 @@
         "$.changeKind": "enum?=[\"\\\"create\\\"\",\"\\\"delete\\\"\",\"\\\"update\\\"\"]",
         "$.changedSinceRequested": "boolean?",
         "$.changes": "array?",
-        "$.changes[]": "ref(ToolReviewChangeSchema)",
+        "$.changes[]": "ref(ToolReviewChange)",
         "$.consequence": "string?",
         "$.createdAt": "string!",
         "$.detailsAvailable": "boolean!",
@@ -35602,7 +35602,7 @@
         "$.tool": "string!"
       }
     },
-    "ToolReviewChangeSchema": {
+    "ToolReviewChange": {
       "io": [
         "output"
       ],

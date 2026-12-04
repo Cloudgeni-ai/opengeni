@@ -39,7 +39,7 @@ async function waitingApproval(call: {
   toolName: string;
   connectionId: string;
   approvalMode?: "session_mcp";
-  arguments: Record<string, unknown>;
+  arguments: Record<string, unknown> | ((sessionId: string) => Record<string, unknown>);
   reviewContext: (asker: string) => Record<string, unknown>;
 }) {
   const sql = shared!.admin;
@@ -111,6 +111,7 @@ async function waitingApproval(call: {
   await prepareConnectorActionApproval(client.db, identity, {
     approvalId,
     ...call,
+    arguments: typeof call.arguments === "function" ? call.arguments(session.id) : call.arguments,
     reviewContext: call.reviewContext(alice),
     defaultDecision: "ask",
   } as never);
@@ -213,4 +214,60 @@ test("a paired read's workspace settings show to the person they were read as", 
   const unseen = await review(bob);
   expect(unseen?.changes).toBeUndefined();
   expect(unseen?.fields.map((field) => field.preview)).toEqual(["Changed"]);
+}, 180_000);
+
+test("a paired read of a chat's draft stays with the person it was read as, though others see the chat", async () => {
+  if (!shared) return;
+  for (const source of ["paired_read", undefined] as const) {
+    const { alice, bob, review } = await waitingApproval({
+      serverId: "opengeni",
+      toolName: "admin_action_call",
+      connectionId: "session-mcp:opengeni:synthetic",
+      approvalMode: "session_mcp",
+      arguments: (sessionId) => ({
+        id: "saveComposerDraft",
+        pathParameters: { sessionId },
+        body: { text: "New draft" },
+      }),
+      reviewContext: (asker) => ({
+        kind: "generic",
+        title: "Save draft?",
+        before: {
+          values: { text: "Alice's private draft" },
+          subjectId: asker,
+          ...(source ? { source } : {}),
+        },
+      }),
+    });
+    expect((await review(alice))?.changes?.map((change) => change.before)).toEqual([
+      "Alice's private draft",
+    ]);
+    const other = await review(bob);
+    expect(other).toBeDefined();
+    if (source) {
+      // Bob can read the chat, but the draft was read as Alice: no old value.
+      expect(other?.changes).toBeUndefined();
+      expect(JSON.stringify(other)).not.toContain("private draft");
+    } else {
+      // Values from the chat's own records follow Bob's access to the chat.
+      expect(other?.changes?.map((change) => change.before)).toEqual(["Alice's private draft"]);
+    }
+  }
+}, 180_000);
+
+test("an approval saved before current values existed reads as it did", async () => {
+  if (!shared) return;
+  const { alice, review } = await waitingApproval({
+    serverId: "linear",
+    toolName: "save_issue",
+    connectionId: crypto.randomUUID(),
+    arguments: { id: "ABC-1", state: "In Progress" },
+    reviewContext: () => ({ kind: "generic", title: "Save issue" }),
+  });
+  const asked = await review(alice);
+  expect(asked).toBeDefined();
+  expect(asked).not.toHaveProperty("changes");
+  expect(asked).not.toHaveProperty("otherFields");
+  expect(asked).not.toHaveProperty("changedSinceRequested");
+  expect(asked?.fields.find((field) => field.key === "state")?.preview).toBe("In Progress");
 }, 180_000);

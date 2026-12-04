@@ -34,6 +34,9 @@ const APP_ACTION_CALL_MODEL_NAME = prefixedMcpToolName("opengeni", APP_ACTION_CA
 /** The chat asking, and the deployment settings that price what it asks. */
 type AppActionChat = { workspaceId: string; sessionId: string; settings?: Settings };
 
+/** The approval id a paired read's permission check uses: `<approvalId>:current-values`. */
+const CURRENT_VALUES_CHECK_SUFFIX = ":current-values";
+
 /** What one confirmation card shows: its question and the facts under it. */
 export type AppActionApprovalCard = {
   title: string;
@@ -159,6 +162,9 @@ export function withAppActionConfirmation(
       decided.set(call.approvalId, pending);
       // A failed decision is decided again next time.
       pending.catch(() => decided.delete(call.approvalId));
+      // A paired read's own check is asked once and never again: not kept.
+      if (call.approvalId.endsWith(CURRENT_VALUES_CHECK_SUFFIX))
+        void pending.finally(() => decided.delete(call.approvalId)).catch(() => undefined);
     }
     let card = await pending;
     if (card) {
@@ -202,9 +208,14 @@ export function withAppActionConfirmation(
     read: ToolReviewBefore,
     after: ToolReviewAfter | undefined,
   ): AppActionApprovalCard => {
-    // Read as the person the chat acts for: only they see it again unasked.
-    const { subjectId: _claimed, ...values } = read;
-    const before = from.subjectId ? { ...values, subjectId: from.subjectId } : values;
+    // Read as the person the chat acts for, maybe of their own data (a
+    // draft): only they see it again, nobody by their own access.
+    const { subjectId: _claimed, source: _source, ...values } = read;
+    const before: ToolReviewBefore = {
+      ...values,
+      ...(from.subjectId ? { subjectId: from.subjectId } : {}),
+      source: "paired_read",
+    };
     const facts = appActionTargetFacts(args, chat, from.targets, {
       before,
       ...(after ? { after } : {}),

@@ -878,7 +878,6 @@ import { errorMessage } from "@opengeni/contracts/values";
 import { APP_ACTION_CALL_TOOL_NAME } from "@opengeni/contracts/app-actions";
 import { appActionCurrentValueReadPlan } from "@opengeni/contracts/app-action-current-values";
 import {
-  knownToolReviewCurrentValueRead,
   parseToolReviewCurrentValueRead,
   TOOL_REVIEW_CURRENT_VALUE_READ_META_KEY,
   TOOL_REVIEW_READ_RESULT_MAX_BYTES,
@@ -886,6 +885,7 @@ import {
   type ToolReviewCurrentValueRead,
   type ToolReviewReadPlan,
 } from "@opengeni/contracts/tool-review-current-values";
+import { knownToolReviewCurrentValueRead } from "./tool-review-known-reads";
 import {
   readToolReviewCurrentValues,
   type ToolReviewReadOptions,
@@ -10692,6 +10692,14 @@ function currentValueReadFromMeta(tool: object): ToolReviewCurrentValueRead | un
   );
 }
 
+/** Whether a listed tool says it only reads: read-only and not destructive. */
+function onlyReadsFromAnnotations(tool: object): boolean {
+  const annotations = (tool as { annotations?: unknown }).annotations;
+  if (!annotations || typeof annotations !== "object" || Array.isArray(annotations)) return false;
+  const hints = annotations as Record<string, unknown>;
+  return hints.readOnlyHint === true && hints.destructiveHint !== true;
+}
+
 /** True for an API integration operation, whose arguments are one HTTP request. */
 function apiOperationFromMeta(tool: object): boolean {
   const meta = (tool as { _meta?: unknown })._meta;
@@ -11146,6 +11154,12 @@ export class PrefixedMcpServer implements MCPServer {
    * name: approvals read the current values with them; the model never sees them.
    */
   private readonly currentValueReads = new Map<string, ToolReviewCurrentValueRead>();
+  /**
+   * Unprefixed names of the tools this server lists as only reading: a
+   * paired read its `_meta` or the well-known connectors declare runs only
+   * with one of them, never a tool that may change something.
+   */
+  private readonly readOnlyTools = new Set<string>();
   /** Unprefixed tool name -> the account parameters its calls may have filled in. */
   private readonly accountParameterTools = new Map<string, readonly McpAccountParameter[]>();
   /** One shared lookup of the account's values per parameter for this attempt. */
@@ -11546,13 +11560,19 @@ export class PrefixedMcpServer implements MCPServer {
       const bridge = this.inner as MCPServer & {
         currentValueRead?: (toolName: string) => ToolReviewCurrentValueRead | undefined;
       };
-      const read =
-        (typeof bridge.currentValueRead === "function"
+      // An in-process bridge's own declaration is trusted code; one from a
+      // tool's `_meta` or the well-known list runs only with a tool the
+      // server lists as only reading.
+      const bridged =
+        typeof bridge.currentValueRead === "function"
           ? bridge.currentValueRead(toolName)
-          : undefined) ??
+          : undefined;
+      const read =
+        bridged ??
         this.currentValueReads.get(toolName) ??
         knownToolReviewCurrentValueRead(this.accountLabel?.providerDomain, toolName);
       if (!read || read.tool === toolName || !this.isAllowed(read.tool)) return undefined;
+      if (!bridged && !this.readOnlyTools.has(read.tool)) return undefined;
       return toolReviewReadPlan(read, args);
     } catch {
       return undefined;
@@ -11653,6 +11673,8 @@ export class PrefixedMcpServer implements MCPServer {
           if (apiOperationFromMeta(tool)) this.apiOperations.add(tool.name);
           const currentValueRead = currentValueReadFromMeta(tool);
           if (currentValueRead) this.currentValueReads.set(tool.name, currentValueRead);
+          if (onlyReadsFromAnnotations(tool)) this.readOnlyTools.add(tool.name);
+          else this.readOnlyTools.delete(tool.name);
           const display: ToolDisplayMetadata = {
             toolName: tool.name,
             ...(tool.title ? { title: tool.title } : metaTitle ? { title: metaTitle } : {}),

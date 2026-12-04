@@ -1,4 +1,4 @@
-import { secretFieldName } from "./tool-review-presentation";
+import { secretFieldName, withoutTextSecrets } from "./tool-review-presentation";
 import {
   TOOL_REVIEW_BEFORE_FIELDS_MAX,
   TOOL_REVIEW_BEFORE_VALUE_LIMIT,
@@ -15,8 +15,9 @@ import {
  * the approval as `before`, so the review shows what changes. One mechanism
  * for every server: Opengeni's own app actions pair with their GET action
  * (app-action-current-values.ts), a connector declares the read per tool in
- * the tool's `_meta` or its bridge, and well-known connectors are declared
- * below. Without a read the review names the fields, as before.
+ * the tool's `_meta` or its bridge, and the runtime declares well-known
+ * connectors' reads. A declared read runs only when its tool says it only
+ * reads. Without a read the review names the fields, as before.
  */
 
 /** Tool `_meta` key under which a server declares an update tool's paired read. */
@@ -32,8 +33,16 @@ export type ToolReviewReadArgument = { from: string; optional?: true } | { value
 export type ToolReviewDerived = {
   before: Record<string, unknown>;
   after: Record<string, unknown>;
-  /** The sent fields these results stand for. */
+  /**
+   * The sent fields these results stand for: named apart only while every
+   * result is kept (one dropped for its size names them all again).
+   */
   replaces?: string[];
+  /**
+   * Sent fields whose current value isn't compared: the call names the
+   * value another way than the record reads it (an id or "me" for a name).
+   */
+  omit?: string[];
 };
 
 /** How one update tool's current values are read: declared per tool. */
@@ -97,6 +106,8 @@ export const TOOL_REVIEW_CURRENT_VALUES_MAX_BYTES = 524_288;
 export const TOOL_REVIEW_READ_TIMEOUT_MS = 2_500;
 /** A larger read result is not used. */
 export const TOOL_REVIEW_READ_RESULT_MAX_BYTES = 1_048_576;
+/** A call's argument longer than this, or with a line break, never names what a read reads. */
+export const TOOL_REVIEW_READ_ARGUMENT_MAX_CHARS = 256;
 
 const plainObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -119,7 +130,8 @@ export function valueAtPath(value: unknown, path: string | undefined): unknown {
 
 /**
  * A declaration from a tool's `_meta`, checked: plain data only, names and
- * paths of a safe shape, nothing it can run. Undefined when it isn't one.
+ * paths of a safe shape, nothing it can run, within its limits. Undefined
+ * when it isn't one: a declaration past a limit is refused whole, never cut.
  */
 export function parseToolReviewCurrentValueRead(
   value: unknown,
@@ -127,8 +139,9 @@ export function parseToolReviewCurrentValueRead(
   if (!plainObject(value) || typeof value.tool !== "string" || !NAME.test(value.tool))
     return undefined;
   if (!plainObject(value.arguments)) return undefined;
+  if (Object.keys(value.arguments).length > 16) return undefined;
   const args: Record<string, ToolReviewReadArgument> = {};
-  for (const [name, argument] of Object.entries(value.arguments).slice(0, 16)) {
+  for (const [name, argument] of Object.entries(value.arguments)) {
     if (!NAME.test(name) || !plainObject(argument)) return undefined;
     if (typeof argument.from === "string" && NAME.test(argument.from))
       args[name] = {
@@ -144,26 +157,33 @@ export function parseToolReviewCurrentValueRead(
   if (value.revision !== undefined && !path(value.revision)) return undefined;
   let fields: Record<string, string> | undefined;
   if (value.fields !== undefined) {
-    if (!plainObject(value.fields)) return undefined;
+    if (!plainObject(value.fields) || Object.keys(value.fields).length > 64) return undefined;
     fields = {};
-    for (const [name, at] of Object.entries(value.fields).slice(0, 64)) {
+    for (const [name, at] of Object.entries(value.fields)) {
       if (!NAME.test(name) || !path(at)) return undefined;
       fields[name] = at as string;
     }
   }
-  const merge =
-    Array.isArray(value.merge) && value.merge.every((name) => typeof name === "string")
-      ? (value.merge as string[]).filter((name) => NAME.test(name)).slice(0, 32)
-      : undefined;
+  let merge: string[] | undefined;
+  if (value.merge !== undefined) {
+    if (
+      !Array.isArray(value.merge) ||
+      value.merge.length > 32 ||
+      !value.merge.every((name) => typeof name === "string" && NAME.test(name))
+    )
+      return undefined;
+    merge = value.merge as string[];
+  }
   if (value.name !== undefined && !path(value.name)) return undefined;
   let labels: Record<string, Record<string, string>> | undefined;
   if (value.labels !== undefined) {
-    if (!plainObject(value.labels)) return undefined;
+    if (!plainObject(value.labels) || Object.keys(value.labels).length > 32) return undefined;
     labels = {};
-    for (const [name, words] of Object.entries(value.labels).slice(0, 32)) {
-      if (!NAME.test(name) || !plainObject(words)) return undefined;
+    for (const [name, words] of Object.entries(value.labels)) {
+      if (!NAME.test(name) || !plainObject(words) || Object.keys(words).length > 64)
+        return undefined;
       const field: Record<string, string> = {};
-      for (const [code, word] of Object.entries(words).slice(0, 64)) {
+      for (const [code, word] of Object.entries(words)) {
         if (code.length > 64 || typeof word !== "string" || word.length > 128) return undefined;
         field[code] = word;
       }
@@ -186,7 +206,7 @@ export function parseToolReviewCurrentValueRead(
 /**
  * The read to make for this call, or undefined when there is none: an
  * argument the read takes from the call is missing (the call creates
- * something), or the call sets nothing.
+ * something) or isn't a short one-line name, or the call sets nothing.
  */
 export function toolReviewReadPlan(
   read: ToolReviewCurrentValueRead,
@@ -206,7 +226,14 @@ export function toolReviewReadPlan(
       const given = args[argument.from];
       if (given === undefined && argument.optional) continue;
       if (typeof given !== "string" && typeof given !== "number") return undefined;
-      if (typeof given === "string" && given.trim() === "") return undefined;
+      // An id or a name, never content the call carries (a draft's body).
+      if (
+        typeof given === "string" &&
+        (given.trim() === "" ||
+          given.length > TOOL_REVIEW_READ_ARGUMENT_MAX_CHARS ||
+          /[\r\n]/.test(given))
+      )
+        return undefined;
       readArgs[name] = given;
       keys.add(argument.from);
     } else readArgs[name] = structuredClone(argument.value);
@@ -274,23 +301,27 @@ export function toolReviewCurrentValues(
       afterValues[key] = null;
     }
   let replaces: string[] | undefined;
+  const derivedKeys: string[] = [];
   const derived = safely(() => read.derive?.(record, sent));
   if (derived) {
+    for (const key of derived.omit ?? []) delete values[key];
     for (const [key, value] of Object.entries(derived.before)) {
       if (!Object.hasOwn(derived.after, key) || secretFieldName(key)) continue;
-      if (Object.keys(values).length >= TOOL_REVIEW_BEFORE_FIELDS_MAX) break;
+      derivedKeys.push(key);
+      if (Object.keys(values).length >= TOOL_REVIEW_BEFORE_FIELDS_MAX) continue;
       if (jsonSize(value) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) continue;
       if (jsonSize(derived.after[key]) > TOOL_REVIEW_BEFORE_VALUE_LIMIT) continue;
       values[key] = withoutSecrets(value);
       afterValues[key] = withoutSecrets(derived.after[key]);
     }
+    // A result under a sent field's own name is that field's change, not a stand-in for it.
     replaces = derived.replaces
-      ?.filter((key) => Object.hasOwn(sent, key) && key.length <= 128)
+      ?.filter(
+        (key) =>
+          Object.hasOwn(sent, key) && !Object.hasOwn(derived.before, key) && key.length <= 128,
+      )
       .slice(0, 32);
   }
-  // The arguments naming the record aren't something the call sets either.
-  const names = (plan.names ?? []).filter((key) => key.length <= 128);
-  if (names.length > 0) replaces = [...names, ...(replaces ?? [])].slice(0, 32);
   for (const key of Object.keys(afterValues))
     if (!Object.hasOwn(values, key)) delete afterValues[key];
   // Coded values in the service's own words, on both sides.
@@ -316,11 +347,25 @@ export function toolReviewCurrentValues(
   for (const key of Object.keys(values)) {
     const size =
       jsonSize(values[key]) + (Object.hasOwn(afterValues, key) ? jsonSize(afterValues[key]) : 0);
-    if (!key || key.length > 256 || size > budget) {
+    // A value carrying a secret in its text (a webhook URL's token) isn't
+    // kept: the field is named, as without a read.
+    if (
+      !key ||
+      key.length > 256 ||
+      size > budget ||
+      carriesTextSecret(values[key]) ||
+      (Object.hasOwn(afterValues, key) && carriesTextSecret(afterValues[key]))
+    ) {
       delete values[key];
       delete afterValues[key];
     } else budget -= size;
   }
+  // Fields a derived result stands for are named apart only while all of
+  // its results are kept; otherwise they're named, so nothing is hidden.
+  if (derivedKeys.some((key) => !Object.hasOwn(values, key))) replaces = undefined;
+  // The arguments naming the record aren't something the call sets either.
+  const names = (plan.names ?? []).filter((key) => key.length <= 128);
+  if (names.length > 0) replaces = [...names, ...(replaces ?? [])].slice(0, 32);
   if (Object.keys(values).length === 0) return undefined;
   const mergedRead = merges.filter((key) =>
     Object.keys(values).some((name) => name.startsWith(`${key}.`)),
@@ -392,7 +437,10 @@ function shapedLike(value: unknown, sent: unknown): unknown {
   return text;
 }
 
-/** A copy without any field whose name holds a secret, at any depth. */
+/**
+ * A copy without any field whose name holds a secret, at any depth. Text
+ * carrying a secret is dropped where values are saved (carriesTextSecret).
+ */
 export function withoutSecrets(value: unknown, depth = 0): unknown {
   if (depth > 12) return null;
   if (Array.isArray(value)) return value.map((entry) => withoutSecrets(entry, depth + 1));
@@ -401,6 +449,16 @@ export function withoutSecrets(value: unknown, depth = 0): unknown {
   for (const [key, entry] of Object.entries(value))
     if (!secretFieldName(key)) kept[key] = withoutSecrets(entry, depth + 1);
   return kept;
+}
+
+/** Whether any text in a value carries a secret (a URL's token, a key, a password). */
+function carriesTextSecret(value: unknown, depth = 0): boolean {
+  if (depth > 12) return true;
+  if (typeof value === "string") return withoutTextSecrets(value) !== value;
+  if (Array.isArray(value)) return value.some((entry) => carriesTextSecret(entry, depth + 1));
+  if (plainObject(value))
+    return Object.values(value).some((entry) => carriesTextSecret(entry, depth + 1));
+  return false;
 }
 
 const isEmptyList = (value: unknown) => Array.isArray(value) && value.length === 0;
@@ -420,237 +478,3 @@ function safely<T>(run: () => T): T | undefined {
     return undefined;
   }
 }
-
-// ---------------------------------------------------------------------------
-// Well-known connectors, by the provider domain of their connection.
-// ---------------------------------------------------------------------------
-
-/** Items of a list, as text, by their name (a label's name, a guest's email). */
-function listNames(value: unknown, name = "name"): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((entry) =>
-    typeof entry === "string"
-      ? [entry]
-      : plainObject(entry) && typeof entry[name] === "string"
-        ? [entry[name] as string]
-        : [],
-  );
-}
-
-const stringList = (value: unknown): string[] | undefined =>
-  Array.isArray(value) && value.every((entry) => typeof entry === "string")
-    ? (value as string[])
-    : undefined;
-
-/** A list after adding and removing entries, compared without case. */
-function withAddedAndRemoved(
-  current: readonly string[],
-  add: readonly string[] = [],
-  remove: readonly string[] = [],
-): string[] {
-  const gone = new Set(remove.map((entry) => entry.toLowerCase()));
-  const next = current.filter((entry) => !gone.has(entry.toLowerCase()));
-  for (const entry of add)
-    if (!next.some((kept) => kept.toLowerCase() === entry.toLowerCase())) next.push(entry);
-  return next;
-}
-
-/** Text with one exact match of `anchor`, or undefined. */
-function onlyMatch(text: string, anchor: string): number | undefined {
-  const at = text.indexOf(anchor);
-  return at >= 0 && text.indexOf(anchor, at + 1) < 0 ? at : undefined;
-}
-
-/**
- * Linear's description patch applied to the current text, as Linear applies
- * it: in order, every anchor matching exactly once; undefined when one
- * wouldn't apply, since the save would then fail.
- */
-export function applyLinearContentPatch(text: string, patch: unknown): string | undefined {
-  if (!Array.isArray(patch) || patch.length === 0) return undefined;
-  let next = text;
-  for (const op of patch) {
-    if (!plainObject(op)) return undefined;
-    const str = (key: string) => (typeof op[key] === "string" ? (op[key] as string) : undefined);
-    switch (op.op) {
-      case "replace": {
-        const old = str("old_string");
-        const replacement = str("new_string");
-        if (!old || replacement === undefined) return undefined;
-        if (op.replace_all === true) {
-          if (!next.includes(old)) return undefined;
-          next = next.split(old).join(replacement);
-        } else {
-          const at = onlyMatch(next, old);
-          if (at === undefined) return undefined;
-          next = next.slice(0, at) + replacement + next.slice(at + old.length);
-        }
-        break;
-      }
-      case "insert_before":
-      case "insert_after": {
-        const anchor = str("anchor");
-        const insert = str("text");
-        if (!anchor || insert === undefined) return undefined;
-        const at = onlyMatch(next, anchor);
-        if (at === undefined) return undefined;
-        const cut = op.op === "insert_before" ? at : at + anchor.length;
-        next = next.slice(0, cut) + insert + next.slice(cut);
-        break;
-      }
-      case "prepend":
-      case "append": {
-        const insert = str("text");
-        if (insert === undefined) return undefined;
-        next = op.op === "prepend" ? insert + next : next + insert;
-        break;
-      }
-      case "replace_range": {
-        const from = str("from");
-        const to = str("to");
-        const replacement = str("new_string");
-        if (!from || !to || replacement === undefined) return undefined;
-        const start = onlyMatch(next, from);
-        if (start === undefined) return undefined;
-        const end = next.indexOf(to, start + from.length);
-        if (end < 0 || next.indexOf(to, end + 1) >= 0) return undefined;
-        next = next.slice(0, start) + replacement + next.slice(end);
-        break;
-      }
-      default:
-        return undefined;
-    }
-  }
-  return next;
-}
-
-/** Linear's save_issue, read with get_issue; only an update (with `id`) reads. */
-const LINEAR_SAVE_ISSUE: ToolReviewCurrentValueRead = {
-  tool: "get_issue",
-  arguments: {
-    id: { from: "id" },
-    fields: {
-      value: [
-        "title",
-        "description",
-        "priority",
-        "status",
-        "assignee",
-        "delegate",
-        "labels",
-        "dueDate",
-        "estimate",
-        "project",
-        "projectMilestone",
-        "parentId",
-        "team",
-      ],
-    },
-  },
-  fields: {
-    priority: "priority.value",
-    state: "status",
-    milestone: "projectMilestone",
-  },
-  // As Linear names them.
-  labels: {
-    priority: { "0": "No priority", "1": "Urgent", "2": "High", "3": "Medium", "4": "Low" },
-  },
-  name: "id",
-  derive: (record, sent) => {
-    const before: Record<string, unknown> = {};
-    const after: Record<string, unknown> = {};
-    const replaces: string[] = [];
-    if (sent.patch !== undefined && typeof record.description === "string") {
-      const next = applyLinearContentPatch(record.description, sent.patch);
-      if (next !== undefined) {
-        before.description = record.description;
-        after.description = next;
-        replaces.push("patch");
-      }
-    }
-    if (
-      sent.labels === undefined &&
-      (sent.addLabels !== undefined || sent.removeLabels !== undefined)
-    ) {
-      const current = listNames(record.labels);
-      const add = stringList(sent.addLabels);
-      const remove = stringList(sent.removeLabels);
-      if ((sent.addLabels === undefined || add) && (sent.removeLabels === undefined || remove)) {
-        before.labels = current;
-        after.labels = withAddedAndRemoved(current, add, remove);
-        replaces.push("addLabels", "removeLabels");
-      }
-    }
-    return Object.keys(before).length > 0 ? { before, after, replaces } : undefined;
-  },
-};
-
-/**
- * Paired reads of connectors whose servers don't declare them, by the
- * provider domain of the connection and the update tool's name.
- */
-export const KNOWN_TOOL_REVIEW_CURRENT_VALUE_READS: Readonly<
-  Record<string, Readonly<Record<string, ToolReviewCurrentValueRead>>>
-> = {
-  "linear.app": { save_issue: LINEAR_SAVE_ISSUE },
-};
-
-/** A well-known connector's paired read for this tool, if one is declared. */
-export function knownToolReviewCurrentValueRead(
-  providerDomain: string | undefined,
-  toolName: string,
-): ToolReviewCurrentValueRead | undefined {
-  if (!providerDomain) return undefined;
-  const domain = providerDomain.toLowerCase().replace(/^www\./, "");
-  const reads = Object.hasOwn(KNOWN_TOOL_REVIEW_CURRENT_VALUE_READS, domain)
-    ? KNOWN_TOOL_REVIEW_CURRENT_VALUE_READS[domain]
-    : undefined;
-  return reads && Object.hasOwn(reads, toolName) ? reads[toolName] : undefined;
-}
-
-/** Gmail's update_draft, read with get_draft: it writes the whole draft. */
-export const GMAIL_UPDATE_DRAFT_READ: ToolReviewCurrentValueRead = {
-  tool: "get_draft",
-  arguments: {
-    draftId: { from: "draftId" },
-    messageFormat: { value: "FULL_CONTENT" },
-  },
-  fields: {
-    to: "toRecipients",
-    cc: "ccRecipients",
-    bcc: "bccRecipients",
-    subject: "subject",
-    body: "plaintextBody",
-    htmlBody: "htmlBody",
-  },
-  replacesAll: true,
-  name: "subject",
-};
-
-/** Google Calendar's update_event, read with get_event: fields left out stay. */
-export const GOOGLE_CALENDAR_UPDATE_EVENT_READ: ToolReviewCurrentValueRead = {
-  tool: "get_event",
-  arguments: {
-    eventId: { from: "eventId" },
-    calendarId: { from: "calendarId", optional: true },
-  },
-  at: "event",
-  name: "title",
-  derive: (record, sent) => {
-    if (sent.addAttendees === undefined && sent.removeAttendees === undefined) return undefined;
-    const add = stringList(sent.addAttendees);
-    const remove = stringList(sent.removeAttendees);
-    if (
-      (sent.addAttendees !== undefined && !add) ||
-      (sent.removeAttendees !== undefined && !remove)
-    )
-      return undefined;
-    const current = listNames(record.guests, "email");
-    return {
-      before: { guests: current },
-      after: { guests: withAddedAndRemoved(current, add, remove) },
-      replaces: ["addAttendees", "removeAttendees"],
-    };
-  },
-};

@@ -3,8 +3,10 @@ import type { ActionCatalogEntry } from "./app-action-catalog-types";
 import { APP_ACTION_CALL_TOOL_NAME, appActionChangeKind, findAppAction } from "./app-actions";
 import {
   applyWorkspaceSidebarChanges,
+  mergeSidebarOptions,
   SIDEBAR_LAYOUT_VERSION,
   type SidebarLayoutChange,
+  type SidebarLayoutOptions,
   type StoredSidebarItem,
 } from "./sidebar-layout";
 import type { ToolReviewCurrentValueRead, ToolReviewReadPlan } from "./tool-review-current-values";
@@ -82,12 +84,105 @@ const sidebarItems = (value: unknown): StoredSidebarItem[] =>
       ) as StoredSidebarItem[])
     : [];
 
+/** The rail's built-in entries, as the sidebar settings name them. */
+const NAV_ENTRY_WORDS: Readonly<Record<string, string>> = {
+  inbox: "Inbox",
+  capabilities: "Capabilities",
+  knowledge: "Knowledge",
+  automations: "Automations",
+  agents: "Agents",
+  meetings: "Meetings",
+  artifacts: "Artifacts",
+  apps: "Apps",
+  get_started: "Get started",
+  new_session: "New session",
+  setup: "More",
+};
+
+/** An id as words: "get_started" → "Get started", "workspace:general" → "Workspace › General". */
+const idWords = (id: string) =>
+  id
+    .split(":")
+    .map((part) => {
+      const words = part.replace(/[_-]+/g, " ").trim();
+      return words.charAt(0).toUpperCase() + words.slice(1);
+    })
+    .join(" › ");
+
+/** The sidebar options a change can set, as a person reads them; the rest aren't shown. */
+const SIDEBAR_OPTION_WORDS: Readonly<Record<string, (value: unknown) => unknown>> = {
+  // Coded values ("sessions") read in words where changes are worded.
+  appsPlacement: (value) => value,
+  sessionsShowApps: (value) => value,
+  hiddenNavEntries: (value) =>
+    Array.isArray(value)
+      ? value.map((id) => (typeof id === "string" ? (NAV_ENTRY_WORDS[id] ?? idWords(id)) : id))
+      : value,
+  navOrder: (value) =>
+    Array.isArray(value)
+      ? value.map((id) => (typeof id === "string" ? (NAV_ENTRY_WORDS[id] ?? idWords(id)) : id))
+      : "Default",
+  navSetup: (value) =>
+    Array.isArray(value)
+      ? value.map((id) => (typeof id === "string" ? (NAV_ENTRY_WORDS[id] ?? idWords(id)) : id))
+      : "Default",
+  settingsMore: (value) =>
+    Array.isArray(value)
+      ? value.map((id) => (typeof id === "string" ? idWords(id) : id))
+      : "Default",
+};
+
+/**
+ * Where an item a person hid comes back: its place in the workspace
+ * default, after the nearest item before it that they still see. Undefined
+ * when that place isn't known (only admins read the default's items).
+ */
+function shownAgain(
+  items: StoredSidebarItem[],
+  item: StoredSidebarItem,
+  parentId: unknown,
+  defaults: unknown,
+): StoredSidebarItem[] | undefined {
+  if (!Array.isArray(defaults)) return undefined;
+  const parent =
+    typeof parentId === "string"
+      ? defaults.find((entry) => plainObject(entry) && entry.id === parentId)
+      : undefined;
+  const siblings: unknown[] =
+    parentId === null || parentId === undefined
+      ? defaults
+      : plainObject(parent) && Array.isArray(parent.items)
+        ? parent.items
+        : [];
+  const at = siblings.findIndex((entry) => plainObject(entry) && entry.id === item.id);
+  if (at < 0) return undefined;
+  const earlier = new Set(
+    siblings
+      .slice(0, at)
+      .flatMap((entry) => (plainObject(entry) && typeof entry.id === "string" ? [entry.id] : [])),
+  );
+  const insert = (list: StoredSidebarItem[]) => {
+    let index = 0;
+    list.forEach((entry, position) => {
+      if (earlier.has(entry.id)) index = position + 1;
+    });
+    return [...list.slice(0, index), item, ...list.slice(index)];
+  };
+  if (parentId === null || parentId === undefined) return insert(items);
+  const group = items.find((entry) => entry.id === parentId);
+  if (!group || !Array.isArray(group.items)) return undefined;
+  group.items = insert(group.items as StoredSidebarItem[]) as typeof group.items;
+  return items;
+}
+
 /**
  * The sidebar as the person sees it now and after the changes: the
  * workspace default for `workspace` (read by admins), their own view for
- * `personal`, where `show` brings back an item they hid. Undefined when
- * a change can't be followed exactly (a reset of their own view), so
- * nothing is guessed.
+ * `personal`, where `show` brings back an item they hid at its place.
+ * Each option it sets reads as what is in effect before and after, in the
+ * sidebar settings' words. Undefined when a change can't be followed
+ * exactly (a reset of their own view, a place not known), so nothing is
+ * guessed.
  */
 function sidebarDerive(scope: "personal" | "workspace") {
   return (record: Record<string, unknown>, sent: Record<string, unknown>) => {
@@ -96,6 +191,7 @@ function sidebarDerive(scope: "personal" | "workspace") {
       : [];
     if (changes.length === 0) return undefined;
     const own = plainObject(record[scope]) ? record[scope] : {};
+    const workspace = plainObject(record.workspace) ? record.workspace : {};
     const before: Record<string, unknown> = {};
     const after: Record<string, unknown> = {};
     const itemChanges = changes.filter((change) => change.op !== "options");
@@ -114,12 +210,9 @@ function sidebarDerive(scope: "personal" | "workspace") {
           );
           if (!entry || !plainObject(entry.item)) return undefined;
           const [item] = sidebarItems([entry.item]);
-          const group =
-            typeof entry.parentId === "string"
-              ? items.find((candidate) => candidate.id === entry.parentId)
-              : undefined;
-          if (group && Array.isArray(group.items)) group.items = [...group.items, item];
-          else items = [...items, item!];
+          const shown = item ? shownAgain(items, item, entry.parentId, workspace.items) : undefined;
+          if (!shown) return undefined;
+          items = shown;
           continue;
         }
         items = applyWorkspaceSidebarChanges(
@@ -133,33 +226,46 @@ function sidebarDerive(scope: "personal" | "workspace") {
     }
     const optionChanges = changes.filter((change) => change.op === "options");
     if (optionChanges.length > 0) {
-      // Each option the changes set, as it reads now (the person's own view
-      // shows the options in effect for them) and after; one set back to
-      // its default reads "Default".
-      const typedOptions = plainObject(own.options) ? own.options : {};
-      const options: Record<string, unknown> = typedOptions;
-      const inEffect: Record<string, unknown> =
-        scope === "personal" && plainObject(record.options) ? record.options : options;
-      const next: Record<string, unknown> =
-        applyWorkspaceSidebarChanges(
-          { version: SIDEBAR_LAYOUT_VERSION, items: [], options: typedOptions },
-          optionChanges,
-          () => "unused",
-        ).options ?? {};
-      const nowOptions: Record<string, unknown> = {};
-      const nextOptions: Record<string, unknown> = {};
-      const set = (value: unknown) => (value === undefined || value === null ? "Default" : value);
-      for (const key of new Set([...Object.keys(options), ...Object.keys(next)])) {
-        if (JSON.stringify(options[key]) === JSON.stringify(next[key])) continue;
-        const now = set(inEffect[key] ?? options[key]);
-        const then = set(next[key]);
+      // Each option the changes set, as it is in effect now and after: a
+      // person's own choice, else the workspace default's, else the
+      // built-in one. A person who can't read the default (not an admin)
+      // sees one set back to it as "Default".
+      const ownNow = (plainObject(own.options) ? own.options : {}) as SidebarLayoutOptions;
+      const ownNext = (applyWorkspaceSidebarChanges(
+        { version: SIDEBAR_LAYOUT_VERSION, items: [], options: ownNow },
+        optionChanges,
+        () => "unused",
+      ).options ?? {}) as SidebarLayoutOptions;
+      const defaults = plainObject(workspace.options)
+        ? (workspace.options as SidebarLayoutOptions)
+        : undefined;
+      const inEffect = (options: SidebarLayoutOptions): Record<string, unknown> =>
+        scope === "workspace"
+          ? mergeSidebarOptions(options, undefined)
+          : mergeSidebarOptions(defaults, options);
+      const nowInEffect =
+        scope === "personal" && !defaults && plainObject(record.options)
+          ? { ...inEffect(ownNow), ...record.options }
+          : inEffect(ownNow);
+      const nextInEffect = inEffect(ownNext);
+      const setBack = (key: string) =>
+        scope === "personal" &&
+        !defaults &&
+        (ownNext as Record<string, unknown>)[key] === undefined;
+      for (const [key, words] of Object.entries(SIDEBAR_OPTION_WORDS)) {
+        const set = (options: SidebarLayoutOptions) =>
+          JSON.stringify((options as Record<string, unknown>)[key]);
+        if (set(ownNow) === set(ownNext)) continue;
+        const now = words(nowInEffect[key]);
+        const then = setBack(key) ? "Default" : words(nextInEffect[key]);
         if (JSON.stringify(now) === JSON.stringify(then)) continue;
-        nowOptions[key] = now;
-        nextOptions[key] = then;
+        before[key] = now;
+        after[key] = then;
       }
-      if (Object.keys(nextOptions).length > 0) {
-        before.navigation = nowOptions;
-        after.navigation = nextOptions;
+      // Apps in the Sessions list follows where apps show: one line says it.
+      if (Object.hasOwn(after, "appsPlacement")) {
+        delete before.sessionsShowApps;
+        delete after.sessionsShowApps;
       }
     }
     if (Object.keys(after).length === 0) return undefined;
@@ -173,6 +279,7 @@ type PermissionTool = {
   name: string;
   title: string;
   permission: unknown;
+  inherited: boolean;
   actions: unknown;
 };
 
@@ -185,6 +292,7 @@ function permissionTools(record: Record<string, unknown>): PermissionTool[] {
             name: tool.name,
             title: typeof tool.title === "string" && tool.title ? tool.title : tool.name,
             permission: tool.permission,
+            inherited: tool.inherited === true,
             actions: tool.actionPermissions,
           },
         ]
@@ -197,19 +305,33 @@ const PERMISSION_WORDS: Readonly<Record<string, string>> = {
   ask: "Ask",
   block: "Block",
 };
-const permissionWord = (value: unknown) =>
+const permissionWord = (value: unknown): string | undefined =>
   typeof value === "string" && Object.hasOwn(PERMISSION_WORDS, value)
     ? PERMISSION_WORDS[value]!
-    : "Default";
+    : undefined;
+/** A permission that follows a default, as it is in effect: "Ask (default)". */
+const byDefault = (value: unknown) => {
+  const word = permissionWord(value);
+  return word ? `${word} (default)` : "Default";
+};
 
+/** An action's own permission; undefined when it follows its tool's. */
 function actionPermission(actions: unknown, action: string): unknown {
-  if (plainObject(actions)) return actions[action];
-  if (Array.isArray(actions))
-    return actions.find((entry) => plainObject(entry) && entry.name === action)?.permission;
-  return undefined;
+  if (!Array.isArray(actions)) return undefined;
+  const entry = actions.find(
+    (candidate) => plainObject(candidate) && candidate.actionName === action,
+  );
+  return plainObject(entry) ? entry.permission : undefined;
 }
 
-/** A tool's permission now and after, as "Tool: Ask" lines; the connector default as its own. */
+/** A connector permissions change names at most this many tools; more aren't compared. */
+const PERMISSION_TOOLS_MAX = 64;
+
+/**
+ * A tool's permission now and after, as "Tool: Ask" lines; the connector
+ * default as its own. One that follows a default reads as what is in
+ * effect, "Ask (default)"; one set back to it, as the default then.
+ */
 function connectorPermissionsDerive(
   record: Record<string, unknown>,
   sent: Record<string, unknown>,
@@ -226,12 +348,16 @@ function connectorPermissionsDerive(
   if (sent.target === "default") {
     if (!Object.hasOwn(record, "defaultPermission")) return undefined;
     return {
-      before: { defaultPermission: record.defaultPermission ?? null },
-      after: { defaultPermission: sent.permission ?? null },
+      before: { defaultPermission: permissionWord(record.defaultPermission) ?? "Default" },
+      after: { defaultPermission: permissionWord(sent.permission) ?? "Default" },
       replaces,
     };
   }
   const tools = permissionTools(record);
+  // What a tool set back to the default gets: the connector's default, when
+  // it has one; else each tool's own recommended one, known only while it
+  // already follows it.
+  const connectorDefault = permissionWord(record.defaultPermission);
   const before: string[] = [];
   const after: string[] = [];
   const names =
@@ -241,17 +367,27 @@ function connectorPermissionsDerive(
         ? [sent.toolName]
         : [];
   if (names.length === 0) return undefined;
-  for (const name of names.slice(0, 64)) {
+  // Every tool it changes is shown, or none: a card never shows part of it.
+  if (names.length > PERMISSION_TOOLS_MAX) return undefined;
+  for (const name of names) {
     const tool = tools.find((entry) => entry.name === name);
     if (!tool) return undefined;
+    const toolNow = tool.inherited ? byDefault(tool.permission) : permissionWord(tool.permission);
+    if (!toolNow) return undefined;
     if (sent.target === "action") {
       if (typeof sent.actionName !== "string") return undefined;
       const line = `${tool.title} › ${sent.actionName}`;
-      before.push(`${line}: ${permissionWord(actionPermission(tool.actions, sent.actionName))}`);
-      after.push(`${line}: ${permissionWord(sent.permission)}`);
+      // An action without its own permission follows its tool's.
+      const own = permissionWord(actionPermission(tool.actions, sent.actionName));
+      const toolInEffect = permissionWord(tool.permission);
+      before.push(`${line}: ${own ?? `${toolInEffect} (default)`}`);
+      after.push(`${line}: ${permissionWord(sent.permission) ?? `${toolInEffect} (default)`}`);
     } else {
-      before.push(`${tool.title}: ${permissionWord(tool.permission)}`);
-      after.push(`${tool.title}: ${permissionWord(sent.permission)}`);
+      const next =
+        permissionWord(sent.permission) ??
+        (connectorDefault ? `${connectorDefault} (default)` : tool.inherited ? toolNow : "Default");
+      before.push(`${tool.title}: ${toolNow}`);
+      after.push(`${tool.title}: ${next}`);
     }
   }
   return { before: { tools: before }, after: { tools: after }, replaces };
@@ -261,8 +397,10 @@ function connectorPermissionsDerive(
 
 const SITE_ARTIFACT: AppActionReadOverride = () => ({
   action: "getWorkspaceArtifact",
-  read: { at: "artifact" },
+  read: { at: "artifact", revision: "currentVersion.id" },
 });
+/** A chat's own settings, read with the chat. */
+const SESSION: AppActionReadOverride = () => ({ action: "getSession", read: {} });
 
 const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
   // Settings are read with the workspace; these merge one level down.
@@ -301,26 +439,62 @@ const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
   updateWorkspaceArtifactVisibility: SITE_ARTIFACT,
   setWorkspaceArtifactStatus: SITE_ARTIFACT,
   updateSiteSqlSettings: () => ({ action: "getSiteSql", read: {} }),
+  updateGoal: () => ({ action: "getGoal", read: { revision: "objectiveRevision" } }),
+  updateSessionPin: SESSION,
+  updateSessionArchive: SESSION,
+  updateSessionUnattended: SESSION,
+  updateSessionAttention: SESSION,
 };
 
 /**
- * Updates not paired with their same-path GET: the server reads their
- * current values from its own records when it words the card (agents, bot
- * templates, schedules), so a second read would only repeat it; or the GET
- * answers with fields of the same names but another shape (every route or
- * repository, where the update sends some), so pairing would show changes
- * that aren't. Found by comparing each pair's request and response schemas.
+ * Updates paired with the GET at their own path: each checked by a test
+ * that compares the update's request fields with the read's answer, so a
+ * field of the same name but another shape never shows a change that isn't.
+ * An update is paired only when it's listed here or above, never by finding
+ * a GET at its path.
  */
-export const APP_ACTION_UNPAIRED_UPDATES: ReadonlySet<string> = new Set<string>([
-  "updateAgent",
-  "updateBotTemplate",
-  "updateScheduledTask",
-  "updateOpenGeniSlackChannelRoutes",
-  "replacePersonalGitHubRepositorySelections",
-  "updateGitHubActionPolicy",
-  "updateCompanyProfile",
+export const APP_ACTION_SAME_PATH_READS: ReadonlySet<string> = new Set<string>([
+  "PATCH /v1/workspaces/:workspaceId/vaults/:vaultId",
+  "PUT /v1/workspaces/external/:workspaceSource/:workspaceExternalId/allowance",
+  "grantSessionAdminAccess",
+  "setAgentCallHostPhones",
+  "setMyDefaultExecutionTarget",
+  "setOpenGeniSlackAgentUpdateSettings",
+  "setOpenGeniSlackBotOrganizationAccess",
+  "setOwnResourceReach",
+  "setSessionInboxMute",
+  "setSessionModelAccount",
+  "setWorkspaceAllowance",
+  "updateBillingAlertSettings",
+  "updateBillingAutoTopUp",
+  "updateBrowserIdentity",
+  "updateCompanyProfileAgentPolicy",
+  "updateConsoleSettings",
+  "updateInboxSettings",
+  "updateKnowledgeEntryReach",
+  "updateMemberNotifications",
+  "updateMemorySlackPublicationConfiguration",
+  "updateModelAccountPreferences",
+  "updateNetworkRoute",
+  "updateOrganizationAgentAdminAccess",
+  "updateOrganizationApiKey",
+  "updateOrganizationInferenceResidency",
+  "updateOrganizationIntegrationPolicy",
+  "updateOrganizationModelAccountSettings",
+  "updateOrganizationPrivacySettings",
+  "updateOrganizationPrivateSessionSettings",
+  "updateOrganizationRetentionPolicy",
+  "updateOrganizationServiceAccount",
+  "updateOrganizationWebhook",
+  "updateOrganizationWorkspace",
+  "updateRig",
+  "updateSession",
+  "updateSiteAuthConnection",
+  "updateSiteLimitProfile",
+  "updateWorkspace",
+  "updateWorkspaceModelAccountSettings",
+  "updateWorkspaceWebhook",
 ]);
-const UNPAIRED = APP_ACTION_UNPAIRED_UPDATES;
 
 /** A read that could carry a secret is never made for a review. */
 const readable = (entry: ActionCatalogEntry | undefined): entry is ActionCatalogEntry =>
@@ -331,6 +505,7 @@ const readable = (entry: ActionCatalogEntry | undefined): entry is ActionCatalog
 
 let samePathReads: Map<string, ActionCatalogEntry> | undefined;
 function samePathRead(entry: ActionCatalogEntry): ActionCatalogEntry | undefined {
+  if (!APP_ACTION_SAME_PATH_READS.has(entry.id)) return undefined;
   samePathReads ??= new Map(
     ACTION_CATALOG.filter((candidate) => candidate.method.toUpperCase() === "GET").map(
       (candidate) => [candidate.path, candidate],
@@ -343,9 +518,10 @@ function samePathRead(entry: ActionCatalogEntry): ActionCatalogEntry | undefined
 const pathParameterNames = (path: string) =>
   [...path.matchAll(/:([A-Za-z][A-Za-z0-9]*)/g)].map((match) => match[1]!);
 
-/** An admin_action_call answer's body: only a whole, successful one. */
+/** An admin_action_call answer's body: only a whole (never cut short), successful one. */
 function appActionResultBody(result: unknown): unknown {
-  if (!plainObject(result) || result.truncated === true) return undefined;
+  if (!plainObject(result) || (result.truncated !== undefined && result.truncated !== false))
+    return undefined;
   const status = result.status;
   if (typeof status !== "number" || status < 200 || status > 299) return undefined;
   return result.body;
@@ -362,7 +538,8 @@ export function appActionCurrentValueReadPlan(args: unknown): ToolReviewReadPlan
   const entry = findAppAction(call.id);
   const body = call.body;
   if (!entry || !plainObject(body) || Object.keys(body).length === 0) return undefined;
-  if ((entry.secretFields?.length ?? 0) > 0 || UNPAIRED.has(entry.id)) return undefined;
+  // Never one that carries a secret, nor one only a person in the app makes.
+  if ((entry.secretFields?.length ?? 0) > 0 || entry.browserOnly !== undefined) return undefined;
   const override = Object.hasOwn(READ_OVERRIDES, entry.id) ? READ_OVERRIDES[entry.id] : undefined;
   const planned: AppActionRead | undefined = override
     ? override(body)

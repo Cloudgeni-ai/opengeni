@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import {
-  APP_ACTION_UNPAIRED_UPDATES,
   appActionCurrentValueReadPlan,
   sidebarLayoutLines,
 } from "../src/app-action-current-values";
@@ -12,10 +11,6 @@ import {
   toolReviewOtherFields,
 } from "../src/tool-review-changes";
 import {
-  applyLinearContentPatch,
-  GMAIL_UPDATE_DRAFT_READ,
-  GOOGLE_CALENDAR_UPDATE_EVENT_READ,
-  knownToolReviewCurrentValueRead,
   parseToolReviewCurrentValueRead,
   toolResultJson,
   toolReviewCurrentValues,
@@ -113,13 +108,42 @@ test("sidebar options read as they are in effect, only those the change sets", (
   );
   expect(changes).toEqual([
     {
-      key: "navigation",
-      label: "Navigation",
-      format: "list",
-      before: "Apps: In Sessions",
-      after: "Apps: Own section",
+      key: "appsPlacement",
+      label: "Apps",
+      format: "value",
+      before: "In Sessions",
+      after: "Own section",
     },
   ]);
+});
+
+test("sidebar menu entries read by the names the sidebar shows, in effect", () => {
+  const { changes } = review(
+    {
+      id: "updateSidebarLayout",
+      body: {
+        scope: "workspace",
+        changes: [
+          {
+            op: "options",
+            hiddenNavEntries: ["knowledge", "get_started"],
+            navOrder: ["inbox", "new_session", "setup"],
+          },
+        ],
+      },
+    },
+    ok({
+      items: [],
+      hidden: [],
+      personal: { available: true, revision: 0, customized: false },
+      workspace: { revision: 2, canEdit: true, items: [], options: {} },
+    }),
+  );
+  expect(changes.map((change) => [change.label, change.before, change.after])).toEqual([
+    ["Hidden menu entries", null, "Knowledge\nGet started"],
+    ["Menu order", "Default", "Inbox\nNew session\nMore"],
+  ]);
+  expect(JSON.stringify(changes)).not.toContain("get_started");
 });
 
 test("current values stay within one budget per approval", () => {
@@ -148,6 +172,9 @@ test("a read that fails, is cut short or isn't a record gives nothing", () => {
     body: { settings: { memoryEnabled: true } },
   };
   expect(toolReviewCurrentValues(plan, cut)).toBe(undefined);
+  // The API says how it cut a result short with an object.
+  const trimmed = { ...cut, truncated: { returnedItems: 1, totalItems: 3 } };
+  expect(toolReviewCurrentValues(plan, trimmed)).toBe(undefined);
   expect(toolReviewCurrentValues(plan, ok("text"))).toBe(undefined);
 });
 
@@ -158,7 +185,7 @@ test("only updates are read, and not twice", () => {
   expect(appActionCurrentValueReadPlan(empty)).toBe(undefined);
   // Read from Opengeni's own records already when the card is worded.
   const ids = { agentId: "a", templateId: "t", taskId: "s", connectionId: "c" };
-  for (const id of APP_ACTION_UNPAIRED_UPDATES)
+  for (const id of ["updateAgent", "updateBotTemplate", "updateScheduledTask"])
     expect(
       appActionCurrentValueReadPlan({
         id,
@@ -166,6 +193,14 @@ test("only updates are read, and not twice", () => {
         pathParameters: ids,
       }),
     ).toBe(undefined);
+  // A read that needs query parameters the update doesn't carry isn't made.
+  expect(
+    appActionCurrentValueReadPlan({
+      id: "updateSessionMcpToolPermissions",
+      pathParameters: { sessionId: "s" },
+      body: { tools: {} },
+    }),
+  ).toBe(undefined);
 });
 
 const personalSidebar = {
@@ -190,7 +225,16 @@ const personalSidebar = {
     customized: true,
     options: { appsPlacement: "sessions" },
   },
-  workspace: { revision: 9, canEdit: false },
+  workspace: {
+    revision: 9,
+    canEdit: true,
+    // Where a hidden item comes back: after the items before it here.
+    items: [
+      { id: "g1", type: "group", label: "Engineering", items: [] },
+      { id: "l1", type: "link", label: "Docs", url: "https://x.y" },
+      { id: "pinned-apps", type: "live_list", list: "pinned_apps" },
+    ],
+  },
 };
 
 test("the personal sidebar reads as lines before and after its changes", () => {
@@ -209,18 +253,20 @@ test("the personal sidebar reads as lines before and after its changes", () => {
   };
   const { read, changes, otherFields } = review(args, ok(personalSidebar));
   expect(read?.before.revision).toBe("4");
-  expect(changes.map((change) => change.key)).toEqual(["layout", "navigation"]);
+  expect(changes.map((change) => change.key)).toEqual(["layout", "appsPlacement"]);
   expect(changes[0]).toMatchObject({
     label: "Sidebar",
     format: "list",
     before: "Engineering\nEngineering › Board\nPinned apps",
-    after: "Engineering\nPinned apps\nDocs\nOps",
+    after: "Engineering\nDocs\nPinned apps\nOps",
   });
-  expect(changes[1]!.before).toContain("Apps: In Sessions");
-  expect(changes[1]!.after).toContain("Apps: Own section");
+  expect(changes[1]).toMatchObject({ before: "In Sessions", after: "Own section" });
   // The list of changes is what the lines show; it isn't named again.
   expect(otherFields).toEqual([]);
   expect(toolReviewChangedSinceRequested(args.body, read?.before)).toBe(false);
+  // Without the default's items (not an admin) its place isn't known: nothing is guessed.
+  const notAdmin = { ...personalSidebar, workspace: { revision: 9, canEdit: false } };
+  expect(review(args, ok(notAdmin)).changes.map((change) => change.key)).toEqual([]);
 });
 
 test("the workspace sidebar reads the default; a stale revision says so", () => {
@@ -274,10 +320,20 @@ const permissions = ok({
     {
       name: "send_email",
       title: "Send email",
+      group: "write",
       permission: "ask",
-      actionPermissions: {},
+      inherited: false,
+      approvalRequired: true,
+      actionPermissions: [{ actionName: "draft", permission: "allow" }],
     },
-    { name: "list_labels", title: "List labels", permission: null },
+    {
+      name: "list_labels",
+      title: "List labels",
+      group: "read",
+      permission: "ask",
+      inherited: true,
+      approvalRequired: true,
+    },
   ],
   revision: "r7",
   canManage: true,
@@ -309,7 +365,7 @@ test("connector permissions read the tools' permissions now", () => {
       key: "tools",
       label: "Tools",
       format: "list",
-      before: "Send email: Ask\nList labels: Default",
+      before: "Send email: Ask\nList labels: Ask (default)",
       after: "Send email: Allow\nList labels: Allow",
     },
   ]);
@@ -331,6 +387,58 @@ test("connector permissions read the tools' permissions now", () => {
       after: "Block",
     },
   ]);
+  // An action's own permission, else its tool's.
+  const action = (actionName: string, permission: string | null) =>
+    review(
+      {
+        id: "updateConnectorToolPermissions",
+        pathParameters: { capabilityId: "cap-gmail" },
+        body: {
+          connectionId: "c1",
+          target: "action",
+          toolName: "send_email",
+          actionName,
+          permission,
+        },
+      },
+      permissions,
+    ).changes[0];
+  expect(action("draft", "ask")).toMatchObject({
+    before: "Send email › draft: Allow",
+    after: "Send email › draft: Ask",
+  });
+  expect(action("send", "block")).toMatchObject({
+    before: "Send email › send: Ask (default)",
+    after: "Send email › send: Block",
+  });
+  // Setting one that follows the default back to it changes nothing.
+  const reset = review(
+    {
+      id: "updateConnectorToolPermissions",
+      pathParameters: { capabilityId: "cap-gmail" },
+      body: { connectionId: "c1", target: "tools", toolNames: ["list_labels"], permission: null },
+    },
+    permissions,
+  );
+  expect(reset.changes).toEqual([]);
+});
+
+test("a permission change for more tools than are shown reads nothing", () => {
+  const many = Array.from({ length: 70 }, (_, index) => `tool_${index}`);
+  const { read } = review(
+    {
+      id: "updateConnectorToolPermissions",
+      pathParameters: { capabilityId: "cap" },
+      body: { connectionId: "c1", target: "tools", toolNames: many, permission: "allow" },
+    },
+    ok({
+      connectionId: "c1",
+      defaultPermission: null,
+      tools: many.map((name) => ({ name, permission: "ask", inherited: false })),
+    }),
+  );
+  // The card names the fields instead of showing part of the change.
+  expect(read).toBe(undefined);
 });
 
 test("a Site's visibility and its database read the Site", () => {
@@ -362,6 +470,22 @@ test("a Site's visibility and its database read the Site", () => {
     ok({ enabled: false, tables: [] }),
   );
   expect(sql.changes[0]).toMatchObject({ before: "No", after: "Yes" });
+  // A Site's status names the version it expects: a newer one says so.
+  const status = review(
+    {
+      id: "setWorkspaceArtifactStatus",
+      pathParameters: { artifactId: "s1" },
+      body: { status: "archived", expectedCurrentVersionId: "v1" },
+    },
+    ok({ artifact: { id: "s1", status: "active", currentVersion: { id: "v2" } } }),
+  );
+  expect(status.read?.before.revision).toBe("v2");
+  expect(
+    toolReviewChangedSinceRequested(
+      { status: "archived", expectedCurrentVersionId: "v1" },
+      status.read?.before,
+    ),
+  ).toBe(true);
 });
 
 test("other app updates pair with the GET at their own path, unwrapping one record", () => {
@@ -385,6 +509,12 @@ test("other app updates pair with the GET at their own path, unwrapping one reco
     enabled: true,
     url: "https://old.example",
   });
+  // A current value with a secret in its text isn't kept: the field is named.
+  const secretUrl = { ...webhook, url: "https://hooks.slack.com/services/T1/B2/abcdef" };
+  const masked = toolReviewCurrentValues(plan, ok({ webhook: secretUrl }))!;
+  expect(masked.before.values).toEqual({ enabled: true });
+  expect(JSON.stringify(masked)).not.toContain("abcdef");
+  expect(toolReviewOtherFields(plan.sent, masked.before, masked.after)).toEqual(["URL"]);
   // Without its target's id, it can't say which record it reads.
   const noId = { id: "updateWorkspaceWebhook", body: { enabled: false } };
   expect(appActionCurrentValueReadPlan(noId)).toBe(undefined);
@@ -403,97 +533,31 @@ test("card facts count a paired read's changes, never its values", () => {
   expect(JSON.stringify(facts)).not.toContain("true");
 });
 
-test("Gmail's update_draft writes the whole draft: what it leaves out is cleared", () => {
-  const plan = toolReviewReadPlan(GMAIL_UPDATE_DRAFT_READ, {
-    draftId: "d1",
-    to: ["anna@example.com"],
-    subject: "Q4 plan",
-    body: "Hi Anna,\nThe plan is attached.",
-  })!;
-  expect(plan.arguments).toEqual({
-    draftId: "d1",
-    messageFormat: "FULL_CONTENT",
-  });
-  const windowsLine = `${String.fromCharCode(13)}\n`;
-  const read = toolReviewCurrentValues(plan, {
-    toRecipients: ["anna@example.com"],
-    ccRecipients: ["boss@example.com"],
-    subject: "Q3 plan",
-    plaintextBody: `Hi Anna,${windowsLine}The plan is late.${windowsLine}`,
-  })!;
-  const changes = toolReviewChanges(plan.sent, read.before, read.after);
-  expect(changes.map((change) => [change.key, change.before, change.after])).toEqual([
-    ["subject", "Q3 plan", "Q4 plan"],
-    ["body", "Hi Anna,\nThe plan is late.", "Hi Anna,\nThe plan is attached."],
-    ["cc", "boss@example.com", null],
-  ]);
-  // A new draft (no draft id) reads nothing.
-  const create = { to: ["a@b.c"], subject: "x" };
-  expect(toolReviewReadPlan(GMAIL_UPDATE_DRAFT_READ, create)).toBe(undefined);
-});
-
-test("Calendar's update_event shows the guest list after adding and removing", () => {
-  const plan = toolReviewReadPlan(GOOGLE_CALENDAR_UPDATE_EVENT_READ, {
-    eventId: "e1",
-    calendarId: "primary",
-    title: "Standup",
-    addAttendees: ["c@x.io"],
-    removeAttendees: ["A@x.io"],
-  })!;
-  const read = toolReviewCurrentValues(plan, {
-    timeZone: "Europe/Oslo",
-    event: {
-      title: "Daily",
-      guests: [{ email: "a@x.io" }, { email: "b@x.io" }],
+test("a derived result dropped for its size names the fields it stands for", () => {
+  const plan = toolReviewReadPlan(
+    {
+      tool: "get_doc",
+      arguments: { id: { from: "id" } },
+      derive: (record, sent) => ({
+        before: { body: record.body, words: record.words },
+        after: { body: `${String(record.body)}${String(sent.append)}`, words: 2 },
+        replaces: ["append"],
+      }),
     },
-  })!;
-  const changes = toolReviewChanges(plan.sent, read.before, read.after);
-  expect(changes.map((change) => [change.key, change.before, change.after])).toEqual([
-    ["title", "Daily", "Standup"],
-    ["guests", "a@x.io\nb@x.io", "b@x.io\nc@x.io"],
-  ]);
-  expect(toolReviewOtherFields(plan.sent, read.before, read.after)).toEqual([]);
+    { id: "d1", append: "x".repeat(70_000), title: "New" },
+  )!;
+  const read = toolReviewCurrentValues(plan, { body: "a", words: 1, title: "Old" })!;
+  // The oversized body is left out, so "Append" is named, not hidden.
+  expect(read.before.values.body).toBe(undefined);
+  expect(read.after?.replaces).toEqual(["id"]);
+  expect(toolReviewOtherFields(plan.sent, read.before, read.after)).toContain("Append");
 });
 
-test("Linear's save_issue applies its description patch and label changes", () => {
-  const read = knownToolReviewCurrentValueRead("www.Linear.app", "save_issue")!;
-  expect(knownToolReviewCurrentValueRead("linear.app", "get_issue")).toBe(undefined);
-  expect(knownToolReviewCurrentValueRead(undefined, "save_issue")).toBe(undefined);
-  // A new issue has no id to read.
-  expect(toolReviewReadPlan(read, { title: "New", team: "OPE" })).toBe(undefined);
-  const plan = toolReviewReadPlan(read, {
-    id: "ENG-749",
-    priority: 1,
-    state: "In Progress",
-    patch: [{ op: "replace", old_string: "TODO", new_string: "Done" }],
-    addLabels: ["Bug"],
-  })!;
-  expect(plan.arguments.id).toBe("ENG-749");
-  const issue = {
-    id: "ENG-749",
-    title: "Fix it",
-    description: "Steps\nTODO",
-    priority: { value: 3, name: "Medium" },
-    status: "Todo",
-    labels: [{ name: "Feature" }],
-  };
-  const json = toolResultJson({
-    content: [{ type: "text", text: JSON.stringify(issue) }],
-  });
-  const values = toolReviewCurrentValues(plan, json)!;
-  const changes = toolReviewChanges(plan.sent, values.before, values.after);
-  expect(changes.map((change) => [change.key, change.before, change.after])).toEqual([
-    ["priority", "Medium", "Urgent"],
-    ["state", "Todo", "In Progress"],
-    ["description", "Steps\nTODO", "Steps\nDone"],
-    ["labels", "Feature", "Feature\nBug"],
-  ]);
-  // It names the issue it updates.
-  expect(values.subject).toBe("ENG-749");
-  expect(toolReviewOtherFields(plan.sent, values.before, values.after)).toEqual([]);
-  // A patch that wouldn't apply shows nothing for it.
-  const ambiguous = [{ op: "replace", old_string: "a", new_string: "b" }];
-  expect(applyLinearContentPatch("a a", ambiguous)).toBe(undefined);
+test("a read never takes content from the call to name what it reads", () => {
+  const read = { tool: "get_draft", arguments: { draftId: { from: "draftId" } } };
+  expect(toolReviewReadPlan(read, { draftId: "d1", body: "Hi" })).toBeDefined();
+  expect(toolReviewReadPlan(read, { draftId: "a\nb", body: "Hi" })).toBe(undefined);
+  expect(toolReviewReadPlan(read, { draftId: "x".repeat(257), body: "Hi" })).toBe(undefined);
 });
 
 test("a tool's _meta declaration is plain data, checked", () => {
@@ -541,6 +605,20 @@ test("a tool's _meta declaration is plain data, checked", () => {
   expect(parseToolReviewCurrentValueRead({ tool: "get", arguments: {}, name: "a..b" })).toBe(
     undefined,
   );
+  // A declaration past a limit is refused whole, never cut to fit.
+  const manyArgs = Object.fromEntries(
+    Array.from({ length: 17 }, (_, index) => [`a${index}`, { from: `a${index}` }]),
+  );
+  expect(parseToolReviewCurrentValueRead({ tool: "get", arguments: manyArgs })).toBe(undefined);
+  const manyFields = Object.fromEntries(
+    Array.from({ length: 65 }, (_, index) => [`f${index}`, `f${index}`]),
+  );
+  expect(parseToolReviewCurrentValueRead({ tool: "get", arguments: {}, fields: manyFields })).toBe(
+    undefined,
+  );
+  expect(
+    parseToolReviewCurrentValueRead({ tool: "get", arguments: {}, merge: ["ok", "../x"] }),
+  ).toBe(undefined);
 });
 
 test("secrets never leave the read", () => {

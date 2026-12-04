@@ -420,7 +420,8 @@ export async function getToolActionReview(
   // What an update changes, against the values read when it was requested
   // (as the person who asked), and whether the record moved on since. The
   // person it was read as always sees it again as it was; another person
-  // only while they can see the record themselves.
+  // only while they can see the record themselves, and never values a
+  // paired read fetched, which may be the asker's own (a draft).
   const appAction = request.serverId === "opengeni" && request.toolName === "admin_action_call";
   const changeKind = appAction ? appActionChangeKind(parsed) : undefined;
   const before = context?.before;
@@ -429,12 +430,14 @@ export async function getToolActionReview(
   const body = appAction ? parsed?.body : parsed;
   const computed = before ? toolReviewChanges(body, before, after) : [];
   const readAsViewer = viewerSubjectId !== undefined && before?.subjectId === viewerSubjectId;
+  const pairedRead = before?.source === "paired_read";
   // Already stale by its own snapshot: no read changes that.
   const staleWhenAsked = toolReviewChangedSinceRequested(body, before);
   const live =
     appAction &&
     computed.length > 0 &&
     viewerSubjectId !== undefined &&
+    (readAsViewer || !pairedRead) &&
     (!readAsViewer || (waiting && before?.revision !== undefined && !staleWhenAsked))
       ? await appActionTargetForViewer(db, scope, viewerSubjectId, parsed)
       : undefined;
@@ -448,7 +451,8 @@ export async function getToolActionReview(
   // Without a person looking (a Slack thread, an API key), nobody's access
   // is known: the card's saved counts and "Changed" are all it says.
   const visible =
-    computed.length > 0 && (appAction ? readAsViewer || live?.visible === true : readsAsConnection);
+    computed.length > 0 &&
+    (appAction ? readAsViewer || (!pairedRead && live?.visible === true) : readsAsConnection);
   const checked = visible ? ToolActionReview.shape.changes.safeParse(computed) : undefined;
   const changes = checked?.success ? (checked.data ?? []) : [];
   const otherFields = changes.length > 0 ? toolReviewOtherFields(body, before, after) : [];

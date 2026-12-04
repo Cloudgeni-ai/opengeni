@@ -1,6 +1,10 @@
 import { scheduleSummary } from "./target-wording";
 import { diffLines, diffStats } from "./text-diff";
-import { secretFieldName, toolReviewFieldLabel } from "./tool-review-presentation";
+import {
+  secretFieldName,
+  toolReviewFieldLabel,
+  withoutTextSecrets,
+} from "./tool-review-presentation";
 
 /**
  * What an update's approval changes: each field it sets that differs from the
@@ -31,6 +35,8 @@ export type ToolReviewBefore = {
   revision?: string | undefined;
   /** Who it was read as. */
   subjectId?: string | undefined;
+  /** Read with a paired read: only `subjectId` sees it again. */
+  source?: "paired_read" | undefined;
 };
 
 /**
@@ -61,10 +67,18 @@ const SHORT_VALUE_LIMIT = 120;
 
 // Bookkeeping the person never checks: the version check, ids, keys.
 const BOOKKEEPING_KEY =
-  /^(id|operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag|expectedCurrentVersionId|expectedContentSha256)$|Ids?$/;
+  /^(id|operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag|expectedCurrentVersionId|expectedContentSha256|expectedObjectiveRevision)$|Ids?$/;
 // What only guards the request; every other field, ids included, is something it sets.
 const REQUEST_GUARD_KEY =
-  /^(operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag|expectedExecutionDigest|expectedCurrentVersionId|expectedContentSha256)$/;
+  /^(operationId|idempotencyKey|expectedVersion|expectedRevision|expectedEtag|expectedExecutionDigest|expectedCurrentVersionId|expectedContentSha256|expectedObjectiveRevision)$/;
+/** The version a call expects, under the names calls use. */
+const EXPECTED_VERSION_KEYS = [
+  "expectedVersion",
+  "expectedRevision",
+  "expectedCurrentVersionId",
+  "expectedContentSha256",
+  "expectedObjectiveRevision",
+] as const;
 
 /** Names a person reads, where the argument name alone isn't one. */
 const CHANGE_LABELS: Readonly<Record<string, string>> = {
@@ -82,6 +96,8 @@ const CHANGE_LABELS: Readonly<Record<string, string>> = {
   hiddenNavEntries: "Hidden menu entries",
   navOrder: "Menu order",
   navSetup: "Folded menu entries",
+  settingsMore: "Settings under More",
+  replyTo: "Reply-to",
   tools: "Tools",
   defaultPermission: "Every tool by default",
   "sessionToolDefaults.inheritConnectedMcpServers": "Use connected tools automatically",
@@ -270,6 +286,19 @@ export function toolReviewChanges(
     const now = changeText(before.values[key], name);
     const next = changeText(Object.hasOwn(result, key) ? result[key] : sent, name);
     if (now.text === next.text) continue;
+    // Shown with any secret in the text hidden; a change only there reads as one.
+    const shownNow = now.text === null ? null : withoutTextSecrets(now.text);
+    const shownNext = next.text === null ? null : withoutTextSecrets(next.text);
+    if (shownNow === shownNext) {
+      changes.push({
+        key,
+        label: label(key),
+        format: "value",
+        before: TOOL_REVIEW_HIDDEN,
+        after: TOOL_REVIEW_CHANGED,
+      });
+      continue;
+    }
     const long = [now.text, next.text].some(
       (text) => text !== null && (text.includes("\n") || text.length > SHORT_VALUE_LIMIT),
     );
@@ -277,8 +306,8 @@ export function toolReviewChanges(
       key,
       label: label(key),
       format: now.list || next.list ? "list" : long ? "text" : "value",
-      before: clipText(now.text),
-      after: clipText(next.text),
+      before: clipText(shownNow),
+      after: clipText(shownNext),
     });
   }
   return changes;
@@ -379,6 +408,8 @@ export function toolReviewChangeSummary(change: ToolReviewChange): string {
 
 /** A short value's card line saved with the approval, before anyone's access is known. */
 export const TOOL_REVIEW_CHANGED = "Changed";
+/** What a value whose change is only in a secret part of it reads as before. */
+export const TOOL_REVIEW_HIDDEN = "Hidden";
 
 /**
  * The card's lines for the changes: at most `limit`, the rest counted.
@@ -419,7 +450,9 @@ export function toolReviewChangedSinceRequested(
   liveRevision?: string | undefined,
 ): boolean {
   if (!plainObject(body) || !before?.revision) return false;
-  const expected = body.expectedVersion ?? body.expectedRevision;
+  const expected = EXPECTED_VERSION_KEYS.map((key) => body[key]).find(
+    (value) => value !== undefined && value !== null,
+  );
   if (typeof expected !== "number" && typeof expected !== "string") return false;
   const want = String(expected);
   return want !== before.revision || (liveRevision !== undefined && liveRevision !== want);

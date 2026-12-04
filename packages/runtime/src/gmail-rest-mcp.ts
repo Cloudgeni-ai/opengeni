@@ -1,7 +1,5 @@
-import {
-  GMAIL_UPDATE_DRAFT_READ,
-  type ToolReviewCurrentValueRead,
-} from "@opengeni/contracts/tool-review-current-values";
+import type { ToolReviewCurrentValueRead } from "@opengeni/contracts/tool-review-current-values";
+import { GMAIL_UPDATE_DRAFT_READ } from "./tool-review-known-reads";
 import {
   TOOL_REVIEW_SELECTION_LABELS_MAX,
   toolScopeShortfallReason,

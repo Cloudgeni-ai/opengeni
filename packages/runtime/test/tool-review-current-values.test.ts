@@ -41,6 +41,8 @@ function localServer(options: {
   meta: boolean | "bridge";
   read: Behaviour;
   calls: string[];
+  /** Whether get_page says it only reads. */
+  readOnly?: boolean;
 }): MCPServer {
   return {
     // A bridge in this process declares its reads with a method instead.
@@ -58,7 +60,12 @@ function localServer(options: {
         inputSchema: schema,
         ...(options.meta === true ? { _meta: { "opengeni/currentValueRead": declaration } } : {}),
       },
-      { name: "get_page", description: "Reads a page.", inputSchema: schema },
+      {
+        name: "get_page",
+        description: "Reads a page.",
+        inputSchema: schema,
+        ...(options.readOnly === false ? {} : { annotations: { readOnlyHint: true } }),
+      },
     ],
     callTool: async (name: string, args: Record<string, unknown>) => {
       options.calls.push(`${name}:${JSON.stringify(args)}`);
@@ -77,6 +84,8 @@ async function harness(options: {
   readDecision?: "allow" | "ask" | "default";
   /** The session asks before every tool of the server, the read included. */
   everyToolAsks?: boolean;
+  /** Whether the read tool says it only reads (default true). */
+  readOnly?: boolean;
 }) {
   const settings = testSettings({
     sandboxBackend: "none",
@@ -116,7 +125,12 @@ async function harness(options: {
     localMcpServers: [
       {
         id: serverId,
-        server: localServer({ meta: options.meta ?? true, read: options.read ?? "ok", calls }),
+        server: localServer({
+          meta: options.meta ?? true,
+          read: options.read ?? "ok",
+          calls,
+          ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
+        }),
       },
     ],
   });
@@ -171,12 +185,34 @@ test("the declaration never reaches the model: its tools are the same without it
       );
     expect(modelView(declared.tools)).toBe(modelView(plain.tools));
     expect(modelView(declared.tools)).not.toContain("currentValueRead");
+    // Whole catalog entries: what Codemode, tool search and ogtool list show.
     const entries = (prepared: typeof declared.prepared) =>
-      JSON.stringify(prepared.attemptToolCatalog?.entries.map((entry) => entry.inputSchema));
+      JSON.stringify(prepared.attemptToolCatalog?.entries);
     expect(entries(declared.prepared)).toBe(entries(plain.prepared));
+    expect(entries(declared.prepared)).toContain("Changes a page.");
   } finally {
     await declared.prepared.close();
     await plain.prepared.close();
+  }
+});
+
+test("a declared read runs only with a tool that says it only reads", async () => {
+  const writes = await harness({ readOnly: false });
+  // A bridge in this process is trusted code: its declaration needs no hint.
+  const bridged = await harness({ readOnly: false, meta: "bridge" });
+  try {
+    expect(
+      await writes.tool.needsApproval(new RunContext(), { pageId: "p1", title: "N" }, "w"),
+    ).toBe(true);
+    expect(writes.calls).toEqual([]);
+    expect(writes.prepareCalls[0]?.reviewContext?.before).toBeUndefined();
+    expect(
+      await bridged.tool.needsApproval(new RunContext(), { pageId: "p1", title: "N" }, "b"),
+    ).toBe(true);
+    expect(bridged.calls).toEqual(['get_page:{"pageId":"p1"}']);
+  } finally {
+    await writes.prepared.close();
+    await bridged.prepared.close();
   }
 });
 
