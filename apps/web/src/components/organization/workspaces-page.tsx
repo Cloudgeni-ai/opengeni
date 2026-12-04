@@ -776,8 +776,14 @@ function WorkspacePage({ workspaceId, nav }: { workspaceId: string; nav: Organiz
               onResetToRole={(member) => changeRole(member, member.resetRole ?? "member")}
               onRemove={(member) => void remove(member)}
               onOpen={(member) => {
-                const organizationMembershipId = byId.get(member.id)?.organizationMembershipId;
-                if (organizationMembershipId && !directory.singleUser) {
+                const row = byId.get(member.id);
+                const organizationMembershipId = row?.organizationMembershipId;
+                // Product users have no person page.
+                if (
+                  organizationMembershipId &&
+                  !directory.singleUser &&
+                  !row.subjectId.startsWith("external_user:")
+                ) {
                   nav.openPerson(organizationMembershipId);
                 }
               }}

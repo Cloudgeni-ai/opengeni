@@ -6773,6 +6773,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "browserOnly": "it acts on the person's own account across organizations (creating an organization, listing their memberships or invitations, accepting an invitation), and an agent works in one organization"
   },
   {
+    "id": "listOrganizationProductUsers",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/product-users",
+    "request": [
+      "ListOrganizationProductUsersQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "q"
+    ],
+    "response": [
+      "ListOrganizationProductUsersResponse"
+    ]
+  },
+  {
     "id": "listOrganizationProviderCustomModels",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models",
