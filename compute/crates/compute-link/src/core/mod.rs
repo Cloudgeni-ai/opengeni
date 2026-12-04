@@ -405,10 +405,13 @@ impl Waiting {
     }
 
     /// Drops those that arrived at or before `at`.
-    fn expire(&mut self, at: u64) {
+    /// Drops those that waited since `at` or before, and returns them.
+    fn expire(&mut self, at: u64) -> Vec<Queued> {
+        let mut expired = Vec::new();
         while self.messages.front().is_some_and(|queued| queued.at <= at) {
-            self.pop_front();
+            expired.extend(self.pop_front());
         }
+        expired
     }
 
     fn pop_front(&mut self) -> Option<Queued> {
@@ -966,9 +969,13 @@ impl Core {
         let hold = self.settings.hold_ms;
         let mut retry = Vec::new();
         let mut graced = Vec::new();
+        let mut expired = Vec::new();
         for (id, sandbox) in &mut self.sandboxes {
             if let Some(at) = now.checked_sub(hold) {
-                sandbox.waiting.expire(at);
+                let gone = sandbox.waiting.expire(at);
+                if !gone.is_empty() {
+                    expired.push((id.clone(), gone));
+                }
             }
             if sandbox.grace_until.is_some_and(|at| at <= now) {
                 graced.push(id.clone());
@@ -977,6 +984,18 @@ impl Core {
                 sandbox.retry_at = None;
                 retry.push(id.clone());
             }
+        }
+        // A request that asked to be told is told its sandbox was not woken
+        // in time, as on a refusal, and what waited behind it goes on.
+        for (id, gone) in expired {
+            for queued in gone {
+                if queued.answers_if_full()
+                    && let Some(reply) = queued.reply
+                {
+                    self.unanswered(&id, reply, Unanswered::Full);
+                }
+            }
+            self.send_waiting(now, &id);
         }
         for id in graced {
             self.end_unclaimed(now, &id);

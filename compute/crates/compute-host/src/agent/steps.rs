@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compute_core::{
     Action, BalloonRequest, DiskSpace, Durability, Failure, Input, Level, Notice, OpId, Outcome,
-    ShrinkCause, ShrinkRequest, State, Step,
+    Resource, ShrinkCause, ShrinkRequest, State, Step,
 };
 use compute_engine::{CancellationToken, Engine, VmSpec};
 use tokio::time::Instant;
@@ -935,8 +935,12 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 // Requests on its agent link that asked to be told hear it
                 // now, rather than waiting for a wake that does not come:
                 // their senders wake it through the fleet, which moves it
-                // to a host with room.
-                if let Some(hub) = &self.link {
+                // to a host with room. Not for processor time: it comes back
+                // as other sandboxes sleep, and the held wake then goes
+                // through here, with the sandbox's programs kept.
+                if resource != Resource::Cpu
+                    && let Some(hub) = &self.link
+                {
                     hub.full(&id.to_string());
                 }
                 // Those waiting give up their holds when answered, so the

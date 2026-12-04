@@ -89,6 +89,9 @@ class FakeControlService {
   /** How long each wake took its host (µs): under a second, the box was running. */
   wakeWaitedUs = 10;
   restarts = 0;
+  /** Answer every wake `503 unavailable`, as a control service without
+   *  room to move a box does once its wait for room ends. */
+  failWakes = false;
   /** Refuse every restart: as unavailable (`503`, which does not prove that
    *  nothing was restarted) or as busy (`409`, nothing was). */
   failRestarts: false | "unavailable" | "busy" = false;
@@ -242,6 +245,9 @@ class FakeControlService {
         }
         if (request.method === "POST" && parts[3] === "wake") {
           this.wakes += 1;
+          if (this.failWakes) {
+            return Response.json({ code: "unavailable", message: "no room" }, { status: 503 });
+          }
           this.onWake(box);
           return Response.json({ waited_us: this.wakeWaitedUs, generation: 1, host: "h1" });
         }
@@ -1411,6 +1417,30 @@ describe("compute sandbox client", () => {
       );
     }, 30_000);
   }
+
+  // A control service that cannot move boxes (before compute ADR 38) waits
+  // for room on the full host and then gives up. The command keeps trying
+  // until its own deadline, so a host that frees room by itself still runs
+  // it, as before the host said it was full.
+  test("a command for a sandbox on a full host still runs when the wake fails and the host makes room itself", async () => {
+    const { control, plane, client } = setup();
+    plane.natsTransport = true;
+    const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+    expect((await session.exec({ cmd: "echo hi" })).exitCode).toBe(0);
+    const instance = plane.sessions.get(session.state.enrollmentId)!;
+    plane.fullInstances.add(instance);
+    control.failWakes = true;
+    setTimeout(() => plane.fullInstances.delete(instance), 3_000);
+    const outcome = await Promise.race([
+      session.exec({ cmd: "echo later" }).then(
+        (result) => result.exitCode,
+        (caught: unknown) => caught,
+      ),
+      Bun.sleep(15_000).then(() => "still waiting" as const),
+    ]);
+    expect(outcome).toBe(0);
+    expect(control.wakes).toBeGreaterThanOrEqual(1);
+  }, 30_000);
 
   test("a sandbox with no open session is woken before the operation is sent", async () => {
     const { control, plane, client } = setup();

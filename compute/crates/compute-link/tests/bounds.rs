@@ -1586,6 +1586,22 @@ fn a_request_that_asks_reaches_its_agent_in_order_once_its_sandbox_runs() {
     assert_eq!(unanswered(&core.take()), Vec::<(String, String)>::new());
 }
 
+/// A request that asks and whose sandbox does not run in time, with no
+/// refusal (a slow restore, a hand-off), is told so once it has waited its
+/// limit, as on a refusal, and what waited behind it goes on to the agent.
+#[test]
+fn a_request_that_asks_and_outwaits_its_limit_is_told_and_what_follows_goes_on() {
+    let (mut core, s) = sleeping_with_agent();
+    let hold = Settings::default().hold_ms;
+    send_told(&mut core, 1, (s, 1), "_INBOX.1", Bytes::from_static(b"r1"));
+    send(&mut core, 5, (s, 1), None, Bytes::from_static(b"m2"));
+    assert_eq!(delivered(&core.take(), 1), Vec::<Bytes>::new());
+    core.on(1 + hold, Input::Tick);
+    let effects = core.take();
+    assert_eq!(unanswered(&effects), [pair("_INBOX.1", "full")]);
+    assert_eq!(delivered(&effects, 1), ["m2"]);
+}
+
 /// A request that does not ask is held as before: it goes into the
 /// sleeping guest's stream at once, and a refusal never answers it.
 #[test]

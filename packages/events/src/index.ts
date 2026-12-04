@@ -526,9 +526,12 @@ export { connect, nkeys, type NatsConnection } from "nats";
  * NATS `Msg` shape a binary request/reply caller needs (`NatsControlRpc` consumes
  * exactly this). Kept minimal so the events package does not leak the `nats` `Msg`
  * type into the agent-loop-free runtime leaf.
+ *
+ * `resent` when a resending request published its delivery more than once,
+ * so an answer may be to any copy. A connection that resends and passes
+ * request headers on must set it: without it, an answer reads as one to the
+ * only copy sent.
  */
-/** `resent` when a resending request published its delivery more than once,
- * so an answer may be to any copy. */
 export type RequestReply = {
   data: Uint8Array;
   headers?: { get(name: string): string };

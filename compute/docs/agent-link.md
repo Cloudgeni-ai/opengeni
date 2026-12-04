@@ -443,12 +443,15 @@ What the host does, exactly (`compute-link`, its `core` module):
   any other, but while the host does not say the sandbox runs, it waits on
   the host instead of in the sleeping guest's stream (later messages for
   the same subscription wait behind it, so their order holds). When the
-  sandbox runs or its session opens, they go on in order. When the host
-  has no room to wake the sandbox, it answers each such request at once
-  with an empty reply marked `Opengeni-Agent-Unanswered: full` and drops
-  it, so the agent never gets it. A no-wake request that also has the
-  header stays a no-wake request. A request without it is held as before,
-  and an older host ignores it (ADR 46).
+  sandbox runs, they go on in order. When the host has no memory or disk
+  to wake the sandbox, it answers each such request at once with an empty
+  reply marked `Opengeni-Agent-Unanswered: full` and drops it, so the
+  agent never gets it; what waited behind it goes on. A wake short only of
+  processor time is held and goes through here once other sandboxes
+  sleep, so its requests wait for it. One that waited its 120 s limit
+  without the sandbox running is answered `full` too. A no-wake request
+  that also has the header stays a no-wake request. A request without it
+  is held as before, and an older host ignores it (ADR 46).
 - **Subscriptions not taken up within 10 s end.** After the agent
   reconnects, the host unsubscribes those it did not subscribe to again;
   after one of its connections ends while others stay, those it held end
@@ -476,7 +479,9 @@ A request answered `full` takes the same path: it never reached the agent,
 so Opengeni calls wake, which moves the sandbox to a host with room
 (ADR 38), and sends the same delivery again, waiting longer between
 resends a host keeps answering `full` (up to 2 s). Opengeni asks for that
-answer only on requests it would wake and resend this way. A `full` answer
+answer on every request it would wake and resend this way: a compute
+sandbox's, and, where compute is configured, a Connected Machine's
+command stop and query (no host answers those `full`). A `full` answer
 to a delivery the transport had already sent once before (after a
 reconnect) does not speak for that earlier copy, so its outcome stays
 unknown.
