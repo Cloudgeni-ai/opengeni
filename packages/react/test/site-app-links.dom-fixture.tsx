@@ -180,6 +180,9 @@ test("where a tap doesn't focus the Site (WebKit), a click in it still opens in 
   });
   const realNow = Date.now;
   try {
+    // The click that showed the Site is still active: a Site posting as it loads opens nothing.
+    await post();
+    expect(opened).toEqual([]);
     // The page is active because the person is typing here: nothing opens.
     composer.focus();
     composer.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));

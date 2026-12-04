@@ -209,6 +209,9 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   const lastHostInputRef = useRef(0);
   useEffect(() => {
     if (!appLinks) return;
+    // The click that showed the Site happened before these listeners: count
+    // it, so a Site posting as it loads can't spend that activation.
+    lastHostInputRef.current = Date.now();
     const noteHostInput = () => {
       lastHostInputRef.current = Date.now();
     };
