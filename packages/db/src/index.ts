@@ -8,6 +8,12 @@ import {
   pendingApprovalAccountOwner,
   SessionApprovalForbiddenError,
 } from "./personal-connection-approval";
+import {
+  collectSessionSkillSets,
+  requireSessionSkills,
+  sessionSkillsColumn,
+  storeSessionSkills,
+} from "./session-skill-sets";
 export { continueSessionWaitingWork, getSessionMachineAccess } from "./session-machine-access";
 export { canonicalSecretPermissions } from "./canonical-secret-permissions";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
@@ -34513,8 +34519,8 @@ async function createSessionInTransaction(
       "initialMessage",
       "initialMessageCodecVersion",
     );
-    // Skill folders are written through `sessionSkillSets`, never as part of
-    // the `sessions` row model (see that table's comment).
+    // Skill folders are written through `storeSessionSkills` after the row,
+    // never as part of the `sessions` row model (see `sessionSkillColumns`).
     const skills = input.skills ?? [];
     if (
       input.createdByActor &&
@@ -34538,10 +34544,6 @@ async function createSessionInTransaction(
             const column = columns[key as keyof typeof columns];
             return [column.name, agentChildCreationColumnValue(column, value)] as const;
           }),
-        [
-          schema.sessionSkillSets.skills.name,
-          agentChildCreationColumnValue(schema.sessionSkillSets.skills, skills),
-        ] as const,
       ]);
       const actor = input.createdByActor;
       const created = await tx.execute<{
@@ -34551,18 +34553,26 @@ async function createSessionInTransaction(
         ${actor.turnId}::uuid, ${actor.attemptId}::uuid, ${actor.executionGeneration}::integer,
         ${JSON.stringify(valuesByColumn)}::jsonb
       )`);
+      if (created.length && removedRepositories.length > 0) {
+        await tx
+          .update(schema.sessions)
+          .set({ removedRepositories })
+          .where(eq(schema.sessions.id, created[0]!.id));
+      }
+      if (created.length && skills.length > 0) {
+        await storeSessionSkills(tx as unknown as Database, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: created[0]!.id,
+          skills,
+        });
+      }
       insertedRows = !created.length
         ? []
-        : removedRepositories.length > 0
-          ? await tx
-              .update(schema.sessions)
-              .set({ removedRepositories })
-              .where(eq(schema.sessions.id, created[0]!.id))
-              .returning(sessionRowWithSkillsColumns)
-          : await tx
-              .select(sessionRowWithSkillsColumns)
-              .from(schema.sessions)
-              .where(eq(schema.sessions.id, created[0]!.id));
+        : await tx
+            .select(sessionRowWithSkillsColumns)
+            .from(schema.sessions)
+            .where(eq(schema.sessions.id, created[0]!.id));
     } else {
       // Non-agent creates, unscoped legacy creates and turns with no initiating
       // human retain their original path. Never infer the request subject from
@@ -34576,17 +34586,21 @@ async function createSessionInTransaction(
         ? []
         : skills.length === 0
           ? [{ ...insertedRow, skills: [] }]
-          : await tx
-              .update(schema.sessionSkillSets)
-              .set({ skills })
-              .where(
-                and(
-                  eq(schema.sessionSkillSets.workspaceId, input.workspaceId),
-                  eq(schema.sessionSkillSets.id, insertedRow.id),
-                ),
-              )
-              .returning({ skills: schema.sessionSkillSets.skills })
-              .then((rows) => rows.map((row) => ({ ...insertedRow, skills: row.skills })));
+          : await storeSessionSkills(tx as unknown as Database, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: insertedRow.id,
+              skills,
+            }).then(async () => [
+              {
+                ...insertedRow,
+                skills: (
+                  await readSessionSkills(tx as unknown as Database, input.workspaceId, [
+                    insertedRow.id,
+                  ])
+                ).get(insertedRow.id)!,
+              },
+            ]);
     }
     if (privateCreateCapabilityId) {
       await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
@@ -35238,7 +35252,15 @@ export async function discardUninitializedSessionShell(
                 eq(schema.sessions.id, input.sessionId),
               ),
             )
-            .returning({ id: schema.sessions.id });
+            .returning({
+              id: schema.sessions.id,
+              skillSetDigest: sql<string | null>`${schema.sessionSkillColumns.skillSetDigest}`,
+            });
+          await collectSessionSkillSets(
+            tx,
+            input.workspaceId,
+            deleted.map((row) => row.skillSetDigest),
+          );
           return deleted.length === 1 ? ("discarded" as const) : ("not_found" as const);
         }),
     );
@@ -35276,6 +35298,15 @@ async function discardRefusedKeyedSessionShell(
       to_regprocedure(${DISCARD_REFUSED_SESSION_CREATE_ROUTINE})::oid, 'EXECUTE') as granted`,
   );
   if (privilege?.granted !== true) return "keyed";
+  const [named] = await tx
+    .select({ digest: schema.sessionSkillColumns.skillSetDigest })
+    .from(schema.sessionSkillColumns)
+    .where(
+      and(
+        eq(schema.sessionSkillColumns.workspaceId, input.workspaceId),
+        eq(schema.sessionSkillColumns.id, input.sessionId),
+      ),
+    );
   const [row] = await rawRows<{ result: string }>(
     tx,
     sql`select opengeni_private.discard_refused_session_create_v1(
@@ -35283,6 +35314,8 @@ async function discardRefusedKeyedSessionShell(
   );
   switch (row?.result) {
     case "discarded":
+      await collectSessionSkillSets(tx, input.workspaceId, [named?.digest ?? null]);
+      return row.result;
     case "initialized":
     case "not_found":
       return row.result;
@@ -35592,6 +35625,17 @@ export async function deleteSessionTreeIfQuiescent(
             await tx.delete(schema.sandboxLeases).where(inArray(schema.sandboxLeases.id, leaseIds));
           }
 
+          // The Skill sets the tree names leave with it unless another chat
+          // still names them.
+          const skillSets = await tx
+            .selectDistinct({ digest: schema.sessionSkillColumns.skillSetDigest })
+            .from(schema.sessionSkillColumns)
+            .where(
+              and(
+                eq(schema.sessionSkillColumns.workspaceId, input.workspaceId),
+                inArray(schema.sessionSkillColumns.id, sessionIds),
+              ),
+            );
           const deleted = await tx
             .delete(schema.sessions)
             .where(
@@ -35602,6 +35646,11 @@ export async function deleteSessionTreeIfQuiescent(
             )
             .returning({ id: schema.sessions.id });
           if (deleted.length !== 1) return { status: "not_found" as const };
+          await collectSessionSkillSets(
+            tx,
+            input.workspaceId,
+            skillSets.map((row) => row.digest),
+          );
           return {
             status: "deleted" as const,
             deletedSessionCount: sessionIds.length,
@@ -36820,17 +36869,21 @@ type SessionRow = typeof schema.sessions.$inferSelect & {
   questionWithAgent?: boolean;
 };
 
-/** A session row with its Skill folders, which a complete `Session` carries. */
-type SessionRowWithSkills = SessionRow & { skills: unknown[] };
+/**
+ * A session row with its Skill folders, which a complete `Session` carries.
+ * NULL means the row names a Skill set that is missing (see
+ * `sessionSkillsColumn`); mapping it fails.
+ */
+type SessionRowWithSkills = SessionRow & { skills: unknown[] | null };
 
 /**
  * Every `sessions` row column plus the Skill folders, for readers that return
  * a complete `Session` and must read both in one statement. Every other reader
- * selects the row without them; see `schema.sessionSkillSets`.
+ * selects the row without them; see `schema.sessionSkillColumns`.
  */
 const sessionRowWithSkillsColumns = {
   ...getTableColumns(schema.sessions),
-  skills: schema.sessionSkillSets.skills,
+  skills: sessionSkillsColumn,
 };
 
 /**
@@ -36873,15 +36926,15 @@ async function readSessionSkills(
 ): Promise<Map<string, unknown[]>> {
   if (sessionIds.length === 0) return new Map();
   const rows = await db
-    .select({ id: schema.sessionSkillSets.id, skills: schema.sessionSkillSets.skills })
-    .from(schema.sessionSkillSets)
+    .select({ id: schema.sessionSkillColumns.id, skills: sessionSkillsColumn })
+    .from(schema.sessionSkillColumns)
     .where(
       and(
-        eq(schema.sessionSkillSets.workspaceId, workspaceId),
-        anyOf(schema.sessionSkillSets.id, [...new Set(sessionIds)]),
+        eq(schema.sessionSkillColumns.workspaceId, workspaceId),
+        anyOf(schema.sessionSkillColumns.id, [...new Set(sessionIds)]),
       ),
     );
-  return new Map(rows.map((row) => [row.id, row.skills]));
+  return new Map(rows.map((row) => [row.id, requireSessionSkills(row.id, row.skills)]));
 }
 
 /**
@@ -102448,15 +102501,18 @@ export async function appendSessionEventsWithLockedSessionUpdate(
         }
         if (update.skills !== undefined) {
           // Written with the tool-policy CAS above, under the same row lock.
-          await tx
-            .update(schema.sessionSkillSets)
-            .set({ skills: update.skills })
-            .where(
-              and(
-                eq(schema.sessionSkillSets.workspaceId, workspaceId),
-                eq(schema.sessionSkillSets.id, sessionId),
-              ),
-            );
+          // The set the session no longer names leaves if nothing else does.
+          const stored = await storeSessionSkills(tx as unknown as Database, {
+            accountId: sessionRow.accountId,
+            workspaceId,
+            sessionId,
+            skills: update.skills,
+          });
+          if (stored.previousDigest !== stored.digest) {
+            await collectSessionSkillSets(tx as unknown as Database, workspaceId, [
+              stored.previousDigest,
+            ]);
+          }
         }
         return inserted.map(mapEvent);
       }),
@@ -102636,7 +102692,7 @@ function mapSession(row: SessionRowWithSkills, ...decorations: MapSessionDecorat
   // mapSessionFields sets `skills` whenever it is given them.
   return mapSessionFields(
     row,
-    StoredSessionSkills.parse(row.skills ?? []),
+    StoredSessionSkills.parse(requireSessionSkills(row.id, row.skills)),
     ...decorations,
   ) as Session;
 }
@@ -103923,6 +103979,7 @@ export * from "./model-context-snapshots";
 export * from "./session-content-blobs";
 export * from "./session-content-compaction";
 export * from "./session-content-garbage";
+export { SessionSkillSetMissingError } from "./session-skill-sets";
 export * from "./session-secret-redaction";
 export * from "./session-archive";
 export * from "./session-unattended";

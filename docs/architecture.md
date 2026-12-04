@@ -493,10 +493,14 @@ audit only. Replaceable fanout follows commit. Separate conversation history
 uses sequence cursors; `packages/db/src/session-event-slices.ts` transfers bounded
 message-scalar slices, never whole histories. Exact tool-name/call-ID filters use
 trigger-maintained metadata to avoid detoasting skipped arguments and outputs.
-A session's inline Skill folders are its largest value, so the `sessions` row
-model omits them: whole-row reads, `.returning()` and event-write locks never
-detoast them. Only readers that return a complete `Session` select them, through
-`schema.sessionSkillSets` in the same statement, and responses that never carry
+A session's Skill folders are its largest value. They are stored once per
+workspace in `session_skill_sets` and named by `sessions.skill_set_digest`, so
+children and repeated chats with the same folders share one row (see
+[session Skill sets](session-storage-lifecycle.md#session-skill-sets)). The
+`sessions` row model omits them: whole-row reads, `.returning()` and
+event-write locks never read them. Only readers that return a complete
+`Session` select them, through `schema.sessionSkillColumns` and
+`sessionSkillsColumn` in the same statement, and responses that never carry
 them (the compact chat projection) read with `skills: "omit"`. See
 [the measurements](benchmarks/session-skills-row-model.md).
 Exact tool-name pages merge two disjoint ordered index branches in one statement:

@@ -5418,7 +5418,7 @@ export const sessions = pgTable(
       .notNull()
       .default([]),
     // `skills` (the Skill folders the session carries itself) is deliberately
-    // not part of this row model; see `sessionSkillSets` below.
+    // not part of this row model; see `sessionSkillColumns` below.
     tools: jsonb("tools").$type<unknown[]>().notNull().default([]),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
     // The workspace persona this chat's system prompt is built from, pinned by
@@ -5873,22 +5873,56 @@ export const sessions = pgTable(
 );
 
 /**
- * The `sessions.skills` column: the complete Skill folders a session carries
- * itself (every file's content), often hundreds of kilobytes per session and
- * copied to every child. It lives in the sessions table but is not part of the
- * `sessions` row model above, so ordinary row reads, `RETURNING` clauses and
- * the per-event session row locks never select it: selecting it makes
- * PostgreSQL fetch and decompress the whole TOASTed value and ship it to the
- * process on every hot path. Read it only where the Skill content is actually
- * used (see `sessionRowWithSkillsColumns` and `readSessionSkills`), and write
- * it only through this table.
+ * The Skill columns of `sessions`: the Skill folders a session carries itself
+ * (every file's content, often hundreds of kilobytes) are stored once per
+ * workspace in `session_skill_sets`, and `skill_set_digest` names the set a
+ * session carries (NULL: none, or a row written before migration 1743 whose
+ * folders are still inline in `skills`). Children and repeated chats with the
+ * same folders share one set. See `session-skill-sets.ts` and
+ * docs/session-storage-lifecycle.md, "Session Skill sets".
+ *
+ * These columns are not part of the `sessions` row model above, so ordinary
+ * row reads, `RETURNING` clauses and the per-event session row locks never
+ * select them. Read the folders only where they are used (see
+ * `sessionRowWithSkillsColumns` and `readSessionSkills`), and write them only
+ * through `storeSessionSkills`.
  */
-export const sessionSkillSets = pgTable("sessions", {
+export const sessionSkillColumns = pgTable("sessions", {
   id: uuid("id").primaryKey(),
   accountId: uuid("account_id").notNull(),
   workspaceId: uuid("workspace_id").notNull(),
   skills: jsonb("skills").$type<unknown[]>().notNull().default([]),
+  skillSetDigest: text("skill_set_digest"),
 });
+
+/**
+ * One workspace's distinct session Skill folders, keyed by the SHA-256 of the
+ * array's jsonb text (migration 1743). Rows are immutable; a set leaves when
+ * the last session naming it is deleted or moves to other folders, or with
+ * its workspace.
+ */
+export const sessionSkillSets = pgTable(
+  "session_skill_sets",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    digest: text("digest").notNull(),
+    skills: jsonb("skills").$type<unknown[]>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "session_skill_sets_pkey",
+      columns: [table.workspaceId, table.digest],
+    }),
+    workspaceAccount: foreignKey({
+      name: "session_skill_sets_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    digestValid: check("session_skill_sets_digest_check", sql`${table.digest} ~ '^[0-9a-f]{64}$'`),
+  }),
+);
 
 export const organizationUserResourceGrants = pgTable(
   "organization_user_resource_grants",
