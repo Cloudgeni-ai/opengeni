@@ -167,6 +167,14 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
     agentAlternative:
       "Redeem the reset with its reset-credits/redeem action, in one call: the person's approval of that call is the confirmation.",
   },
+  {
+    pattern:
+      /^PUT \/v1\/workspaces\/:workspaceId\/personal-instructions$|^POST \/v1\/workspaces\/:workspaceId\/personal-instructions\/changes\/:revisionId\/:action$/,
+    reason:
+      "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    agentAlternative:
+      'Use instruction_policy_save with target "personal"; it follows the Instructions learning mode.',
+  },
 ];
 
 export function actionCatalogBrowserOnlyRule(

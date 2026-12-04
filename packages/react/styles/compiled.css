@@ -5750,6 +5750,9 @@
 :where(.og-root).decoration-og-border-strong,:where(.og-root) .decoration-og-border-strong {
     text-decoration-color: var(--og-color-border-strong);
   }
+:where(.og-root).decoration-og-fg-subtle,:where(.og-root) .decoration-og-fg-subtle {
+    text-decoration-color: var(--og-color-fg-subtle);
+  }
 :where(.og-root).decoration-og-status-failed\/50,:where(.og-root) .decoration-og-status-failed\/50 {
     text-decoration-color: var(--og-color-status-failed);
     @supports (color: color-mix(in lab, red, red)) {

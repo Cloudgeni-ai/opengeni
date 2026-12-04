@@ -51,6 +51,8 @@ export {
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
 export * from "./session-target";
+export * from "./session-prompt-persona";
+export * from "./personal-instructions";
 export * from "./session-resource-removal";
 export * from "./session-repository-attach";
 import { admitRequestedRepositories } from "./session-resource-removal";
@@ -510,6 +512,11 @@ import {
   workspaceGovernanceContextItem,
   WORKSPACE_FILESYSTEM_CONTEXT_PREFIX,
   readWorkspaceFilesystemContext,
+  PERSONAL_INSTRUCTIONS_CONTEXT_PREFIX,
+  PERSONAL_INSTRUCTIONS_NONE,
+  personalInstructionsContextBody,
+  personalInstructionsContextItem,
+  readPersonalInstructionsContext,
   workspaceFilesystemContextItem,
   AGENT_INSTRUCTIONS_CONTEXT_PREFIX,
   agentInstructionsContextItem,
@@ -46258,6 +46265,14 @@ const WORKSPACE_FILESYSTEM_CHANNEL: SessionContextChannel = {
   item: workspaceFilesystemContextItem,
 };
 
+const PERSONAL_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
+  label: "Personal instructions",
+  metadataKey: "opengeniPersonalInstructionsHistoryId",
+  contentPrefix: PERSONAL_INSTRUCTIONS_CONTEXT_PREFIX,
+  read: readPersonalInstructionsContext,
+  item: personalInstructionsContextItem,
+};
+
 const AGENT_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
   label: "Agent instructions",
   metadataKey: "opengeniAgentInstructionsHistoryId",
@@ -46363,6 +46378,35 @@ export async function ensureSessionWorkspaceGovernance(
 }
 
 /**
+ * Persist the personal instructions of the person this turn works for, once
+ * per logical turn, as a history item before the turn that first sees a new
+ * value (an edit, or another person starting a turn in a shared chat).
+ * Retries reuse the turn snapshot. With none, nothing is written unless an
+ * earlier block must be replaced. Returns the model-visible text, or null.
+ */
+export async function ensureSessionPersonalInstructions(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    expectedExecutionGeneration: number;
+    expectedAttemptId: string;
+    content: string | null;
+  },
+): Promise<string | null> {
+  const { content, ...scope } = input;
+  const body = personalInstructionsContextBody(content);
+  const visible = await ensureSessionContextSnapshot(
+    db,
+    { ...scope, text: body, omitWhenAbsent: body === PERSONAL_INSTRUCTIONS_NONE },
+    PERSONAL_INSTRUCTIONS_CHANNEL,
+  );
+  return visible === null || visible === PERSONAL_INSTRUCTIONS_NONE ? null : visible;
+}
+
+/**
  * Persist the active workspace's filesystem layout once per logical turn, as
  * a history item before the turn that first sees a new layout (for example
  * after the session moved to another machine). Retries reuse the turn
@@ -46390,12 +46434,13 @@ export async function ensureSessionWorkspaceFilesystem(
 }
 
 /**
- * The skill catalog, workspace governance and workspace filesystem layout of
- * one turn, frozen under a single attempt fence. Each result is what
- * `ensureSessionSkillCatalog`, `ensureSessionWorkspaceGovernance` and
+ * The skill catalog, workspace governance, personal instructions and
+ * workspace filesystem layout of one turn, frozen under a single attempt
+ * fence. Each result is what `ensureSessionSkillCatalog`,
+ * `ensureSessionWorkspaceGovernance`, `ensureSessionPersonalInstructions` and
  * `ensureSessionWorkspaceFilesystem` return when called in that order, with
  * the same history items and turn metadata, in one transaction instead of
- * three.
+ * four. Personal instructions come after governance, which wins on conflict.
  */
 export async function ensureSessionTurnContextSnapshots(
   db: Database,
@@ -46404,14 +46449,20 @@ export async function ensureSessionTurnContextSnapshots(
     /** As `ensureSessionSkillCatalog`'s `omitWhenEmpty`. */
     omitEmptyCatalog?: boolean;
     governance: string | null;
+    /** As `ensureSessionPersonalInstructions`'s `content`; omitted means none. */
+    personalInstructions?: string | null;
     layout: string | null;
   },
-): Promise<{ skillCatalog: string; governance: string | null; layout: string | null }> {
-  const { catalog, omitEmptyCatalog, governance, layout, ...scope } = input;
-  const [skillCatalog, visibleGovernance, visibleLayout] = await ensureSessionContextSnapshots(
-    db,
-    scope,
-    [
+): Promise<{
+  skillCatalog: string;
+  governance: string | null;
+  personalInstructions: string | null;
+  layout: string | null;
+}> {
+  const { catalog, omitEmptyCatalog, governance, personalInstructions, layout, ...scope } = input;
+  const personalBody = personalInstructionsContextBody(personalInstructions ?? null);
+  const [skillCatalog, visibleGovernance, visiblePersonal, visibleLayout] =
+    await ensureSessionContextSnapshots(db, scope, [
       {
         channel: SKILL_CATALOG_CHANNEL,
         input: { text: catalog, ...(omitEmptyCatalog ? { omitWhenAbsent: true } : {}) },
@@ -46423,9 +46474,15 @@ export async function ensureSessionTurnContextSnapshots(
           omitWhenAbsent: governance === null,
         },
       },
+      {
+        channel: PERSONAL_INSTRUCTIONS_CHANNEL,
+        input: {
+          text: personalBody,
+          omitWhenAbsent: personalBody === PERSONAL_INSTRUCTIONS_NONE,
+        },
+      },
       { channel: WORKSPACE_FILESYSTEM_CHANNEL, input: { text: layout } },
-    ],
-  );
+    ]);
   return {
     skillCatalog: skillCatalog ?? "",
     governance:
@@ -46434,6 +46491,12 @@ export async function ensureSessionTurnContextSnapshots(
       visibleGovernance === WORKSPACE_GOVERNANCE_NONE
         ? null
         : visibleGovernance,
+    personalInstructions:
+      visiblePersonal === null ||
+      visiblePersonal === undefined ||
+      visiblePersonal === PERSONAL_INSTRUCTIONS_NONE
+        ? null
+        : visiblePersonal,
     layout: visibleLayout ?? null,
   };
 }

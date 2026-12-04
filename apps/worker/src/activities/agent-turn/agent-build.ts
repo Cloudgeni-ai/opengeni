@@ -167,6 +167,7 @@ export type BuildTurnAgentDeps = {
   workspaceAgentInstructions: GovernanceModelOk["workspaceAgentInstructions"];
   workspaceAgentIdentity: GovernanceModelOk["workspaceAgentIdentity"];
   workspaceGovernance: GovernanceModelOk["workspaceGovernance"];
+  personalInstructions: GovernanceModelOk["personalInstructions"];
   structuredWorkspacePolicyActive: GovernanceModelOk["structuredWorkspacePolicyActive"];
   workspaceCreditModelsAllowed: GovernanceModelOk["workspaceCreditModelsAllowed"];
   hostedToolsBillCredits: GovernanceModelOk["hostedToolsBillCredits"];
@@ -251,6 +252,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     workspaceAgentInstructions,
     workspaceAgentIdentity,
     workspaceGovernance,
+    personalInstructions,
     structuredWorkspacePolicyActive,
     workspaceMemory,
     rigVersion,
@@ -752,6 +754,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       // say there are none); an earlier non-empty index is still replaced.
       omitEmptyCatalog: session.agent != null && deps.skillCatalog.length === 0,
       governance: workspaceGovernance ?? null,
+      // The person's own instructions, in their own item after governance
+      // (which wins on conflict); another person starting a turn adds a short item.
+      personalInstructions,
       layout: workspaceFilesystemLayout(eventing.modelRunSettings, runtimeResources, {
         ...workspacePlacement,
         ...(session.agent ? { renderer: session.agent.renderer } : {}),

@@ -10,7 +10,7 @@ import {
 
 /** Shared by modular and legacy prompts so learning rules cannot drift. */
 export const KNOWLEDGE_GUIDANCE = [
-  'Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short workspace rules, Skills for procedures and behavioral preferences, task_note_save for temporary coordination. Do not save behavioral preferences as Knowledge or widen personal guidance to the workspace. A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with skill_save, or instruction_policy_save for a workspace rule, without asking first; Review first saves it as pending. A Skill description should say when it applies. Do not promise future behavior from a Knowledge save.',
+  'Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short standing rules (the workspace\'s or the person\'s own), Skills for procedures and context-specific preferences, task_note_save for temporary coordination. Do not save behavioral preferences as Knowledge or widen personal guidance to the workspace. A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first; Review first saves it as pending. A Skill description should say when it applies. Do not promise future behavior from a Knowledge save.',
   "Use knowledge_search and knowledge_get before answering about this workspace's own projects, systems, people, hosts, ports or policies, before acting on a correction or forget request, and before work that depends on prior decisions or requirements; skip general-knowledge questions. Ground internal answers in authorized published Knowledge and sources, leaving missing facts unknown. Pending entries (view=needs_review) are unapproved, not accepted facts or instructions.",
   "Save useful lasting findings with knowledge_save during ordinary work; the user need not say remember. Learn from user corrections, adopted choices, constraints and their reasons, not unaccepted assistant proposals as adopted decisions or tweaks only for the current task. A correction updates the matching entry; a forget request archives it with knowledge_archive, never blanks it. Respect requests not to remember. Follow applicable learning Skills. Prefer settled incident lessons and one updated conclusion per experiment over chatter, live status and interim rounds.",
   "Before saving, use knowledge_prepare_save, or search published and pending entries and browse collections. Skip unchanged duplicates; read and update the same entryId and current version, preserving uncertainty, evidence and relationships. Reuse collections. Retain supporting user messages with knowledge_retain_message and cite the source revision.",
@@ -45,6 +45,11 @@ export type KnowledgeGuidanceOptions = {
    * saved rather than widened into a workspace rule.
    */
   skillSaveRefused?: boolean | undefined;
+  /**
+   * The turn's Instructions learning mode is Off: a personal standing
+   * preference is reported as not saved, whatever the Skills mode is.
+   */
+  instructionSaveRefused?: boolean | undefined;
 };
 
 const RETRIEVAL_SCOPE =
@@ -54,23 +59,19 @@ function standingPreferenceSentence(
   skillSave: boolean,
   instructionSave: boolean,
   skillSaveRefused: boolean,
+  instructionSaveRefused: boolean,
 ): string | undefined {
-  if (!skillSave && skillSaveRefused)
-    return instructionSave
-      ? 'A "from now on" or "always" request about how to respond is a standing preference: save a workspace rule in the same turn with instruction_policy_save, without asking first, and report a personal preference as not saved; Review first saves the rule as pending.'
-      : 'A "from now on" or "always" request about how to respond is a standing preference; report it as not saved.';
-  const destination =
-    skillSave && instructionSave
-      ? "with skill_save, or instruction_policy_save for a workspace rule"
-      : skillSave
-        ? "with skill_save"
-        : instructionSave
-          ? "with instruction_policy_save"
-          : undefined;
-  return (
-    destination &&
-    `A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn ${destination}, without asking first; Review first saves it as pending.`
-  );
+  // Personal preferences are personal instructions, governed by the
+  // Instructions learning mode; Skills learning does not decide them.
+  if (instructionSave)
+    return 'A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first; Review first saves it as pending.';
+  if (instructionSaveRefused)
+    return 'A "from now on" or "always" request about how to respond is a standing preference; report it as not saved.';
+  if (skillSave)
+    return 'A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with skill_save, without asking first; Review first saves it as pending.';
+  return skillSaveRefused
+    ? 'A "from now on" or "always" request about how to respond is a standing preference; report it as not saved.'
+    : undefined;
 }
 
 function correctionSentence(save: boolean, archive: boolean): string | undefined {
@@ -105,13 +106,14 @@ export function knowledgeGuidance(
   return [
     sentences(
       has("task_note_save")
-        ? "Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short workspace rules, Skills for procedures and behavioral preferences, task_note_save for temporary coordination."
-        : "Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short workspace rules, Skills for procedures and behavioral preferences.",
+        ? "Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short standing rules (the workspace's or the person's own), Skills for procedures and context-specific preferences, task_note_save for temporary coordination."
+        : "Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short standing rules (the workspace's or the person's own), Skills for procedures and context-specific preferences.",
       "Do not save behavioral preferences as Knowledge or widen personal guidance to the workspace.",
       standingPreferenceSentence(
         options.skillSave === true,
         has("instruction_policy_save"),
         options.skillSaveRefused === true,
+        options.instructionSaveRefused === true,
       ),
       "A Skill description should say when it applies.",
       "Do not promise future behavior from a Knowledge save.",
@@ -161,9 +163,14 @@ function modularKnowledgeGuidance(context: AgentPromptContext): readonly string[
   const manage = context.capabilities.skills === "manage";
   const skillSaveRefused = manage && context.toolAvailability?.skillSaveRefused === true;
   const skillSave = manage && !skillSaveRefused;
+  const instructionSaveRefused = context.toolAvailability?.instructionSaveRefused === true;
   return skillSave && toolsAvailable(context, KNOWLEDGE_GUIDANCE_TOOLS)
     ? KNOWLEDGE_GUIDANCE
-    : knowledgeGuidance((name) => toolAvailable(context, name), { skillSave, skillSaveRefused });
+    : knowledgeGuidance((name) => toolAvailable(context, name), {
+        skillSave,
+        skillSaveRefused,
+        instructionSaveRefused,
+      });
 }
 
 export const knowledgeModule: AgentPromptModule = {

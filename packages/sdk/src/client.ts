@@ -945,6 +945,9 @@ import type {
   UpdateWorkspaceRequest,
   UpdateWorkspaceSettingsRequest,
   MemberDefaultExecutionTarget,
+  PersonalInstructionChange,
+  PersonalInstructionHistory,
+  PersonalInstructions,
   WorkspaceDefaultExecutionTarget,
   SetWorkspaceDefaultRigRequest,
   FileUploadData,
@@ -10251,6 +10254,55 @@ export class OpenGeniClient {
       "PUT",
       `/v1/workspaces/${workspaceId}/my-default-execution-target`,
       { target },
+    );
+  }
+
+  /** The caller's own personal instructions in the workspace. */
+  async getPersonalInstructions(workspaceId: string): Promise<PersonalInstructions> {
+    return await this.requestJson<PersonalInstructions>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions`,
+    );
+  }
+
+  /** Saves the caller's personal instructions; 409 when they changed since `expectedVersion`. */
+  async savePersonalInstructions(
+    workspaceId: string,
+    request: { content: string; expectedVersion: number },
+  ): Promise<PersonalInstructions> {
+    return await this.requestJson<PersonalInstructions>(
+      "PUT",
+      `/v1/workspaces/${workspaceId}/personal-instructions`,
+      request,
+    );
+  }
+
+  async listPersonalInstructionHistory(workspaceId: string): Promise<PersonalInstructionHistory> {
+    return await this.requestJson<PersonalInstructionHistory>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions/history`,
+    );
+  }
+
+  async getPersonalInstructionChange(
+    workspaceId: string,
+    revisionId: string,
+  ): Promise<PersonalInstructionChange> {
+    return await this.requestJson<PersonalInstructionChange>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/personal-instructions/changes/${encodeURIComponent(revisionId)}`,
+    );
+  }
+
+  /** Undo an applied change while it is current, or apply or dismiss an agent suggestion. */
+  async decidePersonalInstructionChange(
+    workspaceId: string,
+    revisionId: string,
+    action: "undo" | "apply" | "dismiss",
+  ): Promise<PersonalInstructionChange> {
+    return await this.requestJson<PersonalInstructionChange>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/personal-instructions/changes/${encodeURIComponent(revisionId)}/${action}`,
     );
   }
 
