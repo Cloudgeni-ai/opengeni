@@ -14176,6 +14176,8 @@
         "$": "object",
         "$.contentType": "string?",
         "$.createdAt": "string!",
+        "$.exportFormats": "array?",
+        "$.exportFormats[]": "ref(ArtifactExportFormat)",
         "$.file": "ref(RetainedArtifactReferenceSchema)?",
         "$.filename": "string?",
         "$.id": "string!",
@@ -14209,6 +14211,14 @@
         "$.items": "array!",
         "$.items[]": "ref(ArtifactCatalogItem)",
         "$.nextCursor": "string! null"
+      }
+    },
+    "ArtifactExportFormat": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"docx\\\"\",\"\\\"pdf\\\"\",\"\\\"png\\\"\",\"\\\"pptx\\\"\",\"\\\"webp\\\"\",\"\\\"xlsx\\\"\"]"
       }
     },
     "ArtifactLinkResolution": {

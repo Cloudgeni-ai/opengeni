@@ -110,9 +110,14 @@ export async function exportPresentationPptx(
   });
 }
 
-async function canonicalizeGeneratedPptx(bytes: Uint8Array): Promise<Uint8Array> {
+/** Deterministic package bytes: stable part order, ids and timestamps. */
+export async function canonicalizeGeneratedPptx(
+  bytes: Uint8Array,
+  options: Readonly<{ repairParagraphProperties?: boolean }> = {},
+): Promise<Uint8Array> {
   const { default: JSZip } = await import("jszip");
   const source = await JSZip.loadAsync(bytes);
+  if (options.repairParagraphProperties) await repairParagraphProperties(source);
   const chartIds = Object.keys(source.files)
     .map((name) => /^ppt\/charts\/chart(\d+)\.xml$/.exec(name)?.[1])
     .filter((value): value is string => value !== undefined)
@@ -131,6 +136,24 @@ async function canonicalizeGeneratedPptx(bytes: Uint8Array): Promise<Uint8Array>
       });
   return await canonicalizeGeneratedZip(source, rename, true);
 }
+
+/**
+ * PptxGenJS writes paragraph properties before every run of a multi-run
+ * paragraph. DrawingML allows them only first in a paragraph, so the extra
+ * copies (identical to the first) are removed to keep the package valid.
+ */
+async function repairParagraphProperties(source: GeneratedZip & EditableZip): Promise<void> {
+  for (const entry of Object.values(source.files)) {
+    if (entry.dir || !/^ppt\/slides\/slide\d+\.xml$/u.test(entry.name)) continue;
+    const xml = new TextDecoder().decode(await entry.async("uint8array"));
+    source.file(
+      entry.name,
+      xml.replace(/(<\/a:r>|<a:br\/>|<\/a:fld>)<a:pPr\b[^>]*?(?:\/>|>[\s\S]*?<\/a:pPr>)/gu, "$1"),
+    );
+  }
+}
+
+type EditableZip = { file(name: string, data: string): unknown };
 
 async function canonicalizeGeneratedZip(
   source: GeneratedZip,

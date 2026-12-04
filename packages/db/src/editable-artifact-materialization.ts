@@ -56,8 +56,12 @@ export type ClaimedEditableArtifactMaterialization = Readonly<{
   sourceContentHash: string;
   sourceMimeType: string;
   modelSchemaVersion: number;
-  operationProtocolVersion: number;
-  snapshotProtocolVersion: number;
+  /**
+   * Spreadsheet snapshots carry their CRDT operation and state versions.
+   * Document and presentation snapshots have neither, so both are null.
+   */
+  operationProtocolVersion: number | null;
+  snapshotProtocolVersion: number | null;
   format: EditableArtifactMaterializationFormat;
   codecId: string;
   normalizedOptions: string;
@@ -468,17 +472,15 @@ function claimedJobFromRow(
       1,
       2_147_483_647,
     ),
-    operationProtocolVersion: databaseInteger(
+    operationProtocolVersion: spreadsheetOnlyVersion(
+      modality,
       row.operation_protocol_version,
       "materialization source operation protocol version",
-      1,
-      2_147_483_647,
     ),
-    snapshotProtocolVersion: databaseInteger(
+    snapshotProtocolVersion: spreadsheetOnlyVersion(
+      modality,
       row.snapshot_protocol_version,
       "materialization source snapshot protocol version",
-      1,
-      2_147_483_647,
     ),
     format,
     codecId: validateDatabaseText(row.codec_id, "codec id", 128),
@@ -707,6 +709,19 @@ function validateInteger(value: unknown, label: string, minimum: number, maximum
     throw new TypeError(`${label} must be an integer between ${minimum} and ${maximum}`);
   }
   return value as number;
+}
+
+/** Present for spreadsheet snapshots only, matching the snapshot table's check. */
+function spreadsheetOnlyVersion(
+  modality: EditableArtifactMaterializationModality,
+  value: unknown,
+  label: string,
+): number | null {
+  if (modality === "spreadsheet") return databaseInteger(value, label, 1, 2_147_483_647);
+  if (value !== null) {
+    throw contractViolation(`Materialization row contains an invalid ${label}`);
+  }
+  return null;
 }
 
 function databaseInteger(value: unknown, label: string, minimum: number, maximum: number): number {

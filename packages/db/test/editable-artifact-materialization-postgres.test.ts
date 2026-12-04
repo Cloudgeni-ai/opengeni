@@ -158,6 +158,80 @@ describe("dedicated editable artifact materializer", () => {
     });
   }, 30_000);
 
+  test("claims a document job, whose source snapshot carries no CRDT versions", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("public durable export document", "document");
+    const actor = {
+      kind: "human" as const,
+      subjectId: "materializer-test-user",
+      replicaId: "9999999999999999",
+    };
+    const authorityKey = JSON.stringify(["human", actor.subjectId]);
+    const scope = { accountId: fixture.accountId, workspaceId: fixture.workspaceId };
+    const versionId = nextId();
+    const pinned = await durableExports.pinVersion({
+      scope,
+      artifactId: fixture.artifactId,
+      actor,
+      expectedAuthorizationRevision: 1,
+      authorityKey,
+      receiptId: nextId(),
+      versionId,
+      idempotencyKey: `pin:${fixture.artifactId}`,
+      requestHash: hash("1"),
+      name: "Verified document v1",
+      snapshot: {
+        modality: "document" as const,
+        snapshotId: fixture.snapshotId,
+        coveredHeadSequence: 0,
+        stateHash: fixture.stateHash,
+        coveredCausalFrontier: null,
+        nativeRevision: 0,
+      },
+    });
+    expect(pinned).toMatchObject({ kind: "result" });
+    const jobId = nextId();
+    const enqueued = await durableExports.enqueueMaterialization({
+      scope,
+      artifactId: fixture.artifactId,
+      actor,
+      expectedAuthorizationRevision: 1,
+      authorityKey,
+      receiptId: nextId(),
+      jobId,
+      idempotencyKey: `docx:${fixture.artifactId}`,
+      requestHash: hash("3"),
+      versionId,
+      profile: {
+        modality: "document" as const,
+        format: "docx" as const,
+        codecId: "opengeni.docx",
+        codecVersion: "test-codec-1",
+        kernelVersion: "test-kernel-1",
+        fontRegistryHash: hash("4"),
+        policyHash: hash("5"),
+        normalizedOptions: "{}",
+      },
+    });
+    expect(enqueued).toMatchObject({ kind: "result", value: { job: { id: jobId } } });
+
+    const [claim] = await materializer.claim({
+      owner: "durable-export-document-test",
+      leaseDurationMs: 30_000,
+      limit: 1,
+    });
+    expect(claim).toMatchObject({
+      jobId,
+      modality: "document",
+      format: "docx",
+      codecId: "opengeni.docx",
+      modelSchemaVersion: 1,
+      operationProtocolVersion: null,
+      snapshotProtocolVersion: null,
+    });
+    await materializer.fail({ ...leaseFrom(claim!), errorCode: "test.completed" });
+  }, 30_000);
+
   test("grants only the four functions and denies generic-app/function and direct-table access", async () => {
     if (!available || !shared || !materializerClient) return;
     const expectedFunctions = [
@@ -439,7 +513,10 @@ type ArtifactFixture = Readonly<{
   stateHash: string;
 }>;
 
-async function createArtifact(title: string): Promise<ArtifactFixture> {
+async function createArtifact(
+  title: string,
+  modality: "spreadsheet" | "document" = "spreadsheet",
+): Promise<ArtifactFixture> {
   if (!shared) throw new Error("missing PostgreSQL harness");
   const [account] = await shared.admin<Array<{ id: string }>>`
     insert into managed_accounts (name) values (${`${title} account`}) returning id`;
@@ -471,7 +548,7 @@ async function createArtifact(title: string): Promise<ArtifactFixture> {
     idempotencyKey: `create:${artifactId}`,
     requestHash: hash("f"),
     operationKind: "create",
-    modality: "spreadsheet",
+    modality,
     title,
     expectedScopeAuthorizationRevision: 1,
     initialArtifactAuthorizationRevision: 1,
@@ -479,21 +556,25 @@ async function createArtifact(title: string): Promise<ArtifactFixture> {
     genesisSnapshot: {
       scope,
       artifactId,
-      modality: "spreadsheet",
       snapshotId,
       blobReference: `editable-artifacts/${artifactId}/${snapshotId}`,
       byteSize: 256,
       contentHash: hash("e"),
       mimeType: "application/vnd.opengeni.editable-artifact-snapshot",
       coveredHeadSequence: 0,
-      coveredCausalFrontier: [],
       stateHash,
-      modelSchemaVersion: 2,
-      operationProtocolVersion: 2,
       kernelVersion: "test-kernel-1",
-      crdtStateVersion: 2,
       verifiedAt: publishedAt,
       publishedAt,
+      ...(modality === "spreadsheet"
+        ? {
+            modality,
+            coveredCausalFrontier: [],
+            modelSchemaVersion: 2,
+            operationProtocolVersion: 2,
+            crdtStateVersion: 2,
+          }
+        : { modality, modelSchemaVersion: 1, nativeRevision: 0 }),
     },
     outbox: {
       outboxId: nextId(),
@@ -502,12 +583,13 @@ async function createArtifact(title: string): Promise<ArtifactFixture> {
         schemaVersion: 1,
         scope,
         artifactId,
-        modality: "spreadsheet",
         snapshotId,
         coveredHeadSequence: 0,
         stateHash,
-        operationProtocolVersion: 2,
         publishedAt,
+        ...(modality === "spreadsheet"
+          ? { modality, operationProtocolVersion: 2 }
+          : { modality }),
       },
       state: "pending",
       attemptCount: 0,
