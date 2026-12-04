@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 
 import {
   PRESENTATION_ARTIFACT_QUERY_MAX_NODES,
@@ -199,7 +200,10 @@ export async function exportProjectedPresentationPptx(
   }
   const output = await pptx.write({ outputType: "uint8array" });
   if (!(output instanceof Uint8Array)) throw unsupported();
-  return await canonicalizeGeneratedPptx(output, { repairParagraphProperties: true });
+  return await canonicalizeGeneratedPptx(output, {
+    repairParagraphProperties: true,
+    deflateRaw: (data) => deflateRawSync(data, { level: 9 }),
+  });
 }
 
 /**
