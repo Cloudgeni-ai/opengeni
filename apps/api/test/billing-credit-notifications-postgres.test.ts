@@ -125,6 +125,43 @@ test("real billing HTTP settings require current organization billing authority 
     (await call("GET", `/v1/billing/alerts?accountId=${crypto.randomUUID()}`, ["billing:read"]))
       .status,
   ).toBe(403);
+  // A setting-free update writes nothing and reports the stored settings.
+  const unchanged = await call("PUT", "/v1/billing/alerts", ["billing:manage"], {
+    accountId: org.accountId,
+  });
+  expect(unchanged.status).toBe(200);
+  expect(await unchanged.json()).toEqual({ ...settings, unusualSpendAlertsEnabled: false });
+  // Managing billing in one organization grants nothing in another.
+  const other = await organization();
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", ["billing:manage"], {
+        accountId: other.accountId,
+        unusualSpendAlertsEnabled: false,
+      })
+    ).status,
+  ).toBe(403);
+  const [otherRow] = await fixture!
+    .admin`select count(*)::int as n from billing_credit_alert_settings where account_id=${other.accountId} and not unusual_spend_alerts_enabled`;
+  expect(otherRow!.n).toBe(0);
+  // Admins read billing alert settings but, like the threshold, can't change the switch.
+  await fixture!
+    .admin`update organization_memberships set role='admin' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
+  const adminPermissions: Permission[] = [
+    "account:read",
+    "members:manage",
+    "workspace:create",
+    "billing:read",
+  ];
+  expect((await call("GET", path, adminPermissions)).status).toBe(200);
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", adminPermissions, {
+        accountId: org.accountId,
+        unusualSpendAlertsEnabled: true,
+      })
+    ).status,
+  ).toBe(403);
   await fixture!
     .admin`update organization_memberships set role='member' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
   expect((await call("GET", path, ["billing:read"])).status).toBe(403);

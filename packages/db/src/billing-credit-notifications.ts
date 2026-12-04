@@ -146,6 +146,9 @@ export async function updateBillingAlertSettings(
   const settings = UpdateBillingAlertSettingsRequest.parse(input);
   const threshold = settings.lowBalanceThresholdMicros ?? null;
   const unusual = settings.unusualSpendAlertsEnabled ?? null;
+  // Nothing to change: report the stored settings without writing.
+  if (threshold === null && unusual === null)
+    return getBillingAlertSettings(db, settings.accountId);
   return withAccountRls(db, settings.accountId, async (tx) => {
     // Preserve crossing state; the next sample applies the new settings.
     const [row] = await rawRows<{ threshold: string; unusual: boolean }>(

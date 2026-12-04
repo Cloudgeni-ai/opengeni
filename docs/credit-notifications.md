@@ -42,8 +42,9 @@ not start this organization-wide scan; embedding hosts own background jobs.
 - Unusual spend sends once per sustained incident. It must recover below the rule
   and at least 24 hours must pass since the last notice before another can send.
   A new incident beginning during the cooldown becomes eligible when it ends.
-- Owners and admins can turn the unusual-spend alert off per organization
-  (`unusual_spend_alerts_enabled`, migration
+- Organization owners (and API keys granted `billing:manage`) can turn the
+  unusual-spend alert off per organization, like the low-balance threshold;
+  admins see it but can't change it (`unusual_spend_alerts_enabled`, migration
   `1717_billing_unusual_spend_alert_switch.sql`). It is on by default, including
   for organizations whose settings row predates the switch. While it is off no
   `unusual_spend` notice is created and the hour is not read; low-balance,
