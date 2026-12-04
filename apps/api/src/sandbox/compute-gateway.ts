@@ -173,7 +173,7 @@ const MAX_OPENING_BYTES = 4 * 1024 * 1024;
  * hold, so a host that opens many sandboxes at once cannot grow the
  * gateway's memory without bound: one more open is refused `unavailable`,
  * and a session whose frame would pass the link's hold ends as it opens. */
-const MAX_LINK_OPENINGS = 1024;
+const MAX_LINK_OPENINGS = 4096;
 const MAX_LINK_OPENING_BYTES = 64 * 1024 * 1024;
 /** What a frame costs in the queues beyond its payload or bytes. */
 const FRAME_OVERHEAD_BYTES = 64;
@@ -1377,7 +1377,15 @@ class AgentLink implements ApiWebSocketConnection {
       sending: false,
       turnBytes: 0,
     };
-    if (!this.gateway.adopt(session)) {
+    let adopted: boolean;
+    try {
+      adopted = this.gateway.adopt(session);
+    } catch (error) {
+      // Not this link's session yet: its claim is released here.
+      await this.release(claim);
+      throw error;
+    }
+    if (!adopted) {
       // A later epoch opened the agent here while this open was in flight.
       await this.release(claim);
       this.refuse(frame.s, "stale_epoch");
