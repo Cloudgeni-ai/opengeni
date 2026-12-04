@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "aa272bae53fd33acedb36134a4e78916b975913b7ba07e5ae8cc805a58c15ac1"
+      "sha256": "31699ddf2267bf01cee2a5d1303059c0dfdeedd79ec41932b74d2e1ccb1dbf3a"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "17263ff0edc669b4f7c1122ba5d1580f2f63a7e86fdc01f1db9c5865b6e05763"
+      "sha256": "1bbe6115a4b89ee4418f362f2ab2fa9d6657525e5d7aa529520e0bf8d852c6c9"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -825,7 +825,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "api-image",
       "step": "Stage verified unsigned canary agent bakes",
-      "sha256": "4921d303acd9780360572e4d5982775adb56766b2ba95fbb48a5d926ec32c001"
+      "sha256": "35a709f27fedc4c05f6de9a539335938b2e538c9cb22f82842a04511d7957bb7"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -2006,8 +2006,20 @@
     {
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
+      "step": "Accept the attested main CI image promotion",
+      "sha256": "8eed9897fcd89c96557d67f0c0d4fe54f2926d3ff1658c3f6a99b8a7aac50ece"
+    },
+    {
+      "workflow": ".github/workflows/release-candidate.yml",
+      "job": "candidate",
       "step": "Bake per-SHA agent binaries",
       "sha256": "98a04f7bc7ae59e47c5ba7ac68362a5837c8b4741d2bfe0f0b6c0b7c768f722c"
+    },
+    {
+      "workflow": ".github/workflows/release-candidate.yml",
+      "job": "candidate",
+      "step": "Drop an unattested main CI promotion record",
+      "sha256": "c110a5ea3627a2215d4812c373ef87aac28d646d63c8726c3f467515b21878b6"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
@@ -2037,13 +2049,13 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Make room for the desktop candidate",
-      "sha256": "439ed690ac2281937c345aa6911952bb057ca68787b4e512efb7cbc5d08ba685"
+      "sha256": "39b3a34f9b716ed169a24bb73f137e8f0ad64b48b5b69c0692763dce326945cc"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Make room for the relay candidate",
-      "sha256": "3c05ccb542ccd45308c2cb501b6beb739b2a88515e856804639ed412d911ef93"
+      "sha256": "a33a1d1cf5ce2b6ad58758ae7911d937428cbb1005f9f9a1719186929872bf1c"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
@@ -2115,19 +2127,19 @@
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Resolve desktop candidate digest",
-      "sha256": "67669fcdc78b6427b4f313e0e9b40269aa25524bb8d24436cbc8aeb1842db219"
+      "sha256": "7575f2493a91c7ea103a4f1f3c1362986cd391ae7acdcaefda05a56e9faa7aab"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Resolve relay candidate digest",
-      "sha256": "0dbd2d8a285260d9e78af5624dda082b9fc1323783cd84a592729aa88abf3382"
+      "sha256": "df30fd9620cfbef799942b72f87d60604bffaafe681a279bb064514d37e8f516"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",
       "job": "candidate",
       "step": "Resolve sandbox candidate digest",
-      "sha256": "ef2240aba95c9124c69cedc7b9d794f103399ab51c126211f402c958b369750f"
+      "sha256": "fc3134443cc92cc8efd5c5fb7bde2ecc27bd030ace52092d529df448e71a6f63"
     },
     {
       "workflow": ".github/workflows/release-candidate.yml",

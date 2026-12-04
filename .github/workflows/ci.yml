@@ -1950,6 +1950,9 @@ jobs:
       # outputs are staged, and nothing here compiles agent code.
       - name: Download unsigned x86_64 canary agent bake
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        # A missing or expired bake must reach the staging step's own
+        # recovery message below, which still fails closed.
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: api-agent-bake-x86_64-${{ github.sha }}
@@ -1957,6 +1960,7 @@ jobs:
 
       - name: Download unsigned aarch64 canary agent bake
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: api-agent-bake-aarch64-${{ github.sha }}
@@ -1993,9 +1997,12 @@ jobs:
             fi
             asset="opengeni-agent-$arch-unknown-linux-musl"
             # Exactly the agent and its checksum, both regular files (no links,
-            # directories or paths).
+            # directories or paths). The verbose listing is captured first so
+            # grep exiting early cannot SIGPIPE tar and, under pipefail, turn
+            # a refusal into acceptance.
+            listing="$(tar -tvf "$archive")"
             if [ "$(tar -tf "$archive" | LC_ALL=C sort)" != "$(printf '%s\n' "$asset" "$asset.sha256")" ] \
-              || tar -tvf "$archive" | grep -qv '^-'; then
+              || grep -qv '^-' <<<"$listing"; then
               echo "::error::the $arch bake archive must hold exactly $asset and its checksum as regular files"
               exit 1
             fi

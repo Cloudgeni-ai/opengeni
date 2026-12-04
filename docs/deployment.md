@@ -2889,8 +2889,9 @@ GitHub Actions layer cache, which any workflow running on `main` can write,
 while a rebuilt candidate starts from an empty cache. The recipe comparison
 catches drift between the two workflows; it is not a security boundary (the
 reviewed source controls the Dockerfiles either way). Rollback:
-set the variable to anything but `true`, or delete it, and every image is
-rebuilt. See `scripts/release/plan-main-image-reuse.ts`.
+unset `RELEASE_REUSE_MAIN_CI_IMAGES` (or set it to anything but `true`) and every
+image is rebuilt; reverting the change that added it does the same. See
+`scripts/release/plan-main-image-reuse.ts`.
 
 Before acceptance, the same workflow packages the Helm chart twice through the
 deterministic release packager, requires byte-for-byte equality, and freezes the

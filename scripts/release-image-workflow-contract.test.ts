@@ -1460,6 +1460,8 @@ describe("release image workflow contract", () => {
         (step) => step.name === `Download unsigned ${arch} canary agent bake`,
       );
       expect(download?.if).toBe(mainPush);
+      // A missing bake reaches the staging step's fail-closed recovery message.
+      expect(download?.["continue-on-error"]).toBe(true);
       expect(download?.with).toEqual({
         name: `api-agent-bake-${arch}-\${{ github.sha }}`,
         path: `\${{ runner.temp }}/api-agent-bake/${arch}`,
@@ -1469,6 +1471,12 @@ describe("release image workflow contract", () => {
       (step) => step.name === "Stage verified unsigned canary agent bakes",
     );
     expect(stage?.if).toBe(mainPush);
+    expect(stage?.["continue-on-error"]).toBeUndefined();
+    // The verbose listing is captured before grep, so grep exiting early can
+    // never SIGPIPE tar into a pipefail "no match".
+    expect(stage?.run).toContain('listing="$(tar -tvf "$archive")"');
+    expect(stage?.run).toContain("grep -qv '^-' <<<\"$listing\"");
+    expect(stage?.run).not.toMatch(/tar -tvf "\$archive" \|/);
     expect(stage?.env).toEqual({
       BAKE_ARCHIVE_DIR: "${{ runner.temp }}/api-agent-bake",
       BAKE_SHA256_X86_64: "${{ needs.api-agent-bake.outputs.bake_sha256_x86_64 }}",
@@ -1590,6 +1598,68 @@ describe("release image workflow contract", () => {
     expect(images).toContain("canary-images.sha256");
     expect(images).toContain("'^sha256:[0-9a-f]{64}$'");
     expect(images).not.toMatch(/:latest(?:['"}\s]|$)/);
+  });
+
+  test("api-image stages only exact regular-file agent bakes and explains a missing one", async () => {
+    const parsed = Bun.YAML.parse(await workflow("ci.yml")) as ParsedWorkflow;
+    const stage = (parsed.jobs["api-image"]?.steps ?? []).find(
+      (step) => step.name === "Stage verified unsigned canary agent bakes",
+    );
+    expect(stage?.run).toBeDefined();
+    const dir = mkdtempSync(join(tmpdir(), "api-agent-bake-stage-"));
+    try {
+      const script = join(dir, "stage.sh");
+      writeFileSync(script, stage!.run!);
+      // One archive per arch; `link` makes the checksum a symlink instead of
+      // a regular file, with otherwise identical names.
+      const stageWith = (options: { link?: boolean; missing?: boolean } = {}) => {
+        const work = mkdtempSync(join(dir, "run-"));
+        const bakes = join(work, "bakes");
+        mkdirSync(join(work, "agent/install/baked"), { recursive: true });
+        const env: Record<string, string> = { BAKE_ARCHIVE_DIR: bakes };
+        for (const arch of ["x86_64", "aarch64"]) {
+          const asset = `opengeni-agent-${arch}-unknown-linux-musl`;
+          const src = join(work, `src-${arch}`);
+          mkdirSync(src);
+          mkdirSync(join(bakes, arch), { recursive: true });
+          writeFileSync(join(src, asset), `agent ${arch}\n`);
+          const sum = createHash("sha256").update(`agent ${arch}\n`).digest("hex");
+          if (options.link) {
+            writeFileSync(join(src, "real.sha256"), `${sum}  ${asset}\n`);
+            spawnSync("ln", ["-s", "real.sha256", `${asset}.sha256`], { cwd: src });
+          } else {
+            writeFileSync(join(src, `${asset}.sha256`), `${sum}  ${asset}\n`);
+          }
+          const archive = join(bakes, arch, `agent-${arch}.tar`);
+          spawnSync("tar", ["-cf", archive, "-C", src, asset, `${asset}.sha256`]);
+          const digest = createHash("sha256").update(readFileSync(archive)).digest("hex");
+          env[`BAKE_SHA256_${arch.toUpperCase()}`] = digest;
+          if (options.missing && arch === "aarch64") rmSync(archive);
+        }
+        return spawnSync("bash", ["-e", "-o", "pipefail", script], {
+          cwd: work,
+          env: { PATH: process.env.PATH ?? "", ...env },
+          encoding: "utf8",
+        });
+      };
+      const good = stageWith();
+      expect(good.stderr + good.stdout).toContain(
+        "Staged unsigned opengeni-agent-aarch64-unknown-linux-musl",
+      );
+      expect(good.status).toBe(0);
+      const linked = stageWith({ link: true });
+      expect(linked.status).not.toBe(0);
+      expect(linked.stdout).toContain(
+        "the x86_64 bake archive must hold exactly opengeni-agent-x86_64-unknown-linux-musl and its checksum as regular files",
+      );
+      const missing = stageWith({ missing: true });
+      expect(missing.status).not.toBe(0);
+      expect(missing.stdout).toContain(
+        "the unsigned aarch64 bake from this run is missing or expired; re-run all jobs",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("final release promotes accepted manifests and has no image build boundary", async () => {
