@@ -275,15 +275,17 @@ command it started may have finished or, on a provider that keeps a
 disconnected command running, may still run untracked, like any process the
 agent started in the background; the replacement attempt is told its previous
 execution stopped before it finished and reads the workspace as it is. Setup
-runs again on the box before any model work. A worker-shutdown attempt then
-quiesces through the ordinary receipt transaction in the same call; a
-worker-death attempt needs no receipt, so that call reports `stale`. Either
+runs again on the box before any model work. The attempt then quiesces
+through the ordinary receipt transaction in the same call, a worker-death
+(`lease_lost_recoverable`) attempt as well as a worker-shutdown one (a
+paused session parks idle there). Either
 way the settlement enqueues a session workflow wake
 (`exited_worker_admissions_settled`), so the workflow run that is about to
 close comes back, resumes the interrupted turn or claims the next queued
 input. Before the settlement runs at all, queued input wakes the session, and
 the quiescence-receipt wake repair wakes a recovering session whose attempt
-closed more than two minutes ago and that had no wake for ten minutes.
+closed more than two minutes ago and that had no wake for two minutes,
+including a worker death (migration 1724).
 
 Everything else keeps today's gate: Pause and Steer closures and cancellation,
 whose replacement attempt resumes the same box; a closure still inside the
@@ -1743,6 +1745,46 @@ clears, and the state-derived predicate rediscovers the session as soon as it
 does. A paused turn whose projection still says `recovering` stays
 discoverable; its repair wake (`cancellation-wait` peek) runs the DB-only
 projection settlement that parks it idle, after which it leaves the inventory.
+Migration 1724 extends the inventory and its scoped recheck to worker deaths:
+attempts closed `lease_lost_recoverable` after the heartbeat timeout. Their
+dead worker writes no receipt, and when it left a sandbox request open the
+reconciliation right after the closure answers `pending` (the request can be
+settled only after the worker's process-exit deadline), so the workflow
+closed and nothing woke the session again: it showed `recovering` forever,
+also after Pause. Now the repair wakes it after the close grace; the
+reconciliation settles the request, writes the attempt's receipt like a
+worker-shutdown one, and then admits the same turn again, or under Pause
+parks the session idle (`paused_recovery_settled`) for Resume. The inventory
+applies a quiesced turn's pause and blocker filters to a worker death even
+before its receipt, and the scoped repair wakes it only when the peek routes
+it to that reconciliation or to admission; one waiting on its own blocker is
+woken by that blocker's clearing. A late worker whose fenced activity drains after
+the heartbeat timeout may also write its own attempt's receipt, the same
+drain-backed receipt an interrupted attempt writes. A worker death the
+repair finds is resumed only while recent: within
+`workerLossResumeWindowMs` of its close, which is the turn worker's
+process-exit deadline (the same one the reconciliation applies) plus
+`WORKER_LOSS_RESUME_WINDOW_MS`, 15 minutes (the longest backoff any recovery
+may request). After that deadline a normal worker death resumes within the
+close grace and the wake quiet window. `closed_at` is written when the
+heartbeat-timeout recovery runs, so an outage of the workers that detect the
+loss does not count. A turn-worker backlog longer than the window does: a
+resume still waiting for a turn worker then stops like any other expired
+loss, by design of the rule. Only the
+repair applies the window, to an unpaused loss that nothing else resumed:
+Pause, Resume and blocker waits resume through their own wakes and never
+count against it, and a paused one still parks idle for Resume. An expired
+loss is not run again. With nothing left to settle, the repair stops it
+directly (`stopExpiredWorkerLoss`, failed with code `worker_lost` and the
+person-facing reason "Stopped: this reply was cut off too long ago to
+resume…"), without a wake that a worker of the previous release could claim.
+One whose dead worker's requests are still open gets the
+`workerLossResumeExpired` turn marker and its wake; the reconciliation
+settles the requests and the claim then stops the turn the same way. The
+person continues by sending a message, and a parent gets the ordinary
+failed-child notice. This stops chats stranded before the repair shipped
+instead of rerunning them. The backlog gauges above still count only
+`interrupted_recoverable` closures.
 
 Historical retirement is an explicit operator operation, never a reaper age
 heuristic. Supply `MigrationRuntimeOptions.interruptedTurnRetirement` or a private

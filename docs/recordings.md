@@ -1306,16 +1306,19 @@ starts this same summary under the same settings and conditions.
 - **Who it runs for.** An Only me summary's turn runs for the meeting's
   owner, like their own Only me automation: it learns into their personal
   layer under their learning settings, and its use counts toward their
-  allowance. It never uses their personal subscription accounts or
-  connections (see below). A workspace summary runs for no one person and
-  learns into the workspace.
-- **How it is paid for.** Like any background chat, on the workspace's
-  shared Codex or Claude subscription accounts, never a person's own. It
-  uses the model a new chat would get when a subscription account serves
-  it, else the first model one serves. When no subscription account can
-  serve a model, it does not start, so it never spends Opengeni credits or
-  an API key. Its turns are placed like any other subscription turn
-  ([subscription accounts](subscription-accounts.md)).
+  allowance. A workspace summary runs for no one person and learns into the
+  workspace.
+- **How it is paid for.** On Codex or Claude subscription accounts only. A
+  workspace summary uses the workspace's shared accounts, never a person's
+  own. An Only me summary may also use its owner's own connected
+  accounts, exactly as the owner's own message in that chat could (their
+  Personal workspace, or where personal accounts serve their own turns), so
+  their notes do not wait when the shared accounts are used up; it never
+  uses anyone else's. It uses the model a new chat would get when a
+  subscription account serves it, else the first model one serves. When no
+  subscription account can serve a model, it does not start, so it never
+  spends Opengeni credits or an API key. Its turns are placed like any other
+  subscription turn ([subscription accounts](subscription-accounts.md)).
 - **Notes come first.** It writes nothing over saved notes: it does not start
   when the meeting has notes, even cleared ones, and its
   `meeting_notes_save` writes only the first notes or revises the notes

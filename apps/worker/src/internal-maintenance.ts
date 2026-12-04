@@ -235,7 +235,7 @@ export async function internalMaintenanceCadences(input: {
       hasWork: async () => {
         // Discovery may be slow or blocked; it is not on the delivery path.
         // Repaired wakes are picked up by the independent delivery cadence.
-        await repairMissedSessionWorkflowWakes({ db, observability });
+        await repairMissedSessionWorkflowWakes({ db, observability, settings });
         return (await workspacePauseTimerDue(db)) || (await automaticSessionTitleFanoutDue(db));
       },
       start: async () =>

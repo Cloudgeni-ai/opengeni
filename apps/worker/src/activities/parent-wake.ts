@@ -26,6 +26,7 @@ import {
 } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability, type EventBus } from "@opengeni/events";
 import type { ActivityServices, WakeSessionWorkflowSignal } from "./types";
+import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type NotifyServices = {
@@ -356,7 +357,7 @@ export type WorkflowWakeReconciliationResult = {
  * stand between an already committed wake and its delivery.
  */
 export async function repairMissedSessionWorkflowWakes(
-  svc: Pick<NotifyServices, "db" | "observability">,
+  svc: Pick<NotifyServices, "db" | "observability" | "settings">,
   limit = 100,
   overrides: RepairSessionWorkflowWakeOverrides = {},
 ): Promise<void> {
@@ -384,6 +385,11 @@ export async function repairMissedSessionWorkflowWakes(
       svc.db,
       limit,
       quiescenceRepairCursors.get(svc.db) ?? null,
+      // The same deadline the reconciliation applies to a dead worker's requests.
+      {
+        workerProcessExitDeadlineMs: resolveWorkerShutdownTiming("turn", svc.settings)
+          .processExitDeadlineMs,
+      },
     );
     if (quiescenceInventory.cursor) {
       quiescenceRepairCursors.set(svc.db, quiescenceInventory.cursor);
