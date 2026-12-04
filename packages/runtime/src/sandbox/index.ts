@@ -264,6 +264,7 @@ export {
   modalSandboxAttributionEnvironment,
   modalSandboxAttributionTags,
   resolveModalCheckpointProviderBinding,
+  resolveModalTurnProviderBinding,
   findModalProviderCreateReceipt,
   resolveModalCheckpointProviderBindingForLiveSandbox,
   resolveModalCheckpointProviderBindingForSession,

@@ -1,5 +1,118 @@
 # @opengeni/worker-bundle
 
+## 6.45.1
+
+### Patch Changes
+
+- 33058b9: The release workflows publish the pinned recording speaker models to ghcr as one OCI artifact, addressed by digest (`ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:9d8f699f…`). A control worker whose image has no baked copy fetches it in the background at startup, checks every file against its pinned sha256 and size, and moves the complete copy into place in one rename; failures retry with jittered exponential backoff and never stop the worker, and recordings run without our speaker models until the copy is ready. The baked copy is still shipped and always preferred, and turn workers never fetch. New settings: `OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT` (defaults to the pinned digest; `none` turns fetching off) and `OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR`.
+- Updated dependencies [a4005ea]
+- Updated dependencies [56810e5]
+- Updated dependencies [33058b9]
+  - @opengeni/runtime@6.45.1
+  - @opengeni/core@6.45.1
+  - @opengeni/contracts@6.45.1
+  - @opengeni/config@6.45.1
+  - @opengeni/capabilities@6.45.1
+  - @opengeni/codemode@6.45.1
+  - @opengeni/codex@6.45.1
+  - @opengeni/db@6.45.1
+  - @opengeni/decisions@6.45.1
+  - @opengeni/documents@6.45.1
+  - @opengeni/events@6.45.1
+  - @opengeni/github@6.45.1
+  - @opengeni/interaction@6.45.1
+  - @opengeni/observability@6.45.1
+  - @opengeni/sdk@6.45.1
+  - @opengeni/storage@6.45.1
+  - @opengeni/tool-gateway@6.45.1
+  - @opengeni/vaults@6.45.1
+  - @opengeni/vaults-bitwarden@6.45.1
+  - @opengeni/vaults-keeper@6.45.1
+  - @opengeni/vaults-onepassword@6.45.1
+  - @opengeni/vaults-protonpass@6.45.1
+  - @opengeni/jev@6.45.1
+  - @opengeni/agent-proto@6.45.1
+  - @opengeni/network@6.45.1
+  - @opengeni/subscriptions@6.45.1
+  - @opengeni/xai-subscription@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- e98213e: Amazon Bedrock deployments can run Amazon Ergo 1.0 (`bedrock/global.amazon.ergo-1.0`, `bedrock/us.amazon.ergo-1.0`). It uses Bedrock's OpenAI-compatible Chat Completions route with the existing SigV4 signing, AWS credentials and per-user attribution role, and Opengeni marks the stable prefix for Bedrock's explicit prompt cache. Discovery lists the Ergo profiles the account offers, and usage is priced with cache reads and writes. Claude keeps the native Messages route.
+- d0a2a24: A Claude response whose stop reason disagrees with its content no longer fails the turn. A complete tool call that arrives with `end_turn` (or `stop_sequence`) runs like any other tool call, and a `tool_use` stop without a call is an ordinary reply; the response is marked `stopReasonMismatch`. A tool call under an output-limit or pause stop is still refused, and that failure now records the response's stop reason and block types (never content) as its detail, with the request ID.
+- 9995fdc: Remove unused internal helpers. When Skills learning is off but workspace instructions can still be saved, the agent's standing-preference guidance now says "Review first saves the rule as pending" instead of "saves it". The worker and API images now check that their shared-library scan runs on every file, including a batch of one, and that it flags the Mesa GLX driver it is told to ignore.
+
+  `opengeni-agent uninstall --purge` no longer claims to be "fully uninstalled": it names the binary it leaves for you (or `uninstall.sh`) to delete, and it no longer prints `systemctl` errors on hosts without systemd. When a re-install finds a running agent too old to restart itself, `install.sh` now says to restart it instead of to connect again.
+
+  Adding a passkey to an account that already has the most it can hold (25) is now refused before the browser creates one, with the same "remove one before adding another" message the save step already gave, so the device no longer keeps a passkey the account refuses.
+
+- b507368: A sandbox that reaches its provider deadline no longer loses a save that finished. The mandatory pre-deadline save now starts early enough for a whole drain snapshot, which may run up to `sandboxDrainProviderSnapshotTimeoutMs` (10 minutes by default). It used to start about 4 minutes before the deadline, sized only to one attempt's 60-second wait, so a multi-gigabyte tar copy could not finish before the box ended. A capture that fails because its box is already gone now keeps its claim. Before, that failure released the claim, and a complete capture of the same box arriving moments later from another worker was refused as fenced and deleted. With the claim kept, that capture publishes, or repairs the cold lease after the loss is committed.
+- 19ffd5f: Models that use the deployment's own identity, Amazon Bedrock (AWS IAM) and Azure OpenAI with an AD token, workload identity or managed identity, are now ready and selectable in the workspace model catalog and the model picker. Before, nothing ever marked their credential ready, so the catalog reported `credential_not_ready` and the composer showed "Connect a model". The credential is still acquired for each request, so a broken identity fails the turn with the provider's error instead of hiding the models.
+
+  A deployment whose only models are on Amazon Bedrock can now run turns: the worker no longer needs an `OPENAI_API_KEY` to set up a Bedrock model, and the Bedrock provider's SDK client never sends a credential of its own. When Opengeni cannot get AWS credentials, the turn fails with "Amazon Bedrock could not get AWS credentials for this deployment (<AWS error name>)" instead of the AWS SDK's raw message; the full error stays in the logs.
+
+  `@opengeni/core` and `@opengeni/api-router` no longer export `ModelCredentialReadinessObservation`, and `MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS` is renamed `MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS`. The workspace model selection input drops `credentialReadinessObservations` (nothing supplied it) and renames `credentialReadinessMaxAgeMs` to `observationMaxAgeMs`, which governs provider-health observations. These are server-internal; the public API and SDK are unchanged.
+
+- 031606f: Amazon Ergo through Vercel AI Gateway keeps its prompt cache from one turn to the next. Bedrock, which serves it, moved the operational notice Opengeni adds after each new message to the top of the prompt, so the first request of every turn read nothing from the cache and paid to write the whole conversation again. That notice, and a tool declaration, now reach Ergo in place as labelled machine-origin user messages. Agent instructions edits, workspace governance and other system or developer messages keep their role. Stored history is unchanged; a chat already running on Ergo misses the cache once.
+- 88756d7: A turn reaches the model sooner. The Skill index, workspace governance and workspace layout are now frozen for the turn in one fenced transaction instead of three, with the same history items and turn receipts. The independent reads before the model request (Company Brain selection, the sandbox image and session MCP settings, hosted search records, the turn's system updates, and the optional sandbox recovery notices) now start together; each is still joined, and fails the turn, where it did before. Locally, with 2 ms between worker and database, a first turn reaches provider dispatch in 1,351 ms instead of 1,530 ms at the median, and a continuation in 1,503 ms instead of 1,668 ms.
+
+  In Chromium, deleting or otherwise changing something whose answer has no content (204) no longer shows as a failed request (`net::ERR_ABORTED`): the empty response is read to its end instead of cancelled. If an HTTP/2 server sends such an answer and never ends it, the browser stops waiting after about a second, so the request and account switching are not held up.
+
+  When several phone notifications in one batch must be retried, each is now retried when it comes due, instead of only the earliest one on time and the rest up to 10 seconds late.
+
+- 507dd1f: The artifact materializer child now starts reliably. Its `prlimit --as` was set to the configured memory budget (512 MiB by default), but `--as` caps virtual address space, and the compiled Bun runtime reserves about 450 MiB of address space before doing any work. That left only a few tens of MiB, so whether the native kernel could still be mapped depended on how many threads were running at that moment. On a busy node a fresh child sometimes failed its identity probe ("kernel_incompatible"), and the sidecar exited. The address-space limit is now the memory budget plus a 1 GiB runtime allowance, so the whole configured budget is usable as memory. When the runtime cannot load, the child's stderr now also gives the reason.
+- 462f8fb: With Skills learning Off for a turn, the agent instructions no longer tell the agent to save standing preferences with `skill_save`, which that mode refuses: a personal preference is reported as not saved, and only a workspace rule is saved with `instruction_policy_save`. Other learning modes are unchanged.
+
+  The worker finds its container memory limit the same way as its CPU limit: the tightest limit on its own cgroup and the ones above it, on cgroup v2 or else v1, then the machine's. On cgroup v1 both lookups now walk up from the worker's own cgroup, so a systemd-scoped or host-namespace worker finds its limit. A cgroup path outside the worker's cgroup namespace counts as the root, and only a plain whole number counts as a limit.
+
+- 5811603: A stored tool result's sandbox copy and a generated image's sandbox copy now go to the machine the shell runs on now. Before, after a mid-turn switch to another connected machine with the same workspace root, both were written to the machine the turn started on: a personal machine refused the write ("personal machine authority is no longer live"), so the copy was skipped, and a shared machine took a copy the shell could no longer see.
+- 029cf46: The worker and API images are each about 200 MB smaller (65 MB compressed). Debian's ffmpeg pulls in Mesa's GPU driver stack through SDL and libGL, and its three largest libraries (Gallium, LLVM and Z3) are only ever loaded by GL/GBM drivers, which neither headless image uses. dpkg now leaves those files out while the packages stay installed, so ffmpeg and ffprobe keep exactly the same codecs, formats and filters, and the image build checks that every library and program still resolves what it links. The exclude is dropped again at the end of the install, so later package installs are complete. The sandbox image drops 69 MB (22 MB compressed) of Python bytecode that is never read: the Azure CLI's optimized (`-O`, `-OO`) copies and the bytecode of bundled libraries' own test suites. The desktop image drops the same Checkov test bytecode (12 MB, 4 MB compressed). Ordinary bytecode stays, because compiling on first use on a fresh box would slow the first `az`, pandas or checkov run by 1 to 5 seconds.
+- Updated dependencies [e98213e]
+- Updated dependencies [d0a2a24]
+- Updated dependencies [e2a6007]
+- Updated dependencies [d57265a]
+- Updated dependencies [9995fdc]
+- Updated dependencies [b507368]
+- Updated dependencies [19ffd5f]
+- Updated dependencies [031606f]
+- Updated dependencies [88756d7]
+- Updated dependencies [1aa2a72]
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+- Updated dependencies [465f69d]
+- Updated dependencies [46ff2f1]
+- Updated dependencies [462f8fb]
+- Updated dependencies [37cfd0b]
+  - @opengeni/config@6.45.0
+  - @opengeni/runtime@6.45.0
+  - @opengeni/sdk@6.45.0
+  - @opengeni/db@6.45.0
+  - @opengeni/core@6.45.0
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/documents@6.45.0
+  - @opengeni/github@6.45.0
+  - @opengeni/storage@6.45.0
+  - @opengeni/codemode@6.45.0
+  - @opengeni/events@6.45.0
+  - @opengeni/capabilities@6.45.0
+  - @opengeni/codex@6.45.0
+  - @opengeni/xai-subscription@6.45.0
+  - @opengeni/decisions@6.45.0
+  - @opengeni/interaction@6.45.0
+  - @opengeni/observability@6.45.0
+  - @opengeni/tool-gateway@6.45.0
+  - @opengeni/vaults@6.45.0
+  - @opengeni/vaults-bitwarden@6.45.0
+  - @opengeni/vaults-keeper@6.45.0
+  - @opengeni/vaults-onepassword@6.45.0
+  - @opengeni/vaults-protonpass@6.45.0
+  - @opengeni/jev@6.45.0
+  - @opengeni/agent-proto@6.45.0
+  - @opengeni/subscriptions@6.45.0
+
 ## 6.44.0
 
 ### Patch Changes

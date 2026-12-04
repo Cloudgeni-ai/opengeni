@@ -416,6 +416,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     recordingMaxSeconds: 600,
     recordingMaxBytes: 268_435_456,
     recordingWordAlignment: false,
+    // Tests never fetch the speaker models.
+    recordingSpeakerModelsArtifact: "none",
     daytonaApiKey: undefined,
     daytonaApiUrl: undefined,
     daytonaTarget: undefined,
@@ -547,6 +549,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     githubPersonalAllRepositoriesEnabled: false,
     githubPersonalOauthClientId: undefined,
     githubPersonalOauthClientSecret: undefined,
+    githubPersonalOauthScopes: "repo workflow",
     githubAppSlug: undefined,
     githubWebhookSecret: undefined,
     githubAppPrivateKey: undefined,

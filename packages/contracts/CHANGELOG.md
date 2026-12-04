@@ -1,5 +1,17 @@
 # @opengeni/contracts
 
+## 6.45.1
+
+### Patch Changes
+
+- 56810e5: Agent turns no longer fail during a deploy that adds a first-party tool or permission. While a rollout ran, an API pod still on the previous version refused a new turn worker's first-party MCP token with `401 credential_invalid` because the token named a tool that pod didn't know yet, and the turn failed. The API now checks the signature as before and drops only the tool names and permissions it doesn't know, which grant or list nothing on that pod. A signed tool list never widens to the default catalog, and a token with no known permission is still refused. This takes effect from the next release that adds tools.
+
+## 6.45.0
+
+### Patch Changes
+
+- f62bc67: Webhook `session.notification.posted` now names who a notification to the person the session works for is for: `data.recipientSubjectId` and `data.sender` carry that person (the turn's initiating human, or outside a turn the session's person), as the Opengeni inbox routes it. Notifications to another member, ones for nobody (`undeliveredReason`) and withdrawals are unchanged. The webhook event schema documents both fields.
+
 ## 6.44.0
 
 ### Minor Changes

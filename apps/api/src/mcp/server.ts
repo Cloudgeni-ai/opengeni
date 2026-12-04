@@ -201,6 +201,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   canonicalPublicOrigin,
   codemodeWorkspaceUrl,
+  personalGitHubOffersWorkflowScope,
   servedSandboxBackends,
 } from "@opengeni/config";
 import {
@@ -9565,6 +9566,7 @@ async function personalGitHubStatusForGrant(
       publicOrigin: canonicalPublicOrigin(deps.settings.publicBaseUrl),
       requestOrigin,
     }),
+    workflowOffered: personalGitHubOffersWorkflowScope(deps.settings),
     person: deps.settings.githubPersonalOauthEnabled
       ? await personalGitHubPersonForGrant(deps.db, grant, sessionId)
       : null,

@@ -4842,9 +4842,9 @@ export async function verifyDelegatedAccessToken(
 
 /**
  * The claims of a delegated access token whose signature, prefix and shape
- * verify, whatever its expiry. It names who sent a refused token (request
- * telemetry) and is never authority: only `verifyDelegatedAccessToken` admits
- * a token.
+ * verify (after dropping tool and permission names this build doesn't know),
+ * whatever its expiry. It names who sent a refused token (request telemetry)
+ * and is never authority: only `verifyDelegatedAccessToken` admits a token.
  */
 export async function signedDelegatedAccessTokenClaims(
   secret: string,
@@ -4887,7 +4887,7 @@ async function signedDelegatedAccessTokenPayload(
   } catch {
     return null;
   }
-  const payload = DelegatedAccessTokenPayload.safeParse(decoded);
+  const payload = DelegatedAccessTokenPayload.safeParse(withoutUnknownSignedVocabulary(decoded));
   if (!payload.success) {
     return null;
   }
@@ -4906,6 +4906,46 @@ async function signedDelegatedAccessTokenPayload(
   return payload.data;
 }
 
+/**
+ * Rolling deploys run a newer minter (turn worker) beside older verifiers (API
+ * pods). A release that adds a first-party tool name or permission otherwise
+ * makes every older verifier reject the newer worker's whole token, so turns
+ * fail their first-party MCP connect until the rollout ends. Both lists only
+ * narrow authority here: a permission this build does not know grants nothing
+ * in it, and a tool it does not know is not served by it. After the HMAC check,
+ * drop just those unknown string values. A present tool list stays present (an
+ * absent list must never widen to the default catalog), a token left with no
+ * known permission is still refused, and every other claim parses strictly.
+ * Minting and the shared schema keep rejecting unknown values.
+ */
+function withoutUnknownSignedVocabulary(decoded: unknown): unknown {
+  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return decoded;
+  const claims = decoded as Record<string, unknown>;
+  const knownStrings = (value: unknown, known: (entry: string) => boolean): unknown =>
+    Array.isArray(value)
+      ? value.filter((entry) => typeof entry !== "string" || known(entry))
+      : value;
+  return {
+    ...claims,
+    ...("permissions" in claims
+      ? {
+          permissions: knownStrings(
+            claims["permissions"],
+            (entry) => Permission.safeParse(entry).success,
+          ),
+        }
+      : {}),
+    ...("firstPartyMcpTools" in claims
+      ? {
+          firstPartyMcpTools: knownStrings(
+            claims["firstPartyMcpTools"],
+            (entry) => FirstPartyMcpToolName.safeParse(entry).success,
+          ),
+        }
+      : {}),
+  };
+}
+
 // --- Calling-workspace proof (EU-only content flow) ---
 //
 // When an agent in an Opengeni workspace calls Opengeni's own MCP endpoints as
@@ -4917,6 +4957,9 @@ async function signedDelegatedAccessTokenPayload(
 // nothing: it only lets the endpoint refuse.
 export const OPENGENI_CALLING_WORKSPACE_HEADER = "x-opengeni-calling-workspace" as const;
 const callingWorkspaceProofPrefix = "ogcw_";
+// Strict on purpose: the worker mints this proof and older API pods verify it
+// during a rollout, so a new claim must ship in two releases (verifiers that
+// accept it first, minters that send it next) or old pods refuse the call.
 const CallingWorkspaceProofPayload = z
   .object({
     accountId: z.string().min(1),

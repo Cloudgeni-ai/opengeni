@@ -7,6 +7,7 @@ import {
 import {
   isPersonalGitHubConnection,
   PersonalGitHubConnectionMetadata,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import { personalGitHubRepositoryAuthority } from "@opengeni/core";
 import {
@@ -124,8 +125,7 @@ export function buildPersonalGitHubGitCredentials(
       // connections.version is credential-refresh CAS, not use authority.
       // resolveAcceptedConnectionUse above fences the independent common
       // connection-authority generation carried by the accepted snapshot.
-      connection.grantedScopes.length !== 1 ||
-      connection.grantedScopes[0] !== "repo" ||
+      !personalGitHubTokenScopesAccepted(connection.grantedScopes) ||
       !isPersonalGitHubConnection(connection)
     ) {
       throw new Error("personal GitHub Git connection is unavailable");

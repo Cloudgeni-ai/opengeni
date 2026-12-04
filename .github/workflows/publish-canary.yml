@@ -186,6 +186,16 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  speaker-models:
+    name: Publish speaker models artifact
+    needs: publish
+    permissions:
+      contents: read
+      packages: write # push the speaker models OCI artifact by digest; this job only
+    uses: ./.github/workflows/publish-speaker-models.yml
+    with:
+      source_sha: ${{ inputs.source_sha }}
+
   confirm:
     name: Confirm canary.N registry receipts
     needs: publish

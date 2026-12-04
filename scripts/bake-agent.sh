@@ -7,11 +7,13 @@
 #   scripts/bake-agent.sh sign      sign what `build` staged
 #
 # Run both as CI STEPS in the deployed-env API image build
-# (release-candidate.yml, ci.yml's api-image job, and operator-controlled
-# per-SHA builds) BEFORE `docker build`: first install the pinned tools
+# (release-candidate.yml, ci.yml, and operator-controlled per-SHA builds)
+# BEFORE `docker build`: first install the pinned tools
 # (scripts/install-agent-build-tools.sh zigbuild rsign) and `build`, both
 # without the signing key, then `sign` in a step of its own that alone
-# receives the key.
+# receives the key. ci.yml runs `build` per target in its key-less
+# api-agent-bake job before release approval, and `sign` in the approved
+# api-image job after verifying each bake's digest.
 # It builds both complete Linux target cohorts with one exact source identity:
 # a portable musl agent embedding browserd, the pinned browser driver, and the
 # native computer helper. Only the agent is baked: it carries both helpers, so
