@@ -6837,10 +6837,13 @@ export async function connectMcpServersInBatches(
         });
       } catch (error) {
         const sdkError = error instanceof Error ? error : new Error(String(error));
-        failures.push({
-          index,
-          error: unwrapMcpLifecycleErrorFromServers([server], sdkError, "connect"),
-        });
+        const failure = unwrapMcpLifecycleErrorFromServers([server], sdkError, "connect");
+        // One server per slot, so this failure is that server's even when the
+        // SDK raised it outside the server's connect (its outer timeout).
+        if (server instanceof PrefixedMcpServer && server.serverOrigin === "customer") {
+          markCustomerMcpServerFailure(failure);
+        }
+        failures.push({ index, error: failure });
       }
     }
   };
@@ -6855,6 +6858,10 @@ export async function connectMcpServersInBatches(
   if (failures.length > 0) {
     await closeMcpServerBatches(batches).catch(() => undefined);
     failures.sort((left, right) => left.index - right.index);
+    attributeMcpSetupFailure(
+      failures[0]!.error,
+      failures.map((failure) => failure.error),
+    );
     throw failures[0]!.error;
   }
 
@@ -7853,11 +7860,23 @@ export async function prepareAgentTools(
       options,
       "eager_tool_list",
       async () => {
-        await Promise.all(
+        // Rethrows the first failure, as Promise.all did, once every listing
+        // settled, so a failure of ours alongside a customer's stays ours.
+        const failures: unknown[] = [];
+        await Promise.allSettled(
           eagerActive.map(async (server) => {
-            if (server instanceof PrefixedMcpServer) await server.freezeTools();
+            if (!(server instanceof PrefixedMcpServer)) return;
+            try {
+              await server.freezeTools();
+            } catch (error) {
+              failures.push(error);
+            }
           }),
         );
+        if (failures.length > 0) {
+          attributeMcpSetupFailure(failures[0], failures);
+          throw failures[0];
+        }
       },
       hostJoinsEagerListing ? "background" : "blocking",
     );
@@ -8531,9 +8550,24 @@ async function prepareToolGatewayDefinitionsFromServers(
   });
   // Network listings run within the concurrency bound; ordered admission
   // happens afterwards, so a slow early server never blocks later listings.
-  await boundedParallelMap(preparedServers, MCP_MAX_CONCURRENT_SERVER_OPERATIONS, ({ server }) =>
-    server.prefetchTools(),
-  );
+  const prefetchFailures: unknown[] = [];
+  try {
+    await boundedParallelMap(
+      preparedServers,
+      MCP_MAX_CONCURRENT_SERVER_OPERATIONS,
+      async ({ server }) => {
+        try {
+          return await server.prefetchTools();
+        } catch (error) {
+          prefetchFailures.push(error);
+          throw error;
+        }
+      },
+    );
+  } catch (error) {
+    attributeMcpSetupFailure(error, prefetchFailures);
+    throw error;
+  }
   const perServerDefinitions = await boundedParallelMap(
     preparedServers,
     MCP_MAX_CONCURRENT_SERVER_OPERATIONS,
@@ -9891,6 +9925,9 @@ const firstPartyMcpSetupFailures = new WeakSet<object>();
 // Setup failures (connect, setup tools/list) of servers the customer attached.
 // Attribution only (see MCP_SERVER_ORIGINS); never a retry or authorization input.
 const customerMcpServerFailures = new WeakSet<object>();
+// Thrown setup failures that also carry a failure of one of our own servers.
+// Wins over customerMcpServerFailures, so a joint failure stays ours.
+const platformMcpServerFailures = new WeakSet<object>();
 
 function markCustomerMcpServerFailure(...errors: unknown[]): void {
   for (const error of errors) {
@@ -9899,10 +9936,22 @@ function markCustomerMcpServerFailure(...errors: unknown[]): void {
 }
 
 /**
+ * `thrown` is the one failure surfaced for several concurrent server setups.
+ * When any of `failures` is not a customer server's, it stays ours.
+ */
+function attributeMcpSetupFailure(thrown: unknown, failures: readonly unknown[]): void {
+  if (!thrown || typeof thrown !== "object") return;
+  if (failures.some((failure) => !isCustomerMcpServerFailure(failure))) {
+    platformMcpServerFailures.add(thrown);
+  }
+}
+
+/**
  * Whether a turn failed because a server the customer attached (not one
  * Opengeni runs) could not be set up: its connect or setup tools/list failed.
  * Follows `cause` links a bounded depth; an AggregateError counts only when
- * every member does, so a failure of one of our own servers stays ours.
+ * every member does, and a failure surfaced for several servers counts only
+ * when none of them is ours, so a failure of one of our own servers stays ours.
  */
 export function isCustomerMcpServerFailure(error: unknown): boolean {
   return customerMcpServerFailureAt(error, 0, { nodes: 0 });
@@ -9917,6 +9966,7 @@ function customerMcpServerFailureAt(
   // One node budget for the whole walk, like inspectMcpTransportError.
   budget.nodes += 1;
   if (budget.nodes > MCP_TRANSPORT_ERROR_MAX_NODES) return false;
+  if (platformMcpServerFailures.has(error)) return false;
   if (customerMcpServerFailures.has(error)) return true;
   try {
     if (error instanceof AggregateError) {
@@ -10865,7 +10915,7 @@ function publicMcpLifecycleError(
   return lifecycleError;
 }
 
-function logPublicMcpLifecycleFailure(error: Error): void {
+function logPublicMcpLifecycleFailure(error: Error, serverOrigin: McpServerOrigin): void {
   // Agents SDK 0.14.3 deliberately reduces tool errors to their JavaScript
   // type when tool-data logging is disabled. Emit our already-sanitized error
   // once at the boundary so operators retain stable code/server/status fields
@@ -10879,6 +10929,8 @@ function logPublicMcpLifecycleFailure(error: Error): void {
   };
   console.warn("[mcp] lifecycle operation failed", error, {
     name: error.name,
+    // Who runs the server (platform or customer); `origin` is the error's source.
+    serverOrigin,
     ...(structured.code === undefined ? {} : { code: structured.code }),
     ...(structured.serverId === undefined ? {} : { serverId: structured.serverId }),
     ...(structured.status === undefined ? {} : { status: structured.status }),
@@ -11279,7 +11331,7 @@ export class PrefixedMcpServer implements MCPServer {
         publicError,
         exactError,
       };
-      logPublicMcpLifecycleFailure(publicError);
+      logPublicMcpLifecycleFailure(publicError, this.serverOrigin);
       throw publicError;
     } finally {
       if (recordMetric) {
@@ -11331,7 +11383,7 @@ export class PrefixedMcpServer implements MCPServer {
         publicError,
         exactError,
       };
-      logPublicMcpLifecycleFailure(publicError);
+      logPublicMcpLifecycleFailure(publicError, this.serverOrigin);
       throw publicError;
     } finally {
       if (recordMetric) {

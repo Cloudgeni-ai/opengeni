@@ -147,8 +147,11 @@ test("a customer's own required server failing warns instead of paging; ours sti
     "OpenGeniMcpStrictConnectFailed",
     "OpenGeniCustomerMcpStrictConnectFailed",
     "OpenGeniCustomerMcpConnectFailureRatioHigh",
+    "OpenGeniCustomerMcpToolFailureRatioHigh",
     "OpenGeniMcpBestEffortConnectFailureRatio",
     "OpenGeniMcpToolFailureRatio",
+    "OpenGeniMcpToolOutcomeUncertain",
+    "OpenGeniCustomerMcpToolOutcomeUncertain",
   ];
   const rules = manifest.spec.groups
     .flatMap((group: any) => group.rules)
@@ -158,9 +161,11 @@ test("a customer's own required server failing warns instead of paging; ours sti
   const strict = rule("OpenGeniMcpStrictConnectFailed");
   const customer = rule("OpenGeniCustomerMcpStrictConnectFailed");
   const customerRatio = rule("OpenGeniCustomerMcpConnectFailureRatioHigh");
+  const customerToolRatio = rule("OpenGeniCustomerMcpToolFailureRatioHigh");
   expect(strict.labels.severity).toBe("critical");
   expect(customer.labels.severity).toBe("warning");
   expect(customerRatio.labels.severity).toBe("warning");
+  expect(customerToolRatio.labels.severity).toBe("warning");
   const scope = { namespace: "fixture", release: "fixture", environment: "production" };
   const scopeLabels = 'namespace="fixture",release="fixture",environment="production"';
   const originLabel = (origin: string | undefined) =>
@@ -197,12 +202,14 @@ test("a customer's own required server failing warns instead of paging; ours sti
         connect("customer", "best_effort", "failed", 10),
         connect("platform", "best_effort", "completed", 10),
         toolCalls("customer", "thrown_transport_error", 10),
+        toolCalls("customer", "completed", 20),
         toolCalls("platform", "completed", 10),
       ],
       alert_rule_test: [
         silent(strict),
         firing(customer, 30),
         silent(customerRatio),
+        silent(customerToolRatio),
         silent(rule("OpenGeniMcpBestEffortConnectFailureRatio")),
         silent(rule("OpenGeniMcpToolFailureRatio")),
       ],
@@ -221,6 +228,37 @@ test("a customer's own required server failing warns instead of paging; ours sti
         silent(strict),
         silent(rule("OpenGeniMcpBestEffortConnectFailureRatio")),
         firing(customerRatio, 0.8),
+      ],
+    },
+    {
+      name: "most customer tool calls failing at once warns as possibly ours",
+      interval: "1m",
+      input_series: [
+        toolCalls("customer", "thrown_transport_error", 8),
+        toolCalls("customer", "completed", 2),
+        toolCalls("platform", "completed", 10),
+      ],
+      alert_rule_test: [
+        silent(rule("OpenGeniMcpToolFailureRatio")),
+        firing(customerToolRatio, 0.8),
+      ],
+    },
+    {
+      name: "an unconfirmed call to a customer's server warns; ours (or unlabelled) still pages",
+      interval: "1m",
+      input_series: [toolCalls("customer", "outcome_uncertain", 1)],
+      alert_rule_test: [
+        silent(rule("OpenGeniMcpToolOutcomeUncertain")),
+        firing(rule("OpenGeniCustomerMcpToolOutcomeUncertain"), 5),
+      ],
+    },
+    {
+      name: "an unconfirmed call to our server still pages",
+      interval: "1m",
+      input_series: [toolCalls(undefined, "outcome_uncertain", 1)],
+      alert_rule_test: [
+        firing(rule("OpenGeniMcpToolOutcomeUncertain"), 5),
+        silent(rule("OpenGeniCustomerMcpToolOutcomeUncertain")),
       ],
     },
     {

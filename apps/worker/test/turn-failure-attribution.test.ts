@@ -366,6 +366,16 @@ test("a turn a customer's own tool server failed is not ours; provider attributi
       [],
     ),
   ).toBe("none");
+  // The flag is one settlement's evidence: a later settlement in the same
+  // attempt that took another path does not inherit it.
+  const reused: { turnFailureOrigin?: FailureOrigin; customerToolServerFailure?: boolean } = {
+    customerToolServerFailure: true,
+  };
+  const billing = { upstreamPayer: "deployment" as const, metering: "external" as const };
+  expect(recordSettledTurnFailureOrigin(reused, billing, "failed", transport)).toBe(
+    "customer_tool_server",
+  );
+  expect(recordSettledTurnFailureOrigin(reused, billing, "failed", transport)).toBe("platform");
   const lines = (await observability.prometheusMetrics())
     .split("\n")
     .filter(

@@ -265,7 +265,10 @@ describe("turn-capacity Prometheus alerts", () => {
       ["OpenGeniTurnFailureRatioHigh", ["opengeni_turns_total", 'outcome="failed"']],
       [
         "OpenGeniTurnRecoveryRatioHigh",
-        ["opengeni_turn_recoveries_total", 'cause!~"provider|route_change|organization_limit"'],
+        [
+          "opengeni_turn_recoveries_total",
+          'cause!~"provider|route_change|organization_limit|customer_tool_server"',
+        ],
       ],
       [
         "OpenGeniTurnWorkerDeathRecovered",
@@ -307,6 +310,10 @@ describe("turn-capacity Prometheus alerts", () => {
         ],
       ],
       [
+        "OpenGeniCustomerMcpToolFailureRatioHigh",
+        ["opengeni_mcp_tool_calls_total", 'origin="customer"', 'outcome!="rejected"'],
+      ],
+      [
         "OpenGeniMcpCloseFailed",
         ["opengeni_mcp_lifecycle_operations_total", 'phase="close"', 'outcome="failed"'],
       ],
@@ -322,6 +329,7 @@ describe("turn-capacity Prometheus alerts", () => {
         ],
       ],
       ["OpenGeniMcpToolOutcomeUncertain", ["outcome_uncertain"]],
+      ["OpenGeniCustomerMcpToolOutcomeUncertain", ['origin="customer"', "outcome_uncertain"]],
       [
         "OpenGeniNatsSubscriptionTerminated",
         ["opengeni_nats_subscription_terminations_total", "sum by (kind, recovery)"],

@@ -28,6 +28,8 @@ export function recordSettledTurnFailureOrigin(
     settled === "platform" && control.customerToolServerFailure === true
       ? "customer_tool_server"
       : settled;
+  // One settlement's evidence; a later settlement in this attempt sets its own.
+  control.customerToolServerFailure = false;
   control.turnFailureOrigin = origin;
   return origin;
 }

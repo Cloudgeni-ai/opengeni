@@ -582,7 +582,11 @@ spent), whoever pays for the model. Shared unpaid capacity
 server the customer attached, not one Opengeni runs, could not be set up: its
 connect or setup tool list failed, including after the turn's bounded setup
 retries. Customer provider and plan attribution take precedence. Which servers
-are the customer's is the MCP `origin` label below.
+are the customer's is the MCP `origin` label below. When several servers fail
+setup together and any of them is ours, the turn stays ours. A bounded setup
+retry caused by a customer's server counts as
+`opengeni_turn_recoveries_total{cause="customer_tool_server"}`, which
+`OpenGeniTurnRecoveryRatioHigh` excludes.
 
 ### Our tool servers versus customers'
 
@@ -607,9 +611,18 @@ and `OpenGeniMcpToolFailureRatio` select `origin!="customer"`, so series from
 older workers without the label still count as ours during a rolling update.
 `OpenGeniCustomerMcpStrictConnectFailed` is a warning for a customer's required
 server failing at least three connects within 15 minutes for five minutes.
-`OpenGeniMcpToolOutcomeUncertain` and `OpenGeniMcpCloseFailed` stay on every
-origin: an unconfirmed external action and a leaked connection are ours to
-check whoever runs the server.
+`OpenGeniCustomerMcpConnectFailureRatioHigh` and
+`OpenGeniCustomerMcpToolFailureRatioHigh` are warning safety nets: more than
+half of all customer-server connects or tool calls failing fleet-wide points
+at a fault of ours (egress, DNS, the MCP client) that only shows on customers'
+servers. The `[mcp] lifecycle operation failed` log carries `serverOrigin`.
+`OpenGeniMcpToolOutcomeUncertain` (critical) also selects `origin!="customer"`;
+a customer server dropping a call before confirming it warns as
+`OpenGeniCustomerMcpToolOutcomeUncertain` instead, since only the customer or
+vendor can confirm what happened there. Deployment operators can tag a server
+in `OPENGENI_MCP_SERVERS` with `origin: "customer"` when it is a customer's.
+`OpenGeniMcpCloseFailed` stays on every
+origin: a leaked connection holds our resources whoever runs the server.
 
 Turn attribution uses the accepted execution policy's upstream payer identity
 and the typed failure committed by the winning settlement. It never infers

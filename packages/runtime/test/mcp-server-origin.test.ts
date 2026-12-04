@@ -4,6 +4,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   PrefixedMcpServer,
   configureRuntimeMetricsHooks,
+  connectMcpServersInBatches,
   isCustomerMcpServerFailure,
   mcpServerOriginLabel,
   prepareAgentTools,
@@ -241,6 +242,79 @@ describe("MCP server origin", () => {
         expect(isCustomerMcpServerFailure(new AggregateError([customer, ours]))).toBe(false);
         expect(isCustomerMcpServerFailure(new AggregateError([]))).toBe(false);
       });
+  });
+
+  test("a customer's server and one of ours failing together stays ours, in either order", async () => {
+    const originalError = console.error;
+    const originalWarn = console.warn;
+    console.error = () => {};
+    console.warn = () => {};
+    try {
+      const failing = (origin: "platform" | "customer", delayMs: number) =>
+        prefixed(
+          stubServer({
+            async connect() {
+              await Bun.sleep(delayMs);
+              throw Object.assign(new Error(`${origin} down`), { code: "ECONNREFUSED" });
+            },
+          }),
+          origin,
+        );
+      const connectAll = (servers: MCPServer[]) =>
+        connectMcpServersInBatches(servers, { strict: true }).then(
+          () => null,
+          (error: unknown) => error,
+        );
+      // The customer's fails first and is surfaced; ours fails too.
+      const customerFirst = await connectAll([failing("customer", 0), failing("platform", 20)]);
+      expect(customerFirst).toBeInstanceOf(Error);
+      expect(isCustomerMcpServerFailure(customerFirst)).toBe(false);
+      const oursFirst = await connectAll([failing("platform", 0), failing("customer", 0)]);
+      expect(isCustomerMcpServerFailure(oursFirst)).toBe(false);
+      // Only customers' servers failing stays theirs.
+      const onlyCustomers = await connectAll([failing("customer", 0), failing("customer", 5)]);
+      expect(isCustomerMcpServerFailure(onlyCustomers)).toBe(true);
+    } finally {
+      console.error = originalError;
+      console.warn = originalWarn;
+    }
+  });
+
+  test("a customer's server that stalls past the connect deadline is theirs", async () => {
+    const originalError = console.error;
+    const originalWarn = console.warn;
+    console.error = () => {};
+    console.warn = () => {};
+    const stalled = (origin: "platform" | "customer") =>
+      prefixed(
+        stubServer({
+          connect: () => new Promise<void>(() => {}),
+        }),
+        origin,
+      );
+    try {
+      const customerError = await connectMcpServersInBatches([stalled("customer")], {
+        strict: true,
+        connectTimeoutMs: 50,
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(customerError).toBeInstanceOf(Error);
+      expect(isCustomerMcpServerFailure(customerError)).toBe(true);
+      const ourError = await connectMcpServersInBatches([stalled("platform")], {
+        strict: true,
+        connectTimeoutMs: 50,
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(ourError).toBeInstanceOf(Error);
+      expect(isCustomerMcpServerFailure(ourError)).toBe(false);
+    } finally {
+      console.error = originalError;
+      console.warn = originalWarn;
+    }
   });
 
   test("tool calls carry the server's origin; older constructions default to ours", async () => {

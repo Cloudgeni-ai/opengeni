@@ -1612,7 +1612,12 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         acknowledgeRecoveryQuiescence();
         await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
         control.turnMetricOutcome = "recovering";
-        control.turnRecoveryCause = turnRecoveryCauseForCode(recoveryCode);
+        const toolRecoveryCause = turnRecoveryCauseForCode(recoveryCode);
+        // A retry because a customer's own server failed setup is theirs.
+        control.turnRecoveryCause =
+          toolRecoveryCause === "tool" && control.customerToolServerFailure
+            ? "customer_tool_server"
+            : toolRecoveryCause;
         control.activityStatus = "recovering";
         control.activityError = error;
         const recoveryCause = providerRecoveryCause(recoveryCode);

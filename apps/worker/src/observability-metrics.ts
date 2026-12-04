@@ -77,6 +77,7 @@ export type TurnOutcome = "completed" | "failed" | "cancelled" | "recovering";
  * organization already runs as many boxes as its plan allows, so the turn
  * parks until one drains), `sandbox`,
  * `tool` (MCP and first-party tool setup), `worker` (shutdown or death),
+ * `customer_tool_server` (setup of a tool server the customer attached failed),
  * `database` (settlement could not be written), `control` (admission holds)
  * and `other`.
  */
@@ -86,6 +87,7 @@ export type TurnRecoveryCause =
   | "organization_limit"
   | "sandbox"
   | "tool"
+  | "customer_tool_server"
   | "worker"
   | "database"
   | "control"
@@ -152,6 +154,7 @@ const TURN_RECOVERY_CAUSES: readonly TurnRecoveryCause[] = [
   "organization_limit",
   "sandbox",
   "tool",
+  "customer_tool_server",
   "worker",
   "database",
   "control",

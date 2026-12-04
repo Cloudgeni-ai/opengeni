@@ -214,6 +214,14 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
       expect.stringContaining('failure_origin="customer_tool_server"'),
     ]);
     expect(failedTurns(ourMetrics)).toEqual([expect.stringContaining('failure_origin="platform"')]);
+    // The retries before the failure are the customer's too, so our turn
+    // retry ratio does not count them; ours stay cause "tool".
+    expect(counters(customerMetrics, "opengeni_turn_recoveries_total")).toEqual([
+      expect.stringContaining('cause="customer_tool_server"'),
+    ]);
+    expect(counters(ourMetrics, "opengeni_turn_recoveries_total")).toEqual([
+      expect.stringContaining('cause="tool"'),
+    ]);
 
     // Feed the scraped series, as a steady failure rate, to the chart's rules.
     // Only failed turns: the retries before each failure would otherwise
