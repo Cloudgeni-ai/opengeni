@@ -76,6 +76,8 @@ test("a draft body too long to show still shows when the update removes it", () 
   const plan = toolReviewReadPlan(GMAIL_UPDATE_DRAFT_READ, { draftId: "d1", subject: "Hi" })!;
   for (const record of [
     { subject: "Hi", plaintextBody: "x".repeat(70_000) },
+    // Under the size in characters, over it in bytes.
+    { subject: "Hi", plaintextBody: "计划".repeat(12_500) },
     { subject: "Hi", plaintextBody: "Cut…", contentTruncated: true },
   ]) {
     const read = toolReviewCurrentValues(plan, record)!;

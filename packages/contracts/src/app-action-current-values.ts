@@ -11,7 +11,7 @@ import {
 } from "./sidebar-layout";
 import type { ToolReviewCurrentValueRead, ToolReviewReadPlan } from "./tool-review-current-values";
 import { toolReviewChangeLabel } from "./tool-review-changes";
-import { secretFieldName } from "./tool-review-presentation";
+import { secretFieldName, toolReviewFieldLabel } from "./tool-review-presentation";
 
 /**
  * The paired read of an app action update: the GET action that reads what
@@ -341,7 +341,9 @@ function permissionRowKey(title: string, sent: Record<string, unknown>): string 
   const key = title.trim();
   if (!key || key.length > 128 || key.includes(".") || Object.hasOwn(sent, key)) return undefined;
   if (/^(id|operationId|idempotencyKey)$|Ids?$/.test(key) || secretFieldName(key)) return undefined;
-  return toolReviewChangeLabel(key) === key ? key : undefined;
+  // Read in sentence case like any row ("Create pull request"), but never
+  // under another field's own label ("layout" → "Sidebar").
+  return toolReviewChangeLabel(key) === toolReviewFieldLabel(key) ? key : undefined;
 }
 
 /**

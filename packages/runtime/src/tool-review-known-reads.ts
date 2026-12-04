@@ -236,8 +236,8 @@ function addresses(value: unknown): string[] | undefined {
 
 const bodyText = (value: unknown) =>
   typeof value === "string" ? value.replace(/\r\n?/g, "\n").replace(/\n+$/, "") : null;
-/** A body longer than this isn't compared line by line (an approval saves at most 64 KB a value). */
-const BODY_COMPARED_MAX = 30_000;
+/** A body larger than this, as saved, isn't compared line by line (an approval saves at most 64 KB a value). */
+const BODY_COMPARED_MAX_BYTES = 60_000;
 /** What a body too long to compare reads as when the update removes it. */
 export const GMAIL_BODY_NOT_SHOWN = "Long text, not shown";
 
@@ -303,7 +303,9 @@ export const GMAIL_UPDATE_DRAFT_READ: ToolReviewCurrentValueRead = {
     const cut = record.contentTruncated === true;
     const body = bodyText(record.plaintextBody);
     const nextBody = bodyText(sent.body);
-    const comparable = (text: string | null) => text === null || text.length <= BODY_COMPARED_MAX;
+    const comparable = (text: string | null) =>
+      text === null ||
+      new TextEncoder().encode(JSON.stringify(text)).length <= BODY_COMPARED_MAX_BYTES;
     if (!cut && comparable(body) && comparable(nextBody)) {
       if (body || nextBody) compare("body", body, nextBody);
     } else if (!nextBody && (cut || body)) {

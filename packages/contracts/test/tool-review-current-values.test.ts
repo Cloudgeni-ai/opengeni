@@ -496,6 +496,10 @@ test("many tools, or a name that can't be a row's label, read as one list", () =
   expect(change([{ name: "layout", title: "layout" }])).toMatchObject([
     { key: "tools", before: "layout: Ask", after: "layout: Allow" },
   ]);
+  // A title in Title Case is still its own row, read in sentence case.
+  expect(change([{ name: "create_pr", title: "Create Pull Request" }])).toMatchObject([
+    { key: "Create Pull Request", label: "Create pull request", before: "Ask", after: "Allow" },
+  ]);
 });
 
 test("a permission change for more tools than are shown reads nothing", () => {
