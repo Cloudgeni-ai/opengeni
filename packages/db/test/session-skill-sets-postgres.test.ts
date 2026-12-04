@@ -79,6 +79,16 @@ function sessionInput(grant: Grant, skills: unknown[]) {
   };
 }
 
+/** The SQLSTATE `run` fails with, or null when it succeeds. */
+async function errorCode(run: () => Promise<unknown>): Promise<string | null> {
+  try {
+    await run();
+    return null;
+  } catch (error) {
+    return (error as { code?: string }).code ?? null;
+  }
+}
+
 async function storedRows(workspaceId: string) {
   const sets = await shared.admin<{ digest: string; skills: unknown[] }[]>`
     select digest, skills from session_skill_sets where workspace_id = ${workspaceId}
@@ -225,20 +235,21 @@ test("deleting chats collects their sets once no other chat names them", async (
       sessionId: other.id,
     }),
   ).toEqual({ status: "deleted", deletedSessionCount: 1 });
-  expect((await storedRows(grant.workspaceId)).sets).toEqual([]);
+  expect((await storedRows(grant.workspaceId)).sets).toHaveLength(0);
 });
 
 test("a set a writer is storing, or a session still names, is never collected", async () => {
   const grant = await workspace();
   const skills = skillFolders("in-flight");
   const named = await createSession(client.db, sessionInput(grant, skills));
-  const [{ digest }] = await shared.admin<{ digest: string }[]>`
+  const [namedRow] = await shared.admin<{ digest: string }[]>`
     select skill_set_digest as digest from sessions where id = ${named.id}`;
+  const digest = namedRow!.digest;
 
   // The foreign key keeps a set some session names, whatever the caller sees.
-  const refused = await shared.admin`delete from session_skill_sets
-    where workspace_id = ${grant.workspaceId} and digest = ${digest}`.catch(
-    (error: { code?: string }) => error.code,
+  const refused = await errorCode(
+    () => shared.admin`delete from session_skill_sets
+      where workspace_id = ${grant.workspaceId} and digest = ${digest}`,
   );
   expect(refused).toBe("23503");
   expect(
@@ -251,12 +262,13 @@ test("a set a writer is storing, or a session still names, is never collected", 
   // it holds the set's lock; a collector meanwhile leaves the set alone, even
   // when the set itself was committed earlier and nothing names it yet.
   const fresh = skillFolders("fresh");
-  const [{ digest: freshDigest }] = await shared.admin<{ digest: string }[]>`
+  const [freshRow] = await shared.admin<{ digest: string }[]>`
     insert into session_skill_sets (account_id, workspace_id, digest, skills)
     select ${grant.accountId}, ${grant.workspaceId},
       encode(sha256(convert_to(value::text, 'UTF8')), 'hex'), value
     from (select ${shared.admin.json(fresh as never)}::jsonb as value) fresh
     returning digest`;
+  const freshDigest = freshRow!.digest;
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
   let stored!: (digest: string | null) => void;
@@ -296,18 +308,18 @@ test("deleting a workspace removes its sessions and sets together", async () => 
   const grant = await workspace();
   await createSession(client.db, sessionInput(grant, skillFolders("gone")));
   await shared.admin`delete from workspaces where id = ${grant.workspaceId}`;
-  const [{ count }] = await shared.admin<{ count: number }[]>`
+  const [countRow] = await shared.admin<{ count: number }[]>`
     select count(*)::int as count from session_skill_sets where workspace_id = ${grant.workspaceId}`;
-  expect(count).toBe(0);
+  expect(countRow!.count).toBe(0);
 });
 
 test("a set's digest must match its folders", async () => {
   const grant = await workspace();
-  const failure = await shared.admin`insert into session_skill_sets
-    (account_id, workspace_id, digest, skills)
-    values (${grant.accountId}, ${grant.workspaceId}, ${"0".repeat(64)},
-      ${shared.admin.json(skillFolders("forged") as never)})`.catch(
-    (error: { code?: string }) => error.code,
+  const failure = await errorCode(
+    () => shared.admin`insert into session_skill_sets
+      (account_id, workspace_id, digest, skills)
+      values (${grant.accountId}, ${grant.workspaceId}, ${"0".repeat(64)},
+        ${shared.admin.json(skillFolders("forged") as never)})`,
   );
   expect(failure).toBe("23514");
 });
