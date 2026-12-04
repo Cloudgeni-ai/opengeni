@@ -1,5 +1,30 @@
 # @opengeni/config
 
+## 6.45.1
+
+### Patch Changes
+
+- 33058b9: The release workflows publish the pinned recording speaker models to ghcr as one OCI artifact, addressed by digest (`ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:9d8f699f…`). A control worker whose image has no baked copy fetches it in the background at startup, checks every file against its pinned sha256 and size, and moves the complete copy into place in one rename; failures retry with jittered exponential backoff and never stop the worker, and recordings run without our speaker models until the copy is ready. The baked copy is still shipped and always preferred, and turn workers never fetch. New settings: `OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT` (defaults to the pinned digest; `none` turns fetching off) and `OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR`.
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/codex@6.45.1
+  - @opengeni/xai-subscription@6.45.1
+
+## 6.45.0
+
+### Minor Changes
+
+- 1809c7c: A model server on the same computer works with locally run Opengeni without other setup. The single-machine and local Kubernetes profiles accept `http` and private, LAN and localhost OpenAI-compatible model endpoints, through the new `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`, which covers model endpoints only (other integrations keep their own setting) and keeps link-local and cloud metadata addresses refused. When Opengeni runs in a container, a loopback model URL (`localhost`, `127.0.0.1`, `::1`) is tried in the container first and, when nothing answers there, dialed at the computer it runs on, keeping its URL and `Host` header: at `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` (a hostname or IP; the single-machine profile sets the node's IP), or at `host.docker.internal` (Podman: `host.containers.internal`) where it resolves. Opengeni's own ports go straight to the computer, so a model server on 8000 is not shadowed by the API. A model server inside the container or sharing its network keeps working as before. If nothing answers on the computer either, connecting says to check the server runs and listens on more than the computer's own localhost. `@opengeni/network` adds `modelEndpointFetch`, `modelEndpointPrivateNetworkAllowed`, `modelEndpointLocalhostReroute` and `LocalhostRerouteUnreachableError`. Hosted deployments are unchanged and stay public-HTTPS-only.
+
+### Patch Changes
+
+- e98213e: Amazon Bedrock deployments can run Amazon Ergo 1.0 (`bedrock/global.amazon.ergo-1.0`, `bedrock/us.amazon.ergo-1.0`). It uses Bedrock's OpenAI-compatible Chat Completions route with the existing SigV4 signing, AWS credentials and per-user attribution role, and Opengeni marks the stable prefix for Bedrock's explicit prompt cache. Discovery lists the Ergo profiles the account offers, and usage is priced with cache reads and writes. Claude keeps the native Messages route.
+- b507368: A sandbox that reaches its provider deadline no longer loses a save that finished. The mandatory pre-deadline save now starts early enough for a whole drain snapshot, which may run up to `sandboxDrainProviderSnapshotTimeoutMs` (10 minutes by default). It used to start about 4 minutes before the deadline, sized only to one attempt's 60-second wait, so a multi-gigabyte tar copy could not finish before the box ended. A capture that fails because its box is already gone now keeps its claim. Before, that failure released the claim, and a complete capture of the same box arriving moments later from another worker was refused as fenced and deleted. With the claim kept, that capture publishes, or repairs the cold lease after the loss is committed.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/codex@6.45.0
+  - @opengeni/xai-subscription@6.45.0
+
 ## 6.44.0
 
 ### Patch Changes

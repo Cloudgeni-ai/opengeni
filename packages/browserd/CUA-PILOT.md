@@ -70,6 +70,12 @@ accessibility tree, whose focused element is the device view covering every
 point, so an accessibility focus moved nothing on the device: text aimed at a
 Simulator sign-in sheet's password field went into its email field, or the
 focus step failed before any key was sent.
+Tart's virtual machine windows are such an app too. Text typed into a Tart
+guest arrived as a row of "a" while the receipt counted every character sent.
+Tart (Virtualization.framework) also reads a modifier only from its left key's
+device bit in the event flags, so a physical key with only the general Shift
+or Control flag arrived unmodified: "H" as "h" and `ctrl+u` as "u". Every
+forwarded modifier now carries its left key's device bit as well.
 On macOS `set_value` writes a text field's value as text even when it reads as
 a number (Chrome accepts a number written to a web text field and ignores it).
 In web content it writes any number as text: Chrome empties a number field

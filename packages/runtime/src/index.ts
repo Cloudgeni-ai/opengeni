@@ -6503,6 +6503,13 @@ export type PreparedAgentTools = {
   ready?: Promise<PreparedAgentTools>;
   /** Start the same deferred preparation on first provider dispatch or earlier tool demand. */
   startDeferredPreparation?: () => void;
+  /**
+   * Only with `eagerToolListing: "host-joins"`: the eager servers' tool
+   * lists, still in flight when this handle is returned. The host must await
+   * it before it builds or runs the Agent; a required server's listing
+   * failure rejects it with the same error the default mode throws.
+   */
+  eagerToolsListed?: Promise<void>;
 };
 
 /**
@@ -6537,6 +6544,7 @@ export type ToolPreparationPhase =
   | "server_construction"
   | "required_connect"
   | "optional_connect"
+  | "eager_tool_list"
   | "attempt_catalog_build"
   | "attempt_catalog_persist"
   | "workspace_gateway_catalog_build";
@@ -6552,6 +6560,14 @@ export type ToolPreparationPhaseMeasurement = {
 export type PrepareToolsOptions = {
   /** Current-caller request lifetime; does not change attempt-owned lifetimes. */
   requestSignal?: AbortSignal;
+  /**
+   * With deferred preparation, eager servers are connected before this
+   * returns. "before-return" (default) also lists their tools first.
+   * "host-joins" returns while the lists are in flight, on
+   * `eagerToolsListed`, so the host can overlap its own pre-request work and
+   * join before the Agent is built.
+   */
+  eagerToolListing?: "before-return" | "host-joins";
   /**
    * Connectors configured for this turn that the caller already left out, by
    * server id, with the plain reason. Tool discovery reports them beside the
@@ -7656,12 +7672,17 @@ export async function prepareAgentTools(
     await Promise.all(deferredEntries.map((entry) => entry.server.close().catch(() => undefined)));
     await closePublishedServers();
   };
+  // Set below only in host-joins mode, before any deferred preparation runs.
+  let eagerToolsListed: Promise<void> | undefined;
   const completePreparation = async (): Promise<PreparedAgentTools> => {
     const execution = exposesDeferredPreparation ? "background" : "blocking";
     let attemptToolEnvironment: AttemptToolEnvironment | null = null;
     let toolGatewayCatalog: ToolGatewayCatalog | null = null;
     let toolGateway: ToolGateway | null = null;
     try {
+      // Nothing in the deferred catalog may outrun a failed eager list,
+      // whichever starts first.
+      if (eagerToolsListed) await eagerToolsListed;
       const connectedDeferred = await connectEntryGroups(
         deferredRequiredEntries,
         deferredBestEffortEntries,
@@ -7808,17 +7829,38 @@ export async function prepareAgentTools(
     },
   );
   void ready.catch(() => undefined);
+  const hostJoinsEagerListing = options.eagerToolListing === "host-joins";
   try {
     const eagerActive = [
       ...(connectedEagerRequired?.active ?? []),
       ...(connectedEagerBestEffort?.active ?? []),
     ];
     PrefixedMcpServer.sequenceAggregateBudget(aggregateToolBudget, eagerActive);
-    await Promise.all(
-      eagerActive.map(async (server) => {
-        if (server instanceof PrefixedMcpServer) await server.freezeTools();
-      }),
+    const listing = measureToolPreparationPhase(
+      options,
+      "eager_tool_list",
+      async () => {
+        await Promise.all(
+          eagerActive.map(async (server) => {
+            if (server instanceof PrefixedMcpServer) await server.freezeTools();
+          }),
+        );
+      },
+      hostJoinsEagerListing ? "background" : "blocking",
     );
+    if (hostJoinsEagerListing) {
+      // The handle below is published now, so its owner releases every
+      // server through close(). A failed list fences later demand exactly as
+      // the blocking path does; the host's join rethrows the same error.
+      eagerToolsListed = listing.catch((error: unknown) => {
+        preparationClosed = true;
+        if (!preparation) rejectReady(error);
+        throw error;
+      });
+      void eagerToolsListed.catch(() => undefined);
+    } else {
+      await listing;
+    }
   } catch (error) {
     // Publication did not complete, so no caller can own these resources.
     // Join the bounded deferred preparation and let its complete owner close
@@ -7887,6 +7929,7 @@ export async function prepareAgentTools(
     unreachableMcpServers,
     ready,
     startDeferredPreparation,
+    ...(eagerToolsListed ? { eagerToolsListed } : {}),
   };
 }
 

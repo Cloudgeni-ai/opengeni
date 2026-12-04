@@ -34,6 +34,7 @@ import {
   isDormantSandboxLiveness,
   isExactControlExec,
   isExpectedBrowserCancellation,
+  isBrowserGpuDriverDiagnostic,
   LIVE_STOPPING_STATE_PATTERN,
   LIVE_STOPPING_SURFACES,
   liveStoppingStateLocator,
@@ -293,6 +294,35 @@ describe("workbench live acceptance preflight", () => {
     expect(isExpectedBrowserCancellation(path, "net::ERR_FAILED")).toBe(false);
     expect(isExpectedBrowserCancellation("/assets/index-aB_09.js", "net::ERR_ABORTED")).toBe(false);
     expect(isExpectedBrowserCancellation("/v1/config/client", "net::ERR_ABORTED")).toBe(false);
+    // A released viewer is product traffic: its abort still fails acceptance.
+    expect(
+      isExpectedBrowserCancellation(
+        "/v1/workspaces/w/sessions/s/viewers/d58d029e-b7c7-49ff-8c6b-91c8e8ea0943",
+        "net::ERR_ABORTED",
+      ),
+    ).toBe(false);
+  });
+
+  test("ignores only Chromium's GPU driver ReadPixels performance hint", () => {
+    expect(
+      isBrowserGpuDriverDiagnostic(
+        "[.WebGL-0xc4c009a0c00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels",
+      ),
+    ).toBe(true);
+    expect(
+      isBrowserGpuDriverDiagnostic(
+        "[.WebGL-0xc4c009a0c00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)",
+      ),
+    ).toBe(true);
+    expect(
+      isBrowserGpuDriverDiagnostic("WebGL: CONTEXT_LOST_WEBGL: loseContext: context lost"),
+    ).toBe(false);
+    expect(
+      isBrowserGpuDriverDiagnostic(
+        "[.WebGL-0xc4c009a0c00]GL_INVALID_OPERATION: glDrawArrays: Framebuffer is incomplete",
+      ),
+    ).toBe(false);
+    expect(isBrowserGpuDriverDiagnostic("GPU stall due to ReadPixels")).toBe(false);
   });
 
   test("keeps an open workspace open when Files hides the Changes panel", async () => {

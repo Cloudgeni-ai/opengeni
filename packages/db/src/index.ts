@@ -1736,7 +1736,14 @@ export type {
   QueueWakeNotification,
   QueueWakeQueue,
 } from "./session-list-notifications";
-export { notifyActorDraftChanged, QUEUE_WAKE_QUEUES } from "./session-list-notifications";
+export {
+  notifyActorDraftChanged,
+  QUEUE_DUE_WAKE_TRIGGERS,
+  QUEUE_EARLIEST_DUE_QUEUES,
+  QUEUE_WAKE_QUEUES,
+  queueEarliestDueInMs,
+  queueWakeTriggersInstalled,
+} from "./session-list-notifications";
 export {
   BROKERED_CREDENTIAL_SHAPE_HINT,
   brokeredCredentialBundleProblem,
@@ -17107,7 +17114,7 @@ export async function claimSlackInteractionDelivery(
  * Whether any Slack thread waits for its chat's answer (migration 1711). The
  * delivery pump claims every second while one does: an answer becomes due when
  * the chat writes an event, which sends no queue hint. Null when the check is
- * unavailable (not yet granted, or a database before 1711).
+ * unavailable (a database before 1711, or before 1715 grants it).
  */
 export async function slackInteractionDeliveryOpen(db: Database): Promise<boolean | null> {
   try {
@@ -46425,6 +46432,74 @@ export async function ensureSessionWorkspaceFilesystem(
 }
 
 /**
+ * The skill catalog, workspace governance, personal instructions and
+ * workspace filesystem layout of one turn, frozen under a single attempt
+ * fence. Each result is what `ensureSessionSkillCatalog`,
+ * `ensureSessionWorkspaceGovernance`, `ensureSessionPersonalInstructions` and
+ * `ensureSessionWorkspaceFilesystem` return when called in that order, with
+ * the same history items and turn metadata, in one transaction instead of
+ * four. Personal instructions come after governance, which wins on conflict.
+ */
+export async function ensureSessionTurnContextSnapshots(
+  db: Database,
+  input: SessionContextScope & {
+    catalog: string;
+    /** As `ensureSessionSkillCatalog`'s `omitWhenEmpty`. */
+    omitEmptyCatalog?: boolean;
+    governance: string | null;
+    /** As `ensureSessionPersonalInstructions`'s `content`; omitted means none. */
+    personalInstructions?: string | null;
+    layout: string | null;
+  },
+): Promise<{
+  skillCatalog: string;
+  governance: string | null;
+  personalInstructions: string | null;
+  layout: string | null;
+}> {
+  const { catalog, omitEmptyCatalog, governance, personalInstructions, layout, ...scope } = input;
+  const personalBody = personalInstructionsContextBody(personalInstructions ?? null);
+  const [skillCatalog, visibleGovernance, visiblePersonal, visibleLayout] =
+    await ensureSessionContextSnapshots(db, scope, [
+      {
+        channel: SKILL_CATALOG_CHANNEL,
+        input: { text: catalog, ...(omitEmptyCatalog ? { omitWhenAbsent: true } : {}) },
+      },
+      {
+        channel: WORKSPACE_GOVERNANCE_CHANNEL,
+        input: {
+          text: governance ?? WORKSPACE_GOVERNANCE_NONE,
+          omitWhenAbsent: governance === null,
+        },
+      },
+      {
+        channel: PERSONAL_INSTRUCTIONS_CHANNEL,
+        input: {
+          text: personalBody,
+          omitWhenAbsent: personalBody === PERSONAL_INSTRUCTIONS_NONE,
+        },
+      },
+      { channel: WORKSPACE_FILESYSTEM_CHANNEL, input: { text: layout } },
+    ]);
+  return {
+    skillCatalog: skillCatalog ?? "",
+    governance:
+      visibleGovernance === null ||
+      visibleGovernance === undefined ||
+      visibleGovernance === WORKSPACE_GOVERNANCE_NONE
+        ? null
+        : visibleGovernance,
+    personalInstructions:
+      visiblePersonal === null ||
+      visiblePersonal === undefined ||
+      visiblePersonal === PERSONAL_INSTRUCTIONS_NONE
+        ? null
+        : visiblePersonal,
+    layout: visibleLayout ?? null,
+  };
+}
+
+/**
  * The agent revision baked into a chat's system prompt
  * (`sessions.agent_prompt_revision`) and its instructions. Null for every chat
  * not bound to an agent revision, which never gets the agent layer. A deleted
@@ -46828,33 +46903,65 @@ export async function ensureSessionAgentInstructions(
   );
 }
 
+type SessionContextScope = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  turnId: string;
+  expectedExecutionGeneration: number;
+  expectedAttemptId: string;
+};
+
+type SessionContextSnapshotInput = {
+  /**
+   * The current text, or null when it cannot be read: the turn then keeps
+   * whatever the model already reads and nothing is written.
+   */
+  text: string | null;
+  /** Write nothing when the session has no earlier item of this channel. */
+  omitWhenAbsent?: boolean;
+  /**
+   * What the model already reads when the session has no earlier item of
+   * this channel (its system prompt). Text the model reads the same way
+   * writes nothing, and the turn is frozen without an item.
+   */
+  baselineText?: string;
+};
+
 async function ensureSessionContextSnapshot(
   db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    turnId: string;
-    expectedExecutionGeneration: number;
-    expectedAttemptId: string;
-    /**
-     * The current text, or null when it cannot be read: the turn then keeps
-     * whatever the model already reads and nothing is written.
-     */
-    text: string | null;
-    /** Write nothing when the session has no earlier item of this channel. */
-    omitWhenAbsent?: boolean;
-    /**
-     * What the model already reads when the session has no earlier item of
-     * this channel (its system prompt). Text the model reads the same way
-     * writes nothing, and the turn is frozen without an item.
-     */
-    baselineText?: string;
-  },
+  input: SessionContextScope & SessionContextSnapshotInput,
   channel: SessionContextChannel,
 ): Promise<string | null> {
-  const lower = channel.label.toLowerCase();
-  const same = channel.same ?? ((left: string, right: string) => left === right);
+  const { text, omitWhenAbsent, baselineText, ...scope } = input;
+  const [visible] = await ensureSessionContextSnapshots(db, scope, [
+    {
+      channel,
+      input: {
+        text,
+        ...(omitWhenAbsent !== undefined ? { omitWhenAbsent } : {}),
+        ...(baselineText !== undefined ? { baselineText } : {}),
+      },
+    },
+  ]);
+  return visible ?? null;
+}
+
+/**
+ * Freeze several context channels for the turn under one attempt fence, in
+ * order. Each channel behaves exactly as its own transaction would, in the
+ * same order: each new item goes before the turn's earliest item, so a later
+ * channel's item lands before an earlier one's (skill catalog, governance,
+ * layout are stored as layout, governance, catalog, then the user message).
+ * The turn metadata is written once.
+ */
+async function ensureSessionContextSnapshots(
+  db: Database,
+  input: SessionContextScope,
+  entries: ReadonlyArray<{ channel: SessionContextChannel; input: SessionContextSnapshotInput }>,
+): Promise<Array<string | null>> {
+  const first = entries[0];
+  if (!first) return [];
   return withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
@@ -46867,135 +46974,145 @@ async function ensureSessionContextSnapshot(
           executionGeneration: input.expectedExecutionGeneration,
           attemptId: input.expectedAttemptId,
         });
-        if (!fence.allowed) throw new Error(`${channel.label} attempt is fenced`);
+        if (!fence.allowed) {
+          const labels = entries.map((entry) => entry.channel.label).join(", ");
+          throw new Error(`${labels} attempt is fenced`);
+        }
         const scope = and(
           eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
           eq(schema.sessionHistoryItems.sessionId, input.sessionId),
         );
-        const frozen = fence.turn.metadata[channel.metadataKey];
-        if (frozen !== undefined && frozen !== false && typeof frozen !== "string")
-          throw new Error(`Invalid ${lower} receipt`);
-        // A turn frozen without any item of this channel keeps seeing none.
-        if (frozen === false) return null;
-        const [previous] = await tx
-          .select({
-            id: schema.sessionHistoryItems.id,
-            item: schema.sessionHistoryItems.item,
-            itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-          })
-          .from(schema.sessionHistoryItems)
-          .where(
-            and(
-              scope,
-              typeof frozen === "string"
-                ? eq(schema.sessionHistoryItems.id, frozen)
-                : and(
-                    eq(schema.sessionHistoryItems.active, true),
-                    sql`${schema.sessionHistoryItems.item}->>'type' = 'message'`,
-                    sql`${schema.sessionHistoryItems.item}->>'role' = 'developer'`,
-                    sql`starts_with(${schema.sessionHistoryItems.item}->>'content', ${channel.contentPrefix})`,
-                  ),
-            ),
-          )
-          .orderBy(desc(schema.sessionHistoryItems.position))
-          .limit(1);
-        const previousText = previous
-          ? channel.read(fromPostgresLosslessJson(previous.item, previous.itemCodecVersion))
-          : null;
-        if (frozen !== undefined) {
-          if (previousText === null) throw new Error(`Missing durable ${lower} snapshot`);
-          return previousText;
+        let metadata = fence.turn.metadata;
+        let metadataChanged = false;
+        const freeze = (key: string, value: string | false) => {
+          metadata = { ...metadata, [key]: value };
+          metadataChanged = true;
+        };
+        const results: Array<string | null> = [];
+        for (const { channel, input: entry } of entries) {
+          const lower = channel.label.toLowerCase();
+          const same = channel.same ?? ((left: string, right: string) => left === right);
+          const frozen = metadata[channel.metadataKey];
+          if (frozen !== undefined && frozen !== false && typeof frozen !== "string")
+            throw new Error(`Invalid ${lower} receipt`);
+          // A turn frozen without any item of this channel keeps seeing none.
+          if (frozen === false) {
+            results.push(null);
+            continue;
+          }
+          const [previous] = await tx
+            .select({
+              id: schema.sessionHistoryItems.id,
+              item: schema.sessionHistoryItems.item,
+              itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+            })
+            .from(schema.sessionHistoryItems)
+            .where(
+              and(
+                scope,
+                typeof frozen === "string"
+                  ? eq(schema.sessionHistoryItems.id, frozen)
+                  : and(
+                      eq(schema.sessionHistoryItems.active, true),
+                      sql`${schema.sessionHistoryItems.item}->>'type' = 'message'`,
+                      sql`${schema.sessionHistoryItems.item}->>'role' = 'developer'`,
+                      sql`starts_with(${schema.sessionHistoryItems.item}->>'content', ${channel.contentPrefix})`,
+                    ),
+              ),
+            )
+            .orderBy(desc(schema.sessionHistoryItems.position))
+            .limit(1);
+          const previousText = previous
+            ? channel.read(fromPostgresLosslessJson(previous.item, previous.itemCodecVersion))
+            : null;
+          if (frozen !== undefined) {
+            if (previousText === null) throw new Error(`Missing durable ${lower} snapshot`);
+            results.push(previousText);
+            continue;
+          }
+          const text = entry.text;
+          let historyId = previous?.id;
+          if (
+            !previous &&
+            (text === null ||
+              entry.omitWhenAbsent ||
+              (entry.baselineText !== undefined && same(entry.baselineText, text)))
+          ) {
+            freeze(channel.metadataKey, false);
+            results.push(null);
+            continue;
+          }
+          const written =
+            text !== null && (previousText === null || !same(previousText, text)) ? text : null;
+          if (written !== null) {
+            const [boundary] = await tx
+              .select({ position: schema.sessionHistoryItems.position })
+              .from(schema.sessionHistoryItems)
+              .where(
+                and(
+                  scope,
+                  eq(schema.sessionHistoryItems.active, true),
+                  eq(schema.sessionHistoryItems.turnId, input.turnId),
+                ),
+              )
+              .orderBy(asc(schema.sessionHistoryItems.position))
+              .limit(1);
+            let position: number;
+            if (boundary) {
+              const [prior] = await tx
+                .select({ position: schema.sessionHistoryItems.position })
+                .from(schema.sessionHistoryItems)
+                .where(and(scope, lt(schema.sessionHistoryItems.position, boundary.position)))
+                .orderBy(desc(schema.sessionHistoryItems.position))
+                .limit(1);
+              position = prior
+                ? (prior.position + boundary.position) / 2
+                : boundary.position - 0.25;
+              if (!(position < boundary.position) || (prior && !(position > prior.position)))
+                throw new Error(`${channel.label} position exhausted`);
+            } else {
+              if (fence.turn.source !== "compaction")
+                throw new Error(`${channel.label} requires durable accepted input`);
+              const [tail] = await tx
+                .select({ position: schema.sessionHistoryItems.position })
+                .from(schema.sessionHistoryItems)
+                .where(scope)
+                .orderBy(desc(schema.sessionHistoryItems.position))
+                .limit(1);
+              position = tail ? Math.floor(tail.position) + 1 : 0;
+            }
+            historyId = crypto.randomUUID();
+            await tx.insert(schema.sessionHistoryItems).values(
+              withLosslessContentWriteVersion(
+                {
+                  id: historyId,
+                  accountId: input.accountId,
+                  workspaceId: input.workspaceId,
+                  sessionId: input.sessionId,
+                  turnId: input.turnId,
+                  position,
+                  item: channel.item(written),
+                },
+                "item",
+                "itemCodecVersion",
+              ),
+            );
+          }
+          if (!historyId) throw new Error(`Missing ${lower} history identity`);
+          freeze(channel.metadataKey, historyId);
+          results.push(written ?? previousText);
         }
-        const text = input.text;
-        let historyId = previous?.id;
-        if (
-          !previous &&
-          (text === null ||
-            input.omitWhenAbsent ||
-            (input.baselineText !== undefined && same(input.baselineText, text)))
-        ) {
+        if (metadataChanged)
           await tx
             .update(schema.sessionTurns)
-            .set({
-              metadata: { ...fence.turn.metadata, [channel.metadataKey]: false },
-              updatedAt: new Date(),
-            })
+            .set({ metadata, updatedAt: new Date() })
             .where(
               and(
                 eq(schema.sessionTurns.workspaceId, input.workspaceId),
                 eq(schema.sessionTurns.id, input.turnId),
               ),
             );
-          return null;
-        }
-        const written =
-          text !== null && (previousText === null || !same(previousText, text)) ? text : null;
-        if (written !== null) {
-          const [boundary] = await tx
-            .select({ position: schema.sessionHistoryItems.position })
-            .from(schema.sessionHistoryItems)
-            .where(
-              and(
-                scope,
-                eq(schema.sessionHistoryItems.active, true),
-                eq(schema.sessionHistoryItems.turnId, input.turnId),
-              ),
-            )
-            .orderBy(asc(schema.sessionHistoryItems.position))
-            .limit(1);
-          let position: number;
-          if (boundary) {
-            const [prior] = await tx
-              .select({ position: schema.sessionHistoryItems.position })
-              .from(schema.sessionHistoryItems)
-              .where(and(scope, lt(schema.sessionHistoryItems.position, boundary.position)))
-              .orderBy(desc(schema.sessionHistoryItems.position))
-              .limit(1);
-            position = prior ? (prior.position + boundary.position) / 2 : boundary.position - 0.25;
-            if (!(position < boundary.position) || (prior && !(position > prior.position)))
-              throw new Error(`${channel.label} position exhausted`);
-          } else {
-            if (fence.turn.source !== "compaction")
-              throw new Error(`${channel.label} requires durable accepted input`);
-            const [tail] = await tx
-              .select({ position: schema.sessionHistoryItems.position })
-              .from(schema.sessionHistoryItems)
-              .where(scope)
-              .orderBy(desc(schema.sessionHistoryItems.position))
-              .limit(1);
-            position = tail ? Math.floor(tail.position) + 1 : 0;
-          }
-          historyId = crypto.randomUUID();
-          await tx.insert(schema.sessionHistoryItems).values(
-            withLosslessContentWriteVersion(
-              {
-                id: historyId,
-                accountId: input.accountId,
-                workspaceId: input.workspaceId,
-                sessionId: input.sessionId,
-                turnId: input.turnId,
-                position,
-                item: channel.item(written),
-              },
-              "item",
-              "itemCodecVersion",
-            ),
-          );
-        }
-        if (!historyId) throw new Error(`Missing ${lower} history identity`);
-        await tx
-          .update(schema.sessionTurns)
-          .set({
-            metadata: { ...fence.turn.metadata, [channel.metadataKey]: historyId },
-            updatedAt: new Date(),
-          })
-          .where(
-            and(
-              eq(schema.sessionTurns.workspaceId, input.workspaceId),
-              eq(schema.sessionTurns.id, input.turnId),
-            ),
-          );
-        return written ?? previousText;
+        return results;
       }),
   );
 }

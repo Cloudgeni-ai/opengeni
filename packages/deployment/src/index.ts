@@ -1705,6 +1705,9 @@ export function requiredRuntimeEnvVars(
       if (env.OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED !== undefined) {
         vars.push("OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED");
       }
+      if (env.OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES !== undefined) {
+        vars.push("OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES");
+      }
     }
     for (const key of [
       "OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID",
@@ -2769,6 +2772,10 @@ function runtimeEnvValues(
           valueEnv(
             "OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET",
             env.OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET,
+          ),
+          valueEnv(
+            "OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES",
+            env.OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES,
           ),
         ]
       : []),

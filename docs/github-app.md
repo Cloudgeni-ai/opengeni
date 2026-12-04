@@ -44,7 +44,9 @@ see [Personal GitHub connections](personal-github.md)) in a `personal` field:
   "login": "octocat",
   "repositoryCount": 3,
   "connectUrl": null,
-  "manageUrl": "https://app.example/workspaces/<id>/plugins?open=integration%3Agithub&github=personal"
+  "manageUrl": "https://app.example/workspaces/<id>/plugins?open=integration%3Agithub&github=personal",
+  "workflowAccess": false,
+  "workflowAccessUrl": "https://app.example/workspaces/<id>/plugins?open=integration%3Agithub&github=personal&githubAccess=workflow"
 }
 ```
 
@@ -56,7 +58,9 @@ creator), with the permissions frozen when they sent the message, falling back
 to their current workspace grant; service and API-key callers have no person.
 `connectUrl` and `manageUrl` need `connections:write` and open the web console
 (`OPENGENI_WEB_BASE_URL` when set); the App `installUrl`/`linkUrl` still need
-`github:manage`. The field carries no token, and a failed personal read never
+`github:manage`. `workflowAccess` says whether pushes may change workflow
+files; `workflowAccessUrl` (same permission, and only when the deployment asks
+for `workflow`) opens the one reconnect that adds it. The field carries no token, and a failed personal read never
 hides the App status. With personal sign-in disabled, the tool description and
 setup guidance don't mention Your GitHub.
 

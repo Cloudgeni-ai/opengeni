@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { fetchGitHubRead } from "./github-read-retry";
 
 const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const workflowPattern = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
@@ -203,7 +204,7 @@ function githubApi(token: string, baseUrl: string): OperatorAcceptanceApi {
   const base = baseUrl.replace(/\/$/, "");
   return {
     async get(path: string): Promise<unknown> {
-      const response = await fetch(`${base}${path}`, {
+      const response = await fetchGitHubRead(`${base}${path}`, {
         headers: {
           accept: "application/vnd.github+json",
           authorization: `Bearer ${token}`,

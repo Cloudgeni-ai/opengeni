@@ -1,5 +1,36 @@
 # @opengeni/documents
 
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+- Updated dependencies [33058b9]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/config@6.45.1
+  - @opengeni/db@6.45.1
+  - @opengeni/storage@6.45.1
+  - @opengeni/network@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [e98213e]
+- Updated dependencies [d57265a]
+- Updated dependencies [b507368]
+- Updated dependencies [88756d7]
+- Updated dependencies [1aa2a72]
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+- Updated dependencies [465f69d]
+- Updated dependencies [37cfd0b]
+  - @opengeni/config@6.45.0
+  - @opengeni/db@6.45.0
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/storage@6.45.0
+
 ## 6.44.0
 
 ### Patch Changes

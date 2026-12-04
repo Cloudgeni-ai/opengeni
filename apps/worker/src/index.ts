@@ -130,6 +130,10 @@ import {
 } from "./memory-pressure-guard";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
 import { createActivityMemoryTelemetry } from "./activity-memory-telemetry";
+import {
+  type SpeakerModelsProvisioner,
+  startSpeakerModelsProvisioner,
+} from "./speaker-models/provision";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
   SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
@@ -906,6 +910,7 @@ export async function createOpenGeniWorkerService(
   const schedules: Array<{ close: () => Promise<void> }> = [];
   let httpServer: ReturnType<typeof startWorkerHttpServer> | undefined;
   let memoryPressureGuard: TurnWorkerMemoryPressureGuard | undefined;
+  let speakerModels: SpeakerModelsProvisioner | null = null;
 
   try {
     const resolvedCatalog = await retryStartupDependency(
@@ -1012,6 +1017,13 @@ export async function createOpenGeniWorkerService(
         identity,
       });
     } else {
+      // Without a baked copy, fetch the speaker models in the background;
+      // recordings run without them until the copy is ready.
+      speakerModels = startSpeakerModelsProvisioner({
+        role: options.role,
+        settings,
+        observability,
+      });
       sessionRecoveryMonitor = startSessionRecoveryMonitor({
         observability,
         read: async () => await summarizeSessionRecoveryBacklog(options.activityDependencies.db),
@@ -1077,6 +1089,7 @@ export async function createOpenGeniWorkerService(
       });
     }
   } catch (error) {
+    await speakerModels?.close();
     workerBundle?.activityTelemetry?.closeIfNeverRun();
     httpServer?.stop(true);
     await Promise.allSettled([
@@ -1129,6 +1142,8 @@ export async function createOpenGeniWorkerService(
     observability,
     closeOwnedResources: async () => {
       memoryPressureGuard?.close();
+      // Let an interrupted download remove its staging directory first.
+      await speakerModels?.close();
       closeWorkerHttpAfterActivityExecution(activeWorkerBundle.activityTelemetry, () =>
         httpServer?.stop(true),
       );

@@ -39,6 +39,31 @@ async function inTransaction(db: Database, holdMs = 0): Promise<number> {
   });
 }
 
+/** The pool's own counts: idle connections, and those opening or in use. */
+function poolStats(db: Database): { idle: number; active: number } {
+  return (
+    db as unknown as { $client: { poolStats(): { idle: number; active: number } } }
+  ).$client.poolStats();
+}
+
+/**
+ * Wait until exactly `count` connections are open and idle: logged in, done
+ * with their startup type query and first ping, and no ping tick in flight. A
+ * connection still opening or answering a ping is busy, and the pool opens a
+ * new connection for work that arrives then rather than wait for it. Callers
+ * start their transactions right after this resolves, without awaiting
+ * anything else, so no tick can start in between.
+ */
+async function settledAt(db: Database, count: number): Promise<void> {
+  const settled = () => {
+    const stats = poolStats(db);
+    return stats.active === 0 && stats.idle === count;
+  };
+  const deadline = Date.now() + 10_000;
+  while (!settled() && Date.now() < deadline) await Bun.sleep(10);
+  expect(poolStats(db)).toEqual({ idle: count, active: 0 });
+}
+
 function recorder() {
   const observations: DatabasePoolObservation[] = [];
   return {
@@ -139,8 +164,7 @@ describe("warm connections", () => {
         poolObserver: seen.observer,
       });
       try {
-        const deadline = Date.now() + 10_000;
-        while (seen.opened() < floor && Date.now() < deadline) await Bun.sleep(50);
+        await settledAt(pool.db, floor);
         expect(seen.opened()).toBe(floor);
         // Hold the transactions across several 1 s ping ticks.
         await Promise.all(Array.from({ length: inFlight }, () => inTransaction(pool.db, 2_500)));
@@ -171,6 +195,7 @@ describe("warm connections", () => {
       // Wait past the idle timeout.
       await Bun.sleep(3_500);
       // Three overlapping transactions reuse the warm connections.
+      await settledAt(warmPool.db, 3);
       await Promise.all([1, 2, 3].map(() => inTransaction(warmPool.db, 50)));
       expect(warm.opened()).toBe(3);
       // The unwarmed connection closed and must be opened again.

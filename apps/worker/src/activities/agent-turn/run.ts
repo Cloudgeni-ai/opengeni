@@ -2032,6 +2032,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             }),
             postToolPreparationStartedAt,
             codexContext,
+            toolsStepStartedAt: toolRuntime.toolsStepStartedAt,
           });
           const { agent, modelVisibleSkillCatalogText, postAgentPreparationStartedAt } = builtAgent;
           // Each chat sharing a managed box uses its own Git credential files.

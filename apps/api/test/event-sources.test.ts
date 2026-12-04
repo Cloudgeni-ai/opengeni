@@ -28,6 +28,7 @@ import {
   deleteGitHubInstallationBinding,
   encryptEnvironmentValue,
   ensureExternalIdentity,
+  EVENT_DISPATCH_SETTLE_MS,
   eventOccurrenceProducerKey,
   finishEventSourceFeedStep,
   getScheduledTask,
@@ -35,12 +36,14 @@ import {
   githubInstallationRouteKey,
   listGitHubInstallationAccessForWorkspace,
   markEventOccurrenceStarted,
+  sessionListChangesFor,
   wakeWorkspaceEventSourceFeeds,
   withBillingOriginOverride,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { waitFor } from "@opengeni/testing/process";
 import {
   type FakeMcpEventsProfile,
   type FakeMcpEventsServer,
@@ -49,7 +52,11 @@ import {
 } from "@opengeni/testing/mcp-events-server";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../src/app";
-import { dispatchDueEventTriggers, startWorkspaceFactWakes } from "../src/event-trigger-dispatch";
+import {
+  dispatchDueEventTriggers,
+  startEventTriggerDispatchPump,
+  startWorkspaceFactWakes,
+} from "../src/event-trigger-dispatch";
 import {
   runPendingGitHubInstallationRepositoryResyncs,
   settleGitHubInstallationRepositorySyncs,
@@ -977,6 +984,224 @@ describe("event sources", () => {
       ].sort(),
     );
   });
+
+  test("a workspace-level caller's webhook belongs to the workspace: everyone uses it, admins and callers manage it", async () => {
+    const f = await fixture({ enabled: true });
+    // An organization API key acts for the workspace, not for a person.
+    const created = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.service,
+      body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Service orders" }),
+    });
+    expect(created.status).toBe(201);
+    const { source, signingSecret } = await f.json(created);
+    expect(signingSecret).toStartWith("whsec_");
+    expect(source).toMatchObject({
+      kind: "webhook",
+      adapter: "standard",
+      ownerSubjectId: null,
+      visibility: "workspace",
+      status: "active",
+    });
+
+    // A custom webhook may wait for its app's secret, also without an owner.
+    const waiting = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.service,
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "custom",
+        name: "Service alerts",
+        format: { signature: { scheme: "url_token" }, type: { path: "event" } },
+      }),
+    });
+    expect(waiting.status).toBe(201);
+    expect((await f.json(waiting)).source).toMatchObject({
+      ownerSubjectId: null,
+      visibility: "workspace",
+      status: "blocked",
+      awaitingSigningSecret: true,
+    });
+
+    // Every member sees it and points automations at it.
+    const listed = await f.json(await f.app.request(f.sources, { headers: f.other.headers }));
+    expect(listed.sources.map((entry: any) => entry.id)).toContain(source.id);
+    const automation = await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+    });
+    expect(automation.status).toBe(201);
+    const accepted = await f.deliver(
+      source.webhookUrl,
+      signingSecret,
+      JSON.stringify({ type: "order.created", data: { id: "ord_1" } }),
+    );
+    expect(accepted.status).toBe(200);
+
+    // A member who is not an admin uses it but can't change it, and it has no
+    // owner to keep it private.
+    const renamed = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Mine now" }),
+    });
+    expect(renamed.status).toBe(403);
+    const hidden = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.service,
+      body: JSON.stringify({ visibility: "private" }),
+    });
+    expect(hidden.status).toBe(422);
+    const rename = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.service,
+      body: JSON.stringify({ name: "Orders" }),
+    });
+    expect(rename.status).toBe(200);
+    expect((await f.json(rename)).name).toBe("Orders");
+
+    // The database keeps an ownerless webhook shared with the workspace.
+    let refused: unknown;
+    try {
+      await shared.admin`update event_sources set visibility = 'private' where id = ${source.id}`;
+    } catch (error) {
+      refused = error;
+    }
+    expect(String((refused as Error | undefined)?.message)).toContain("event_sources_shape_chk");
+  });
+
+  test("an idle dispatch pump starts an automation when its events settle, no later than the old 2 s poll", async () => {
+    const f = await fixture({ enabled: true });
+    const created = await f.json(
+      await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Latency" }),
+      }),
+    );
+    const { source, signingSecret } = created;
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+      }),
+    );
+    // Its own client, which LISTENs for the database's hints.
+    const listened = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    const hints = sessionListChangesFor(listened.db)!;
+    let connected = false;
+    const release = hints.subscribeQueueWakes!((event) => {
+      if (event.type !== "wake") connected = event.type === "connected";
+    });
+    await waitFor(() => connected, { timeoutMs: 10_000 });
+    const starts: number[] = [];
+    let failNext = false;
+    const stop = startEventTriggerDispatchPump({
+      db: listened.db,
+      settings: f.settings,
+      bus: f.bus,
+      startRun: async (occurrence) => {
+        if (occurrence.taskId !== automation.id) return;
+        starts.push(Date.now());
+        if (failNext) {
+          failNext = false;
+          throw new Error("worker unavailable");
+        }
+      },
+    });
+    const late: Record<string, number> = {};
+    const send = async (id: string) => {
+      const body = JSON.stringify({ type: "order.created", data: { id } });
+      const sentAt = Date.now();
+      expect((await f.deliver(source.webhookUrl, signingSecret, body, id)).status).toBe(200);
+      return sentAt;
+    };
+    try {
+      // Idle for a while first: the pump has backed off.
+      await Bun.sleep(6_000);
+      let sentAt = await send("msg_latency_1");
+      await waitFor(() => starts.length >= 1, { timeoutMs: 15_000, intervalMs: 5 });
+      late["matched event"] = starts[0]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
+
+      // A start that fails is retried at its retry time.
+      await Bun.sleep(5_000);
+      failNext = true;
+      sentAt = await send("msg_latency_2");
+      await waitFor(() => starts.length >= 2, { timeoutMs: 15_000, intervalMs: 5 });
+      late["second event"] = starts[1]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
+      let retryDue = 0;
+      await waitFor(
+        async () => {
+          const [row] = await shared.admin<{ due: Date | null }[]>`
+            select dispatch_due_at as due from scheduled_task_event_settings
+            where task_id = ${automation.id}`;
+          retryDue = row?.due?.getTime() ?? 0;
+          return retryDue > starts[1]!;
+        },
+        { timeoutMs: 5_000, intervalMs: 20 },
+      );
+      await waitFor(() => starts.length >= 3, { timeoutMs: 30_000, intervalMs: 5 });
+      late["start retry"] = starts[2]! - retryDue;
+    } finally {
+      await stop();
+      release();
+      await listened.close();
+    }
+    console.info("Automation event lateness after its due time (ms):", late);
+    for (const [kind, ms] of Object.entries(late)) {
+      // The old poll started it up to 2 s after it was due.
+      expect({ kind, ok: ms < 1_000 }).toEqual({ kind, ok: true });
+    }
+  }, 90_000);
+
+  test("a dispatch that throws is reported as failed, so the idle pump retries at its interval", async () => {
+    const f = await fixture({ enabled: true });
+    const created = await f.json(
+      await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Failing dispatch" }),
+      }),
+    );
+    const { source, signingSecret } = created;
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+      }),
+    );
+    const body = JSON.stringify({ type: "order.created", data: { id: "ord_fail" } });
+    expect((await f.deliver(source.webhookUrl, signingSecret, body)).status).toBe(200);
+    await makeDue(f.workspace.id);
+    // The claim's transaction fails (a lock timeout, a brief database fault)
+    // and rolls back: the task stays due, and no hint announces it.
+    const failing = new Proxy(db.db, {
+      get(target, property, receiver) {
+        if (property === "transaction") {
+          return async () => {
+            throw new Error("canceling statement due to lock timeout");
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const started: EventOccurrenceToStart[] = [];
+    const deps = {
+      settings: f.settings,
+      bus: f.bus,
+      startRun: async (occurrence: EventOccurrenceToStart) => {
+        if (occurrence.taskId === automation.id) started.push(occurrence);
+      },
+    };
+    const outcome = await dispatchDueEventTriggers({ ...deps, db: failing });
+    expect(outcome.due).toBeGreaterThanOrEqual(1);
+    expect(outcome.failed).toBe(outcome.due);
+    expect(started).toHaveLength(0);
+    const [row] = await shared.admin<{ due: Date | null }[]>`
+      select dispatch_due_at as due from scheduled_task_event_settings where task_id = ${automation.id}`;
+    expect(row!.due!.getTime()).toBeLessThanOrEqual(Date.now());
+    // Once the database answers again the same task starts.
+    const recovered = await dispatchDueEventTriggers({ ...deps, db: db.db });
+    expect(recovered.failed).toBe(0);
+    expect(started).toHaveLength(1);
+  }, 60_000);
 });
 
 describe("agent tools", () => {
