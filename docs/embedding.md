@@ -641,7 +641,7 @@ template → workspace persona → per-session instructions**, with the
 non-bypassable CORE (goal-loop ownership) always
 substituted in. Exact-message application context does not enter this prefix.
 
-- **Workspace `agentInstructions`** (`Workspace.agentInstructions`, set at workspace create/update) — the white-label persona for _every_ session in a workspace. Use it for stable, tenant-wide branding/behavior. It may embed the `{{core}}` marker to place the non-bypassable CORE; if it omits the marker, CORE is appended.
+- **Workspace `agentInstructions`** (`Workspace.agentInstructions`, set at workspace create/update) — the earlier form of workspace instructions: a white-label persona for every session in a workspace while no workspace instructions are active (activating any workspace instruction, including through Agent learning, turns it off for every session). For a persona that must always apply, set a per-session `agent.identity` or use Agents. It may embed the `{{core}}` marker to place the non-bypassable CORE; if it omits the marker, CORE is appended.
 - **Per-session `instructions`** (`CreateSessionRequest.instructions`) — an optional, per-_session_ refinement layered after the workspace persona. Use it to deliver a **per-agent-type prompt** (reviewer vs. planner vs. fixer) when many personas share one workspace, without minting a workspace per persona. It is org-visible metadata (returned on the session record, exposed like `title`/`goal`), never a timeline event, carries system-level authority, and is capped at 65536 characters.
 - **Per-message `modelContext`** (`CreateSessionRequest.modelContext`,
   `SendMessageInput.modelContext`, and supported realtime inbound entries) —
@@ -659,8 +659,9 @@ substituted in. Exact-message application context does not enter this prefix.
   discard or block the provider message.
 - **Preallocated session identity** (`CreateSessionRequest.requestedSessionId`) — an optional UUID an embedding host may persist in its own projection before calling Opengeni. Opengeni creates that exact session and rejects collisions with `409`, so the initial worker claim cannot outrun the host link. Pair retries with the same workspace-scoped `idempotencyKey`; a replay that changes the UUID is rejected. A create answered with a `4xx` keeps neither the session nor its key, so a corrected request may reuse both (for a keyed create, from the release that grants migration 1501's discard). The UUID is identity/correlation only and grants no access.
 
-Use workspace `agentInstructions` for stable tenant-wide behavior and session
-`instructions` for a durable session persona. Use `modelContext` for concise
+Use workspace instructions (or, while none are active, workspace
+`agentInstructions`) for stable tenant-wide behavior and session `agent.identity`
+or `instructions` for a durable session persona. Use `modelContext` for concise
 submit-time route, selection, viewport, or entity context that belongs to the
 user's current message but should not clutter the ordinary chat presentation.
 Do not put secrets in it: authorized full event/audit surfaces may return the
