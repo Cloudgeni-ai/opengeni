@@ -726,6 +726,7 @@ import type {
   ListOrganizationInvitationsPageResponse,
   ListOrganizationAdministrationMembersResponse,
   ListOrganizationMemberNamesResponse,
+  ListOrganizationProductUsersResponse,
   AcceptOrganizationInvitationRequest,
   AcceptOrganizationInvitationResponse,
   AcceptOrganizationRecoveryCustodyRequest,
@@ -7549,6 +7550,26 @@ export class OpenGeniClient {
     organizationId: string,
   ): Promise<ListOrganizationAdministrationMembersResponse> {
     return await this.listOrganizationAdministrationMembers(organizationId);
+  }
+
+  /**
+   * The end users an embedding product manages through the API (`asUser`),
+   * which the member list leaves out: one page by source and then name.
+   * Owners and admins only.
+   */
+  async listOrganizationProductUsers(
+    organizationId: string,
+    query: { q?: string; cursor?: string; limit?: number } = {},
+  ): Promise<ListOrganizationProductUsersResponse> {
+    const params = new URLSearchParams();
+    if (query.q?.trim()) params.set("q", query.q.trim());
+    if (query.cursor) params.set("cursor", query.cursor);
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    const search = params.toString();
+    return await this.requestJson<ListOrganizationProductUsersResponse>(
+      "GET",
+      `/v1/organizations/${organizationId}/product-users${search ? `?${search}` : ""}`,
+    );
   }
 
   /** Who is in the organization, by name only; any member may read it. */

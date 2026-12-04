@@ -36,6 +36,8 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
 - `GET|POST /v1/organizations/:id/invitations` for bounded admin listing and
   creation, plus explicit invitation revoke
 - `GET /v1/organizations/:id/members` and revision-fenced member lifecycle `PATCH`
+- `GET /v1/organizations/:id/product-users` for the end users a product
+  manages through the API, which the member list leaves out
 - `GET|PATCH /v1/organizations/:id/retention-policy`
 - `/v1/organizations/:id/console/*` for organization owners and admins, and
   members by Console role (`GET access`, `GET|PUT member-roles`):

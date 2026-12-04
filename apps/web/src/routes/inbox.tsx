@@ -985,7 +985,10 @@ function useMemberNotifications(workspaceId: string) {
     void Promise.all([
       context.client
         .listWorkspaceMembers(workspaceId)
-        .then((members) => members.length > 1)
+        // People only: a product's end users and services aren't someone to notify.
+        .then(
+          (members) => members.filter((member) => member.subjectId.startsWith("user:")).length > 1,
+        )
         // Unknown membership: still offer the setting.
         .catch(() => true),
       context.client
