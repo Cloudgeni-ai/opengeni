@@ -214,8 +214,8 @@ const document = await openGeni.artifacts.import(fileId, "document", "Imported r
 ```
 
 Export availability is deployment-defined and listed in the
-`opengeni__editable_artifact_export` tool description (DOCX on current
-deployments). A format it doesn't list, such as PDF or an image, is refused
+`opengeni__editable_artifact_export` tool description (such as DOCX). A
+format it doesn't list, such as PDF or an image, is refused
 with `unsupported_format`. Do not attempt or promise one: give the user the
 live artifact's `artifactReference` link instead. When the tool description
 lists a document format, export pins an immutable head and eventually returns a

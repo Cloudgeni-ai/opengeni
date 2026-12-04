@@ -101,6 +101,8 @@ export interface EditableArtifactMaterializationStorePort {
     owner: string;
     leaseDurationMs: number;
     limit: number;
+    /** A claimed job this worker can't read; it is left for a worker that can. */
+    onUnreadableJob?: (error: unknown) => void;
   }): Promise<readonly ClaimedEditableArtifactMaterialization[]>;
   renew(input: EditableArtifactMaterializationLease & { leaseDurationMs: number }): Promise<string>;
   succeed(
@@ -415,6 +417,12 @@ export class EditableArtifactMaterializer {
         owner: this.#options.owner,
         leaseDurationMs: this.#options.leaseDurationMs,
         limit: this.#options.batchSize,
+        onUnreadableJob: (error) =>
+          this.#warn(
+            "Editable artifact materialization job is unreadable by this worker; left for another",
+            "claim_unreadable_job",
+            error,
+          ),
       });
       if (!Array.isArray(jobs) || jobs.length > this.#options.batchSize) {
         throw new TypeError("Materialization store returned an invalid claim batch");
@@ -944,15 +952,19 @@ function assertNativeKernelIdentity(
     ) {
       throw new Error("Editable artifact kernel modality versions are invalid");
     }
-    for (const [modality, versions] of Object.entries(identity.modalityVersions)) {
-      const current = (
-        EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS as Readonly<
-          Record<string, EditableArtifactMaterializationSourceVersions | undefined>
-        >
-      )[modality];
-      if (!current || !sameSourceVersions(versions, current)) {
-        throw new Error(`Editable artifact kernel ${modality} versions are not current-only`);
-      }
+    // Spreadsheets gate startup, as before. Another type the kernel reports
+    // with versions this worker doesn't know is not served (its jobs fail as
+    // kernel_incompatible), so it never stops spreadsheet exports.
+    const spreadsheet = (identity.modalityVersions as Readonly<Record<string, unknown>>)
+      .spreadsheet;
+    if (
+      spreadsheet !== undefined &&
+      !sameSourceVersions(
+        spreadsheet,
+        EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS.spreadsheet,
+      )
+    ) {
+      throw new Error("Editable artifact kernel spreadsheet versions are not current-only");
     }
   }
 }
@@ -972,12 +984,21 @@ function sameSourceVersions(
   );
 }
 
-/** Versions this kernel accepts for a modality; older kernels list spreadsheets only. */
+/**
+ * Versions this kernel accepts for a modality, when they are the current
+ * ones this worker serves; older kernels list spreadsheets only.
+ */
 function kernelSourceVersions(
   identity: NativeEditableArtifactMaterializerIdentity,
   modality: EditableArtifactMaterializationModality,
 ): EditableArtifactMaterializationSourceVersions | undefined {
-  if (identity.modalityVersions) return identity.modalityVersions[modality];
+  if (identity.modalityVersions) {
+    const versions = identity.modalityVersions[modality];
+    return versions &&
+      sameSourceVersions(versions, EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS[modality])
+      ? versions
+      : undefined;
+  }
   return modality === "spreadsheet"
     ? {
         modelSchemaVersion: identity.supportedModelSchemaVersions[0],

@@ -27,9 +27,12 @@ import type { ArtifactKernelRuntime } from "./runtime";
  * (inherited master/layout content included), then written with the PPTX
  * writer the presentations Skill uses. Rich text keeps per-run styling.
  *
- * The semantic identity is the slide count plus each slide's text and notes in
- * paint order. It is computed from the projection and again from the written
- * package's slide XML, so a lost or reordered slide or text run fails closed.
+ * The semantic identity is, per slide in order, each written element in paint
+ * order (its kind, its box in EMU and its text, table cells separately) plus
+ * the notes. It is computed from the projection and again from the written
+ * package's slide XML, so a lost, moved or reordered element or text fails
+ * closed. Images are written as neutral frames: media bytes live outside the
+ * canonical snapshot.
  */
 
 export class PresentationMaterializationError extends Error {
@@ -57,11 +60,33 @@ const PPTX_READ_LIMITS = Object.freeze({
   compressionRatio: 1_000,
 });
 
-type SemanticSlide = readonly [text: string, notes: string];
+/** [kind, x, y, width, height, text or table cells], geometry in EMU. */
+type SemanticElement = readonly [
+  kind: "shape" | "table" | "chart",
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  text: string | readonly string[],
+];
+type SemanticSlide = readonly [elements: readonly SemanticElement[], notes: string];
+
+type Box = Readonly<{ x: number; y: number; width: number; height: number }>;
+type Point = Readonly<{ x: number; y: number }>;
+
+/** A node placed on the slide: its box, rotation (degrees) and flips in slide space. */
+type Placement = Readonly<{ box: Box; rotation: number; flipH: boolean; flipV: boolean }>;
+
+type PlacedNode = Readonly<{
+  node: PresentationArtifactEditorSceneNode;
+  placement: Placement;
+  /** Connector endpoints in slide space. */
+  endpoints: readonly [Point, Point] | null;
+}>;
 
 type ProjectedSlide = Readonly<{
   background: PresentationArtifactFill;
-  nodes: readonly PresentationArtifactEditorSceneNode[];
+  nodes: readonly PlacedNode[];
   notes: PresentationArtifactRichText | null;
 }>;
 
@@ -120,14 +145,20 @@ export function projectNativePresentation(
       });
       if (slide.kind !== "editor-slide" || slide.truncated) throw unsupported();
       return Object.freeze({
-        background: slide.slide.background,
-        nodes: exportedNodes(slide.nodes),
+        // The slide's own fill, else its layout's, as the editor paints it.
+        background:
+          slide.slide.background.kind === "solid"
+            ? slide.slide.background
+            : (slide.slide.layout?.background ?? slide.slide.background),
+        nodes: placedNodes(slide.nodes),
         notes: slide.notes,
       });
     });
     const semantic = slides.map(
       (slide): SemanticSlide => [
-        normalizeSemanticText(slide.nodes.map(nodeText).join("")),
+        slide.nodes
+          .map(semanticElement)
+          .filter((element): element is SemanticElement => element !== null),
         normalizeSemanticText(slide.notes ? richTextString(slide.notes) : ""),
       ],
     );
@@ -157,10 +188,10 @@ export async function exportProjectedPresentationPptx(
   for (const projectedSlide of projected.slides) {
     const slide = pptx.addSlide();
     if (projectedSlide.background.kind === "solid") {
-      slide.background = { color: hexColor(projectedSlide.background.color) };
+      const color = projectedSlide.background.color;
+      slide.background = { color: hexColor(color), transparency: transparency(color) };
     }
-    const byId = new Map(projectedSlide.nodes.map((node) => [node.id, node]));
-    for (const node of projectedSlide.nodes) writeNode(slide, node, slideBox(node, byId, 0));
+    for (const placed of projectedSlide.nodes) writeNode(slide, placed);
     if (projectedSlide.notes) {
       const notes = richTextString(projectedSlide.notes, "\n");
       if (notes.length > 0) slide.addNotes(notes);
@@ -197,57 +228,204 @@ export async function pptxSemanticHash(bytes: Uint8Array): Promise<string> {
       relationships,
     )?.[1];
     const notesXml = notesTarget ? await read(`ppt/notesSlides/${notesTarget}`) : "";
-    slides.push([
-      normalizeSemanticText(xmlText(slideXml)),
-      normalizeSemanticText(notesText(notesXml)),
-    ]);
+    slides.push([slideElements(slideXml), normalizeSemanticText(notesText(notesXml))]);
   }
   return semanticHash(slides);
 }
 
-function exportedNodes(
-  nodes: readonly PresentationArtifactEditorSceneNode[],
-): readonly PresentationArtifactEditorSceneNode[] {
-  // Layout and master placeholders are prompts for slide content, not content:
-  // PowerPoint does not paint an inherited placeholder on a slide either.
-  return [...nodes]
-    .filter(
-      (node) =>
-        !(node.inherited && node.content.kind === "shape" && node.content.placeholder !== null),
-    )
-    .sort((left, right) => left.order - right.order);
+/**
+ * The slide's nodes in paint order, placed in slide space. The order is the
+ * editor preview's: master, then layout, then slide; each tree in sibling
+ * order, a group's children right after it. Layout and master placeholders
+ * are prompts for slide content, not content: PowerPoint does not paint an
+ * inherited placeholder on a slide either.
+ */
+function placedNodes(nodes: readonly PresentationArtifactEditorSceneNode[]): readonly PlacedNode[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const children = new Map<string | null, PresentationArtifactEditorSceneNode[]>();
+  for (const node of nodes) {
+    const parent = node.parentId && byId.has(node.parentId) ? node.parentId : null;
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(node);
+    else children.set(parent, [node]);
+  }
+  const rank = { master: 0, layout: 1, slide: 2 } as const;
+  const ordered = (parent: string | null) =>
+    [...(children.get(parent) ?? [])].sort(
+      (left, right) => rank[left.source.kind] - rank[right.source.kind] || left.order - right.order,
+    );
+  const placements = new Map<string, Placement>();
+  const placed: PlacedNode[] = [];
+  const visit = (node: PresentationArtifactEditorSceneNode, depth: number) => {
+    if (depth > MAX_GROUP_DEPTH || placements.has(node.id)) throw unsupported();
+    const parent = node.parentId ? byId.get(node.parentId) : undefined;
+    const outer =
+      parent?.content.kind === "group" ? groupSpace(parent, placements.get(parent.id)!) : null;
+    const placement = place(node, outer);
+    placements.set(node.id, placement);
+    const placeholder =
+      node.inherited && node.content.kind === "shape" && node.content.placeholder !== null;
+    if (!placeholder) {
+      placed.push({
+        node,
+        placement,
+        endpoints:
+          node.content.kind === "connector"
+            ? [mapPoint(outer, node.content.start), mapPoint(outer, node.content.end)]
+            : null,
+      });
+    }
+    for (const child of ordered(node.id)) visit(child, depth + 1);
+  };
+  for (const node of ordered(null)) visit(node, 0);
+  if (placements.size !== nodes.length) throw unsupported();
+  return Object.freeze(placed);
 }
 
-type Box = Readonly<{ x: number; y: number; width: number; height: number }>;
+/** A group's child coordinate space mapped onto its placement in slide space. */
+type GroupSpace = Readonly<{
+  placement: Placement;
+  offsetX: number;
+  offsetY: number;
+  scaleX: number;
+  scaleY: number;
+}>;
 
-/** A node's slide box in EMU, mapping group children through the group's child space. */
-function slideBox(
-  node: PresentationArtifactEditorSceneNode,
-  byId: ReadonlyMap<string, PresentationArtifactEditorSceneNode>,
-  depth: number,
-): Box {
-  const own = node.bounds;
-  const parent = node.parentId ? byId.get(node.parentId) : undefined;
-  if (!parent || parent.content.kind !== "group") return own;
-  if (depth > MAX_GROUP_DEPTH) throw unsupported();
-  const group = parent.content;
-  const outer = slideBox(parent, byId, depth + 1);
-  const scaleX = group.childExtentWidth > 0 ? outer.width / group.childExtentWidth : 1;
-  const scaleY = group.childExtentHeight > 0 ? outer.height / group.childExtentHeight : 1;
+function groupSpace(group: PresentationArtifactEditorSceneNode, placement: Placement): GroupSpace {
+  if (group.content.kind !== "group") throw unsupported();
+  const content = group.content;
   return {
-    x: outer.x + (own.x - group.childOffsetX) * scaleX,
-    y: outer.y + (own.y - group.childOffsetY) * scaleY,
-    width: own.width * scaleX,
-    height: own.height * scaleY,
+    placement,
+    offsetX: content.childOffsetX,
+    offsetY: content.childOffsetY,
+    scaleX: content.childExtentWidth > 0 ? placement.box.width / content.childExtentWidth : 1,
+    scaleY: content.childExtentHeight > 0 ? placement.box.height / content.childExtentHeight : 1,
   };
 }
 
-function writeNode(slide: PptxSlideRuntime, node: PresentationArtifactEditorSceneNode, box: Box) {
+/** Maps a point in a group's child space to slide space: scale, then flip, then rotate. */
+function mapPoint(space: GroupSpace | null, point: Point): Point {
+  if (!space) return { x: point.x, y: point.y };
+  const { box, rotation, flipH, flipV } = space.placement;
+  const centerX = box.x + box.width / 2;
+  const centerY = box.y + box.height / 2;
+  let x = box.x + (point.x - space.offsetX) * space.scaleX;
+  let y = box.y + (point.y - space.offsetY) * space.scaleY;
+  if (flipH) x = 2 * centerX - x;
+  if (flipV) y = 2 * centerY - y;
+  if (rotation === 0) return { x, y };
+  const radians = (rotation * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const dx = x - centerX;
+  const dy = y - centerY;
+  return { x: centerX + dx * cos - dy * sin, y: centerY + dx * sin + dy * cos };
+}
+
+function place(node: PresentationArtifactEditorSceneNode, outer: GroupSpace | null): Placement {
+  let rotation = node.transform.rotation / ROTATION_UNITS_PER_DEGREE;
+  let flipH = node.transform.flipHorizontal;
+  let flipV = node.transform.flipVertical;
+  if (!outer) {
+    return { box: node.bounds, rotation: normalizeDegrees(rotation), flipH, flipV };
+  }
+  const own = node.bounds;
+  const center = mapPoint(outer, { x: own.x + own.width / 2, y: own.y + own.height / 2 });
+  const width = own.width * outer.scaleX;
+  const height = own.height * outer.scaleY;
+  // A mirrored parent mirrors the child and reverses its turn.
+  if (outer.placement.flipH) {
+    rotation = -rotation;
+    flipH = !flipH;
+  }
+  if (outer.placement.flipV) {
+    rotation = -rotation;
+    flipV = !flipV;
+  }
+  return {
+    box: { x: center.x - width / 2, y: center.y - height / 2, width, height },
+    rotation: normalizeDegrees(rotation + outer.placement.rotation),
+    flipH,
+    flipV,
+  };
+}
+
+function normalizeDegrees(value: number): number {
+  const turned = value % 360;
+  return turned < 0 ? turned + 360 : turned;
+}
+
+/** What a placed node is written as, and where; null when it writes nothing. */
+function written(placed: PlacedNode): { kind: SemanticElement[0]; box: Box } | null {
+  const { node, placement, endpoints } = placed;
   const content = node.content;
+  switch (content.kind) {
+    case "group":
+      return null;
+    case "shape": {
+      const text = content.text ? textRuns(content.text).length > 0 : false;
+      const invisible =
+        content.geometry === "text-box" &&
+        content.fill.kind === "none" &&
+        pptxLine(content.line).width === 0;
+      return !text && invisible ? null : { kind: "shape", box: placement.box };
+    }
+    case "connector": {
+      const [start, end] = endpoints!;
+      return {
+        kind: "shape",
+        box: {
+          x: Math.min(start.x, end.x),
+          y: Math.min(start.y, end.y),
+          width: Math.abs(end.x - start.x),
+          height: Math.abs(end.y - start.y),
+        },
+      };
+    }
+    case "table":
+      return { kind: "table", box: placement.box };
+    case "chart":
+      return { kind: "chart", box: placement.box };
+    case "media":
+      return { kind: "shape", box: placement.box };
+  }
+}
+
+function semanticElement(placed: PlacedNode): SemanticElement | null {
+  const target = written(placed);
+  if (!target) return null;
+  const content = placed.node.content;
+  const text =
+    content.kind === "table"
+      ? content.rows.flatMap((row) =>
+          row
+            .filter((cell) => cell !== null)
+            .map((cell) => normalizeSemanticText(richTextString(cell.text))),
+        )
+      : content.kind === "shape" && content.text
+        ? normalizeSemanticText(richTextString(content.text))
+        : "";
+  const { x, y, w, h } = inches(target.box);
+  return [target.kind, writtenEmu(x), writtenEmu(y), writtenEmu(w), writtenEmu(h), text];
+}
+
+/** The EMU PptxGenJS writes for a size given in inches (it reads 100 or more as EMU). */
+function writtenEmu(inchesValue: number): number {
+  return inchesValue >= 100 ? inchesValue : Math.round(EMU_PER_INCH * inchesValue);
+}
+
+function writeNode(slide: PptxSlideRuntime, placed: PlacedNode) {
+  const target = written(placed);
+  if (!target) return;
+  const node = placed.node;
+  const content = node.content;
+  const { rotation, flipH, flipV } = placed.placement;
   const placement = {
-    ...inches(box),
+    ...inches(target.box),
     objectName: node.name,
-    ...transform(node),
+    ...(rotation !== 0 ? { rotate: rotation } : {}),
+    ...(flipH ? { flipH: true } : {}),
+    ...(flipV ? { flipV: true } : {}),
   };
   switch (content.kind) {
     case "group":
@@ -258,9 +436,6 @@ function writeNode(slide: PptxSlideRuntime, node: PresentationArtifactEditorScen
       const line = pptxLine(content.line);
       const runs = content.text ? textRuns(content.text) : [];
       if (runs.length === 0) {
-        if (content.geometry === "text-box" && content.fill.kind === "none" && line.width === 0) {
-          return;
-        }
         slide.addShape(shape, { ...placement, fill, line });
         return;
       }
@@ -275,13 +450,9 @@ function writeNode(slide: PptxSlideRuntime, node: PresentationArtifactEditorScen
       return;
     }
     case "connector": {
-      const start = content.start;
-      const end = content.end;
+      const [start, end] = placed.endpoints!;
       slide.addShape("line", {
-        x: Math.min(start.x, end.x) / EMU_PER_INCH,
-        y: Math.min(start.y, end.y) / EMU_PER_INCH,
-        w: Math.abs(end.x - start.x) / EMU_PER_INCH,
-        h: Math.abs(end.y - start.y) / EMU_PER_INCH,
+        ...inches(target.box),
         flipH: end.x < start.x,
         flipV: end.y < start.y,
         line: pptxLine(content.line),
@@ -311,7 +482,13 @@ function writeNode(slide: PptxSlideRuntime, node: PresentationArtifactEditorScen
           color: border.color,
           transparency: border.transparency,
           pt: border.width,
-          type: border.dashType ?? "solid",
+          // Table borders take none, solid or dash.
+          type:
+            border.width === 0
+              ? "none"
+              : border.dashType === undefined || border.dashType === "solid"
+                ? "solid"
+                : "dash",
         },
         ...(content.columnWidths.length > 0
           ? { colW: content.columnWidths.map((width) => width / EMU_PER_INCH) }
@@ -418,21 +595,6 @@ function verticalAlignment(text: PresentationArtifactRichText): "top" | "middle"
   return text.verticalAlignment;
 }
 
-function nodeText(node: PresentationArtifactEditorSceneNode): string {
-  const content = node.content;
-  if (content.kind === "shape") {
-    return content.text && textRuns(content.text).length > 0 ? richTextString(content.text) : "";
-  }
-  if (content.kind === "table") {
-    return content.rows
-      .flatMap((row) =>
-        row.filter((cell) => cell !== null).map((cell) => richTextString(cell.text)),
-      )
-      .join("");
-  }
-  return "";
-}
-
 function richTextString(text: PresentationArtifactRichText, separator = ""): string {
   return text.paragraphs
     .map((paragraph) => paragraph.runs.map((run) => xmlSafe(run.text)).join(""))
@@ -446,8 +608,115 @@ function normalizeSemanticText(value: string): string {
 
 function semanticHash(slides: readonly SemanticSlide[]): string {
   return `sha256:${createHash("sha256")
-    .update(JSON.stringify([1, slides]))
+    .update(JSON.stringify([2, slides]))
     .digest("hex")}`;
+}
+
+const SLIDE_ELEMENT_TAGS = new Set(["p:sp", "p:cxnSp", "p:graphicFrame", "p:pic", "p:grpSp"]);
+
+/** The top-level elements of a slide's shape tree, read the way `semanticElement` writes them. */
+function slideElements(xml: string): readonly SemanticElement[] {
+  type Pending = {
+    depth: number;
+    tag: string;
+    kind: SemanticElement[0] | null;
+    offset: [number, number] | null;
+    extent: [number, number] | null;
+    text: string;
+    cells: string[] | null;
+    mergedCell: boolean;
+  };
+  const elements: SemanticElement[] = [];
+  const stack: string[] = [];
+  let current: Pending | null = null;
+  let inText = false;
+  const integer = (value: string | undefined): number => {
+    if (value === undefined || !/^-?\d+$/u.test(value)) throw unsupported();
+    return Number(value);
+  };
+  const parser = new SaxesParser();
+  parser.on("opentag", (tag) => {
+    const parent = stack.at(-1);
+    stack.push(tag.name);
+    if (!current) {
+      if (parent === "p:spTree" && SLIDE_ELEMENT_TAGS.has(tag.name)) {
+        current = {
+          depth: stack.length,
+          tag: tag.name,
+          kind: tag.name === "p:sp" || tag.name === "p:cxnSp" ? "shape" : null,
+          offset: null,
+          extent: null,
+          text: "",
+          cells: null,
+          mergedCell: false,
+        };
+      }
+      return;
+    }
+    const attributes = tag.attributes as Record<string, string>;
+    switch (tag.name) {
+      case "a:off":
+        current.offset ??= [integer(attributes.x), integer(attributes.y)];
+        return;
+      case "a:ext":
+        if (attributes.cx !== undefined) {
+          current.extent ??= [integer(attributes.cx), integer(attributes.cy)];
+        }
+        return;
+      case "a:tbl":
+        if (current.tag === "p:graphicFrame") current.kind = "table";
+        current.cells = [];
+        return;
+      case "c:chart":
+        if (current.tag === "p:graphicFrame") current.kind = "chart";
+        return;
+      case "a:tc":
+        current.mergedCell = attributes.hMerge === "1" || attributes.vMerge === "1";
+        if (!current.mergedCell) current.cells?.push("");
+        return;
+      case "a:t":
+        inText = true;
+        return;
+    }
+  });
+  parser.on("text", (value) => {
+    if (!inText || !current) return;
+    if (current.cells) {
+      if (!current.mergedCell && current.cells.length > 0) {
+        current.cells[current.cells.length - 1] += value;
+      }
+    } else {
+      current.text += value;
+    }
+  });
+  parser.on("closetag", (tag) => {
+    stack.pop();
+    if (tag.name === "a:t") inText = false;
+    if (current && stack.length === current.depth - 1) {
+      const { kind, offset, extent } = current;
+      if (!kind || !offset || !extent) throw unsupported();
+      elements.push([
+        kind,
+        offset[0],
+        offset[1],
+        extent[0],
+        extent[1],
+        current.cells
+          ? current.cells.map(normalizeSemanticText)
+          : normalizeSemanticText(current.text),
+      ]);
+      current = null;
+    }
+  });
+  parser.on("error", () => {
+    throw unsupported();
+  });
+  try {
+    parser.write(xml).close();
+  } catch {
+    throw unsupported();
+  }
+  return elements;
 }
 
 function xmlText(xml: string): string {
@@ -555,15 +824,6 @@ function inches(box: Box): Record<"x" | "y" | "w" | "h", number> {
   };
 }
 
-function transform(node: PresentationArtifactEditorSceneNode): Record<string, unknown> {
-  const rotation = node.transform.rotation / ROTATION_UNITS_PER_DEGREE;
-  return {
-    ...(rotation !== 0 ? { rotate: rotation } : {}),
-    ...(node.transform.flipHorizontal ? { flipH: true } : {}),
-    ...(node.transform.flipVertical ? { flipV: true } : {}),
-  };
-}
-
 function hexColor(value: number): string {
   return (value >>> 8).toString(16).padStart(6, "0").toUpperCase();
 }
@@ -620,7 +880,7 @@ type PptxRuntime = {
 };
 
 type PptxSlideRuntime = {
-  background: { color: string };
+  background: { color: string; transparency?: number };
   addShape(type: string, options: Record<string, unknown>): void;
   addText(text: readonly PptxTextRun[], options: Record<string, unknown>): void;
   addChart(

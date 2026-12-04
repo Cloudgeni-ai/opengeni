@@ -700,6 +700,52 @@ describe("compiled native artifact materializer: documents and presentations", (
     );
   }, 60_000);
 
+  test("paints master, layout, then slide and turns grouped shapes with their group", async () => {
+    const source = layeredPresentationFixture();
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "presentation", "pptx"), source.snapshot),
+    );
+    expect(materialized.stderr).toBe("");
+    expect(materialized.exitCode).toBe(0);
+    const output = parseFrame(materialized.stdout);
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const slide = await zipEntryText(output.payload, "ppt/slides/slide1.xml");
+    const position = (name: string) => {
+      const index = slide.indexOf(`name="${name}"`);
+      expect(index).toBeGreaterThan(-1);
+      return index;
+    };
+    expect(position("Master backdrop")).toBeLessThan(position("Master corner"));
+    expect(position("Master corner")).toBeLessThan(position("Layout band"));
+    expect(position("Layout band")).toBeLessThan(position("Slide title"));
+    expect(position("Slide title")).toBeLessThan(position("Turned"));
+    // The group turns 90 degrees about its centre (500, 150 px): the child's
+    // centre moves from (450, 150) to (500, 100) and the child turns with it.
+    const turned = /<p:sp>(?:(?!<\/p:sp>)[\s\S])*name="Turned"[\s\S]*?<\/p:sp>/u.exec(slide)?.[0];
+    expect(turned).toContain('rot="5400000"');
+    expect(turned).toContain(`<a:off x="${450 * 9525}" y="${50 * 9525}"/>`);
+
+    // Moving an element is caught by the independent check.
+    const { default: JSZip } = await import("jszip");
+    const archive = await JSZip.loadAsync(output.payload);
+    archive.file(
+      "ppt/slides/slide1.xml",
+      slide.replace(`<a:off x="${450 * 9525}"`, `<a:off x="${451 * 9525}"`),
+    );
+    const moved = await archive.generateAsync({ type: "uint8array" });
+    const rejected = await invoke(
+      fixture,
+      VERIFY,
+      framed(VERIFY_INPUT_MAGIC, verifyManifest("pptx", output.metadata.semanticHash), moved),
+    );
+    expect(parseFrame(rejected.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "output_verification_failed" },
+    });
+  }, 60_000);
+
   test("rejects a format or codec that does not belong to the artifact type", async () => {
     const source = documentFixture();
     for (const override of [
@@ -931,6 +977,80 @@ function presentationFixture(): Fixture {
     } finally {
       session.dispose();
     }
+  } finally {
+    disposeArtifact(deck);
+  }
+}
+
+function layeredPresentationFixture(): Fixture {
+  configureNativeFacade();
+  const deck = ProductionPresentation.create();
+  try {
+    const master = deck.masters.add({
+      name: "Brand",
+      elements: [
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Master backdrop",
+            fill: "#0f172a",
+            position: { left: 0, top: 0, width: 1280, height: 720 },
+          },
+        },
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Master corner",
+            fill: "#1e293b",
+            position: { left: 1180, top: 0, width: 100, height: 100 },
+          },
+        },
+      ],
+    });
+    const layout = deck.layouts.add({
+      name: "Banded",
+      masterId: master.id,
+      elements: [
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Layout band",
+            text: "Band",
+            position: { left: 0, top: 600, width: 1280, height: 120 },
+          },
+        },
+      ],
+    });
+    const slide = deck.slides.add();
+    slide.setLayout(layout);
+    slide.shapes.add({
+      geometry: "textbox",
+      name: "Slide title",
+      text: "Title",
+      position: { left: 40, top: 30, width: 800, height: 80 },
+    });
+    slide.groups.add({
+      name: "Turned group",
+      position: { left: 400, top: 100, width: 200, height: 100 },
+      childOffset: { left: 0, top: 0 },
+      childExtent: { width: 200, height: 100 },
+      rotation: 90,
+      children: [
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Turned",
+            text: "Turned",
+            position: { left: 0, top: 0, width: 100, height: 100 },
+          },
+        },
+      ],
+    });
+    return nativeFixture(getArtifactCompositeDiagnostics(deck), 3);
   } finally {
     disposeArtifact(deck);
   }

@@ -277,21 +277,51 @@ describe("editable artifact materializer", () => {
     expect(fixture.store.failed[0]).toMatchObject({ errorCode: "invalid_job_manifest" });
   });
 
-  test("rejects a kernel whose per-type versions are not current", () => {
+  test("a kernel with other document versions still serves spreadsheets, not documents", async () => {
+    const identity = {
+      ...CURRENT_MODALITY_IDENTITY,
+      modalityVersions: {
+        ...CURRENT_MODALITY_IDENTITY.modalityVersions,
+        document: {
+          modelSchemaVersion: 2,
+          operationProtocolVersion: null,
+          snapshotProtocolVersion: null,
+        },
+      },
+    };
+    const spreadsheet = createFixture({ identity });
+    expect(await spreadsheet.service().dispatchOnce()).toMatchObject({ succeeded: 1 });
+
+    const document = createFixture({
+      job: makeJob({
+        modality: "document",
+        format: "docx",
+        codecId: "opengeni.docx",
+        modelSchemaVersion: 1,
+        operationProtocolVersion: null,
+        snapshotProtocolVersion: null,
+      }),
+      identity,
+    });
+    expect(await document.service().dispatchOnce()).toMatchObject({ deadLettered: 1 });
+    expect(document.computeCount).toBe(0);
+  });
+
+  test("rejects a kernel whose spreadsheet versions are not current", () => {
     const fixture = createFixture({
       identity: {
         modalityVersions: {
           ...CURRENT_MODALITY_IDENTITY.modalityVersions,
-          document: {
+          spreadsheet: {
             modelSchemaVersion: 1,
-            operationProtocolVersion: 2,
-            snapshotProtocolVersion: null,
+            operationProtocolVersion: 1,
+            snapshotProtocolVersion: 1,
           },
         },
       },
     });
 
-    expect(() => fixture.service()).toThrow("document versions are not current-only");
+    expect(() => fixture.service()).toThrow("spreadsheet versions are not current-only");
   });
 
   test("production composition defaults disabled and fails closed", () => {

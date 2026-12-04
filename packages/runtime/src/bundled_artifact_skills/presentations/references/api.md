@@ -201,8 +201,9 @@ preserved when using structural, bounds, transform, and unrelated edits.
 ## Import and export boundaries
 
 Export availability is deployment-defined and listed in the
-`opengeni__editable_artifact_export` tool description (PPTX on current
-deployments). A format it doesn't list, such as PDF or an image, is refused
+`opengeni__editable_artifact_export` tool description (such as PPTX; images
+export as placeholder frames). A format it doesn't list, such as PDF or an
+image, is refused
 with `unsupported_format`. Do not attempt or promise one: give the user the
 live artifact's `artifactReference` link instead. When the tool description
 lists a presentation format the export loop is:

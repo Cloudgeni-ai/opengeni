@@ -97,7 +97,7 @@ to check:
 6. Share the result as the live artifact's `artifactReference` link:
    `[Title](artifact:<artifactId>)`, using the exact returned ID. Export
    only formats the `opengeni__editable_artifact_export` tool description lists
-   (DOCX on current deployments; no PDF or image export); never attempt or
+   (such as DOCX); never attempt or
    promise an unlisted format. When a format is
    listed, `opengeni__editable_artifact_export_status` returns a durable
    workspace `fileId`; it does not write into the sandbox. Download that file

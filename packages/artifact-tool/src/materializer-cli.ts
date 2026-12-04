@@ -127,8 +127,9 @@ type MaterializationManifest = Readonly<{
   sourceByteSize: number;
   sourceContentHash: string;
   modelSchemaVersion: number;
-  operationProtocolVersion: number;
-  snapshotProtocolVersion: number;
+  /** Null for documents and presentations, which have no CRDT protocol versions. */
+  operationProtocolVersion: number | null;
+  snapshotProtocolVersion: number | null;
   format: "xlsx" | "pptx" | "docx" | "pdf" | "png" | "webp";
   codecId: string;
   normalizedOptions: Readonly<Record<string, never>>;
