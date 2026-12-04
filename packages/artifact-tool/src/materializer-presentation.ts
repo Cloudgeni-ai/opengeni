@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { posix } from "node:path";
 import { deflateRawSync } from "node:zlib";
 
 import {
@@ -65,15 +66,22 @@ const PPTX_READ_LIMITS = Object.freeze({
   compressionRatio: 1_000,
 });
 
-/** [kind, x, y, width, height, text or table cells], geometry in EMU. */
-type SemanticElement = readonly [
+/** Rotation in 60000ths of a degree, then horizontal and vertical flips. */
+type SemanticTransform = readonly [rotation: number, flipH: 0 | 1, flipV: 0 | 1];
+/** A chart's numbers per series: X and Y (scatter), plus sizes (bubble), or values. */
+type SemanticChartData = readonly (readonly (number | null)[])[];
+/** [kind, x, y, width, height, text or table cells, transform], geometry in EMU. */
+type SemanticElementHead = readonly [
   kind: "shape" | "table" | "chart",
   x: number,
   y: number,
   width: number,
   height: number,
   text: string | readonly string[],
+  transform: SemanticTransform,
 ];
+/** The head, then the chart's numbers (empty for other elements). */
+type SemanticElement = readonly [...SemanticElementHead, chart: SemanticChartData];
 type SemanticSlide = readonly [elements: readonly SemanticElement[], notes: string];
 
 type Box = Readonly<{ x: number; y: number; width: number; height: number }>;
@@ -211,7 +219,8 @@ export async function exportProjectedPresentationPptx(
 }
 
 /**
- * Semantic hash of a PPTX package read back from its slide and notes XML.
+ * Semantic hash of a PPTX package read back from its slide, chart and notes
+ * XML: each element's kind, box, turn and flips, text, and chart numbers.
  * Every XML part, including those of embedded chart workbooks, must be
  * well-formed, so stray markup fails the check instead of shipping.
  */
@@ -220,8 +229,9 @@ export async function pptxSemanticHash(bytes: Uint8Array): Promise<string> {
     throw new PresentationMaterializationError("unsupported_semantics");
   };
   const parts = new Map<string, string>();
-  const slideParts = new Map<string, readonly SemanticElement[]>();
-  await wellFormedXmlParts(bytes, fail, { parts, slideParts });
+  const slideParts = new Map<string, readonly ParsedSlideElement[]>();
+  const chartParts = new Map<string, SemanticChartData>();
+  await wellFormedXmlParts(bytes, fail, { parts, slideParts, chartParts });
   const read = (name: string): string => parts.get(name) ?? "";
   const slideNumbers = [...slideParts.keys()]
     .map((name) => /^ppt\/slides\/slide(\d+)\.xml$/u.exec(name)?.[1])
@@ -231,8 +241,17 @@ export async function pptxSemanticHash(bytes: Uint8Array): Promise<string> {
   const slides: SemanticSlide[] = [];
   for (const [index, number] of slideNumbers.entries()) {
     if (number !== index + 1) throw unsupported();
-    const elements = slideParts.get(`ppt/slides/slide${number}.xml`)!;
     const relationships = read(`ppt/slides/_rels/slide${number}.xml.rels`);
+    const targets = relationshipTargets(relationships);
+    const elements = slideParts
+      .get(`ppt/slides/slide${number}.xml`)!
+      .map(({ element, chartRelationship }): SemanticElement => {
+        if (chartRelationship === null) return [...element, []];
+        const target = targets.get(chartRelationship);
+        const data = target === undefined ? undefined : chartParts.get(slidePartTarget(target));
+        if (!data) throw unsupported();
+        return [...element, data];
+      });
     const notesTarget = /Target="\.\.\/notesSlides\/(notesSlide\d+\.xml)"/u.exec(
       relationships,
     )?.[1];
@@ -240,6 +259,24 @@ export async function pptxSemanticHash(bytes: Uint8Array): Promise<string> {
     slides.push([elements, normalizeSemanticText(notesText(notesXml))]);
   }
   return semanticHash(slides);
+}
+
+/** Relationship id → target of a part's relationships. */
+function relationshipTargets(xml: string): ReadonlyMap<string, string> {
+  const targets = new Map<string, string>();
+  for (const [relationship] of xml.matchAll(/<Relationship\b[^>]*>/gu)) {
+    const id = /\sId="([^"]*)"/u.exec(relationship)?.[1];
+    const target = /\sTarget="([^"]*)"/u.exec(relationship)?.[1];
+    if (id !== undefined && target !== undefined) targets.set(id, decodeXmlText(target));
+  }
+  return targets;
+}
+
+/** The package part a slide relationship target names (absolute, or relative to `ppt/slides/`). */
+function slidePartTarget(target: string): string {
+  return target.startsWith("/")
+    ? target.slice(1)
+    : posix.normalize(posix.join("ppt/slides", target));
 }
 
 /**
@@ -364,10 +401,26 @@ function normalizeDegrees(value: number): number {
   return turned < 0 ? turned + 360 : turned;
 }
 
-/** What a placed node is written as, and where; null when it writes nothing. */
-function written(placed: PlacedNode): { kind: SemanticElement[0]; box: Box } | null {
+/**
+ * What a placed node is written as, where and how it is turned; null when it
+ * writes nothing. Content the writer cannot carry fails here, before writing:
+ * PptxGenJS writes no rotation or flips on tables and charts, and one shared
+ * X vector for a scatter or bubble chart.
+ */
+function written(
+  placed: PlacedNode,
+): { kind: SemanticElement[0]; box: Box; transform: SemanticTransform } | null {
   const { node, placement, endpoints } = placed;
   const content = node.content;
+  const transform: SemanticTransform = [
+    placement.rotation !== 0 ? Math.round(placement.rotation * 60_000) : 0,
+    placement.flipH ? 1 : 0,
+    placement.flipV ? 1 : 0,
+  ];
+  const untransformed = (): SemanticTransform => {
+    if (placement.rotation !== 0 || placement.flipH || placement.flipV) throw unsupported();
+    return [0, 0, 0];
+  };
   switch (content.kind) {
     case "group":
       return null;
@@ -377,7 +430,7 @@ function written(placed: PlacedNode): { kind: SemanticElement[0]; box: Box } | n
         content.geometry === "text-box" &&
         content.fill.kind === "none" &&
         pptxLine(content.line).width === 0;
-      return !text && invisible ? null : { kind: "shape", box: placement.box };
+      return !text && invisible ? null : { kind: "shape", box: placement.box, transform };
     }
     case "connector": {
       const [start, end] = endpoints!;
@@ -389,15 +442,60 @@ function written(placed: PlacedNode): { kind: SemanticElement[0]; box: Box } | n
           width: Math.abs(end.x - start.x),
           height: Math.abs(end.y - start.y),
         },
+        transform: [0, end.x < start.x ? 1 : 0, end.y < start.y ? 1 : 0],
       };
     }
     case "table":
-      return { kind: "table", box: placement.box };
-    case "chart":
-      return { kind: "chart", box: placement.box };
+      return { kind: "table", box: placement.box, transform: untransformed() };
+    case "chart": {
+      if (content.chartType === "scatter" || content.chartType === "bubble") {
+        const shared = content.series[0]?.xValues ?? [];
+        const sharesX = content.series.every(
+          (series) =>
+            series.xValues.length === shared.length &&
+            series.xValues.every((value, index) => Object.is(value, shared[index])),
+        );
+        if (!sharesX) throw unsupported();
+      }
+      return { kind: "chart", box: placement.box, transform: untransformed() };
+    }
     case "media":
-      return { kind: "shape", box: placement.box };
+      return { kind: "shape", box: placement.box, transform };
   }
+}
+
+/** The numbers a chart's series write, as `collectChartData` reads them back. */
+function chartData(
+  content: Extract<PresentationArtifactEditorSceneNode["content"], { kind: "chart" }>,
+): SemanticChartData {
+  const shared = (content.series[0]?.xValues ?? []).map(chartPoint);
+  switch (content.chartType) {
+    case "scatter":
+      return content.series.flatMap((series) => [
+        trimPoints(shared),
+        trimPoints(series.values.map(chartPoint)),
+      ]);
+    case "bubble":
+      // A zero size is written blank; both draw no bubble.
+      return content.series.flatMap((series) => [
+        trimPoints(shared),
+        trimPoints(series.values.map(chartPoint)),
+        trimPoints(series.bubbleSizes.map((size) => (size === 0 ? null : chartPoint(size)))),
+      ]);
+    default:
+      return content.series.map((series) => trimPoints(series.values.map(chartPoint)));
+  }
+}
+
+function chartPoint(value: number): number | null {
+  return Number.isFinite(value) ? value : null;
+}
+
+/** Blank points at the end are padding, not data. */
+function trimPoints(points: readonly (number | null)[]): readonly (number | null)[] {
+  let end = points.length;
+  while (end > 0 && points[end - 1] === null) end -= 1;
+  return points.slice(0, end);
 }
 
 function semanticElement(placed: PlacedNode): SemanticElement | null {
@@ -415,7 +513,16 @@ function semanticElement(placed: PlacedNode): SemanticElement | null {
         ? normalizeSemanticText(richTextString(content.text))
         : "";
   const { x, y, w, h } = inches(target.box);
-  return [target.kind, writtenEmu(x), writtenEmu(y), writtenEmu(w), writtenEmu(h), text];
+  return [
+    target.kind,
+    writtenEmu(x),
+    writtenEmu(y),
+    writtenEmu(w),
+    writtenEmu(h),
+    text,
+    target.transform,
+    content.kind === "chart" ? chartData(content) : [],
+  ];
 }
 
 /** The EMU PptxGenJS writes for a size given in inches (it reads 100 or more as EMU). */
@@ -610,7 +717,7 @@ function normalizeSemanticText(value: string): string {
 
 function semanticHash(slides: readonly SemanticSlide[]): string {
   return `sha256:${createHash("sha256")
-    .update(JSON.stringify([2, slides]))
+    .update(JSON.stringify([3, slides]))
     .digest("hex")}`;
 }
 
@@ -622,18 +729,26 @@ type StrictXmlParser = SaxesParser<{ xmlns: true }>;
  * Collects the top-level elements of a slide's shape tree, read the way
  * `semanticElement` writes them, during the part's strict parse.
  */
-function collectSlideElements(parser: StrictXmlParser): readonly SemanticElement[] {
+/** A slide element as read from the slide part; its chart data is resolved afterwards. */
+type ParsedSlideElement = Readonly<{
+  element: SemanticElementHead;
+  chartRelationship: string | null;
+}>;
+
+function collectSlideElements(parser: StrictXmlParser): readonly ParsedSlideElement[] {
   type Pending = {
     depth: number;
     tag: string;
     kind: SemanticElement[0] | null;
     offset: [number, number] | null;
     extent: [number, number] | null;
+    transform: SemanticTransform | null;
+    chartRelationship: string | null;
     text: string;
     cells: string[] | null;
     mergedCell: boolean;
   };
-  const elements: SemanticElement[] = [];
+  const elements: ParsedSlideElement[] = [];
   const stack: string[] = [];
   let current: Pending | null = null;
   let inText = false;
@@ -652,6 +767,8 @@ function collectSlideElements(parser: StrictXmlParser): readonly SemanticElement
           kind: tag.name === "p:sp" || tag.name === "p:cxnSp" ? "shape" : null,
           offset: null,
           extent: null,
+          transform: null,
+          chartRelationship: null,
           text: "",
           cells: null,
           mergedCell: false,
@@ -661,6 +778,14 @@ function collectSlideElements(parser: StrictXmlParser): readonly SemanticElement
     }
     const attribute = (name: string): string | undefined => tag.attributes[name]?.value;
     switch (tag.name) {
+      case "a:xfrm":
+      case "p:xfrm":
+        current.transform ??= [
+          integer(attribute("rot") ?? "0"),
+          attribute("flipH") === "1" ? 1 : 0,
+          attribute("flipV") === "1" ? 1 : 0,
+        ];
+        return;
       case "a:off":
         current.offset ??= [integer(attribute("x")), integer(attribute("y"))];
         return;
@@ -675,6 +800,7 @@ function collectSlideElements(parser: StrictXmlParser): readonly SemanticElement
         return;
       case "c:chart":
         if (current.tag === "p:graphicFrame") current.kind = "chart";
+        current.chartRelationship ??= attribute("r:id") ?? null;
         return;
       case "a:tc":
         current.mergedCell = attribute("hMerge") === "1" || attribute("vMerge") === "1";
@@ -699,22 +825,68 @@ function collectSlideElements(parser: StrictXmlParser): readonly SemanticElement
     stack.pop();
     if (tag.name === "a:t") inText = false;
     if (current && stack.length === current.depth - 1) {
-      const { kind, offset, extent } = current;
-      if (!kind || !offset || !extent) throw unsupported();
-      elements.push([
-        kind,
-        offset[0],
-        offset[1],
-        extent[0],
-        extent[1],
-        current.cells
-          ? current.cells.map(normalizeSemanticText)
-          : normalizeSemanticText(current.text),
-      ]);
+      const { kind, offset, extent, transform, chartRelationship } = current;
+      if (!kind || !offset || !extent || !transform) throw unsupported();
+      if ((kind === "chart") !== (chartRelationship !== null)) throw unsupported();
+      elements.push({
+        element: [
+          kind,
+          offset[0],
+          offset[1],
+          extent[0],
+          extent[1],
+          current.cells
+            ? current.cells.map(normalizeSemanticText)
+            : normalizeSemanticText(current.text),
+          transform,
+        ],
+        chartRelationship,
+      });
       current = null;
     }
   });
   return elements;
+}
+
+const CHART_VALUE_TAGS = new Set(["c:val", "c:xVal", "c:yVal", "c:bubbleSize"]);
+
+/** Collects each series' cached numbers from a chart part, in document order. */
+function collectChartData(parser: StrictXmlParser): SemanticChartData {
+  const data: (readonly (number | null)[])[] = [];
+  let points: (number | null)[] | null = null;
+  let inPoint = false;
+  let inValue = false;
+  let value = "";
+  parser.on("opentag", (tag) => {
+    if (CHART_VALUE_TAGS.has(tag.name)) {
+      if (points) throw unsupported();
+      points = [];
+    } else if (points && tag.name === "c:pt") {
+      // Points are written in order from zero; anything else is not ours.
+      if (tag.attributes.idx?.value !== String(points.length)) throw unsupported();
+      inPoint = true;
+    } else if (inPoint && tag.name === "c:v") {
+      inValue = true;
+      value = "";
+    }
+  });
+  parser.on("text", (text) => {
+    if (inValue) value += text;
+  });
+  parser.on("closetag", (tag) => {
+    if (inValue && tag.name === "c:v") {
+      inValue = false;
+      const number = value.trim() === "" ? null : Number(value);
+      if (number !== null && !Number.isFinite(number)) throw unsupported();
+      points!.push(number);
+    } else if (inPoint && tag.name === "c:pt") {
+      inPoint = false;
+    } else if (points && CHART_VALUE_TAGS.has(tag.name)) {
+      data.push(trimPoints(points));
+      points = null;
+    }
+  });
+  return data;
 }
 
 function xmlText(xml: string): string {
@@ -752,13 +924,15 @@ function decodeXmlText(value: string): string {
 }
 
 const SLIDE_PART = /^ppt\/slides\/slide\d+\.xml$/u;
+const CHART_PART = /^ppt\/charts\/chart\d+\.xml$/u;
 const SEMANTIC_TEXT_PART =
   /^ppt\/(?:slides\/_rels\/slide\d+\.xml\.rels|notesSlides\/notesSlide\d+\.xml)$/u;
 
 /**
  * Parses every `.xml` and `.rels` part once with a strict XML parser. With
- * `semantic`, it also collects each slide's elements during that parse and
- * keeps the slide-relationship and notes parts the semantic hash reads.
+ * `semantic`, it also collects each slide's elements and each chart's numbers
+ * during that parse, and keeps the slide-relationship and notes parts the
+ * semantic hash reads.
  * Embedded chart workbooks (`ppt/embeddings/*.xlsx`) are checked one level
  * deep the same way.
  */
@@ -767,7 +941,8 @@ async function wellFormedXmlParts(
   fail: BoundedZipFailure,
   semantic?: Readonly<{
     parts: Map<string, string>;
-    slideParts: Map<string, readonly SemanticElement[]>;
+    slideParts: Map<string, readonly ParsedSlideElement[]>;
+    chartParts: Map<string, SemanticChartData>;
   }>,
 ): Promise<void> {
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -792,11 +967,19 @@ async function wellFormedXmlParts(
       throw unsupported();
     }
     if (semantic && SLIDE_PART.test(entry.name)) {
-      let elements: readonly SemanticElement[] = [];
+      let elements: readonly ParsedSlideElement[] = [];
       parseStrictXml(text, (parser) => {
         elements = collectSlideElements(parser);
       });
       semantic.slideParts.set(entry.name, elements);
+      continue;
+    }
+    if (semantic && CHART_PART.test(entry.name)) {
+      let chart: SemanticChartData = [];
+      parseStrictXml(text, (parser) => {
+        chart = collectChartData(parser);
+      });
+      semantic.chartParts.set(entry.name, chart);
       continue;
     }
     parseStrictXml(text);

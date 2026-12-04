@@ -670,6 +670,44 @@ describe("compiled native artifact materializer: documents and presentations", (
       magic: ERROR_MAGIC,
       metadata: { code: "output_verification_failed" },
     });
+
+    // Changed chart numbers are caught too.
+    const { default: JSZip } = await import("jszip");
+    const archive = await JSZip.loadAsync(output.payload);
+    const chart = await archive.file("ppt/charts/chart1.xml")!.async("string");
+    expect(chart).toContain('<c:pt idx="1"><c:v>2</c:v>');
+    archive.file(
+      "ppt/charts/chart1.xml",
+      chart.replace('<c:pt idx="1"><c:v>2</c:v>', '<c:pt idx="1"><c:v>3</c:v>'),
+    );
+    const changedChart = await archive.generateAsync({ type: "uint8array" });
+    const chartRejected = await invoke(
+      fixture,
+      VERIFY,
+      framed(
+        VERIFY_INPUT_MAGIC,
+        verifyManifest("pptx", output.metadata.semanticHash),
+        changedChart,
+      ),
+    );
+    expect(parseFrame(chartRejected.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "output_verification_failed" },
+    });
+  }, 60_000);
+
+  test("refuses charts and tables the PPTX writer would silently change", async () => {
+    for (const source of unsupportedPresentationFixtures()) {
+      const rejected = await invoke(
+        fixture,
+        MATERIALIZE,
+        framed(INPUT_MAGIC, modalityManifest(source, "presentation", "pptx"), source.snapshot),
+      );
+      expect(parseFrame(rejected.stdout)).toMatchObject({
+        magic: ERROR_MAGIC,
+        metadata: { code: "unsupported_semantics" },
+      });
+    }
   }, 60_000);
 
   test("keeps markup in font names and bubble series names out of the PPTX", async () => {
@@ -741,6 +779,19 @@ describe("compiled native artifact materializer: documents and presentations", (
       framed(VERIFY_INPUT_MAGIC, verifyManifest("pptx", output.metadata.semanticHash), moved),
     );
     expect(parseFrame(rejected.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "output_verification_failed" },
+    });
+
+    // So is a lost rotation.
+    archive.file("ppt/slides/slide1.xml", slide.replace(' rot="5400000"', ""));
+    const unturned = await archive.generateAsync({ type: "uint8array" });
+    const unturnedRejected = await invoke(
+      fixture,
+      VERIFY,
+      framed(VERIFY_INPUT_MAGIC, verifyManifest("pptx", output.metadata.semanticHash), unturned),
+    );
+    expect(parseFrame(unturnedRejected.stdout)).toMatchObject({
       magic: ERROR_MAGIC,
       metadata: { code: "output_verification_failed" },
     });
@@ -1054,6 +1105,69 @@ function layeredPresentationFixture(): Fixture {
   } finally {
     disposeArtifact(deck);
   }
+}
+
+/**
+ * Decks the PPTX writer cannot carry: per-series scatter X values (it writes
+ * one shared X vector), and a table or chart turned or mirrored by its group
+ * (it writes no transform on tables and charts).
+ */
+function unsupportedPresentationFixtures(): readonly Fixture[] {
+  configureNativeFacade();
+  const build = (fill: (slide: ReturnType<ProductionPresentation["slides"]["add"]>) => void) => {
+    const deck = ProductionPresentation.create();
+    try {
+      fill(deck.slides.add());
+      return nativeFixture(getArtifactCompositeDiagnostics(deck), 2);
+    } finally {
+      disposeArtifact(deck);
+    }
+  };
+  return [
+    build((slide) => {
+      slide.charts.add("scatter", {
+        title: "Spread",
+        series: [
+          { name: "Near", xValues: [1, 2], values: [3, 4] },
+          { name: "Far", xValues: [100, 200], values: [5, 6] },
+        ],
+        position: { left: 40, top: 40, width: 400, height: 300 },
+      });
+    }),
+    build((slide) => {
+      slide.groups.add({
+        position: { left: 400, top: 100, width: 200, height: 100 },
+        childOffset: { left: 0, top: 0 },
+        childExtent: { width: 200, height: 100 },
+        rotation: 90,
+        children: [
+          {
+            kind: "table",
+            config: { rows: [["a", "b"]], position: { left: 0, top: 0, width: 200, height: 100 } },
+          },
+        ],
+      });
+    }),
+    build((slide) => {
+      slide.groups.add({
+        position: { left: 400, top: 100, width: 200, height: 100 },
+        childOffset: { left: 0, top: 0 },
+        childExtent: { width: 200, height: 100 },
+        flipHorizontal: true,
+        children: [
+          {
+            kind: "chart",
+            type: "bar",
+            config: {
+              categories: ["Q1"],
+              series: [{ name: "Revenue", values: [1] }],
+              position: { left: 0, top: 0, width: 200, height: 100 },
+            },
+          },
+        ],
+      });
+    }),
+  ];
 }
 
 function hostilePresentationFixture(fontFamily: string): Fixture {
