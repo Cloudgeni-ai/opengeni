@@ -633,6 +633,16 @@ export type {
   UpdateEditableArtifactVisibilityRequest,
 } from "./editable-artifact-resources";
 export {
+  EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS,
+  EDITABLE_ARTIFACT_EXPORT_FORMAT,
+  exportEditableArtifact,
+} from "./editable-artifact-export";
+export type {
+  EditableArtifactExport,
+  EditableArtifactExportClient,
+  ExportEditableArtifactOptions,
+} from "./editable-artifact-export";
+export {
   OpenGeniApiContractMismatchError,
   OpenGeniApiError,
   OpenGeniSetupError,

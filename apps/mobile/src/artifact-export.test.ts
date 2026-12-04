@@ -1,107 +1,73 @@
 import { expect, test } from "bun:test";
-import { EXPORT_DEADLINE_MS, exportEditableArtifact, type ExportClient } from "./artifact-export";
+import { exportEditableArtifact, type ExportClient } from "./artifact-export";
 
-type Call = { method: string; args: unknown[] };
-
-/** A server that exports after `runningPolls` polls, or fails, as told. */
-function exporter(options: { runningPolls?: number; outcome?: "succeeded" | "failed" } = {}) {
-  const calls: Call[] = [];
-  let polls = 0;
-  const job = (state: string, format = "docx") => ({
-    id: "job-1",
-    format,
-    state,
-    result:
-      state === "succeeded"
-        ? { id: "r", mimeType: `mime/${format}`, byteSize: 3, contentHash: "h" }
-        : null,
-  });
-  let requestedFormat = "docx";
+/** A server that exports straight away, recording what was asked. */
+function exporter() {
+  const calls: { method: string; args: unknown[] }[] = [];
+  let format = "docx";
+  const record =
+    (method: string, answer: (args: unknown[]) => unknown) =>
+    async (...args: unknown[]) => {
+      calls.push({ method, args });
+      return answer(args);
+    };
   const client = {
-    getEditableArtifact: async (...args: unknown[]) => {
-      calls.push({ method: "getEditableArtifact", args });
-      return {};
-    },
-    pinEditableArtifactVersion: async (...args: unknown[]) => {
-      calls.push({ method: "pinEditableArtifactVersion", args });
-      return { id: "version-1" };
-    },
-    createEditableArtifactMaterialization: async (...args: unknown[]) => {
-      calls.push({ method: "createEditableArtifactMaterialization", args });
-      requestedFormat = (args[2] as { format: string }).format;
-      return job("pending", requestedFormat);
-    },
-    getEditableArtifactMaterialization: async (...args: unknown[]) => {
-      calls.push({ method: "getEditableArtifactMaterialization", args });
-      polls += 1;
-      if (polls <= (options.runningPolls ?? 0)) return job("running", requestedFormat);
-      return job(options.outcome ?? "succeeded", requestedFormat);
-    },
-    downloadEditableArtifactMaterialization: async (...args: unknown[]) => {
-      calls.push({ method: "downloadEditableArtifactMaterialization", args });
-      return new Response(new Uint8Array([1, 2, 3]));
-    },
+    getEditableArtifact: record("getEditableArtifact", () => ({})),
+    pinEditableArtifactVersion: record("pinEditableArtifactVersion", () => ({ id: "version-1" })),
+    createEditableArtifactMaterialization: record(
+      "createEditableArtifactMaterialization",
+      (args) => {
+        format = (args[2] as { format: string }).format;
+        return { id: "job-1", format, state: "succeeded", result: { mimeType: `mime/${format}` } };
+      },
+    ),
+    getEditableArtifactMaterialization: record("getEditableArtifactMaterialization", () => ({})),
+    downloadEditableArtifactMaterialization: record(
+      "downloadEditableArtifactMaterialization",
+      () => new Response(new Uint8Array([1, 2, 3])),
+    ),
   } as unknown as ExportClient;
   return { client, calls };
 }
 
 let keys = 0;
 const ids = () => ({ replicaId: "00000000000000a1", newKey: () => `key-${++keys}` });
-const noWait = async () => undefined;
 
-for (const [kind, format, label] of [
-  ["document", "docx", "DOCX"],
-  ["spreadsheet", "xlsx", "XLSX"],
-  ["presentation", "pptx", "PPTX"],
+for (const [kind, format] of [
+  ["document", "docx"],
+  ["spreadsheet", "xlsx"],
+  ["presentation", "pptx"],
 ] as const) {
-  test(`a ${kind} exports as ${label}, from a pinned version of the saved head`, async () => {
-    const { client, calls } = exporter({ runningPolls: 2 });
-    const file = await exportEditableArtifact(
-      client,
-      "work",
-      { id: "artifact-1", kind },
-      ids(),
-      noWait,
-    );
-    expect(file.extension).toBe(format);
-    expect(file.mimeType).toBe(`mime/${format}`);
-    expect([...file.bytes]).toEqual([1, 2, 3]);
+  test(`a ${kind} joins as a reader, then exports as ${format.toUpperCase()}`, async () => {
+    const { client, calls } = exporter();
+    const file = await exportEditableArtifact(client, "work", { id: "artifact-1", kind }, ids());
+    expect(file).toEqual({
+      bytes: new Uint8Array([1, 2, 3]),
+      mimeType: `mime/${format}`,
+      extension: format,
+    });
     expect(calls.map((call) => call.method)).toEqual([
       "getEditableArtifact",
       "pinEditableArtifactVersion",
       "createEditableArtifactMaterialization",
-      "getEditableArtifactMaterialization",
-      "getEditableArtifactMaterialization",
-      "getEditableArtifactMaterialization",
       "downloadEditableArtifactMaterialization",
     ]);
-    // Every request is the same reader, on this workspace and artifact.
     for (const call of calls) {
       expect(call.args.slice(0, 2)).toEqual(["work", "artifact-1"]);
       expect(JSON.stringify(call.args)).toContain("00000000000000a1");
     }
-    expect(calls[1]!.args[2]).toMatchObject({ name: `${label} download` });
-    expect(calls[2]!.args[2]).toMatchObject({ versionId: "version-1", format });
   });
 }
 
-test("a failed export says so in words, and nothing is downloaded", async () => {
-  const { client, calls } = exporter({ outcome: "failed" });
+test("a cancelled download stops before asking for a version", async () => {
+  const { client, calls } = exporter();
+  const controller = new AbortController();
+  client.getEditableArtifact = (async () => {
+    controller.abort();
+    return {};
+  }) as unknown as ExportClient["getEditableArtifact"];
   await expect(
-    exportEditableArtifact(client, "work", { id: "a", kind: "presentation" }, ids(), noWait),
-  ).rejects.toThrow("Couldn't export this presentation.");
-  expect(calls.map((call) => call.method)).not.toContain("downloadEditableArtifactMaterialization");
-});
-
-test("an export that never finishes gives up at the deadline", async () => {
-  const { client, calls } = exporter({ runningPolls: Number.POSITIVE_INFINITY });
-  let clock = 0;
-  const tick = async (ms: number) => {
-    clock += ms;
-  };
-  await expect(
-    exportEditableArtifact(client, "work", { id: "a", kind: "document" }, ids(), tick, () => clock),
-  ).rejects.toThrow("Export is taking too long. Try again.");
-  expect(clock).toBe(EXPORT_DEADLINE_MS);
-  expect(calls.map((call) => call.method)).not.toContain("downloadEditableArtifactMaterialization");
+    exportEditableArtifact(client, "work", { id: "a", kind: "document" }, ids(), controller.signal),
+  ).rejects.toBeDefined();
+  expect(calls.map((call) => call.method)).toEqual([]);
 });

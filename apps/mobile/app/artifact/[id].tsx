@@ -97,6 +97,9 @@ function ArtifactViewer() {
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [webFileMissing, setWebFileMissing] = useState(false);
+  /* The download in progress: one at a time, stopped when the screen closes or the account changes. */
+  const download = useRef<AbortController | null>(null);
+  useEffect(() => () => download.current?.abort(), [client]);
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -176,14 +179,21 @@ function ArtifactViewer() {
             void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           }
           return;
-        case "download":
+        case "download": {
+          if (download.current) return;
+          const controller = new AbortController();
+          download.current = controller;
           setBusy(true);
           try {
-            await downloadArtifact(client, workspaceId, item);
+            await downloadArtifact(client, workspaceId, item, controller.signal);
+          } catch (caught) {
+            if (!controller.signal.aborted) throw caught;
           } finally {
+            if (download.current === controller) download.current = null;
             setBusy(false);
           }
           return;
+        }
         case "delete": {
           const words = deleteConfirmation(item);
           Alert.alert(words.title, words.message, [

@@ -8,10 +8,13 @@ import {
 } from "react";
 
 import { cn } from "../../lib/cn";
+import { useOpenGeniText } from "../../messages/runtime";
 import {
   PresentationSlideCanvas,
   presentationViewFromProjection,
+  type PresentationProjectionElement,
   type PresentationEditorProjection,
+  type PresentationSlideProjection,
 } from "./presentation-editor";
 
 /** Space around a slide, in CSS pixels; two of them part slides during a swipe. */
@@ -60,6 +63,33 @@ export function slideIndexFromKey(key: string, index: number, count: number): nu
   return null;
 }
 
+function elementText(element: PresentationProjectionElement): string[] {
+  switch (element.kind) {
+    case "shape":
+      return [element.text];
+    case "table":
+      return element.rows.flatMap((row) => row.map((cell) => cell?.text ?? ""));
+    case "group":
+      return element.children.flatMap(elementText);
+    case "chart":
+      return [element.title ?? ""];
+    case "image":
+      return [element.alt ?? ""];
+    default:
+      return [];
+  }
+}
+
+/** A slide's words, for a screen reader: its canvas shows them only as pixels. */
+export function slideText(slide: PresentationSlideProjection | undefined): string {
+  if (!slide) return "";
+  return slide.elements
+    .flatMap(elementText)
+    .map((text) => text.replace(/\s+/gu, " ").trim())
+    .filter(Boolean)
+    .join(". ");
+}
+
 /**
  * A presentation to look through on a phone: one slide at a time, fitted to the
  * screen in either orientation, swiped sideways (the browser's own paged
@@ -75,6 +105,7 @@ export function PresentationSlideViewer({
   title?: string | undefined;
   className?: string | undefined;
 }) {
+  const t = useOpenGeniText();
   const view = useMemo(() => presentationViewFromProjection(projection), [projection]);
   const slides = view.presentation.slides.items;
   const slideSize = view.presentation.slideSize;
@@ -126,27 +157,38 @@ export function PresentationSlideViewer({
   };
 
   const box = fitSlide(slideRoom(page), slideSize);
+  const slideLabel = (index: number) =>
+    t("artifacts.presentationSlideViewer.slideOfCount", { index: index + 1, count });
   return (
     <div
       className={cn("relative h-full min-h-0 w-full bg-og-surface-3/60", className)}
       data-og-presentation-slides
     >
+      {count === 0 ? (
+        <div className="flex h-full items-center justify-center p-6 text-center text-og-sm text-og-fg-muted">
+          {t("artifacts.presentationEditor.thisPresentationHasNoSlides")}
+        </div>
+      ) : null}
       <div
         ref={pagerRef}
         role="region"
-        aria-roledescription="carousel"
+        aria-roledescription={t("artifacts.presentationSlideViewer.carousel")}
         aria-label={title}
         tabIndex={0}
         onScroll={onScroll}
         onKeyDown={onKeyDown}
-        className="flex h-full w-full snap-x snap-mandatory overflow-x-auto overflow-y-hidden overscroll-x-contain outline-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className={cn(
+          "flex h-full w-full snap-x snap-mandatory overflow-x-auto overflow-y-hidden overscroll-x-contain outline-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          count === 0 && "hidden",
+        )}
+        data-og-slide-pager
       >
         {slides.map((slide, index) => (
           <div
             key={slide.id}
             role="group"
-            aria-roledescription="slide"
-            aria-label={`${index + 1} / ${count}`}
+            aria-roledescription={t("artifacts.presentationSlideViewer.slide")}
+            aria-label={slideLabel(index)}
             aria-hidden={index !== shown || undefined}
             className="flex h-full w-full shrink-0 snap-center snap-always items-center justify-center"
             style={{
@@ -158,6 +200,7 @@ export function PresentationSlideViewer({
               className="shrink-0 overflow-hidden shadow-og-lg"
               style={{ width: box.width, height: box.height, backgroundColor: "#fff" }}
             >
+              <span className="sr-only">{slideText(projection.slides[index])}</span>
               {box.width > 0 && Math.abs(index - shown) <= PAINTED_NEIGHBOURS ? (
                 <PresentationSlideCanvas slide={slide} slideSize={slideSize} width={box.width} />
               ) : null}
@@ -165,10 +208,14 @@ export function PresentationSlideViewer({
           </div>
         ))}
       </div>
+      {/* Says which slide is shown after a swipe; the counter below is for the eye. */}
+      <span className="sr-only" aria-live="polite" data-og-slide-announcer>
+        {count > 1 ? slideLabel(shown) : ""}
+      </span>
       {count > 1 ? (
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center text-og-xs tabular-nums text-og-fg-muted"
+          className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center text-og-sm tabular-nums text-og-fg-muted"
           style={{ height: SLIDE_VIEWER_COUNTER_SPACE }}
           data-og-slide-counter
         >

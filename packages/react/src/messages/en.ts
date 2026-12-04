@@ -282,6 +282,9 @@ export const englishMessages = {
   "artifacts.presentationEditor.viewOnly": "View only",
   "artifacts.presentationEditor.zoomIn": "Zoom in",
   "artifacts.presentationEditor.zoomOut": "Zoom out",
+  "artifacts.presentationSlideViewer.carousel": "carousel",
+  "artifacts.presentationSlideViewer.slide": "slide",
+  "artifacts.presentationSlideViewer.slideOfCount": "Slide {index} of {count}",
   "artifacts.readOnlySubtitle": "{subtitle} · Read only",
   "artifacts.siteView.vRevision": "v{revision}",
   "artifacts.spreadsheetCommandQueue.messageLengthChangesNotSaved":

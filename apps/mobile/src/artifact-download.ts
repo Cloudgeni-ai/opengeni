@@ -10,12 +10,14 @@ import { Alert, Platform, Share } from "react-native";
 import { newReplicaId } from "@/artifact-library";
 import { exportEditableArtifact, type ExportClient } from "@/artifact-export";
 import { downloadFilename, downloadFormat, isEditableKind } from "@/artifacts";
+import { onForgetArtifactPreviews } from "@/site-preview-store";
 
 /*
  * Download in the web's format: a Site's page as HTML, an image or file as
  * itself, a document, spreadsheet or presentation as DOCX, XLSX or PPTX (the
  * web's exporter). iOS offers the share sheet (Save to Files and the rest);
- * Android asks for a folder to save into.
+ * Android asks for a folder to save into. The file is made in the app's cache
+ * and removed once handed over; sign-out empties that folder too.
  */
 
 export type DownloadClient = Pick<
@@ -45,15 +47,40 @@ function extensionOf(name: string | undefined, file: RetainedArtifactReference):
   );
 }
 
+const downloadFolder = () => new Directory(Paths.cache, "opengeni-downloads");
+
+onForgetArtifactPreviews(() => {
+  try {
+    const folder = downloadFolder();
+    if (folder.exists) folder.delete();
+  } catch {
+    // Best effort: the system clears its cache folder too.
+  }
+});
+
 function cacheFile(name: string): File {
-  const folder = new Directory(Paths.cache, "opengeni-downloads");
+  const folder = downloadFolder();
   if (!folder.exists) folder.create({ intermediates: true, idempotent: true });
   const file = new File(folder, name);
   if (file.exists) file.delete();
   return file;
 }
 
-async function hand(file: File, mimeType: string): Promise<void> {
+/** Hand the file to the system, unless the download was cancelled meanwhile; then remove it. */
+async function hand(file: File, mimeType: string, signal: AbortSignal | undefined): Promise<void> {
+  try {
+    if (signal?.aborted) return;
+    await handOver(file, mimeType);
+  } finally {
+    try {
+      if (file.exists) file.delete();
+    } catch {
+      // Best effort: the cache folder is emptied on sign-out.
+    }
+  }
+}
+
+async function handOver(file: File, mimeType: string): Promise<void> {
   if (Platform.OS === "ios") {
     await Share.share({ url: file.uri });
     return;
@@ -70,11 +97,16 @@ async function hand(file: File, mimeType: string): Promise<void> {
   Alert.alert("Saved", file.name);
 }
 
-/** Download an artifact and hand it to the system. Throws with words to show. */
+/**
+ * Download an artifact and hand it to the system. Throws with words to show.
+ * Aborting `signal` (the screen closed, the account changed) stops it without
+ * a share sheet or folder picker appearing later.
+ */
 export async function downloadArtifact(
   client: DownloadClient,
   workspaceId: string,
   item: Pick<ArtifactCatalogItem, "kind" | "id" | "title" | "versionId" | "file" | "filename">,
+  signal?: AbortSignal,
 ): Promise<void> {
   const format = downloadFormat(item);
   if (format === "html") {
@@ -83,7 +115,7 @@ export async function downloadArtifact(
     });
     const file = cacheFile(downloadFilename(item.title, "html"));
     file.write(html);
-    await hand(file, "text/html");
+    await hand(file, "text/html", signal);
     return;
   }
   if (format && isEditableKind(item.kind)) {
@@ -92,10 +124,11 @@ export async function downloadArtifact(
       workspaceId,
       { id: item.id, kind: item.kind },
       { replicaId: newReplicaId(), newKey: () => Crypto.randomUUID() },
+      signal,
     );
     const file = cacheFile(downloadFilename(item.title, exported.extension));
     file.write(exported.bytes);
-    await hand(file, exported.mimeType);
+    await hand(file, exported.mimeType, signal);
     return;
   }
   if (format === "original" && item.file) {
@@ -105,7 +138,7 @@ export async function downloadArtifact(
       extensionOf(item.filename ?? undefined, item.file),
     );
     const file = await File.downloadFileAsync(link.url, cacheFile(name), { idempotent: true });
-    await hand(file, item.file.contentType || "application/octet-stream");
+    await hand(file, item.file.contentType || "application/octet-stream", signal);
     return;
   }
   throw new Error("This artifact can't be downloaded.");

@@ -1,6 +1,7 @@
 import type { OpenGeniText } from "@opengeni/react/messages";
 import { relativeTimeLabel } from "@opengeni/react/session-list-model";
 import {
+  EDITABLE_ARTIFACT_EXPORT_FORMAT,
   openGeniConsolePath,
   type AccessContext,
   type ArtifactCatalogItem,
@@ -233,14 +234,10 @@ export function viewerPath(params: {
   return `/artifact/${encodeURIComponent(params.id)}?${query.toString()}`;
 }
 
-/** The Office format the web exports each editable kind as (its editor's Download). */
-export const OFFICE_FORMAT = {
-  document: "docx",
-  spreadsheet: "xlsx",
-  presentation: "pptx",
-} as const satisfies Record<EditableKind, string>;
-
-export type DownloadFormat = "html" | "original" | (typeof OFFICE_FORMAT)[EditableKind];
+export type DownloadFormat =
+  | "html"
+  | "original"
+  | (typeof EDITABLE_ARTIFACT_EXPORT_FORMAT)[EditableKind]["format"];
 
 /**
  * Download format, by kind, as on the web: a Site's page as HTML, an image or
@@ -261,7 +258,7 @@ export function downloadFormat(
     case "document":
     case "spreadsheet":
     case "presentation":
-      return canExport ? OFFICE_FORMAT[item.kind] : null;
+      return canExport ? EDITABLE_ARTIFACT_EXPORT_FORMAT[item.kind].format : null;
   }
 }
 

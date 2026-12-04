@@ -134,10 +134,8 @@ for (const kind of ["document", "spreadsheet", "presentation"]) {
             ]) {
               expect(workbench.getAttribute(attribute)).toBe(String(!embedded));
             }
-            // The phone app's viewer looks through a presentation slide by slide.
-            expect(workbench.getAttribute("data-presentation-display")).toBe(
-              embedded ? "slides" : "editor",
-            );
+            // The chat panel and library viewer embed it too: they keep the editor.
+            expect(workbench.getAttribute("data-presentation-display")).toBe("editor");
           }
           if (loadState === "error" && !embedded) {
             expect(container.textContent).toContain("Try again");
@@ -154,6 +152,39 @@ for (const kind of ["document", "spreadsheet", "presentation"]) {
 }
 
 // Older servers do not say whether they export, so only an explicit "no" hides Download.
+test("the phone app's view looks through a presentation slide by slide", async () => {
+  modality = "presentation";
+  state = "ready";
+  const { EditableArtifactRoute } = await import("./editable-artifact");
+  const route = createRootRoute({
+    component: () => (
+      <EditableArtifactRoute
+        workspaceId={workspaceId}
+        artifactId={artifactId}
+        embedded
+        presentationDisplay="slides"
+      />
+    ),
+  });
+  const router = createRouter({
+    routeTree: route,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      await router.load();
+      root.render(<RouterProvider router={router} />);
+    });
+    expect(container.querySelector("h1")!.getAttribute("data-presentation-display")).toBe("slides");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 for (const [artifactExport, downloads] of [
   [undefined, "yes,yes,yes"],
   [true, "yes,yes,yes"],

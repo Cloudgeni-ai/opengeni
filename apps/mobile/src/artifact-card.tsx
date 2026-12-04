@@ -48,6 +48,17 @@ const imageUrlExpiry = new Map<string, number>();
 const LINK_EXPIRY_MARGIN_MS = 60_000;
 const editablePictures = new Map<string, Promise<string>>();
 const CACHE_LIMIT = 48;
+/* Each signed-in account's client gets its own keys, so nothing loaded for one shows for another. */
+const clientKeys = new WeakMap<object, number>();
+let nextClientKey = 0;
+function clientKey(client: object): number {
+  let key = clientKeys.get(client);
+  if (key === undefined) {
+    key = ++nextClientKey;
+    clientKeys.set(client, key);
+  }
+  return key;
+}
 // Nothing of a signed-out account stays in memory either.
 onForgetArtifactPreviews(() => {
   siteHtml.clear();
@@ -358,7 +369,7 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({
   const siteKey =
     // A capture that failed keeps its live page, so its page stays loaded.
     previewName && !capturedUri && !blank && (!siteState || siteState.live)
-      ? `${workspaceId}:${item.id}:${item.versionId}`
+      ? `${clientKey(client)}:${workspaceId}:${item.id}:${item.versionId}`
       : null;
   const html = useLoaded(siteKey, () =>
     cached(siteHtml, siteKey!, () =>
@@ -366,12 +377,13 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({
     ),
   );
   const file: RetainedArtifactReference | undefined = item.file;
-  const imageKey = item.kind === "image" && file ? `${workspaceId}:${file.artifactId}` : null;
+  const imageKey =
+    item.kind === "image" && file ? `${clientKey(client)}:${workspaceId}:${file.artifactId}` : null;
   const imageUrl = useLoaded(imageKey, () =>
     cachedLink(imageKey!, () => client.createRetainedArtifactDownloadUrl(workspaceId, file!)),
   );
   const pictureKey = isEditableKind(item.kind)
-    ? `${workspaceId}:${item.id}:${item.updatedAt}`
+    ? `${clientKey(client)}:${workspaceId}:${item.id}:${item.updatedAt}`
     : null;
   const picture = useLoaded(pictureKey, () =>
     cached(editablePictures, pictureKey!, () =>

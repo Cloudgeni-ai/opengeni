@@ -11,6 +11,7 @@ const {
   fitSlide,
   slideIndexAt,
   slideIndexFromKey,
+  slideText,
 } = await import("../src/components/artifacts/presentation-slide-viewer");
 
 function deck(count: number): PresentationEditorProjection {
@@ -50,7 +51,12 @@ async function scrollTo(pager: HTMLElement, left: number) {
 const counter = (rendered: RenderedComponent) =>
   rendered.container.querySelector("[data-og-slide-counter]")?.textContent ?? null;
 const pagerOf = (rendered: RenderedComponent) =>
-  rendered.container.querySelector<HTMLElement>('[aria-roledescription="carousel"]')!;
+  rendered.container.querySelector<HTMLElement>("[data-og-slide-pager]")!;
+/** Messages keep a number and its next word together with a no-break space. */
+const plain = (text: string | null | undefined) => text?.replace(/\u00a0/gu, " ") ?? null;
+const announced = (rendered: RenderedComponent) =>
+  plain(rendered.container.querySelector("[data-og-slide-announcer]")?.textContent);
+const position = { left: 0, top: 0, width: 10, height: 10 };
 const paintedSlides = (rendered: RenderedComponent) =>
   [...rendered.container.querySelectorAll("[data-og-slide-index]")]
     .filter((page) => page.querySelector("canvas"))
@@ -116,6 +122,84 @@ describe("slide viewer paging", () => {
     await scrollTo(pager, 390 * 4);
     expect(counter(mounted)).toBe("5 / 5");
     expect(paintedSlides(mounted)).toEqual([3, 4]);
+  });
+
+  test("a screen reader hears which slide is shown and the slide's words", async () => {
+    mounted = await renderComponent(<PresentationSlideViewer projection={deck(3)} />);
+    const pager = pagerOf(mounted);
+    expect(pager.getAttribute("aria-roledescription")).toBe("carousel");
+    const slides = [...mounted.container.querySelectorAll('[aria-roledescription="slide"]')];
+    expect(slides.map((slide) => plain(slide.getAttribute("aria-label")))).toEqual([
+      "Slide 1 of 3",
+      "Slide 2 of 3",
+      "Slide 3 of 3",
+    ]);
+    expect(slides[1]!.textContent).toBe("Title 2");
+    expect(announced(mounted)).toBe("Slide 1 of 3");
+    sizePager(pager, 390, 700);
+    await actRun(() => window.dispatchEvent(new Event("resize")));
+    await scrollTo(pager, 390);
+    expect(announced(mounted)).toBe("Slide 2 of 3");
+  });
+
+  test("a slide's words come from its text, tables, groups, charts and images", () => {
+    expect(
+      slideText({
+        id: "s",
+        elements: [
+          {
+            kind: "shape",
+            id: "a",
+            name: "a",
+            geometry: "textbox",
+            position,
+            text: " Q4\n review ",
+          },
+          {
+            kind: "table",
+            id: "b",
+            name: "b",
+            position,
+            rows: [[{ text: "Owner" }, null, { text: "" }]],
+          },
+          {
+            kind: "group",
+            id: "c",
+            name: "c",
+            position,
+            childOffset: { left: 0, top: 0 },
+            childExtent: { width: 1, height: 1 },
+            children: [
+              {
+                kind: "shape",
+                id: "d",
+                name: "d",
+                geometry: "rect",
+                position,
+                text: "Inside",
+              },
+            ],
+          },
+          {
+            kind: "chart",
+            id: "e",
+            name: "e",
+            type: "bar",
+            position,
+            title: "Usage",
+            series: [],
+          },
+          { kind: "image", id: "f", name: "f", position, alt: "Logo" },
+        ],
+      }),
+    ).toBe("Q4 review. Owner. Inside. Usage. Logo");
+    expect(slideText(undefined)).toBe("");
+  });
+
+  test("an empty deck says it has no slides", async () => {
+    mounted = await renderComponent(<PresentationSlideViewer projection={deck(0)} />);
+    expect(mounted.container.textContent).toContain("This presentation has no slides.");
+    expect(counter(mounted)).toBeNull();
   });
 
   test("each slide is sized to fit the page above the counter", async () => {
