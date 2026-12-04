@@ -150,6 +150,54 @@ test("the host opens a posted app link in place, only from its own frame after a
   await view.unmount();
 });
 
+test("where a tap doesn't focus the Site (WebKit), a click in it still opens in place", async () => {
+  const opened: string[] = [];
+  configureAppLinks({ open: (path) => opened.push(path) });
+  const view = await renderComponent(
+    <>
+      <textarea aria-label="Composer" />
+      <PublishedHtmlArtifactFrame html="<!doctype html><main>Site</main>" title="Agent work" />
+    </>,
+  );
+  const frame = view.container.querySelector("iframe")!;
+  const composer = view.container.querySelector("textarea")!;
+  const post = () =>
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            type: SITE_APP_LINK_MESSAGE,
+            version: 1,
+            href: `${window.location.origin}/workspaces/${ws}/sessions/${chat}`,
+          },
+          source: frame.contentWindow,
+        }),
+      );
+    });
+  Object.defineProperty(navigator, "userActivation", {
+    value: { isActive: true },
+    configurable: true,
+  });
+  const realNow = Date.now;
+  try {
+    // The page is active because the person is typing here: nothing opens.
+    composer.focus();
+    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    await post();
+    expect(opened).toEqual([]);
+    // Later, the page is active with no input of its own: the click was in the Site.
+    Date.now = () => realNow() + 6000;
+    await post();
+    expect(opened).toEqual([`/workspaces/${ws}/sessions/${chat}`]);
+    await post();
+    expect(opened).toHaveLength(1);
+  } finally {
+    Date.now = realNow;
+    delete (navigator as { userActivation?: unknown }).userActivation;
+  }
+  await view.unmount();
+});
+
 test("without app links configured (an embed), a Site's links stay as they were", async () => {
   const view = await renderComponent(
     <PublishedHtmlArtifactFrame html="<!doctype html><main>Site</main>" title="Agent work" />,

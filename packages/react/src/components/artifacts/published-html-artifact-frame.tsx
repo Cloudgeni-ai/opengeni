@@ -197,23 +197,32 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
   // A link the Site's document posted (see `site-app-links.ts`): open the
   // app's page in place, only for this frame and only from the person's click
   // in it. The page's user activation alone is not enough (typing in the
-  // composer sets it too), so the frame must also hold the focus a click in it
-  // gives it. One click opens one page: the host takes the focus back and
-  // refuses the frame's links until that click's activation has passed. A
-  // refused link goes back to the Site, which opens it in a new tab as before.
+  // composer sets it too), so either the frame holds the focus a click in it
+  // gives it, or (where a tap doesn't focus the frame, as in WebKit) the page
+  // is active while the person did nothing on the page itself, so the click
+  // was in a frame. One click opens one page: the host takes the focus back
+  // and refuses the frame's links until that click's activation has passed;
+  // a second link clicked in that time opens in a new tab. A refused link
+  // goes back to the Site, which opens it in a new tab as before.
   const lastAppLinkOpenRef = useRef(0);
+  const lastHostInputRef = useRef(0);
   useEffect(() => {
     if (!appLinks) return;
+    const noteHostInput = () => {
+      lastHostInputRef.current = Date.now();
+    };
     const receive = (event: MessageEvent) => {
       const frame = frameRef.current;
       if (!frame || event.source !== frame.contentWindow || !isSiteAppLinkMessage(event.data))
         return;
       const { href } = event.data;
       const activation = (navigator as { userActivation?: { isActive: boolean } }).userActivation;
+      const now = Date.now();
+      const focused = document.activeElement === frame && (!activation || activation.isActive);
+      const activeFromFrame =
+        activation?.isActive === true && now - lastHostInputRef.current > SITE_APP_LINK_CLICK_MS;
       const clicked =
-        document.activeElement === frame &&
-        (!activation || activation.isActive) &&
-        Date.now() - lastAppLinkOpenRef.current > SITE_APP_LINK_CLICK_MS;
+        (focused || activeFromFrame) && now - lastAppLinkOpenRef.current > SITE_APP_LINK_CLICK_MS;
       const path = clicked ? appLinkPath(href, window.location) : null;
       if (!path) {
         try {
@@ -227,11 +236,17 @@ export function PublishedHtmlArtifactFrame(props: PublishedHtmlArtifactFrameProp
         return;
       }
       frame.blur();
-      lastAppLinkOpenRef.current = Date.now();
+      lastAppLinkOpenRef.current = now;
       appLinks.open(path);
     };
     window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
+    window.addEventListener("pointerdown", noteHostInput, true);
+    window.addEventListener("keydown", noteHostInput, true);
+    return () => {
+      window.removeEventListener("message", receive);
+      window.removeEventListener("pointerdown", noteHostInput, true);
+      window.removeEventListener("keydown", noteHostInput, true);
+    };
   }, [appLinks]);
   const documentLoaded = () => {
     frameRef.current?.contentWindow?.postMessage(
