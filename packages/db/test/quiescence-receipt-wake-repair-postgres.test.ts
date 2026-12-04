@@ -14,6 +14,7 @@ import {
   QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
   QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS,
   reconcileSessionAttemptQuiescence,
+  recoverSessionDispatch,
   repairMissingQuiescenceReceiptWakes,
   requestSessionTurnRecovery,
   mutateSessionControlInTransaction,
@@ -46,6 +47,8 @@ async function strandedRecovery(input: {
   closedSecondsAgo: number;
   wakeDeliveredSecondsAgo: number;
   quiesce?: boolean;
+  /** Close it as a worker death found by the heartbeat timeout instead. */
+  workerDeath?: boolean;
 }) {
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
@@ -87,13 +90,20 @@ async function strandedRecovery(input: {
     trigger: { kind: "next" },
   });
   if (claimed.action !== "claimed") throw new Error(`could not claim fixture: ${claimed.reason}`);
-  const recovery = await requestSessionTurnRecovery(client.db, workspaceId, {
-    sessionId: session.id,
-    turnId: claimed.turn.id,
-    triggerEventId: claimed.turn.triggerEventId,
-    attemptId,
-    reason: "worker_shutdown",
-  });
+  const recovery = input.workerDeath
+    ? await recoverSessionDispatch(client.db, workspaceId, {
+        sessionId: session.id,
+        attemptId,
+        timeoutType: "HEARTBEAT",
+        maxRedispatches: 3,
+      })
+    : await requestSessionTurnRecovery(client.db, workspaceId, {
+        sessionId: session.id,
+        turnId: claimed.turn.id,
+        triggerEventId: claimed.turn.triggerEventId,
+        attemptId,
+        reason: "worker_shutdown",
+      });
   expect(recovery.action).toBe("recovering");
   if (input.quiesce) {
     await markSessionAttemptQuiesced(client.db, {
@@ -429,6 +439,77 @@ describe("missing quiescence-receipt wake repair", () => {
     expect((await wakeOf(paused.sessionId)).pending).toBe(false);
   });
 
+  test("a paused chat whose worker died is parked idle instead of staying recovering", async () => {
+    // Its dead worker writes no receipt and left nothing to settle; Pause
+    // came after the closure. It used to show `recovering` forever.
+    const died = await strandedRecovery({
+      closedSecondsAgo: 300,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    await sessionControl(died, "pause");
+    await ageDeliveredWake(died.sessionId);
+    expect(await statusOf(died.sessionId)).toEqual({
+      session_status: "recovering",
+      turn_status: "recovering",
+    });
+    expect(await discovered(died.sessionId)).toBe(true);
+    await repairAll();
+    expect(await wakeOf(died.sessionId)).toEqual({
+      pending: true,
+      reason: "attempt_quiescence_repair",
+    });
+    expect(await peekSessionWork(client.db, died.workspaceId, died.sessionId)).toEqual({
+      kind: "cancellation-wait",
+      attemptId: died.attemptId,
+    });
+    const workflowId = `session-${died.sessionId}`;
+    const ref = await getSessionAttemptActivityRef(client.db, {
+      accountId: died.accountId,
+      workspaceId: died.workspaceId,
+      sessionId: died.sessionId,
+      attemptId: died.attemptId,
+      temporalWorkflowId: workflowId,
+    });
+    const parked = await reconcileSessionAttemptQuiescence(client.db, {
+      accountId: died.accountId,
+      workspaceId: died.workspaceId,
+      sessionId: died.sessionId,
+      attemptId: died.attemptId,
+      temporalWorkflowId: workflowId,
+      temporalWorkflowRunId: ref!.workflowRunId,
+      temporalActivityId: ref!.activityId,
+      activitySettled: true,
+    });
+    expect(parked.action).toBe("quiesced");
+    expect(await statusOf(died.sessionId)).toEqual({
+      session_status: "idle",
+      turn_status: "recovering",
+    });
+    await ageDeliveredWake(died.sessionId);
+    expect(await discovered(died.sessionId)).toBe(false);
+
+    // Resume runs the same turn again.
+    await sessionControl(died, "resume");
+    expect((await peekSessionWork(client.db, died.workspaceId, died.sessionId)).kind).toBe(
+      "runnable",
+    );
+  });
+
+  test("an unpaused worker death that was never redispatched is woken again", async () => {
+    const died = await strandedRecovery({
+      closedSecondsAgo: 300,
+      wakeDeliveredSecondsAgo: 1_200,
+      workerDeath: true,
+    });
+    expect(await discovered(died.sessionId)).toBe(true);
+    await repairAll();
+    expect((await wakeOf(died.sessionId)).pending).toBe(true);
+    expect((await peekSessionWork(client.db, died.workspaceId, died.sessionId)).kind).toBe(
+      "runnable",
+    );
+  });
+
   test("Pause-parked turns leave discovery and return after Resume", async () => {
     const parked = await parkedUnderPause();
     expect(await discovered(parked.sessionId)).toBe(false);
@@ -682,8 +763,15 @@ describe("missing quiescence-receipt wake repair", () => {
     if (process.env.OPENGENI_BENCH_RECOVERY_PLAN === "1") console.log(JSON.stringify(measurements));
   }, 60_000);
 
-  test("owner-key, quiet-window and wake-claim migrations change only their part and preserve routine authority on replay", async () => {
+  test("owner-key, quiet-window, wake-claim and worker-death migrations change only their part and preserve routine authority on replay", async () => {
     const QUIET_WINDOW_1014 = "wake.updated_at < now() - interval '10 minutes'";
+    // 1722 adds only worker-death closures to the recoverable outcomes.
+    const OUTCOME_1693 = "attempt.outcome = 'interrupted_recoverable'";
+    const OUTCOME_1722 = "attempt.outcome IN ('interrupted_recoverable', 'lease_lost_recoverable')";
+    const withoutWorkerDeath = (body: string) => {
+      expect(body.split(OUTCOME_1722)).toHaveLength(2);
+      return body.replace(OUTCOME_1722, OUTCOME_1693);
+    };
     const QUIET_WINDOW_1239 = "wake.updated_at < now() - interval '2 minutes'";
     // 1677 adds only the call's 'wakes' maintenance claim around the query.
     const WAKE_CLAIM_1677 = [
@@ -749,6 +837,13 @@ describe("missing quiescence-receipt wake repair", () => {
       new URL("../drizzle/1693_wake_repair_inventory_claim_guard.sql", import.meta.url),
       "utf8",
     );
+    const workerDeathMigration = await readFile(
+      new URL(
+        "../drizzle/1722_meeting_summary_owner_authority_and_worker_death_repair.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    );
     await shared.admin.begin(async (tx) => {
       const [scope] = await tx<{ schema: string }[]>`select current_schema() as schema`;
       const schema = `"${scope!.schema.replaceAll('"', '""')}"`;
@@ -762,9 +857,11 @@ describe("missing quiescence-receipt wake repair", () => {
           proargtypes::text, proallargtypes::text, proargmodes, proargnames, prorettype
         from pg_proc where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
       const initialPosture = await readPosture();
-      const installed = await tx<{ body: string }[]>`
+      const latest = await tx<{ body: string }[]>`
         select prosrc as body from pg_proc
         where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
+      // The body each earlier migration's replay is compared with.
+      const installed = [{ body: withoutWorkerDeath(latest[0]!.body) }];
       const originalSql = original
         .replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")
         .replaceAll('"{{schema}}"', schema)
@@ -849,6 +946,17 @@ describe("missing quiescence-receipt wake repair", () => {
         expect(
           await tx`select * from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100,null,null)`,
         ).toEqual(quietRows);
+      }
+
+      // 1722 then widens only the outcome filter, idempotently, keeping the
+      // owner, grants and signature.
+      for (let replay = 0; replay < 2; replay++) {
+        await tx.unsafe(workerDeathMigration);
+        expect(await readPosture()).toEqual(initialPosture);
+        const [current] = await tx<{ body: string }[]>`
+          select prosrc as body from pg_proc
+          where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
+        expect(current!.body).toBe(latest[0]!.body);
       }
     });
   });

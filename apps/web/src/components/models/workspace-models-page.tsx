@@ -1711,8 +1711,8 @@ export function WorkspaceModelsPageBody({
                     title="Voice"
                     description={
                       personal
-                        ? "Connect ElevenLabs for Eleven Realtime voices, and choose how each voice model sounds and listens."
-                        : `How each voice model sounds and listens in this workspace. Anything not set here follows ${possessive(organizationName)} defaults.`
+                        ? "These models are only used in voice chat. Connect ElevenLabs for Eleven Realtime voices, and choose how each voice model sounds and listens."
+                        : `These models are only used in voice chat. How each voice model sounds and listens in this workspace. Anything not set here follows ${possessive(organizationName)} defaults.`
                     }
                   >
                     <ElevenLabsVoiceConnection

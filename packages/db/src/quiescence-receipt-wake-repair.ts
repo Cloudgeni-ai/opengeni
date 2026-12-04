@@ -86,6 +86,12 @@ const ACTIONABLE_RECOVERY_PEEK_KINDS = new Set([
  * session and it strands in `recovering` forever.
  * A received physical receipt can strand too: accepting its transport signal
  * does not prove the workflow reclaimed the logical turn.
+ * A worker death (`lease_lost_recoverable`, closed after Temporal's heartbeat
+ * timeout) strands the same way: its dead worker's sandbox requests can be
+ * settled only once its process-exit deadline has passed, after the
+ * reconciliation right after the closure has already let the workflow close.
+ * Its later wake settles them, then admits the turn again, or parks it idle
+ * under Pause.
  *
  * This repair only registers an ordinary queue wake. It writes no receipt, no
  * turn, and no control state: the woken workflow routes the exact attempt
@@ -150,7 +156,7 @@ async function repairCandidate(
             and turn.status = 'recovering'
             and turn.active_attempt_id is null
             and attempt.state = 'closed'
-            and attempt.outcome = 'interrupted_recoverable'
+            and attempt.outcome in ('interrupted_recoverable', 'lease_lost_recoverable')
             and (attempt.quiesced_at is not null or ${session.status} = 'recovering')
             and attempt.closed_at < now() - make_interval(secs => ${QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS})
             and (

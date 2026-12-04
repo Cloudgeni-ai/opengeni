@@ -81999,9 +81999,10 @@ export async function initializeSessionStartAtomically(
           queueTailPosition += 1;
           const acceptedAt = new Date();
           // v2 accepted authority for every provider on the shared core (M3
-          // PR 2a; M4 X2b): only the owner's own initial message freezes
-          // personal authority, so an Only me meeting summary, which runs for
-          // its owner, still uses only shared accounts. A scheduled firing
+          // PR 2a; M4 X2b): the owner's own initial message freezes their
+          // personal authority, and so does an Only me meeting summary, which
+          // runs for its owner (the database proves the summary's shape and
+          // owner again before it grants anything). A scheduled firing
           // copies its task's frozen value (M3 PR 3b). A child session's first
           // turn takes its exact causal parent turn's immutable value (M3 PR 3,
           // design 3.7 EP-T13), never a fresh computation: it gains nothing the
@@ -82029,7 +82030,8 @@ export async function initializeSessionStartAtomically(
                       accountId: session.accountId,
                       workspaceId: input.workspaceId,
                       sessionId: session.id,
-                      acceptingSubjectId: creatorHumanSubjectId,
+                      acceptingSubjectId:
+                        creatorHumanSubjectId ?? onlyMeMeetingSummaryOwner(session),
                     },
                   );
           [turn] = await tx
@@ -87605,7 +87607,7 @@ export async function commitSessionAttemptQuiescence(
       !interruption &&
       recoveryRequest !== undefined &&
       attempt.state === "closed" &&
-      attempt.outcome === "interrupted_recoverable";
+      isRecoverableRecoveryOutcome(attempt.outcome);
     if (!interruption && !recoveryQuiescence) {
       if (input.allowUninterrupted) return { events: [], workflowWake: null };
       throw new SessionControlInvariantError(
@@ -87646,7 +87648,7 @@ export async function commitSessionAttemptQuiescence(
         effectiveControl.state !== "paused" ||
         effectiveControl.settlement !== null ||
         !settledQuiescence ||
-        attempt.outcome !== "interrupted_recoverable" ||
+        !isRecoverableRecoveryOutcome(attempt.outcome) ||
         session.status !== "recovering" ||
         session.activeTurnId !== turn.id ||
         turn.status !== "recovering" ||
@@ -88004,7 +88006,7 @@ export async function reconcileSessionAttemptQuiescence(
     eligibility.state !== "closed" ||
     (!eligibility.writer_pending &&
       !eligibility.interruption_settled &&
-      (!eligibility.recovery_requested || eligibility.outcome !== "interrupted_recoverable")) ||
+      (!eligibility.recovery_requested || !isRecoverableRecoveryOutcome(eligibility.outcome))) ||
     eligibility.interruption_pending
   ) {
     return { action: "stale", events: [] };
@@ -88655,10 +88657,24 @@ async function nextSessionAttemptAwaitingQuiescence(
 }
 
 /**
- * Return the exact current recovering turn's newest interrupted attempt when
- * its physical receipt is already durable but a pre-fix/partial workflow left
- * the paused session projected as recovering. This is DB-only settlement work:
- * the turn remains recovering for a later Resume and no claim is admitted.
+ * The closures that keep a logical turn `recovering` for another attempt and
+ * record a `turn.recovery.requested` event: an interruption (Pause, provider
+ * recovery, worker shutdown) or a worker death found by heartbeat timeout
+ * (`lease_lost_recoverable`). Either can carry a quiescence receipt once the
+ * exact activity is proven gone with every writer settled, and either parks a
+ * paused session idle with its receipt.
+ */
+function isRecoverableRecoveryOutcome(outcome: string | null): boolean {
+  return outcome === "interrupted_recoverable" || outcome === "lease_lost_recoverable";
+}
+
+/**
+ * Return the exact current recovering turn's newest recoverable attempt when
+ * a paused session is still projected as recovering: an interrupted attempt
+ * whose physical receipt is already durable (a pre-fix/partial workflow), or
+ * a worker-death closure still waiting for its receipt. This is DB-only
+ * settlement work: the turn remains recovering for a later Resume and no
+ * claim is admitted.
  */
 async function pausedSessionAttemptAwaitingRecoveryProjection(
   db: Database,
@@ -88682,8 +88698,24 @@ async function pausedSessionAttemptAwaitingRecoveryProjection(
         eq(schema.sessionTurnAttempts.sessionId, sessionId),
         eq(schema.sessionTurnAttempts.turnId, activeTurnId),
         eq(schema.sessionTurnAttempts.state, "closed"),
-        eq(schema.sessionTurnAttempts.outcome, "interrupted_recoverable"),
-        isNotNull(schema.sessionTurnAttempts.quiescedAt),
+        // An interrupted attempt parks once its receipt is durable. A worker
+        // death closure (`lease_lost_recoverable`) gets no receipt from its
+        // dead worker: the reconciliation this routes to proves the activity
+        // gone and its writers settled, then writes the receipt and parks in
+        // one transaction. Only the turn's newest attempt can be that one.
+        sql`(
+          (${schema.sessionTurnAttempts.outcome} = 'interrupted_recoverable'
+            and ${schema.sessionTurnAttempts.quiescedAt} is not null)
+          or (${schema.sessionTurnAttempts.outcome} = 'lease_lost_recoverable'
+            and not exists (
+              select 1 from session_turn_attempts successor
+              where successor.workspace_id = ${schema.sessionTurnAttempts.workspaceId}
+                and successor.session_id = ${schema.sessionTurnAttempts.sessionId}
+                and successor.turn_id = ${schema.sessionTurnAttempts.turnId}
+                and (successor.started_at > ${schema.sessionTurnAttempts.startedAt}
+                  or (successor.started_at = ${schema.sessionTurnAttempts.startedAt}
+                    and successor.id > ${schema.sessionTurnAttempts.id}))))
+        )`,
         eq(schema.sessionTurns.status, "recovering"),
         isNull(schema.sessionTurns.activeAttemptId),
         // Provider recovery closes an attempt through its recovery-request
